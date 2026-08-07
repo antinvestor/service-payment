@@ -349,13 +349,17 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 
 // applyPayer enriches a session with prefill data from the payer + optional profile.
 //
-// Prefill is the source of truth for checkout UI and provider prompts (Flutterwave, etc.):
-// display name, email, MSISDN contacts, last-used method, and country — so the payer
-// does not re-type identity they already have on their profile.
+// Platform identity invariant (service-profile / OIDC):
 //
-// Display name: when profile_id is set, service_authentication's au_name (and
-// legacy name keys) take precedence over merchant DisplayName so the pay page
-// always reflects the authenticated profile, not a product-local label.
+//	JWT sub === profile_id
+//	ProfileService.GetById(profile_id) returns ProfileObject with Contacts[]
+//	ContactObject.Detail is the email address or phone number (MSISDN)
+//
+// Prefill for the pay UI and provider prompts is built only from that profile
+// response (display name from properties.au_name, payable chips from contacts).
+// Products never invent contact detail from JWT claims or free-text.
+//
+// Guest checkouts (no profile_id) may still use product-supplied email/contacts.
 //
 //nolint:gocognit,nestif // Profile enrichment requires sequential nil-guard checks; extracting further would reduce clarity.
 func (b *CheckoutBusiness) applyPayer(
@@ -372,8 +376,7 @@ func (b *CheckoutBusiness) applyPayer(
 	var paymentMethodID, providerCustomerID string
 	var profileContacts []*profilev1.ContactObject
 	var profileProps *structpb.Struct
-	// Guest-only: product may pass email. Profile-bound payers never take
-	// contact detail from product/OIDC — only ProfileService.GetContacts().
+	// Guest-only product email. Profile-bound: email comes from contacts[].detail.
 	email := ""
 	if strings.TrimSpace(payer.ProfileID) == "" {
 		email = strings.TrimSpace(payer.Email)
@@ -381,7 +384,7 @@ func (b *CheckoutBusiness) applyPayer(
 	nameSource := "caller"
 	profileBound := strings.TrimSpace(payer.ProfileID) != ""
 
-	// Fetch profile if ID provided — authoritative identity for the pay session.
+	// GetById(profile_id): contacts[] + properties (au_name, checkout clues).
 	if profileBound && b.profileCli != nil {
 		resp, err := b.profileCli.GetById(
 			ctx,
@@ -418,18 +421,16 @@ func (b *CheckoutBusiness) applyPayer(
 			clueCountry = clues.LastCountry
 			paymentMethodID = clues.PaymentMethodID
 			providerCustomerID = clues.ProviderCustomerID
-			// Contact detail: ProfileService contacts only (no product/OIDC invent).
+			// Email/phone live on ContactObject.Detail (not product fields).
 			profileContacts = profile.GetContacts()
 		}
 	}
 
-	// Contact detail source of truth:
-	//   - profile_id set → ProfileService.GetContacts() only
-	//   - guest (no profile) → optional product caller contacts / email
+	// Email/phone for prefill: profile contact.Detail only when bound.
 	var emailPick contactPick
 	if profileBound {
 		emailPick = pickEmailFromContacts(profileContacts, clueEmailContactID)
-		email = emailPick.Detail
+		email = emailPick.Detail // ContactObject.Detail for EMAIL contacts
 	} else {
 		emailPick = pickEmailFromCallerContacts(payer.Contacts, clueEmailContactID)
 		if email == "" {
@@ -440,7 +441,7 @@ func (b *CheckoutBusiness) applyPayer(
 		clueEmailContactID = emailPick.ContactID
 	}
 
-	// Payable contact chips: profile contacts when bound; never invent from product.
+	// Payable chips: id + detail + kind from profile contacts[] only.
 	contactMaps := unifiedProfileContacts(
 		profileContacts,
 		clueEmailContactID,

@@ -64,13 +64,14 @@ func classifyContactDetail(detail string) contactKind {
 	return contactKindUnknown
 }
 
-// classifyProfileContact prefers the declared ContactType, but corrects the
-// common case where Type is unset (EMAIL=0 default) and detail is a phone
-// number — or Type is MSISDN but detail is clearly an email.
+// classifyProfileContact classifies a ProfileService contact.
+// Email/phone value is always ContactObject.Detail; Type is EMAIL or MSISDN
+// (EMAIL is protobuf zero — shape of Detail corrects mislabels).
 func classifyProfileContact(c *profilev1.ContactObject) contactKind {
 	if c == nil {
 		return contactKindUnknown
 	}
+	// Detail is the canonical contact value from service-profile (email or MSISDN).
 	detail := strings.TrimSpace(c.GetDetail())
 	if detail == "" {
 		return contactKindUnknown
@@ -273,10 +274,14 @@ func ContactKindFromString(s string) contactKind {
 	return parseContactKind(s)
 }
 
-// unifiedProfileContacts builds the pay UI contact list from profile contacts
-// only (email + phone). preferredIDs order preferred chips first.
-// Products must not inject free-text payers when a profile is attached —
-// only these contacts may charge.
+// unifiedProfileContacts maps ProfileService contacts into pay UI chips.
+//
+//	contactId ← ContactObject.Id
+//	detail    ← ContactObject.Detail  (email address or phone number)
+//	kind      ← email | phone (from Type + Detail shape)
+//
+// preferredIDs order preferred chips first. Only these contacts may charge
+// when a profile is attached.
 func unifiedProfileContacts(
 	contacts []*profilev1.ContactObject,
 	preferredEmailID, preferredPhoneID, preferredAnyID string,
@@ -290,6 +295,7 @@ func unifiedProfileContacts(
 		if kind != contactKindEmail && kind != contactKindPhone {
 			continue
 		}
+		// ContactObject.Detail is the email or phone from ProfileService.GetById.
 		detail := strings.TrimSpace(c.GetDetail())
 		if detail == "" {
 			continue

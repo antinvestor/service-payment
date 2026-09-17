@@ -150,6 +150,7 @@ final $typed_data.Uint8List accountDescriptor = $convert.base64Decode(
     'YKBmxlZGdlchgDIAEoCVIGbGVkZ2VyEioKB2JhbGFuY2UYBCABKAsyEC5jb21tb24udjEuTW9u'
     'ZXlSB2JhbGFuY2USKwoEZGF0YRgFIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3RSBGRhdG'
     'ESPQoRdW5jbGVhcmVkX2JhbGFuY2UYBiABKAsyEC5jb21tb24udjEuTW9uZXlSEHVuY2xlYXJl'
+    'ZEJhbGFuY2USOwoQcmVzZXJ2ZWRfYmFsYW5jZRgHIAEoCzIQLmNvbW1vbi52MS5Nb25leVIPcm'
     'VzZXJ2ZWRCYWxhbmNlEjkKDGFjY291bnRfdHlwZRgIIAEoDjIWLmxlZGdlci52MS5BY2NvdW50'
     'VHlwZVILYWNjb3VudFR5cGUSPwoObm9ybWFsX2JhbGFuY2UYCSABKA4yGC5sZWRnZXIudjEuTm'
     '9ybWFsQmFsYW5jZVINbm9ybWFsQmFsYW5jZRIXCgdib29rX2lkGAogASgJUgZib29rSWQ=');
@@ -468,6 +469,10 @@ const CreateTransactionRequest$json = {
     {'1': 'entries', '3': 5, '4': 3, '5': 11, '6': '.ledger.v1.TransactionEntry', '10': 'entries'},
     {'1': 'cleared', '3': 6, '4': 1, '5': 8, '10': 'cleared'},
     {'1': 'type', '3': 7, '4': 1, '5': 14, '6': '.ledger.v1.TransactionType', '10': 'type'},
+    {'1': 'idempotency_key', '3': 8, '4': 1, '5': 9, '10': 'idempotencyKey'},
+    {'1': 'external_ref', '3': 9, '4': 1, '5': 9, '10': 'externalRef'},
+    {'1': 'source', '3': 10, '4': 1, '5': 9, '10': 'source'},
+    {'1': 'book_id', '3': 11, '4': 1, '5': 9, '10': 'bookId'},
   ],
 };
 
@@ -478,7 +483,9 @@ final $typed_data.Uint8List createTransactionRequestDescriptor = $convert.base64
     'YWN0ZWRfYXQYAyABKAlSDHRyYW5zYWN0ZWRBdBIrCgRkYXRhGAQgASgLMhcuZ29vZ2xlLnByb3'
     'RvYnVmLlN0cnVjdFIEZGF0YRI1CgdlbnRyaWVzGAUgAygLMhsubGVkZ2VyLnYxLlRyYW5zYWN0'
     'aW9uRW50cnlSB2VudHJpZXMSGAoHY2xlYXJlZBgGIAEoCFIHY2xlYXJlZBIuCgR0eXBlGAcgAS'
-    'gOMhoubGVkZ2VyLnYxLlRyYW5zYWN0aW9uVHlwZVIEdHlwZQ==');
+    'gOMhoubGVkZ2VyLnYxLlRyYW5zYWN0aW9uVHlwZVIEdHlwZRInCg9pZGVtcG90ZW5jeV9rZXkY'
+    'CCABKAlSDmlkZW1wb3RlbmN5S2V5EiEKDGV4dGVybmFsX3JlZhgJIAEoCVILZXh0ZXJuYWxSZW'
+    'YSFgoGc291cmNlGAogASgJUgZzb3VyY2USFwoHYm9va19pZBgLIAEoCVIGYm9va0lk');
 
 @$core.Deprecated('Use createTransactionResponseDescriptor instead')
 const CreateTransactionResponse$json = {

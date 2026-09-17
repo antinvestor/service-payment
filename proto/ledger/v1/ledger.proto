@@ -368,6 +368,25 @@ message CreateTransactionRequest {
   repeated TransactionEntry entries = 5; // Transaction entries (must be balanced)
   bool cleared = 6; // Whether transaction has been cleared/posted
   TransactionType type = 7; // Transaction type (normal, reversal, reservation)
+  // Recognition metadata, mirroring the same-named fields on Transaction.
+  // Added additively (8-11) after the pre-existing fields; a caller that
+  // omits them keeps the previous behaviour exactly.
+  //
+  // idempotency_key is the dedup token: re-creating with a key that already
+  // exists returns the stored transaction instead of a second posting or an
+  // error. Uniqueness is enforced by the partial UNIQUE index on
+  // transactions(idempotency_key) — not by a read-then-write check — so
+  // concurrent callers converge on one row. Upstream services key it by the
+  // fact they are recognising (e.g. the domain event id) so redelivery,
+  // retry and full-stream replay all post once.
+  //
+  // Until these fields reach the generated stubs, the server also reads the
+  // same four values from `data` under the identical key names; the typed
+  // field wins whenever it is populated.
+  string idempotency_key = 8;
+  string external_ref = 9; // Provider/external system reference (mobile money txn id, settlement ref, ...)
+  string source = 10; // Origin of the posting (e.g. "mtn", "gfos", "manual_admin")
+  string book_id = 11; // Book this transaction belongs to; every entry's account must be in it
 }
 
 // CreateTransactionResponse returns the newly created transaction.

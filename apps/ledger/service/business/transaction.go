@@ -112,6 +112,14 @@ func (b *transactionBusiness) CreateTransaction(
 		Type:         req.GetType(),
 	})
 
+	// Recognition references come off the typed request fields, falling
+	// back to the same-named data keys for callers built against stubs
+	// that predate them. IdempotencyKey is what makes the create safe to
+	// repeat: the partial UNIQUE index on transactions(idempotency_key)
+	// rejects the second insert and Transact resolves it to the stored
+	// transaction.
+	models.RefsFromRequest(req, transactionModel.Data).Apply(transactionModel)
+
 	// All validation (structure, entries, accounts, currency) is performed
 	// inside Transact → Validate, so no separate validation is needed here.
 
@@ -268,10 +276,10 @@ func (b *transactionBusiness) ReverseTransaction(
 		TransactedAt:          now,
 		ClearedAt:             now,
 		PostedAt:              &now,
-		Data:                  originalTxn.Data,
+		Data:                  reversalData(originalTxn.Data),
 	}
 	reversalTxn.GenID(ctx)
-	reversalTxn.ID = fmt.Sprintf("%s_REVERSAL", originalTxn.ID)
+	reversalTxn.ID = reversalIDFor(originalTxn.ID)
 
 	// Build reversal entries by flipping the Credit flag while keeping the
 	// original stored amount. preProcessTransactionEntries applies DEADCLIC
@@ -297,6 +305,36 @@ func (b *transactionBusiness) ReverseTransaction(
 	}
 
 	return reversedTxn.ToAPI(), nil
+}
+
+// reversalData carries the original's dimensions onto the contra posting
+// but drops the keys that name the fact being reversed. A reversal is
+// caused by its own fact; leaving the original's event_id and
+// idempotency_key on it would claim the contra entry recognises the very
+// movement it undoes, and would make a reconciliation keyed on those
+// values count the fact twice.
+func reversalData(original data.JSONMap) data.JSONMap {
+	if original == nil {
+		return nil
+	}
+	reversal := make(data.JSONMap, len(original))
+	for key, value := range original {
+		switch key {
+		case models.DataKeyIdempotencyKey, models.DataKeyEventID:
+			continue
+		default:
+			reversal[key] = value
+		}
+	}
+	return reversal
+}
+
+// reversalIDFor is the deterministic id of the reversal that offsets a
+// transaction. Deriving it rather than minting one means a caller whose
+// reversal request is refused because the original is already REVERSED can
+// fetch the reversal that was posted, by id, instead of searching for it.
+func reversalIDFor(originalID string) string {
+	return originalID + "_REVERSAL"
 }
 
 // VoidTransaction transitions a draft or pending transaction to 'voided'

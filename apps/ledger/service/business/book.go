@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/antinvestor/service-payments/apps/ledger/service/models"
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
@@ -37,12 +38,7 @@ var (
 // from every other book in the system. CRUD only; cross-book integrity
 // rules live with the transaction posting flow.
 type BookBusiness interface {
-	CreateBook(
-		ctx context.Context,
-		name, bookType, currency string,
-		parentID *string,
-		dataMap data.JSONMap,
-	) (*models.Book, error)
+	CreateBook(ctx context.Context, spec BookSpec) (*models.Book, error)
 	GetBook(ctx context.Context, id string) (*models.Book, error)
 	ListBooksByType(ctx context.Context, bookType string) ([]*models.Book, error)
 	// ListDescendantIDs returns the supplied book's id and every
@@ -61,21 +57,29 @@ func NewBookBusiness(bookRepo repository.BookRepository) BookBusiness {
 	return &bookBusiness{bookRepo: bookRepo, metrics: observability.NewMetrics()}
 }
 
-func (b *bookBusiness) CreateBook(
-	ctx context.Context,
-	name, bookType, currency string,
-	parentID *string,
-	dataMap data.JSONMap,
-) (*models.Book, error) {
+// BookSpec describes the book to create. ID is optional: supply it when
+// the caller owns a stable identifier for the entity (a group id, say) and
+// wants the book to be addressable by it; leave it empty to have one
+// minted. A supplied id is what makes book creation replayable.
+type BookSpec struct {
+	ID       string
+	Name     string
+	Type     string
+	Currency string
+	ParentID *string
+	Data     data.JSONMap
+}
+
+func (b *bookBusiness) CreateBook(ctx context.Context, spec BookSpec) (*models.Book, error) {
 	ctx, span := b.metrics.StartSpan(ctx, "CreateBook")
 	var err error
 	defer func() { b.metrics.EndSpan(ctx, span, err) }()
 
-	if name == "" {
+	if spec.Name == "" {
 		err = ErrBookNameRequired
 		return nil, err
 	}
-	if bookType == "" {
+	if spec.Type == "" {
 		err = ErrBookTypeRequired
 		return nil, err
 	}
@@ -83,23 +87,44 @@ func (b *bookBusiness) CreateBook(
 	// If a parent is supplied, confirm it exists and belongs to the
 	// caller's tenancy scope (GetByID applies the auto-scope). This
 	// rejects forging a hierarchy across tenants.
-	if parentID != nil && *parentID != "" {
-		if _, err = b.bookRepo.GetByID(ctx, *parentID); err != nil {
+	if spec.ParentID != nil && *spec.ParentID != "" {
+		if _, err = b.bookRepo.GetByID(ctx, *spec.ParentID); err != nil {
 			return nil, err
 		}
 	}
 
 	book := &models.Book{
-		ParentID: parentID,
-		Name:     name,
-		Type:     bookType,
-		Currency: currency,
-		Data:     dataMap,
+		ParentID: spec.ParentID,
+		Name:     spec.Name,
+		Type:     spec.Type,
+		Currency: spec.Currency,
+		Data:     spec.Data,
 	}
 	book.GenID(ctx)
+	if spec.ID != "" {
+		book.ID = spec.ID
+	}
 
 	if err = b.bookRepo.Create(ctx, book); err != nil {
-		return nil, apperrors.ErrSystemFailure.Override(err)
+		if !data.ErrorIsDuplicateKey(err) {
+			return nil, apperrors.ErrSystemFailure.Override(err)
+		}
+		// Opening a book for an entity that already has one returns the
+		// existing book, so a caller may bootstrap the same entity twice —
+		// a restarted setup job, a redelivered "entity created" event —
+		// without a special case. A different type under the same id is a
+		// different book and is rejected.
+		var existing *models.Book
+		existing, err = b.bookRepo.GetByID(ctx, book.ID)
+		if err != nil {
+			return nil, err
+		}
+		if existing.Type != book.Type {
+			err = apperrors.ErrBadDataSupplied.Extend(
+				fmt.Sprintf("book %s already exists with type %s", existing.ID, existing.Type))
+			return nil, err
+		}
+		return existing, nil
 	}
 
 	b.metrics.RecordBookCreated(ctx)

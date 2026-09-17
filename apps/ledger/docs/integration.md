@@ -186,3 +186,109 @@ RESERVATION`. These are single-entry transactions that contribute to
 `reserved_balance` only — they don't affect `balance` or
 `un_cleared_balance`. When the authorisation completes, post a normal
 transaction and (optionally) reverse the reservation.
+
+## 10. Domain services that use this ledger as their only journal
+
+A domain service that keeps no journal of its own — a group-finance
+service recognising contributions, loans, penalties and distributions —
+needs four things from here: a book and chart it can open on first use,
+postings keyed by the fact they recognise, dimensions that travel with
+the posting, and reversals that name what they undo.
+
+### a) First use of an entity: the bootstrap sequence
+
+Run this on first use of a group (and again whenever you are unsure —
+every call is safe to repeat and returns what already exists):
+
+1. `CreateBook{id: <group id>, name, type: "group", currency}` — one
+   book per group. Passing your own id makes the book addressable by the
+   identifier you already have, and makes the call replayable.
+2. `CreateLedger{id: "<group id>-<type>", type, data: {"book_id": <group id>}}`
+   for each `LedgerType` your chart uses (ASSET, LIABILITY, CAPITAL,
+   INCOME, EXPENSE). Accounts inherit `book_id` from their ledger, so
+   the ledgers must carry it or postings cannot be scoped to the book.
+3. `CreateAccount{id: "<group id>-<code>", ledger_id, currency, data: {dimensions}}`
+   for each chart code (1000-series cash by bucket, 1100 receivables,
+   1200 loan principal, 2000 member savings liabilities, 4000 interest
+   income, 5000-series expenses, …). Member sub-accounts get one account
+   each, carrying `member_id` in `data`.
+
+Account and ledger ids are `[0-9a-z_-]{3,40}`, so derive them from short
+identifiers; where a group id plus a member id would exceed the limit,
+use a stable digest of the member id and keep the readable `member_id`
+in the account's `data`.
+
+Repeating any of these three returns the existing book, ledger or
+account. Reusing an id for something materially different — another book
+type, another ledger type, another account currency — is rejected.
+
+### b) Posting a recognition
+
+```go
+client.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
+    Id:           util.IDString(),        // any unique id; dedup is by the key
+    Currency:     "UGX",
+    Type:         ledgerv1.TransactionType_NORMAL,
+    Cleared:      true,                   // SETTLED recognition; false for PROVISIONAL
+    TransactedAt: fact.OccurredAt.Format(time.RFC3339),
+
+    IdempotencyKey: fact.EventID,          // the fact being recognised
+    ExternalRef:    fact.SettlementRef,
+    Source:         "gfos",
+    BookId:         fact.GroupID,
+
+    Data:    dimensions(fact),             // see (c)
+    Entries: entries,                      // debits = credits, per currency
+})
+```
+
+`idempotency_key`, `external_ref`, `source` and `book_id` are fields 8-11
+on the request. Until they reach the generated stubs, send the same four
+values in `data` under the identical key names — the server reads either,
+and a populated typed field wins.
+
+**Idempotency semantics.** A create whose key already exists returns the
+stored transaction, with the same id and entries, and posts nothing new.
+The response is a `CreateTransactionResponse` like any other, so a caller
+cannot tell a first post from a replay — which is the point. Enforcement
+is the partial unique index `idx_transactions_idempotency_key` on
+`transactions (idempotency_key) WHERE idempotency_key IS NOT NULL AND
+idempotency_key <> ''`: the service inserts first and resolves the unique
+violation, so concurrent callers converge on one row rather than racing a
+read-then-write. Reusing a key with materially different entries is
+rejected as a conflict rather than silently returning the earlier posting.
+
+### c) Dimensions
+
+Dimensions ride in `data` under a fixed key vocabulary
+(`models/refs.go` is the contract): `group_id`, `member_id`, `asset_id`,
+`bucket_id`, `intent_id`, `settlement_ref`, `accounting_period`,
+`event_id`, `event_name`, `entry_state`, `valuation_date`,
+`constitution_hash`, `jurisdiction`, `value_location`.
+
+`group_id` + `accounting_period` and `intent_id` carry btree expression
+indexes for period reporting and for tracing a value movement; the rest
+are served by the GIN index on `data`. `settlement_ref` is also sent as
+`external_ref` and `event_id` as `idempotency_key`, so both are covered
+by their own indexed columns.
+
+Dimensions that differ per line — the member a savings liability belongs
+to, the bucket a cash line sits in — belong on the account, because an
+entry has no `data` of its own. Give each such account its own row in the
+chart and carry the dimension in the account's `data`.
+
+### d) Reversals
+
+`ReverseTransaction` posts the contra entries as a new transaction whose
+`reversed_transaction_id` is the original, and flips the original to
+REVERSED in the same database transaction. The reversal keeps the
+original's dimensions but not its `event_id` / `idempotency_key`: the
+contra posting is caused by its own fact and must not claim to recognise
+the movement it undoes.
+
+Unlike a create, a reversal is **not** idempotent: a second
+`ReverseTransaction` on an already-reversed transaction is rejected, by
+design, so a double correction cannot slip through. A consumer that must
+tolerate redelivery treats that rejection as "already reversed" and reads
+the reversal back at `<original id>_REVERSAL`, which is where it always
+is.

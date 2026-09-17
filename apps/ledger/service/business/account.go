@@ -16,6 +16,8 @@ package business
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
@@ -115,7 +117,31 @@ func (b *accountBusiness) CreateAccount(
 	// Create the account through repository
 	err = b.accountRepo.Create(ctx, accountModel)
 	if err != nil {
-		return nil, err
+		if !data.ErrorIsDuplicateKey(err) {
+			return nil, err
+		}
+		// Chart-of-accounts bootstrapping is replayed: a service setting up
+		// a new entity re-issues the same account ids on every start, and a
+		// retry of a partially completed bootstrap must not fail. The second
+		// create resolves to the account already there, provided it is the
+		// same account — same ledger and same currency. A different shape
+		// under the same id is a caller mistake and is reported as such.
+		var existing *models.Account
+		existing, err = b.accountRepo.GetByID(ctx, accountModel.ID)
+		if err != nil {
+			return nil, err
+		}
+		if existing == nil {
+			return nil, apperrors.ErrAccountWithReferenceExists
+		}
+		if existing.LedgerID != accountModel.LedgerID ||
+			!strings.EqualFold(existing.Currency, accountModel.Currency) {
+			err = apperrors.ErrAccountWithReferenceExists.Extend(
+				fmt.Sprintf("account %s already exists in ledger %s with currency %s",
+					existing.ID, existing.LedgerID, existing.Currency))
+			return nil, err
+		}
+		return existing.ToAPI(), nil
 	}
 
 	b.metrics.RecordAccountCreated(ctx)

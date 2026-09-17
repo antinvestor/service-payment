@@ -1922,6 +1922,10 @@ class CreateTransactionRequest extends $pb.GeneratedMessage {
     $core.Iterable<TransactionEntry>? entries,
     $core.bool? cleared,
     TransactionType? type,
+    $core.String? idempotencyKey,
+    $core.String? externalRef,
+    $core.String? source,
+    $core.String? bookId,
   }) {
     final $result = create();
     if (id != null) {
@@ -1945,6 +1949,18 @@ class CreateTransactionRequest extends $pb.GeneratedMessage {
     if (type != null) {
       $result.type = type;
     }
+    if (idempotencyKey != null) {
+      $result.idempotencyKey = idempotencyKey;
+    }
+    if (externalRef != null) {
+      $result.externalRef = externalRef;
+    }
+    if (source != null) {
+      $result.source = source;
+    }
+    if (bookId != null) {
+      $result.bookId = bookId;
+    }
     return $result;
   }
   CreateTransactionRequest._() : super();
@@ -1959,6 +1975,10 @@ class CreateTransactionRequest extends $pb.GeneratedMessage {
     ..pc<TransactionEntry>(5, _omitFieldNames ? '' : 'entries', $pb.PbFieldType.PM, subBuilder: TransactionEntry.create)
     ..aOB(6, _omitFieldNames ? '' : 'cleared')
     ..e<TransactionType>(7, _omitFieldNames ? '' : 'type', $pb.PbFieldType.OE, defaultOrMaker: TransactionType.NORMAL, valueOf: TransactionType.valueOf, enumValues: TransactionType.values)
+    ..aOS(8, _omitFieldNames ? '' : 'idempotencyKey')
+    ..aOS(9, _omitFieldNames ? '' : 'externalRef')
+    ..aOS(10, _omitFieldNames ? '' : 'source')
+    ..aOS(11, _omitFieldNames ? '' : 'bookId')
     ..hasRequiredFields = false
   ;
 
@@ -2041,6 +2061,57 @@ class CreateTransactionRequest extends $pb.GeneratedMessage {
   $core.bool hasType() => $_has(6);
   @$pb.TagNumber(7)
   void clearType() => clearField(7);
+
+  ///  Recognition metadata, mirroring the same-named fields on Transaction.
+  ///  Added additively (8-11) after the pre-existing fields; a caller that
+  ///  omits them keeps the previous behaviour exactly.
+  ///
+  ///  idempotency_key is the dedup token: re-creating with a key that already
+  ///  exists returns the stored transaction instead of a second posting or an
+  ///  error. Uniqueness is enforced by the partial UNIQUE index on
+  ///  transactions(idempotency_key) — not by a read-then-write check — so
+  ///  concurrent callers converge on one row. Upstream services key it by the
+  ///  fact they are recognising (e.g. the domain event id) so redelivery,
+  ///  retry and full-stream replay all post once.
+  ///
+  ///  Until these fields reach the generated stubs, the server also reads the
+  ///  same four values from `data` under the identical key names; the typed
+  ///  field wins whenever it is populated.
+  @$pb.TagNumber(8)
+  $core.String get idempotencyKey => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set idempotencyKey($core.String v) { $_setString(7, v); }
+  @$pb.TagNumber(8)
+  $core.bool hasIdempotencyKey() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearIdempotencyKey() => clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.String get externalRef => $_getSZ(8);
+  @$pb.TagNumber(9)
+  set externalRef($core.String v) { $_setString(8, v); }
+  @$pb.TagNumber(9)
+  $core.bool hasExternalRef() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearExternalRef() => clearField(9);
+
+  @$pb.TagNumber(10)
+  $core.String get source => $_getSZ(9);
+  @$pb.TagNumber(10)
+  set source($core.String v) { $_setString(9, v); }
+  @$pb.TagNumber(10)
+  $core.bool hasSource() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearSource() => clearField(10);
+
+  @$pb.TagNumber(11)
+  $core.String get bookId => $_getSZ(10);
+  @$pb.TagNumber(11)
+  set bookId($core.String v) { $_setString(10, v); }
+  @$pb.TagNumber(11)
+  $core.bool hasBookId() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearBookId() => clearField(11);
 }
 
 /// CreateTransactionResponse returns the newly created transaction.

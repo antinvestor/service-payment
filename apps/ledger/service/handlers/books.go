@@ -19,6 +19,7 @@ import (
 
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	"connectrpc.com/connect"
+	"github.com/antinvestor/service-payments/apps/ledger/service/business"
 	"github.com/pitabwire/frame/v2/data"
 )
 
@@ -41,20 +42,22 @@ func (ledgerSrv *LedgerServer) CreateBook(
 		parentID = &p
 	}
 
-	created, err := ledgerSrv.Book.CreateBook(ctx,
-		req.Msg.GetName(),
-		req.Msg.GetType(),
-		req.Msg.GetCurrency(),
-		parentID,
-		dataMap,
-	)
+	// The caller-supplied id is honoured when present, and the model mints
+	// an xid when it is not. Supplying it is what lets a caller open the
+	// book for an entity it already identifies (a group, a merchant) and
+	// repeat the call safely.
+	created, err := ledgerSrv.Book.CreateBook(ctx, business.BookSpec{
+		ID:       req.Msg.GetId(),
+		Name:     req.Msg.GetName(),
+		Type:     req.Msg.GetType(),
+		Currency: req.Msg.GetCurrency(),
+		ParentID: parentID,
+		Data:     dataMap,
+	})
 	if err != nil {
 		return nil, ToConnectError(err)
 	}
 
-	// Honour the caller-supplied ID when one was provided; the model
-	// already minted an xid if not. We re-fetch to ensure the returned
-	// payload mirrors what is persisted.
 	return connect.NewResponse(&ledgerv1.CreateBookResponse{Data: created.ToAPI()}), nil
 }
 

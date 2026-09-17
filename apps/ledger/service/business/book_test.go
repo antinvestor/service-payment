@@ -20,6 +20,7 @@ import (
 	"time"
 
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
+	"github.com/antinvestor/service-payments/apps/ledger/service/business"
 	"github.com/antinvestor/service-payments/apps/ledger/service/models"
 	"github.com/antinvestor/service-payments/apps/ledger/tests"
 	_ "github.com/lib/pq"
@@ -54,16 +55,16 @@ type orgGroupIndividual struct {
 func (rs *BookHierarchySuite) seedHierarchy(
 	ctx context.Context, res *tests.ServiceResources,
 ) orgGroupIndividual {
-	org, err := res.BookBusiness.CreateBook(ctx,
-		"Stawi Organization", models.BookTypePlatform, "UGX", nil, nil)
+	org, err := res.BookBusiness.CreateBook(ctx, business.BookSpec{
+		Name: "Stawi Organization", Type: models.BookTypePlatform, Currency: "UGX"})
 	rs.Require().NoError(err)
 
-	group, err := res.BookBusiness.CreateBook(ctx,
-		"Village Group A", models.BookTypeGroup, "UGX", &org.ID, nil)
+	group, err := res.BookBusiness.CreateBook(ctx, business.BookSpec{
+		Name: "Village Group A", Type: models.BookTypeGroup, Currency: "UGX", ParentID: &org.ID})
 	rs.Require().NoError(err)
 
-	member, err := res.BookBusiness.CreateBook(ctx,
-		"Member Jane Doe", models.BookTypeCustomer, "UGX", &group.ID, nil)
+	member, err := res.BookBusiness.CreateBook(ctx, business.BookSpec{
+		Name: "Member Jane Doe", Type: models.BookTypeCustomer, Currency: "UGX", ParentID: &group.ID})
 	rs.Require().NoError(err)
 
 	return orgGroupIndividual{OrgID: org.ID, GroupID: group.ID, MemberID: member.ID}
@@ -129,11 +130,11 @@ func (rs *BookHierarchySuite) TestCrossBookPostingIsRejected() {
 	rs.WithTestDependencies(rs.T(), func(t *testing.T, depOpt *definition.DependencyOption) {
 		ctx, _, res := rs.CreateService(t, depOpt)
 
-		bookA, err := res.BookBusiness.CreateBook(ctx,
-			"Group A", models.BookTypeGroup, "UGX", nil, nil)
+		bookA, err := res.BookBusiness.CreateBook(ctx, business.BookSpec{
+			Name: "Group A", Type: models.BookTypeGroup, Currency: "UGX"})
 		require.NoError(t, err)
-		bookB, err := res.BookBusiness.CreateBook(ctx,
-			"Group B", models.BookTypeGroup, "UGX", nil, nil)
+		bookB, err := res.BookBusiness.CreateBook(ctx, business.BookSpec{
+			Name: "Group B", Type: models.BookTypeGroup, Currency: "UGX"})
 		require.NoError(t, err)
 
 		rs.seedAccountInBook(ctx, res, "cb-a-asset", bookA.ID, "cb-a-cash", ledgerv1.LedgerType_ASSET)

@@ -323,7 +323,7 @@ func (a *accountRepository) SearchAsESQ(
 	query string,
 ) (workerpool.JobResultPipe[[]*models.Account], error) {
 	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Account]) error {
-		rawQuery, aerr := NewSearchRawQuery(ctx, query)
+		rawQuery, aerr := NewSearchRawQuery(ctx, query, accountSearchColumns)
 		if aerr != nil {
 			return jobResult.WriteError(ctx, aerr)
 		}

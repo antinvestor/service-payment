@@ -596,31 +596,15 @@ func (pb *paymentBusiness) Search(
 		data.WithSearchLimit(int(cursor.GetLimit())),
 	}
 
-	if searchQuery.GetIdQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersAndByValue(map[string]any{"id": searchQuery.GetIdQuery()}),
-		)
+	andFilters, orFilters, err := paymentSearchFilters(searchQuery)
+	if err != nil {
+		return nil, err
 	}
-
-	if searchQuery.GetQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersOrByValue(
-				map[string]any{
-					"searchable @@ websearch_to_tsquery( 'english', ?) ": searchQuery.GetQuery(),
-				},
-			),
-		)
-
-		for _, filter := range searchQuery.GetProperties() {
-			searchOpts = append(
-				searchOpts,
-				data.WithSearchFiltersOrByValue(
-					map[string]any{fmt.Sprintf(" %s = ?", filter): searchQuery.GetQuery()},
-				),
-			)
-		}
+	if len(andFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersAndByValue(andFilters))
+	}
+	if len(orFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersOrByValue(orFilters))
 	}
 
 	query := data.NewSearchQuery(searchOpts...)
@@ -657,6 +641,9 @@ func (pb *paymentBusiness) Search(
 		},
 	)
 
+	if err = workerpool.SubmitJob(ctx, pb.workMan, processRes); err != nil {
+		return nil, err
+	}
 	return processRes, nil
 }
 

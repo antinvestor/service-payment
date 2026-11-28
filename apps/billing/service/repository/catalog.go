@@ -80,7 +80,7 @@ func (r *catalogVersionRepository) SearchAsESQ(
 ) (workerpool.JobResultPipe[[]*models.CatalogVersion], error) {
 	job := workerpool.NewJob(
 		func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.CatalogVersion]) error {
-			rawQuery, err := NewSearchRawQuery(ctx, query)
+			rawQuery, err := NewSearchRawQuery(ctx, query, catalogVersionSearchColumns)
 			if err != nil {
 				return jobResult.WriteError(ctx, err)
 			}
@@ -139,7 +139,7 @@ func (r *planRepository) SearchAsESQ(
 	ctx context.Context, query string,
 ) (workerpool.JobResultPipe[[]*models.Plan], error) {
 	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Plan]) error {
-		rawQuery, err := NewSearchRawQuery(ctx, query)
+		rawQuery, err := NewSearchRawQuery(ctx, query, planSearchColumns)
 		if err != nil {
 			return jobResult.WriteError(ctx, err)
 		}

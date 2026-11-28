@@ -61,7 +61,7 @@ func (r *discountRepository) SearchAsESQ(
 	ctx context.Context, query string,
 ) (workerpool.JobResultPipe[[]*models.Discount], error) {
 	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Discount]) error {
-		rawQuery, err := NewSearchRawQuery(ctx, query)
+		rawQuery, err := NewSearchRawQuery(ctx, query, discountSearchColumns)
 		if err != nil {
 			return jobResult.WriteError(ctx, err)
 		}

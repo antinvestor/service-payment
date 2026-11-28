@@ -18,9 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
+	"github.com/antinvestor/service-payments/apps/ledger/service/models"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/pitabwire/frame/v3"
 )
@@ -35,6 +35,20 @@ const (
 	SearchNamespaceTransactions = "transactions"
 	// SearchNamespaceTransactionEntries holds search namespace of transaction entries.
 	SearchNamespaceTransactionEntries = "transaction_entries"
+)
+
+// Columns each entity's search may filter on with "fields". Ledger and
+// account searches run raw SQL over aliased tables, so their columns are
+// qualified; the account search also exposes its computed balances.
+var (
+	ledgerSearchColumns  = modelColumns(&models.Ledger{}, "l.")
+	accountSearchColumns = modelColumns(&models.Account{}, "a.").with(map[string]string{
+		"balance":            "bs.balance",
+		"un_cleared_balance": "bs.un_cleared_balance",
+		"reserved_balance":   "bs.reserved_balance",
+	})
+	transactionSearchColumns      = modelColumns(&models.Transaction{}, "")
+	transactionEntrySearchColumns = modelColumns(&models.TransactionEntry{}, "")
 )
 
 // SearchEngine is the interface for all search operations.
@@ -75,6 +89,8 @@ type SearchRawQuery struct {
 		MustClause   QueryContainer `json:"must"`
 		ShouldClause QueryContainer `json:"should"`
 	} `json:"query"`
+
+	columns searchColumns
 }
 
 // SearchSQLQuery hold information of search SQL query.
@@ -100,35 +116,11 @@ func (sq *SearchSQLQuery) stop(loadedCount int) bool {
 	return loadedCount < sq.batchSize
 }
 
-func hasValidKeys(items interface{}) bool {
-	var validKey = regexp.MustCompile(`^[a-z_A-Z.]+$`)
-	switch t := items.(type) {
-	case []map[string]interface{}:
-		for _, item := range t {
-			for key := range item {
-				if !validKey.MatchString(key) {
-					return false
-				}
-			}
-		}
-		return true
-	case []map[string]map[string]interface{}:
-		for _, item := range t {
-			for key := range item {
-				if !validKey.MatchString(key) {
-					return false
-				}
-			}
-		}
-		return true
-	default:
-		return false
-	}
-}
-
 // NewSearchRawQuery returns a new instance of `SearchRawQuery`.
-func NewSearchRawQuery(_ context.Context, q string) (*SearchRawQuery, apperrors.ApplicationError) {
-	rawQuery := new(SearchRawQuery)
+func NewSearchRawQuery(
+	_ context.Context, q string, cols searchColumns,
+) (*SearchRawQuery, apperrors.ApplicationError) {
+	rawQuery := &SearchRawQuery{columns: cols}
 	if err := json.Unmarshal([]byte(q), rawQuery); err != nil {
 		return nil, apperrors.ErrSearchQueryHasInvalidFormat.Override(err)
 	}
@@ -153,18 +145,17 @@ func NewSearchRawQuery(_ context.Context, q string) (*SearchRawQuery, apperrors.
 		rawQuery.Query.ShouldClause.RangeItems = []map[string]map[string]interface{}{}
 	}
 
-	// Check if query has valid keys
-	checkList := []interface{}{
-		rawQuery.Query.MustClause.Fields,
-		rawQuery.Query.MustClause.Terms,
-		rawQuery.Query.MustClause.RangeItems,
-		rawQuery.Query.ShouldClause.Fields,
-		rawQuery.Query.ShouldClause.Terms,
-		rawQuery.Query.ShouldClause.RangeItems,
-	}
-	for _, item := range checkList {
-		if !hasValidKeys(item) {
-			return nil, apperrors.ErrSearchQueryHasInvalidKeys
+	must, should := rawQuery.Query.MustClause, rawQuery.Query.ShouldClause
+	for _, err := range []apperrors.ApplicationError{
+		validateFieldKeys(must.Fields, cols),
+		validateFieldKeys(should.Fields, cols),
+		validateJSONKeys(must.Terms, "term"),
+		validateJSONKeys(should.Terms, "term"),
+		validateJSONKeys(must.RangeItems, "range"),
+		validateJSONKeys(should.RangeItems, "range"),
+	} {
+		if err != nil {
+			return nil, err
 		}
 	}
 	return rawQuery, nil
@@ -178,7 +169,7 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 	// Process must queries
 	var mustWhere []string
 	mustClause := rawQuery.Query.MustClause
-	fieldsWhere, fieldsArgs := convertFieldsToSQL(mustClause.Fields)
+	fieldsWhere, fieldsArgs := convertFieldsToSQL(mustClause.Fields, rawQuery.columns)
 	mustWhere = append(mustWhere, fieldsWhere...)
 	conditionArgs = append(conditionArgs, fieldsArgs...)
 
@@ -193,7 +184,7 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 	// Process should queries
 	var shouldWhere []string
 	shouldClause := rawQuery.Query.ShouldClause
-	fieldsWhere, fieldsArgs = convertFieldsToSQL(shouldClause.Fields)
+	fieldsWhere, fieldsArgs = convertFieldsToSQL(shouldClause.Fields, rawQuery.columns)
 	shouldWhere = append(shouldWhere, fieldsWhere...)
 	conditionArgs = append(conditionArgs, fieldsArgs...)
 

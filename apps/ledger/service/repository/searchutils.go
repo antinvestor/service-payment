@@ -17,13 +17,93 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
+
+	"gorm.io/gorm/schema"
+
+	"github.com/antinvestor/service-payments/pkg/apperrors"
 )
 
 const (
 	SystemBatchSize = 30
 	MaxSearchLimit  = 10000
 )
+
+// Search keys arrive in the caller's query and select what SQL compares, so
+// none of them is ever formatted into SQL as caller text:
+//
+//   - "fields" keys name columns. Each must be an exact key of the entity's
+//     searchColumns, and the SQL uses the column expression stored there.
+//   - "terms" and "ranges" keys name a top-level key inside the jsonb data
+//     column. They must look like a key (jsonKeyRE) and reach SQL only as a
+//     bind parameter (data -> ?, data ->> ?).
+//
+// Anything else is rejected with ErrSearchQueryHasInvalidKeys before any SQL
+// runs.
+
+// searchColumns maps a "fields" key to the SQL column expression it filters.
+type searchColumns map[string]string
+
+// jsonKeyRE is the shape of a searchable top-level key inside data.
+var jsonKeyRE = regexp.MustCompile(`^[A-Za-z0-9_.]{1,128}$`)
+
+// modelColumns returns the scalar database columns of model, each qualified with
+// qualifier (for example "a." for a query that aliases the table).
+func modelColumns(model any, qualifier string) searchColumns {
+	s, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+	if err != nil {
+		panic(fmt.Sprintf("search columns of %T: %v", model, err))
+	}
+	cols := make(searchColumns, len(s.DBNames))
+	for _, f := range s.Fields {
+		// jsonb columns are searched with terms and ranges, not compared whole.
+		if f.DBName == "" || strings.Contains(strings.ToLower(string(f.DataType)), "json") {
+			continue
+		}
+		cols[f.DBName] = qualifier + f.DBName
+	}
+	return cols
+}
+
+// with returns a copy of c extended by extra.
+func (c searchColumns) with(extra map[string]string) searchColumns {
+	out := make(searchColumns, len(c)+len(extra))
+	for k, v := range c {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+func invalidSearchKey(kind, key string) apperrors.ApplicationError {
+	return apperrors.ErrSearchQueryHasInvalidKeys.Extend(fmt.Sprintf("%s %q is not searchable", kind, key))
+}
+
+func validateFieldKeys(items []map[string]map[string]interface{}, cols searchColumns) apperrors.ApplicationError {
+	for _, item := range items {
+		for key := range item {
+			if _, ok := cols[key]; !ok {
+				return invalidSearchKey("field", key)
+			}
+		}
+	}
+	return nil
+}
+
+func validateJSONKeys[V any](items []map[string]V, kind string) apperrors.ApplicationError {
+	for _, item := range items {
+		for key := range item {
+			if !jsonKeyRE.MatchString(key) {
+				return invalidSearchKey(kind, key)
+			}
+		}
+	}
+	return nil
+}
 
 func jsonify(input interface{}) string {
 	j, _ := json.Marshal(input)
@@ -58,42 +138,15 @@ func sqlComparisonOp(op string) string {
 	return "="
 }
 
+// convertTermsToSQL matches each term by jsonb containment of data's key.
 func convertTermsToSQL(terms []map[string]interface{}) ([]string, []interface{}) {
-	// Sample terms
-	/*
-	   "terms": [
-	       {"status": "completed", "active": true},
-	       {"charge": 2000},
-	       {"colours": ["red", "green"]},
-	       {"products":{"qw":{"coupons":["x001"]}}}
-	   ]
-	*/
-	// Corresponding SQL
-	/*
-	   -- string value
-	   SELECT id FROM transactions WHERE data->'status' @> '"completed"'::jsonb;
-	   -- boolean value
-	   SELECT id FROM transactions WHERE data->'active' @> 'true'::jsonb;
-	   -- numeric value
-	   SELECT id FROM transactions WHERE data->'charge' @> '2000'::jsonb;
-	   -- array value
-	   SELECT id FROM transactions WHERE data->'colors' @> '["red", "green"]'::jsonb;
-	   -- object value
-	   SELECT id FROM transactions WHERE data->'products' @> '{"qw":{"coupons": ["x001"]}}'::jsonb;
-	*/
-
-	// TODO incooporate ts_vector : db = db.Where(" search_properties @@ plainto_tsquery(?) ", query.Query)
-
 	where := []string{}
 	args := []interface{}{}
 	for _, term := range terms {
 		var conditions []string
 		for key, value := range term {
-			conditions = append(
-				conditions,
-				fmt.Sprintf("data->'%s' @> ?::jsonb", key),
-			)
-			args = append(args, jsonify(value))
+			conditions = append(conditions, "data -> ?::text @> ?::jsonb")
+			args = append(args, key, jsonify(value))
 		}
 		where = append(where, "("+strings.Join(conditions, " AND ")+")")
 	}
@@ -101,20 +154,6 @@ func convertTermsToSQL(terms []map[string]interface{}) ([]string, []interface{})
 }
 
 func convertRangesToSQL(ranges []map[string]map[string]interface{}) ([]string, []interface{}) {
-	// Sample ranges
-	/*
-	   "ranges": [
-	       {"charge": {"gte": 2000, "lte": 4000}},
-	       {"date": {"gt": "2017-01-01","lt": "2017-06-31"}}
-	   ]
-	*/
-	// Corresponding SQL
-	/*
-	   -- numeric value
-	   SELECT id, data->'charge' FROM transactions WHERE (data->>'charge')::float >= 2000 AND (data->>'charge')::float <= 4000;
-	   -- other values
-	   SELECT id, data->'date' FROM transactions WHERE data->>'date' >= '2017-01-01' AND data->>'date' < '2017-06-31';
-	*/
 	where := []string{}
 	args := []interface{}{}
 	for _, rangeItem := range ranges {
@@ -123,11 +162,7 @@ func convertRangesToSQL(ranges []map[string]map[string]interface{}) ([]string, [
 			for op, value := range comparison {
 				condn, arguments := getSQLConditionAndArgsFromRange(key, op, value)
 				conditions = append(conditions, condn)
-				for _, arg := range arguments {
-					if arg != nil {
-						args = append(args, arg)
-					}
-				}
+				args = append(args, arguments...)
 			}
 		}
 		where = append(where, "("+strings.Join(conditions, " AND ")+")")
@@ -135,68 +170,52 @@ func convertRangesToSQL(ranges []map[string]map[string]interface{}) ([]string, [
 	return where, args
 }
 
+// getSQLConditionAndArgsFromRange compares data's key with value. The key is
+// always the first bind parameter of each comparison.
 func getSQLConditionAndArgsFromRange(key string, op string, value interface{}) (string, []interface{}) {
-	getConditionAndArgs := func(key string, op string, val interface{}) (string, interface{}) {
-		var condn string
-		var arg interface{}
+	getConditionAndArgs := func(op string, val interface{}) (string, []interface{}) {
 		switch val.(type) {
 		case int, int8, int16, int32, int64, float32, float64:
-			condn = fmt.Sprintf("(data->>'%s')::float %s ?", key, sqlComparisonOp(op))
-			arg = val
+			return fmt.Sprintf("(data ->> ?::text)::float %s ?", sqlComparisonOp(op)), []interface{}{key, val}
 		case nil:
-			condn = fmt.Sprintf("data->>'%s' %s null", key, sqlComparisonOp(op))
-			arg = nil
+			return fmt.Sprintf("data ->> ?::text %s NULL", sqlComparisonOp(op)), []interface{}{key}
 		default:
-			condn = fmt.Sprintf("data->>'%s' %s ?", key, sqlComparisonOp(op))
-			arg = val
+			return fmt.Sprintf("data ->> ?::text %s ?", sqlComparisonOp(op)), []interface{}{key, val}
 		}
-		return condn, arg
 	}
 
-	condition := ""
-	args := []interface{}{}
 	switch op {
 	case "in", "nin":
 		// Convert IN, NOT IN condition to OR of EQ and NE conditions
-		var opnew string
-		if op == "in" {
-			opnew = "eq"
-		} else {
+		opnew := "eq"
+		if op == "nin" {
 			opnew = "ne"
 		}
 		values, _ := value.([]interface{})
-		for i, val := range values {
-			c, arg := getConditionAndArgs(key, opnew, val)
-			args = append(args, arg)
-			if i == 0 {
-				condition = c
-			} else {
-				condition = condition + " OR " + c
-			}
+		conditions := make([]string, 0, len(values))
+		args := []interface{}{}
+		for _, val := range values {
+			c, a := getConditionAndArgs(opnew, val)
+			conditions = append(conditions, c)
+			args = append(args, a...)
 		}
+		return strings.Join(conditions, " OR "), args
 	default:
-		c, arg := getConditionAndArgs(key, op, value)
-		condition = c
-		args = append(args, arg)
+		return getConditionAndArgs(op, value)
 	}
-	return condition, args
 }
 
-func convertFieldsToSQL(fields []map[string]map[string]interface{}) ([]string, []interface{}) {
-	// Sample ranges
-	/*
-	   "fields": [
-	       {"reference": {"eq": "ACME.CREDIT"}, "balance": {"lt": 0}},
-	   ]
-	*/
+// convertFieldsToSQL compares columns; every key must already be in cols.
+func convertFieldsToSQL(
+	fields []map[string]map[string]interface{}, cols searchColumns,
+) ([]string, []interface{}) {
 	where := []string{}
 	args := []interface{}{}
 	for _, field := range fields {
 		var conditions []string
 		for key, comparison := range field {
 			for op, value := range comparison {
-				condn := fmt.Sprintf("%s %s ?", key, sqlComparisonOp(op))
-				conditions = append(conditions, condn)
+				conditions = append(conditions, fmt.Sprintf("%s %s ?", cols[key], sqlComparisonOp(op)))
 				args = append(args, value)
 			}
 		}

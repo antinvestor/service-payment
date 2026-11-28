@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +46,7 @@ func TestNewSearchEngine_InvalidNamespace(t *testing.T) {
 }
 
 func TestNewSearchRawQuery_InvalidJSON(t *testing.T) {
-	_, err := NewSearchRawQuery(context.Background(), "not json")
+	_, err := NewSearchRawQuery(context.Background(), "not json", ledgerSearchColumns)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid format")
 }
@@ -53,27 +54,27 @@ func TestNewSearchRawQuery_InvalidJSON(t *testing.T) {
 func TestNewSearchRawQuery_InvalidKeys(t *testing.T) {
 	_, err := NewSearchRawQuery(
 		context.Background(),
-		`{"query": {"must": {"fields": [{"id; DROP TABLE": {"eq": "x"}}]}}}`,
+		`{"query": {"must": {"fields": [{"id; DROP TABLE": {"eq": "x"}}]}}}`, ledgerSearchColumns,
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid keys")
 }
 
 func TestNewSearchRawQuery_EmptyQuery(t *testing.T) {
-	rq, err := NewSearchRawQuery(context.Background(), "{}")
+	rq, err := NewSearchRawQuery(context.Background(), "{}", ledgerSearchColumns)
 	require.NoError(t, err)
 	assert.NotNil(t, rq)
 }
 
 func TestNewSearchRawQuery_ValidQuery(t *testing.T) {
-	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`)
+	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`, ledgerSearchColumns)
 	require.NoError(t, err)
 	assert.NotNil(t, rq)
 	assert.Len(t, rq.Query.MustClause.Fields, 1)
 }
 
 func TestToQueryConditions_Empty(t *testing.T) {
-	rq, err := NewSearchRawQuery(context.Background(), "{}")
+	rq, err := NewSearchRawQuery(context.Background(), "{}", ledgerSearchColumns)
 	require.NoError(t, err)
 
 	sq := rq.ToQueryConditions()
@@ -83,7 +84,7 @@ func TestToQueryConditions_Empty(t *testing.T) {
 }
 
 func TestToQueryConditions_WithMustFields(t *testing.T) {
-	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`)
+	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`, ledgerSearchColumns)
 	require.NoError(t, err)
 
 	sq := rq.ToQueryConditions()
@@ -94,7 +95,7 @@ func TestToQueryConditions_WithMustFields(t *testing.T) {
 func TestToQueryConditions_WithShouldFields(t *testing.T) {
 	rq, err := NewSearchRawQuery(
 		context.Background(),
-		`{"query": {"should": {"fields": [{"type": {"eq": "ASSET"}}, {"type": {"eq": "LIABILITY"}}]}}}`,
+		`{"query": {"should": {"fields": [{"type": {"eq": "ASSET"}}, {"type": {"eq": "LIABILITY"}}]}}}`, ledgerSearchColumns,
 	)
 	require.NoError(t, err)
 
@@ -104,18 +105,18 @@ func TestToQueryConditions_WithShouldFields(t *testing.T) {
 }
 
 func TestToQueryConditions_WithTerms(t *testing.T) {
-	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"terms": [{"status": "completed"}]}}}`)
+	rq, err := NewSearchRawQuery(context.Background(), `{"query": {"must": {"terms": [{"status": "completed"}]}}}`, ledgerSearchColumns)
 	require.NoError(t, err)
 
 	sq := rq.ToQueryConditions()
-	assert.Contains(t, sq.sql, "data->")
-	assert.Len(t, sq.args, 1)
+	assert.Equal(t, "((data -> ?::text @> ?::jsonb))", sq.sql)
+	assert.Equal(t, []interface{}{"status", `"completed"`}, sq.args)
 }
 
 func TestToQueryConditions_WithRanges(t *testing.T) {
 	rq, err := NewSearchRawQuery(
 		context.Background(),
-		`{"query": {"must": {"ranges": [{"charge": {"gte": 2000, "lte": 4000}}]}}}`,
+		`{"query": {"must": {"ranges": [{"charge": {"gte": 2000, "lte": 4000}}]}}}`, ledgerSearchColumns,
 	)
 	require.NoError(t, err)
 
@@ -127,7 +128,7 @@ func TestToQueryConditions_WithRanges(t *testing.T) {
 func TestToQueryConditions_WithLimitAndOffset(t *testing.T) {
 	rq, err := NewSearchRawQuery(
 		context.Background(),
-		`{"from": 10, "size": 50, "query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`,
+		`{"from": 10, "size": 50, "query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`, ledgerSearchColumns,
 	)
 	require.NoError(t, err)
 
@@ -139,7 +140,7 @@ func TestToQueryConditions_WithLimitAndOffset(t *testing.T) {
 func TestToQueryConditions_LimitCapping(t *testing.T) {
 	rq, err := NewSearchRawQuery(
 		context.Background(),
-		`{"size": 999999, "query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`,
+		`{"size": 999999, "query": {"must": {"fields": [{"type": {"eq": "ASSET"}}]}}}`, ledgerSearchColumns,
 	)
 	require.NoError(t, err)
 
@@ -153,7 +154,7 @@ func TestToQueryConditions_WithMustAndShould(t *testing.T) {
 			"must": {"fields": [{"type": {"eq": "ASSET"}}]},
 			"should": {"fields": [{"id": {"eq": "123"}}]}
 		}
-	}`)
+	}`, ledgerSearchColumns)
 	require.NoError(t, err)
 
 	sq := rq.ToQueryConditions()
@@ -178,38 +179,38 @@ func TestSearchSQLQuery_Stop(t *testing.T) {
 	assert.True(t, stopped)
 }
 
-func TestHasValidKeys_ValidFieldKeys(t *testing.T) {
-	fields := []map[string]map[string]interface{}{
+func TestValidateFieldKeys(t *testing.T) {
+	valid := []map[string]map[string]interface{}{
 		{"type": {"eq": "ASSET"}},
-		{"ledger_id": {"eq": "123"}},
-		{"data.name": {"eq": "test"}},
+		{"parent_id": {"eq": "123"}},
 	}
-	assert.True(t, hasValidKeys(fields))
+	assert.Nil(t, validateFieldKeys(valid, ledgerSearchColumns))
+
+	for _, key := range []string{"type; DROP TABLE", "true", "current_user", "data.name", "data", "l.type", ""} {
+		err := validateFieldKeys([]map[string]map[string]interface{}{{key: {"eq": "x"}}}, ledgerSearchColumns)
+		requireInvalidSearchKeys(t, err, "field key %q", key)
+	}
 }
 
-func TestHasValidKeys_InvalidFieldKeys(t *testing.T) {
-	fields := []map[string]map[string]interface{}{
-		{"type; DROP TABLE": {"eq": "ASSET"}},
+func TestValidateJSONKeys(t *testing.T) {
+	assert.Nil(t, validateJSONKeys([]map[string]interface{}{{"status": "completed", "line_2": "x"}}, "term"))
+
+	for _, key := range []string{"status' OR 1=1", "a b", "x--", "a;b", "(x)", ""} {
+		err := validateJSONKeys([]map[string]interface{}{{key: "completed"}}, "term")
+		requireInvalidSearchKeys(t, err, "term key %q", key)
 	}
-	assert.False(t, hasValidKeys(fields))
 }
 
-func TestHasValidKeys_ValidTermKeys(t *testing.T) {
-	terms := []map[string]interface{}{
-		{"status": "completed"},
-	}
-	assert.True(t, hasValidKeys(terms))
-}
-
-func TestHasValidKeys_InvalidTermKeys(t *testing.T) {
-	terms := []map[string]interface{}{
-		{"status' OR 1=1": "completed"},
-	}
-	assert.False(t, hasValidKeys(terms))
-}
-
-func TestHasValidKeys_UnsupportedType(t *testing.T) {
-	assert.False(t, hasValidKeys("unsupported"))
+func TestSearchColumns_QualifiedAndComputed(t *testing.T) {
+	assert.Equal(t, "l.type", ledgerSearchColumns["type"])
+	assert.Equal(t, "a.ledger_id", accountSearchColumns["ledger_id"])
+	assert.Equal(t, "bs.balance", accountSearchColumns["balance"])
+	assert.Equal(t, "transaction_type", transactionSearchColumns["transaction_type"])
+	assert.Equal(t, "account_id", transactionEntrySearchColumns["account_id"])
+	_, hasEntries := transactionSearchColumns["entries"]
+	assert.False(t, hasEntries, "relations are not columns")
+	_, hasClearedAt := transactionEntrySearchColumns["cleared_at"]
+	assert.False(t, hasClearedAt, "transient fields are not columns")
 }
 
 func TestSqlComparisonOp(t *testing.T) {
@@ -238,31 +239,27 @@ func TestSqlComparisonOp(t *testing.T) {
 
 func TestGetSQLConditionAndArgsFromRange_Numeric(t *testing.T) {
 	condition, args := getSQLConditionAndArgsFromRange("charge", "gte", float64(2000))
-	assert.Contains(t, condition, "float")
-	assert.Contains(t, condition, ">=")
-	assert.Len(t, args, 1)
+	assert.Equal(t, "(data ->> ?::text)::float >= ?", condition)
+	assert.Equal(t, []interface{}{"charge", float64(2000)}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_String(t *testing.T) {
 	condition, args := getSQLConditionAndArgsFromRange("date", "gt", "2017-01-01")
-	assert.Contains(t, condition, ">")
-	assert.NotContains(t, condition, "float")
-	assert.Len(t, args, 1)
+	assert.Equal(t, "data ->> ?::text > ?", condition)
+	assert.Equal(t, []interface{}{"date", "2017-01-01"}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_Nil(t *testing.T) {
 	condition, args := getSQLConditionAndArgsFromRange("field", "is", nil)
-	assert.Contains(t, condition, "IS")
-	assert.Contains(t, condition, "null")
-	assert.Len(t, args, 1)
-	assert.Nil(t, args[0])
+	assert.Equal(t, "data ->> ?::text IS NULL", condition)
+	assert.Equal(t, []interface{}{"field"}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_In(t *testing.T) {
 	values := []interface{}{"a", "b", "c"}
 	condition, args := getSQLConditionAndArgsFromRange("status", "in", values)
-	assert.Contains(t, condition, "OR")
-	assert.Len(t, args, 3)
+	assert.Equal(t, "data ->> ?::text = ? OR data ->> ?::text = ? OR data ->> ?::text = ?", condition)
+	assert.Equal(t, []interface{}{"status", "a", "status", "b", "status", "c"}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_Nin(t *testing.T) {
@@ -270,16 +267,15 @@ func TestGetSQLConditionAndArgsFromRange_Nin(t *testing.T) {
 	condition, args := getSQLConditionAndArgsFromRange("status", "nin", values)
 	assert.Contains(t, condition, "!=")
 	assert.Contains(t, condition, "OR")
-	assert.Len(t, args, 2)
+	assert.Equal(t, []interface{}{"status", "x", "status", "y"}, args)
 }
 
 func TestConvertFieldsToSQL(t *testing.T) {
 	fields := []map[string]map[string]interface{}{
 		{"type": {"eq": "ASSET"}},
 	}
-	where, args := convertFieldsToSQL(fields)
-	assert.Len(t, where, 1)
-	assert.Contains(t, where[0], "type = ?")
+	where, args := convertFieldsToSQL(fields, ledgerSearchColumns)
+	assert.Equal(t, []string{"(l.type = ?)"}, where)
 	assert.Len(t, args, 1)
 }
 
@@ -289,8 +285,8 @@ func TestConvertTermsToSQL(t *testing.T) {
 	}
 	where, args := convertTermsToSQL(terms)
 	assert.Len(t, where, 1)
-	assert.Contains(t, where[0], "data->'status'")
-	assert.Len(t, args, 1)
+	assert.Equal(t, []string{"(data -> ?::text @> ?::jsonb)"}, where)
+	assert.Equal(t, []interface{}{"status", `"completed"`}, args)
 }
 
 func TestConvertRangesToSQL(t *testing.T) {
@@ -299,7 +295,7 @@ func TestConvertRangesToSQL(t *testing.T) {
 	}
 	where, args := convertRangesToSQL(ranges)
 	assert.Len(t, where, 1)
-	assert.GreaterOrEqual(t, len(args), 2)
+	assert.Len(t, args, 4)
 }
 
 func TestJoinAND(t *testing.T) {
@@ -310,4 +306,10 @@ func TestJoinAND(t *testing.T) {
 func TestJoinAND_Single(t *testing.T) {
 	result := joinAND([]string{"x = 1"})
 	assert.Equal(t, "x = 1", result)
+}
+
+func requireInvalidSearchKeys(t *testing.T, err apperrors.ApplicationError, msgAndArgs ...any) {
+	t.Helper()
+	require.NotNil(t, err, msgAndArgs...)
+	require.Equal(t, apperrors.ErrSearchQueryHasInvalidKeys.ErrorCode(), err.ErrorCode(), msgAndArgs...)
 }

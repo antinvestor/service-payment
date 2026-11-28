@@ -128,7 +128,7 @@ func (l *ledgerRepository) SearchAsESQ(
 	query string,
 ) (workerpool.JobResultPipe[[]*models.Ledger], error) {
 	job := workerpool.NewJob(func(ctxI context.Context, jobResult workerpool.JobResultPipe[[]*models.Ledger]) error {
-		rawQuery, err := NewSearchRawQuery(ctxI, query)
+		rawQuery, err := NewSearchRawQuery(ctxI, query, ledgerSearchColumns)
 		if err != nil {
 			return jobResult.WriteError(ctxI, err)
 		}

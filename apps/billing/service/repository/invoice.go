@@ -92,7 +92,7 @@ func (r *invoiceRepository) SearchAsESQ(
 	ctx context.Context, query string,
 ) (workerpool.JobResultPipe[[]*models.Invoice], error) {
 	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Invoice]) error {
-		rawQuery, err := NewSearchRawQuery(ctx, query)
+		rawQuery, err := NewSearchRawQuery(ctx, query, invoiceSearchColumns)
 		if err != nil {
 			return jobResult.WriteError(ctx, err)
 		}

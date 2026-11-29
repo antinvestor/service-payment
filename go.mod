@@ -27,7 +27,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/lib/pq v1.12.3
 	github.com/moby/moby/api v1.57.0
-	github.com/pitabwire/frame/v3 v3.0.0
+	github.com/pitabwire/frame/v3 v3.0.1
 	github.com/pitabwire/util v0.9.1
 	github.com/pitabwire/util/decimalx v0.7.2
 	github.com/pitabwire/util/moneyx v0.9.0

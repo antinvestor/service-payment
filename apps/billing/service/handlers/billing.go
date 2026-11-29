@@ -71,7 +71,9 @@ func toConnectError(err error) error {
 	case apperrors.ErrorCodeInvalidPricingModel,
 		apperrors.ErrorCodeUsageEventInvalid,
 		apperrors.ErrorCodeRatingFailed,
-		apperrors.ErrorCodeDiscountInvalid:
+		apperrors.ErrorCodeDiscountInvalid,
+		apperrors.ErrorCodeSearchQueryHasInvalidFormat,
+		apperrors.ErrorCodeSearchQueryHasInvalidKeys:
 		return connect.NewError(connect.CodeInvalidArgument, appErr.Error()).WithCause(appErr)
 
 	case apperrors.ErrorCodeUsageEventDuplicate,

@@ -596,43 +596,36 @@ func (pb *paymentBusiness) Search(
 		data.WithSearchLimit(int(cursor.GetLimit())),
 	}
 
-	if searchQuery.GetIdQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersAndByValue(map[string]any{"id": searchQuery.GetIdQuery()}),
-		)
+	andFilters, orFilters, err := paymentSearchFilters(searchQuery)
+	if err != nil {
+		return nil, err
 	}
-
-	if searchQuery.GetQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersOrByValue(
-				map[string]any{
-					"searchable @@ websearch_to_tsquery( 'english', ?) ": searchQuery.GetQuery(),
-				},
-			),
-		)
-
-		for _, filter := range searchQuery.GetProperties() {
-			searchOpts = append(
-				searchOpts,
-				data.WithSearchFiltersOrByValue(
-					map[string]any{fmt.Sprintf(" %s = ?", filter): searchQuery.GetQuery()},
-				),
-			)
-		}
+	if len(andFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersAndByValue(andFilters))
+	}
+	if len(orFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersOrByValue(orFilters))
 	}
 
 	query := data.NewSearchQuery(searchOpts...)
 	results, err := pb.paymentRepo.Search(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, paymentSearchError(ctx, err)
 	}
 
+	// The job writes any failure to the pipe and returns nil, so the pool
+	// closes the pipe and never retries a half-streamed search; a panic is
+	// recovered the same way instead of leaving the caller's stream open.
 	processRes := workerpool.NewJob[[]*paymentv1.Payment](
-		func(ctx context.Context, pipe workerpool.JobResultPipe[[]*paymentv1.Payment]) error {
+		func(ctx context.Context, pipe workerpool.JobResultPipe[[]*paymentv1.Payment]) (jobErr error) {
 			cancelCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					util.Log(ctx).WithField("panic", r).Error("payment search worker panicked")
+					jobErr = pipe.WriteError(ctx, errPaymentSearchFailed)
+				}
+			}()
 
 			for {
 				res, ok := results.ReadResult(cancelCtx)
@@ -641,22 +634,24 @@ func (pb *paymentBusiness) Search(
 				}
 
 				if res.IsError() {
-					return res.Error()
+					return pipe.WriteError(cancelCtx, paymentSearchError(cancelCtx, res.Error()))
 				}
 
 				finalRes, convErr := pb.convertPaymentsToAPI(cancelCtx, res.Item())
 				if convErr != nil {
-					return convErr
+					return pipe.WriteError(cancelCtx, paymentSearchError(cancelCtx, convErr))
 				}
 
-				writeErr := pipe.WriteResult(cancelCtx, finalRes)
-				if writeErr != nil {
-					return writeErr
+				if writeErr := pipe.WriteResult(cancelCtx, finalRes); writeErr != nil {
+					return nil
 				}
 			}
 		},
 	)
 
+	if err = workerpool.SubmitJob(ctx, pb.workMan, processRes); err != nil {
+		return nil, err
+	}
 	return processRes, nil
 }
 

@@ -17,10 +17,20 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"strings"
 
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+)
+
+// Columns each entity's search may filter on with "fields".
+var (
+	catalogVersionSearchColumns = modelColumns(&models.CatalogVersion{}, "")
+	planSearchColumns           = modelColumns(&models.Plan{}, "")
+	discountSearchColumns       = modelColumns(&models.Discount{}, "")
+	invoiceSearchColumns        = modelColumns(&models.Invoice{}, "")
+	subscriptionSearchColumns   = modelColumns(&models.Subscription{}, "")
+	usageEventSearchColumns     = modelColumns(&models.UsageEvent{}, "")
 )
 
 // QueryContainer represents the format of query subsection inside `must` or `should`.
@@ -38,60 +48,47 @@ type SearchRawQuery struct {
 		MustClause   QueryContainer `json:"must"`
 		ShouldClause QueryContainer `json:"should"`
 	} `json:"query"`
+
+	columns searchColumns
 }
 
 // SearchSQLQuery holds information of a search SQL query.
 type SearchSQLQuery struct {
-	sql    string
-	args   []interface{}
+	sql  string
+	args []interface{}
+	// offset is the row to read the next batch from; it starts at the
+	// query's "from". limit is the most rows to return (the query's "size")
+	// and loaded how many have been returned so far.
 	offset int
 	limit  int
+	loaded int
 
 	batchSize int
 }
 
+// canLoad reports whether another batch should be read: fewer than limit
+// rows have been returned so far and the last batch was full.
 func (sq *SearchSQLQuery) canLoad() bool {
-	return sq.offset < sq.limit
+	return sq.loaded < sq.limit && sq.batchSize > 0
 }
 
+// stop records a batch of loadedCount rows read at offset, advances to the
+// next batch and reports whether the search is complete.
 func (sq *SearchSQLQuery) stop(loadedCount int) bool {
+	full := loadedCount >= sq.batchSize
 	sq.offset += loadedCount
-	if sq.offset+sq.batchSize > sq.limit {
-		sq.batchSize = sq.limit - sq.offset
+	sq.loaded += loadedCount
+	if remaining := sq.limit - sq.loaded; remaining < sq.batchSize {
+		sq.batchSize = remaining
 	}
-
-	return loadedCount < sq.batchSize
-}
-
-func hasValidKeys(items interface{}) bool {
-	var validKey = regexp.MustCompile(`^[a-z_A-Z.]+$`)
-	switch t := items.(type) {
-	case []map[string]interface{}:
-		for _, item := range t {
-			for key := range item {
-				if !validKey.MatchString(key) {
-					return false
-				}
-			}
-		}
-		return true
-	case []map[string]map[string]interface{}:
-		for _, item := range t {
-			for key := range item {
-				if !validKey.MatchString(key) {
-					return false
-				}
-			}
-		}
-		return true
-	default:
-		return false
-	}
+	return !full || !sq.canLoad()
 }
 
 // NewSearchRawQuery returns a new instance of SearchRawQuery.
-func NewSearchRawQuery(_ context.Context, q string) (*SearchRawQuery, apperrors.ApplicationError) {
-	rawQuery := new(SearchRawQuery)
+func NewSearchRawQuery(
+	_ context.Context, q string, cols searchColumns,
+) (*SearchRawQuery, apperrors.ApplicationError) {
+	rawQuery := &SearchRawQuery{columns: cols}
 	if err := json.Unmarshal([]byte(q), rawQuery); err != nil {
 		return nil, apperrors.ErrSearchQueryHasInvalidFormat.Override(err)
 	}
@@ -115,17 +112,21 @@ func NewSearchRawQuery(_ context.Context, q string) (*SearchRawQuery, apperrors.
 		rawQuery.Query.ShouldClause.RangeItems = []map[string]map[string]interface{}{}
 	}
 
-	checkList := []interface{}{
-		rawQuery.Query.MustClause.Fields,
-		rawQuery.Query.MustClause.Terms,
-		rawQuery.Query.MustClause.RangeItems,
-		rawQuery.Query.ShouldClause.Fields,
-		rawQuery.Query.ShouldClause.Terms,
-		rawQuery.Query.ShouldClause.RangeItems,
-	}
-	for _, item := range checkList {
-		if !hasValidKeys(item) {
-			return nil, apperrors.ErrSearchQueryHasInvalidKeys
+	must, should := rawQuery.Query.MustClause, rawQuery.Query.ShouldClause
+	for _, err := range []apperrors.ApplicationError{
+		validateFieldKeys(must.Fields, cols),
+		validateFieldKeys(should.Fields, cols),
+		validateJSONKeys(must.Terms, "term"),
+		validateJSONKeys(should.Terms, "term"),
+		validateJSONKeys(must.RangeItems, "range"),
+		validateJSONKeys(should.RangeItems, "range"),
+		validateComparisons(must.Fields, "field"),
+		validateComparisons(should.Fields, "field"),
+		validateComparisons(must.RangeItems, "range"),
+		validateComparisons(should.RangeItems, "range"),
+	} {
+		if err != nil {
+			return nil, err
 		}
 	}
 	return rawQuery, nil
@@ -138,7 +139,7 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 
 	var mustWhere []string
 	mustClause := rawQuery.Query.MustClause
-	fieldsWhere, fieldsArgs := convertFieldsToSQL(mustClause.Fields)
+	fieldsWhere, fieldsArgs := convertFieldsToSQL(mustClause.Fields, rawQuery.columns)
 	mustWhere = append(mustWhere, fieldsWhere...)
 	conditionArgs = append(conditionArgs, fieldsArgs...)
 
@@ -152,7 +153,7 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 
 	var shouldWhere []string
 	shouldClause := rawQuery.Query.ShouldClause
-	fieldsWhere, fieldsArgs = convertFieldsToSQL(shouldClause.Fields)
+	fieldsWhere, fieldsArgs = convertFieldsToSQL(shouldClause.Fields, rawQuery.columns)
 	shouldWhere = append(shouldWhere, fieldsWhere...)
 	conditionArgs = append(conditionArgs, fieldsArgs...)
 
@@ -163,16 +164,6 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 	rangesWhere, rangesArgs = convertRangesToSQL(shouldClause.RangeItems)
 	shouldWhere = append(shouldWhere, rangesWhere...)
 	conditionArgs = append(conditionArgs, rangesArgs...)
-
-	if len(mustWhere) == 0 && len(shouldWhere) == 0 {
-		return &SearchSQLQuery{
-			sql:       conditionSQL,
-			args:      conditionArgs,
-			offset:    0,
-			limit:     SystemBatchSize,
-			batchSize: SystemBatchSize,
-		}
-	}
 
 	if len(mustWhere) != 0 {
 		conditionSQL += "(" + strings.Join(mustWhere, " AND ") + ")"

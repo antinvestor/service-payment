@@ -151,7 +151,7 @@ func (r *subscriptionRepository) SearchAsESQ(
 ) (workerpool.JobResultPipe[[]*models.Subscription], error) {
 	job := workerpool.NewJob(
 		func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Subscription]) error {
-			rawQuery, err := NewSearchRawQuery(ctx, query)
+			rawQuery, err := NewSearchRawQuery(ctx, query, subscriptionSearchColumns)
 			if err != nil {
 				return jobResult.WriteError(ctx, err)
 			}
@@ -166,7 +166,7 @@ func (r *subscriptionRepository) SearchAsESQ(
 				result := r.Pool().DB(ctx, true).Where(sqlQuery.sql, sqlQuery.args...).
 					Offset(sqlQuery.offset).Limit(sqlQuery.batchSize).Find(&list)
 				if result.Error != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(result.Error))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, result.Error))
 				}
 
 				if err := jobResult.WriteResult(ctx, list); err != nil {

@@ -108,7 +108,7 @@ func (l *ledgerRepository) paginateLedgerSearch(
 			if data.ErrorIsNoRows(dbErr) {
 				return jobResult.WriteError(ctx, apperrors.ErrLedgerNotFound)
 			}
-			return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(dbErr))
+			return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 		}
 
 		errR := jobResult.WriteResult(ctx, ledgerList)
@@ -128,7 +128,7 @@ func (l *ledgerRepository) SearchAsESQ(
 	query string,
 ) (workerpool.JobResultPipe[[]*models.Ledger], error) {
 	job := workerpool.NewJob(func(ctxI context.Context, jobResult workerpool.JobResultPipe[[]*models.Ledger]) error {
-		rawQuery, err := NewSearchRawQuery(ctxI, query)
+		rawQuery, err := NewSearchRawQuery(ctxI, query, ledgerSearchColumns)
 		if err != nil {
 			return jobResult.WriteError(ctxI, err)
 		}

@@ -99,7 +99,7 @@ func (model *Payment) ToAPI(status *Status, message map[string]string) *paymentv
 		ReferenceId:   model.ReferenceID,
 		BatchId:       model.BatchID,
 		Route:         model.RouteID,
-		Status:        commonv1.STATUS(status.Status),
+		Status:        paymentStatus(status),
 		Outbound:      model.OutBound,
 		Extra:         extra.ToProtoStruct(),
 	}
@@ -107,6 +107,16 @@ func (model *Payment) ToAPI(status *Status, message map[string]string) *paymentv
 	// Costs will be added separately after fetching from repository
 
 	return &payment
+}
+
+// paymentStatus is status's code, or STATUS_UNKNOWN when the payment has no
+// status row: Receive writes the payment and its status through separate
+// events, and Send records one only for some payments.
+func paymentStatus(status *Status) commonv1.STATUS {
+	if status == nil {
+		return commonv1.STATUS_UNKNOWN
+	}
+	return commonv1.STATUS(status.Status)
 }
 
 type Cost struct {

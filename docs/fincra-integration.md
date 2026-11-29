@@ -140,7 +140,21 @@ named settings connection as before.
   `metadata`; the verified record's metadata wins over the URL.
 - Direct charges send a per-request `webhookUrl` built from
   `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy in the path
-  (`/webhook/fincra/{tenant_id}/{partition_id}`) and the connection as a query.
+  (`/webhook/fincra/{tenant_id}/{partition_id}`) and the account that made the
+  charge as a query: `connection=<name>`, or `account=default` for the
+  service's own account. A minted URL is therefore verified with that account,
+  never with another account the tenancy holds; `account` takes no other value
+  and is not combined with `connection` (404).
+- The status update names the URL tenancy to the payment service
+  (`X-Tenant-Id` / `X-Partition-Id`). Payment `StatusUpdate` refuses, as not
+  found, an update for a prompt or payment that does not exist or does not
+  belong to a named tenancy (`requireStatusEntity`); the webhook answers 404.
+  The payment tables are not enrolled in Frame's RLS (plain AutoMigrate), so
+  this check is the tenancy guard.
+- Missing tenancy connections are remembered for 5 minutes, so unsigned
+  requests naming a tenancy cost one settings lookup per name per window.
+- In direct mode a mobile money prompt without a phone (a payer known only by
+  email) goes to the hosted checkout, which asks for the phone.
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes
   neither a per-request `webhookUrl` nor `metadata`. A Fincra account's payout
   results are therefore recorded under the tenancy (and `connection`) on that

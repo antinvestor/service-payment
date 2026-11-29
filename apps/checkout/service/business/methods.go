@@ -38,8 +38,12 @@ type Method struct {
 	Prefixes   []string `json:"prefixes"`
 	Currencies []string `json:"currencies"`
 	Countries  []string `json:"countries"`
-	Redirect   bool     `json:"redirect"`
-	Embed      bool     `json:"embed"` // card form on pay.stawi.org
+	// Redirect marks a provider-hosted page that collects the instrument
+	// itself (Fincra with FINCRA_COLLECTION_MODE=checkout; in direct mode
+	// the Fincra worker still sends a payer without a phone to its hosted
+	// page). Only such methods are offered to payers known by email alone.
+	Redirect bool `json:"redirect"`
+	Embed    bool `json:"embed"` // card form on pay.stawi.org
 	// WholeAmounts marks rails that can only charge whole currency units.
 	// Routes whose provider descriptor says so are always treated this way.
 	WholeAmounts bool `json:"whole_amounts"`

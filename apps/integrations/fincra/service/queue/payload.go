@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/security"
+	"github.com/rs/xid"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -282,8 +283,12 @@ func webhookURL(base, tenantID, partitionID, connection string) string {
 			q.Set("partition_id", partitionID)
 		}
 	}
+	// The URL names the account that made the charge, so the webhook is
+	// verified with it and never with another account the tenancy holds.
 	if connection != "" {
 		q.Set("connection", connection)
+	} else {
+		q.Set("account", "default")
 	}
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -291,18 +296,10 @@ func webhookURL(base, tenantID, partitionID, connection string) string {
 	return u
 }
 
-// isXID reports whether id is an xid: 20 base32hex characters (0-9, a-v).
+// isXID reports whether id is an xid, the only ids the path form accepts.
 func isXID(id string) bool {
-	if len(id) != 20 {
-		return false
-	}
-	for i := range len(id) {
-		c := id[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'v') {
-			return false
-		}
-	}
-	return true
+	_, err := xid.FromString(id)
+	return err == nil
 }
 
 // collectionMethod is the requested rail: mobile_money, bank_transfer,

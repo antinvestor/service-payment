@@ -69,6 +69,43 @@ func TestWebhookPathShapes(t *testing.T) {
 			require.NotNil(t, h.payment.claims)
 			assert.Equal(t, tenantA, h.payment.claims.GetTenantID())
 			assert.Equal(t, partitionA, h.payment.claims.GetPartitionID())
+			require.NotNil(t, h.payment.named, "the tenancy travels to the payment service")
+			assert.Equal(t, tenantA, h.payment.named.GetTenantID())
+			assert.Equal(t, partitionA, h.payment.named.GetPartitionID())
+		})
+	}
+}
+
+func TestWebhookMintedURLNamesTheAccount(t *testing.T) {
+	target := "/webhook/fincra/" + tenantA + "/" + partitionA
+	tenantAccount := &tenancySettings{connections: map[string]string{
+		credentials.TenancyConnectionName(tenantA, partitionA): boundConnection(tenantA, partitionA, "tenant-a-secret"),
+	}}
+
+	t.Run("account=default verifies with the service account although the tenancy has its own", func(t *testing.T) {
+		h := newHarness(t)
+		h.tenancyCheckout()
+		rr := h.postWithSettings(t, tenantAccount, target+"?account=default", tenancyWebhook, signed(tenancyWebhook))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, partitionA, h.payment.claims.GetPartitionID(), "the path still narrows the record")
+	})
+
+	t.Run("account=default with another tenancy's record is refused", func(t *testing.T) {
+		h := newHarness(t)
+		h.tenancyCheckout()
+		rr := h.postWithSettings(t, tenantAccount, "/webhook/fincra/"+tenantB+"/"+partitionB+"?account=default",
+			tenancyWebhook, signed(tenancyWebhook))
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Nil(t, h.payment.statusReq)
+	})
+
+	for _, query := range []string{"?account=tenant", "?account=default&connection=acme"} {
+		t.Run("refused: "+query, func(t *testing.T) {
+			h := newHarness(t)
+			h.tenancyCheckout()
+			rr := h.postWithSettings(t, tenantAccount, target+query, tenancyWebhook, signed(tenancyWebhook))
+			assert.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+			assert.Nil(t, h.payment.statusReq)
 		})
 	}
 }

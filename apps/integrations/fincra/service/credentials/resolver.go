@@ -23,12 +23,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/config"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
+	"github.com/pitabwire/frame/v3/cache"
+	"github.com/pitabwire/util"
 )
 
 // ErrMissingCredentials indicates no Fincra secret key and business id could be resolved.
@@ -39,11 +42,19 @@ var ErrMissingCredentials = errors.New("missing required Fincra credentials (sec
 type Resolver struct {
 	settingsCli settingsv1connect.SettingsServiceClient
 	cfg         *config.FincraConfig
+	// absent remembers tenancy connections the settings service does not
+	// hold, so webhooks naming a tenancy (before their signature is checked)
+	// cost one settings lookup per name per absentTTL.
+	absent cache.RawCache
 }
+
+// absentTTL bounds how long a missing tenancy connection is remembered: a
+// connection added later takes effect within it.
+const absentTTL = 5 * time.Minute
 
 // NewResolver creates a credential resolver.
 func NewResolver(settingsCli settingsv1connect.SettingsServiceClient, cfg *config.FincraConfig) *Resolver {
-	return &Resolver{settingsCli: settingsCli, cfg: cfg}
+	return &Resolver{settingsCli: settingsCli, cfg: cfg, absent: cache.NewInMemoryCache()}
 }
 
 // FromHeaders resolves credentials from queue message headers, falling back
@@ -127,8 +138,14 @@ func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string)
 	}
 	names = append(names, TenancyConnectionName(tenantID, ""))
 	for _, name := range names {
+		if known, _ := r.absent.Exists(ctx, name); known {
+			continue
+		}
 		creds, err := r.FromConnection(ctx, name)
 		if isNotFound(err) {
+			if setErr := r.absent.Set(ctx, name, []byte{1}, absentTTL); setErr != nil {
+				util.Log(ctx).WithError(setErr).Debug("could not remember a missing Fincra connection")
+			}
 			continue
 		}
 		if err != nil {

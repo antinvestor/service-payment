@@ -32,6 +32,7 @@ import (
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
+	"github.com/rs/xid"
 )
 
 const (
@@ -221,7 +222,14 @@ func (s *FincraWebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 type urlTenancy struct {
 	tenantID    string
 	partitionID string
+	// serviceAccount is set by account=default: the webhook is verified with
+	// the service's own account whatever tenancy the URL names (the URLs the
+	// worker mints for charges made with that account).
+	serviceAccount bool
 }
+
+// accountDefault is the account query value naming the service's own account.
+const accountDefault = "default"
 
 // webhookTenancy reads and validates the URL tenancy. Path ids must be
 // xids; query ids that repeat path ids must agree with them.
@@ -242,6 +250,16 @@ func webhookTenancy(r *http.Request) (urlTenancy, bool) {
 		return urlTenancy{}, false
 	}
 	t := urlTenancy{tenantID: pathTenant, partitionID: pathPartition}
+	switch query.Get("account") {
+	case "":
+	case accountDefault:
+		if query.Get("connection") != "" {
+			return urlTenancy{}, false
+		}
+		t.serviceAccount = true
+	default:
+		return urlTenancy{}, false
+	}
 	if t.tenantID == "" {
 		t.tenantID = queryTenant
 	}
@@ -251,20 +269,9 @@ func webhookTenancy(r *http.Request) (urlTenancy, bool) {
 	return t, true
 }
 
-// xidLength is the length of an xid: 20 base32hex characters (0-9, a-v).
-const xidLength = 20
-
 func isXID(id string) bool {
-	if len(id) != xidLength {
-		return false
-	}
-	for i := range len(id) {
-		c := id[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'v') {
-			return false
-		}
-	}
-	return true
+	_, err := xid.FromString(id)
+	return err == nil
 }
 
 // resolveCredentials returns the named connection's credentials, the
@@ -279,7 +286,7 @@ func (s *FincraWebhookServer) resolveCredentials(
 	if connection != "" {
 		return s.credsResolver.FromConnection(ctx, connection)
 	}
-	if target.tenantID != "" {
+	if target.tenantID != "" && !target.serviceAccount {
 		return s.credsResolver.ForTenancy(ctx, target.tenantID, target.partitionID)
 	}
 	return s.credsResolver.Default()
@@ -570,7 +577,10 @@ func tenantContext(ctx context.Context, tenantID, partitionID string) context.Co
 		return ctx
 	}
 	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID}
-	return claims.ClaimsToContext(ctx)
+	// The payment client sends the tenancy in context as X-Tenant-Id /
+	// X-Partition-Id (Frame's secondary tenancy), so the payment service
+	// looks the record up within it.
+	return util.SetTenancy(claims.ClaimsToContext(ctx), claims)
 }
 
 func addVariance(extras data.JSONMap, varianceType string, expected, received float64) {

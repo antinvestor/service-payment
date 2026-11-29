@@ -17,10 +17,12 @@ package events
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 )
@@ -54,6 +56,15 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 	}
 
 	payment := paymentFromPrompt(prompt, status)
+	if mismatch := reportedAmountMismatch(prompt, status); mismatch != "" {
+		// The provider says it collected something other than what the prompt
+		// asked for. The money is recorded as received (what the provider
+		// reports), flagged for review; the paying session is not completed
+		// (checkout's own paid-amount check).
+		util.Log(ctx).WithField("prompt_id", status.EntityID).WithField("mismatch", mismatch).
+			Error("prompt collected a different amount or currency than it asked for; payment flagged for review")
+		flagMismatch(payment, prompt, status, mismatch)
+	}
 	if err = e.eventMan.Emit(ctx, EventNamePaymentSave, payment); err != nil {
 		return fmt.Errorf("receive payment for prompt %s: %w", status.EntityID, err)
 	}
@@ -108,4 +119,48 @@ func promptTransactionID(prompt *models.Prompt, status *models.Status) string {
 		}
 	}
 	return prompt.Extra.GetString("transaction_ref")
+}
+
+// Status extras carrying what the provider reports it collected (Fincra and
+// MTN "amount"/"currency", confirmed by their APIs).
+const (
+	extraReportedAmount   = "amount"
+	extraReportedCurrency = "currency"
+)
+
+// reportedAmountMismatch compares the amount and currency the provider
+// reports on a successful prompt with what the prompt asked for. It returns
+// "" when they agree or when the provider reports neither.
+func reportedAmountMismatch(prompt *models.Prompt, status *models.Status) string {
+	if cur := strings.TrimSpace(status.Extra.GetString(extraReportedCurrency)); cur != "" {
+		if want := prompt.Extra.GetString("currency"); want != "" && !strings.EqualFold(cur, want) {
+			return fmt.Sprintf("currency %s, asked %s", cur, want)
+		}
+	}
+	raw := strings.TrimSpace(status.Extra.GetString(extraReportedAmount))
+	if raw == "" {
+		return ""
+	}
+	got, err := decimalx.NewFromString(raw)
+	if err != nil {
+		return fmt.Sprintf("amount %q unparsable", raw)
+	}
+	if !got.Equal(*prompt.Amount) {
+		return fmt.Sprintf("amount %s, asked %s", got.String(), prompt.Amount.String())
+	}
+	return ""
+}
+
+// flagMismatch records what the provider collected on the payment and marks
+// it for review, keeping what the prompt asked for beside it.
+func flagMismatch(payment *models.Payment, prompt *models.Prompt, status *models.Status, mismatch string) {
+	payment.Extra["amount_mismatch"] = mismatch
+	payment.Extra["requested_amount"] = prompt.Amount.String()
+	payment.Extra["requested_currency"] = prompt.Extra.GetString("currency")
+	if got, err := decimalx.NewFromString(strings.TrimSpace(status.Extra.GetString(extraReportedAmount))); err == nil {
+		payment.Amount = &got
+	}
+	if cur := strings.ToUpper(strings.TrimSpace(status.Extra.GetString(extraReportedCurrency))); cur != "" {
+		payment.Currency = cur
+	}
 }

@@ -280,7 +280,7 @@ func TestPrompt_DirectMobileMoney(t *testing.T) {
 	assert.Equal(t, "+254700000000", req.Phone)
 	assert.Equal(t, "MPESA", req.Operator, "operator detected from the Safaricom prefix")
 	assert.Equal(t, "prompt-2", req.Reference)
-	assert.Equal(t, "https://hooks.example.com/webhook/fincra?partition_id=partition-1&tenant_id=tenant-1", req.WebhookURL)
+	assert.Equal(t, "https://hooks.example.com/webhook/fincra?account=default&partition_id=partition-1&tenant_id=tenant-1", req.WebhookURL)
 	assert.Equal(t, map[string]string{"prompt_id": "prompt-2", "tenant_id": "tenant-1", "partition_id": "partition-1"},
 		req.Metadata, "tenancy travels with the charge so the webhook can be attributed")
 
@@ -290,6 +290,22 @@ func TestPrompt_DirectMobileMoney(t *testing.T) {
 	assert.Equal(t, "You will receive a prompt on mobile number +254700000000.\nEnter your PIN to authorize your payment.",
 		ex["payment_instruction"])
 	assert.NotContains(t, ex, "next_action")
+}
+
+func TestPrompt_DirectMobileMoneyWithoutPhoneUsesHostedPage(t *testing.T) {
+	// A payer known only by email picked mobile money: in direct mode there
+	// is no phone to prompt, so Fincra's hosted page asks for it.
+	h := newHarness(t, "direct")
+	prompt := momoPrompt(t, "", "KES")
+	prompt.Extra = extras(t, map[string]any{"customer_email": "kweku@example.com", "payment_method_type": "mobile_money"})
+	h.prompt(t, prompt, map[string]string{})
+
+	assert.Nil(t, h.srv.LastCharge, "no direct charge without a phone")
+	require.NotNil(t, h.srv.LastCheckout)
+	assert.Equal(t, []string{"mobile_money"}, h.srv.LastCheckout.PaymentMethods)
+	st, ex := h.events.last(t)
+	assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
+	assert.Equal(t, "redirect_url", ex["next_action"])
 }
 
 func TestPrompt_DirectMobileMoneyOperatorFromConfig(t *testing.T) {

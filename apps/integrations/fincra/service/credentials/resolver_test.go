@@ -21,6 +21,7 @@ import (
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/config"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/credentials"
 	"github.com/stretchr/testify/assert"
@@ -132,4 +133,26 @@ func TestForTenancySettingsErrorFailsClosed(t *testing.T) {
 	settings := &fakeSettings{err: errors.New("settings down")}
 	_, err := credentials.NewResolver(settings, baseConfig()).ForTenancy(context.Background(), "t1", "p1")
 	require.Error(t, err)
+}
+
+// countingSettings counts lookups and holds no connection.
+type countingSettings struct {
+	settingsv1connect.SettingsServiceClient
+	calls int
+}
+
+func (c *countingSettings) Get(_ context.Context, _ *settingsv1.GetRequest) (*settingsv1.GetResponse, error) {
+	c.calls++
+	return nil, connect.NewError(connect.CodeNotFound, "setting not found")
+}
+
+func TestForTenancyRemembersMissingConnections(t *testing.T) {
+	settings := &countingSettings{}
+	r := credentials.NewResolver(settings, baseConfig())
+	for range 5 {
+		creds, err := r.ForTenancy(context.Background(), "t1", "p1")
+		require.NoError(t, err)
+		assert.Equal(t, "sk-env", creds.SecretKey)
+	}
+	assert.Equal(t, 2, settings.calls, "one lookup per connection name (partition, tenant), then remembered")
 }

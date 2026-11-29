@@ -134,9 +134,13 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	method := collectionMethod(extra)
-	if creds.ResolveCollectionMode() == client.CollectionModeDirect && method != client.ChargeTypeCard {
+	if creds.ResolveCollectionMode() == client.CollectionModeDirect && method != client.ChargeTypeCard &&
+		(method != client.ChargeTypeMobileMoney || phone != "") {
 		return h.directCharge(ctx, job, method)
 	}
+	// Card, and mobile money for a payer known only by email (checkout offers
+	// provider-hosted methods to email-only payers), go to the hosted page,
+	// which asks for the phone itself.
 	return h.hostedCheckout(ctx, job, method)
 }
 

@@ -48,6 +48,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
 )
 
 func NewPaymentBusiness(
@@ -524,6 +525,10 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
+	if err = pb.requireStatusEntity(ctx, req.GetId(), entityType); err != nil {
+		logger.WithError(err).WithField("entity_type", entityType).Warn("status update for no record in the caller's tenancy")
+		return nil, err
+	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update
 	// (a redelivered worker message, a webhook arriving after the worker's
@@ -553,6 +558,56 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// Status entity types whose record a status update must find.
+const (
+	entityTypePrompt  = "prompt"
+	entityTypePayment = "payment"
+)
+
+// requireStatusEntity checks that the prompt or payment a status update is
+// about exists and, when the caller names a tenancy (an internal caller's
+// X-Tenant-Id / X-Partition-Id, Frame's secondary tenancy), that it belongs
+// to that tenancy. An update addressed to another tenancy, or to no record,
+// is refused as not found instead of writing a status row nothing owns.
+// The payment tables are not enrolled in Frame's RLS (repository.Migrate
+// runs a plain AutoMigrate), so this check is the tenancy guard. Other
+// entity types are not checked.
+func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityType string) error {
+	var owner *data.BaseModel
+	switch entityType {
+	case entityTypePrompt:
+		if pb.promptRepo == nil {
+			return nil
+		}
+		p, err := pb.promptRepo.GetByID(ctx, id)
+		if err != nil {
+			return fmt.Errorf("status update for prompt %s: %w", id, err)
+		}
+		owner = &p.BaseModel
+	case entityTypePayment:
+		if pb.paymentRepo == nil {
+			return nil
+		}
+		p, err := pb.paymentRepo.GetByID(ctx, id)
+		if err != nil {
+			return fmt.Errorf("status update for payment %s: %w", id, err)
+		}
+		owner = &p.BaseModel
+	default:
+		return nil
+	}
+	named := util.GetTenancy(ctx)
+	if named == nil || named.GetTenantID() == "" {
+		return nil
+	}
+	if owner.TenantID != named.GetTenantID() ||
+		(named.GetPartitionID() != "" && owner.PartitionID != named.GetPartitionID()) {
+		return fmt.Errorf("status update for %s %s in tenancy %s/%s: %w",
+			entityType, id, named.GetTenantID(), named.GetPartitionID(), gorm.ErrRecordNotFound)
+	}
+	return nil
 }
 
 func (pb *paymentBusiness) convertPaymentsToAPI(

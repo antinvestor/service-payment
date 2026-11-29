@@ -15,6 +15,8 @@
 package config
 
 import (
+	"strings"
+
 	"github.com/pitabwire/frame/v3/config"
 )
 
@@ -114,4 +116,21 @@ type FincraConfig struct {
 	// Queue configuration - prompt queue for collections.
 	QueuePromptName string `envDefault:"fincra.prompts.dequeue"       env:"QUEUE_FINCRA_PROMPT_NAME"`
 	QueuePromptURI  string `envDefault:"mem://fincra.prompts.dequeue" env:"QUEUE_FINCRA_PROMPT_URI"`
+}
+
+// MissingAccountSettings names the service account settings that are unset.
+// Without the secret key and business id no collection can be made; without
+// the webhook secret no webhook can be verified.
+func (c *FincraConfig) MissingAccountSettings() []string {
+	var missing []string
+	for _, v := range []struct{ name, value string }{
+		{"FINCRA_SECRET_KEY", c.SecretKey},
+		{"FINCRA_BUSINESS_ID", c.BusinessID},
+		{"FINCRA_WEBHOOK_SECRET", c.WebhookSecret},
+	} {
+		if strings.TrimSpace(v.value) == "" {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
 }

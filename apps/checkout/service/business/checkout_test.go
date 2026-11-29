@@ -1548,6 +1548,31 @@ func TestRefreshStatus_Failed(t *testing.T) {
 	assert.Equal(t, models.SessionStatusFailed, updated.Status)
 }
 
+// RefreshStatus records the failure code of a prompt the provider could not
+// take (provider not configured), and a new attempt clears it.
+func TestRefreshStatus_FailedProviderUnavailable(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	extras, err := structpb.NewStruct(map[string]any{
+		"failure_code":    "CREDENTIALS_ERROR",
+		"failure_message": "The payment provider is not configured",
+	})
+	require.NoError(t, err)
+	payCli := &fakePaymentClient{statusResp: &commonv1.StatusResponse{Status: commonv1.STATUS_FAILED, Extras: extras}}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+
+	s := &models.CheckoutSession{Ref: "sess-unconfigured", Status: models.SessionStatusProcessing, PromptID: "p-9"}
+	sessionRepo.sessions["sess-unconfigured"] = s
+
+	updated, err := b.RefreshStatus(context.Background(), s)
+	require.NoError(t, err)
+	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+	assert.True(t, business.ProviderUnavailable(updated))
+
+	other := &models.CheckoutSession{Metadata: map[string]any{business.MetaFailureCode: "INSUFFICIENT_FUNDS"}}
+	assert.False(t, business.ProviderUnavailable(other), "a payer-side failure is an ordinary failure")
+	assert.False(t, business.ProviderUnavailable(nil))
+}
+
 // 8d. RefreshStatus transport error → still processing, nil error.
 func TestRefreshStatus_TransportError(t *testing.T) {
 	sessionRepo := newFakeSessionRepo()

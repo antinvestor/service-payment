@@ -405,7 +405,7 @@ func tenantConnection(tenantID string) string {
 		`","X-FINCRA_WEBHOOK_SECRET":"tenant-secret"` + binding + `}`
 }
 
-func (h *harness) postWithSettings(t *testing.T, settings *fakeSettings, target, body, signature string) *httptest.ResponseRecorder {
+func (h *harness) postWithSettings(t *testing.T, settings settingsv1connect.SettingsServiceClient, target, body, signature string) *httptest.ResponseRecorder {
 	t.Helper()
 	server := handlers.NewFincraWebhookServer(h.payment, client.NewClient(), credentials.NewResolver(settings, h.cfg))
 	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))

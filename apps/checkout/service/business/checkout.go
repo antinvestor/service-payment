@@ -1043,6 +1043,7 @@ func (b *CheckoutBusiness) Pay(
 
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
+	delete(session.Metadata, MetaFailureCode)
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1481,6 +1482,10 @@ func (b *CheckoutBusiness) RefreshStatus(
 		return session, nil
 	}
 	if current.GetStatus() == commonv1.STATUS_FAILED {
+		if code := firstStringField(current.GetExtras().GetFields(), "failure_code"); code != "" {
+			session.Metadata = ensureMetadata(session.Metadata)
+			session.Metadata[MetaFailureCode] = code
+		}
 		return b.failSession(ctx, session)
 	}
 	// Capture provider next steps (3DS URL, PIN/OTP, charge/token ids) while processing.
@@ -1575,6 +1580,25 @@ func (b *CheckoutBusiness) promptStillLive(session *models.CheckoutSession) bool
 		timeout = time.Duration(b.cfg.PromptTimeoutSeconds) * time.Second
 	}
 	return b.now().Before(session.LastAttemptAt.Add(timeout))
+}
+
+// MetaFailureCode is the session metadata key holding the failure_code of
+// the current prompt when it failed.
+const MetaFailureCode = "_failure_code"
+
+// FailureCodeProviderUnavailable is the failure_code a rail reports when
+// its provider account is not configured (Fincra CREDENTIALS_ERROR): the
+// payer did nothing wrong and cannot pay with that rail for now.
+const FailureCodeProviderUnavailable = "CREDENTIALS_ERROR"
+
+// ProviderUnavailable reports whether the session's last attempt failed
+// because the rail's provider is not configured.
+func ProviderUnavailable(session *models.CheckoutSession) bool {
+	if session == nil || session.Metadata == nil {
+		return false
+	}
+	code, _ := session.Metadata[MetaFailureCode].(string)
+	return strings.EqualFold(code, FailureCodeProviderUnavailable)
 }
 
 // defaultPromptTimeout applies when CHECKOUT_PROMPT_TIMEOUT_SECONDS is unset.

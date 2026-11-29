@@ -103,16 +103,44 @@ session expiry.
 
 ## Tenancy and webhooks
 
-Set one webhook URL per Fincra environment on the dashboard:
+Set one webhook URL per Fincra environment on the dashboard. Three path forms
+are served; anything else under `/webhook/fincra` is 404:
 
 ```
-POST https://<integration>/webhook/fincra?tenant_id=…&partition_id=…[&connection=…]
+POST https://<integration>/webhook/fincra                               tenancy from the record
+POST https://<integration>/webhook/fincra/{tenant_id}                   narrowed to a tenant
+POST https://<integration>/webhook/fincra/{tenant_id}/{partition_id}    narrowed to a partition
 ```
+
+Path ids must be xids (20 characters, `0-9a-v`). The older
+`?tenant_id=…&partition_id=…` query form is still read; a query id that
+repeats a path id must agree with it (else 404). `?connection=…` selects a
+named settings connection as before.
+
+- The URL tenancy is untrusted: it only narrows. It picks the account that
+  verifies the signature (the settings connection
+  `tenant:<tenant_id>/partition:<partition_id>`, then `tenant:<tenant_id>`,
+  each bound to that tenancy through `X-FINCRA_TENANT_ID` /
+  `X-FINCRA_PARTITION_ID`; without one, or without a settings service, the
+  service's own account), and it is the only tenancy the outcome may be
+  recorded under. A settings error fails closed (503); a connection bound to
+  another tenancy is refused (503).
+- The signature is verified before anything is read or recorded. The record is
+  then re-read from Fincra; tenancy in its metadata that differs from the URL
+  is refused (403, logged with both tenancies). The status update runs under
+  the URL tenancy, so the payment service looks the prompt up only within it;
+  a record it does not hold there is answered 404.
+- Fincra's hosted checkout API takes no per-transaction webhook URL (only the
+  dashboard one), so a shared Fincra account uses the plain form and hosted
+  checkouts are attributed from their metadata. The tenancy forms are for a
+  tenant's (or partition's) own Fincra account, whose dashboard carries that
+  tenancy's URL.
 
 - Hosted checkouts store `tenant_id` / `partition_id` / `prompt_id` in Fincra
   `metadata`; the verified record's metadata wins over the URL.
 - Direct charges send a per-request `webhookUrl` built from
-  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy and connection.
+  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy in the path
+  (`/webhook/fincra/{tenant_id}/{partition_id}`) and the connection as a query.
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes
   neither a per-request `webhookUrl` nor `metadata`. A Fincra account's payout
   results are therefore recorded under the tenancy (and `connection`) on that

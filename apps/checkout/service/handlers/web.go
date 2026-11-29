@@ -693,6 +693,9 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 	case models.SessionStatusFailed:
 		data := s.pageDataFor(session, r)
 		data.FailureReason = T(data.Lang, "failed_title")
+		if business.ProviderUnavailable(session) {
+			data.FailureReason = T(data.Lang, "provider_unavailable")
+		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
@@ -891,6 +894,10 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if session.Status == models.SessionStatusFailed {
 		lang := pickLang(r, "")
 		payload["failure_reason"] = T(lang, "failed_title")
+		if business.ProviderUnavailable(session) {
+			payload["failure_reason"] = T(lang, "provider_unavailable")
+			payload["failure_code"] = "provider_unavailable"
+		}
 	}
 	// Surface next steps for embedded card (3DS URL, PIN/OTP) while processing.
 	// Never emit our own pay.* URL as redirect_url — that loops confirm forever.

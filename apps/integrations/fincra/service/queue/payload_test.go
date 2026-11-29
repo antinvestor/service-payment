@@ -125,6 +125,14 @@ func TestWebhookURL(t *testing.T) {
 	assert.Equal(t, "https://pay.example.com/webhook/fincra", webhookURL("https://pay.example.com/", "", "", ""))
 	assert.Equal(t, "https://pay.example.com/webhook/fincra?connection=acme&partition_id=p1&tenant_id=t1",
 		webhookURL("https://pay.example.com", "t1", "p1", "acme"))
+	assert.Equal(t, "https://pay.example.com/webhook/fincra/d7gi6lkpf2t67dlsqre0/d7gi6lkpf2t67dlsqreg",
+		webhookURL("https://pay.example.com", "d7gi6lkpf2t67dlsqre0", "d7gi6lkpf2t67dlsqreg", ""),
+		"xid tenancy travels in the path")
+	assert.Equal(t, "https://pay.example.com/webhook/fincra/d7gi6lkpf2t67dlsqre0?connection=acme",
+		webhookURL("https://pay.example.com", "d7gi6lkpf2t67dlsqre0", "", "acme"))
+	assert.Equal(t, "https://pay.example.com/webhook/fincra?partition_id=d7gi6lkpf2t67dlsqreg&tenant_id=t1",
+		webhookURL("https://pay.example.com", "t1", "d7gi6lkpf2t67dlsqreg", ""),
+		"a non-xid id keeps the query form")
 }
 
 func TestCollectionMethod(t *testing.T) {

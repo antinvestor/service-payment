@@ -282,7 +282,8 @@ func IsCardMethod(m Method) bool {
 }
 
 // FilterMethodsForContactKind enforces product rule:
-//   - email contact → card only
+//   - email contact → card, and provider-hosted pages (the provider asks for
+//     the phone or bank details itself)
 //   - phone contact → mobile money and/or card (whatever is already available)
 //   - unknown → no change
 func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
@@ -292,7 +293,7 @@ func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
 	if kind == contactKindEmail {
 		var out []Method
 		for _, m := range methods {
-			if IsCardMethod(m) {
+			if MethodAllowedForContact(m, kind) {
 				out = append(out, m)
 			}
 		}
@@ -305,7 +306,7 @@ func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
 // MethodAllowedForContact reports whether method may charge with the given contact kind.
 func MethodAllowedForContact(m Method, kind contactKind) bool {
 	if kind == contactKindEmail {
-		return IsCardMethod(m)
+		return IsCardMethod(m) || m.Redirect
 	}
 	// phone or unknown: any method in the catalog resolution is fine.
 	return true

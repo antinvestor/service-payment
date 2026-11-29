@@ -672,6 +672,30 @@ func TestHandleStatus_FailedSession_IncludesFailureReason(t *testing.T) {
 	assert.NotEmpty(t, payload["failure_reason"], "failure_reason must be present for failed sessions")
 }
 
+// A session whose rail's provider is not configured says payments are
+// temporarily unavailable, on the page and in the status JSON.
+func TestFailedSession_ProviderUnavailable(t *testing.T) {
+	h := newHarness(t)
+	h.sessionRepo.sessions["sess-unconfigured"] = &models.CheckoutSession{
+		Ref: "sess-unconfigured", Status: models.SessionStatusFailed, Currency: "USD", Amount: "10.00",
+		Metadata: map[string]any{business.MetaFailureCode: business.FailureCodeProviderUnavailable},
+	}
+
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-unconfigured/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var payload map[string]string
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&payload))
+	assert.Equal(t, "failed", payload["status"])
+	assert.Equal(t, "provider_unavailable", payload["failure_code"])
+	assert.Contains(t, payload["failure_reason"], "temporarily unavailable")
+
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-unconfigured", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "temporarily unavailable")
+}
+
 // 9a. GET /l/{ref} active link → 303 to /c/<new session ref>.
 func TestHandleLink_ActiveLink_Redirect(t *testing.T) {
 	h := newHarness(t)

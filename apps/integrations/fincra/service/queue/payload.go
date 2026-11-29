@@ -265,21 +265,44 @@ func webhookURL(base, tenantID, partitionID, connection string) string {
 	if base == "" {
 		return ""
 	}
+	u := base + "/webhook/fincra"
 	q := url.Values{}
-	if tenantID != "" {
-		q.Set("tenant_id", tenantID)
-	}
-	if partitionID != "" {
-		q.Set("partition_id", partitionID)
+	// Tenancy ids travel in the path (/webhook/fincra/{tenant}/{partition})
+	// when they are xids, the only ids the path form accepts.
+	switch {
+	case isXID(tenantID) && isXID(partitionID):
+		u += "/" + tenantID + "/" + partitionID
+	case isXID(tenantID) && partitionID == "":
+		u += "/" + tenantID
+	default:
+		if tenantID != "" {
+			q.Set("tenant_id", tenantID)
+		}
+		if partitionID != "" {
+			q.Set("partition_id", partitionID)
+		}
 	}
 	if connection != "" {
 		q.Set("connection", connection)
 	}
-	u := base + "/webhook/fincra"
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	return u
+}
+
+// isXID reports whether id is an xid: 20 base32hex characters (0-9, a-v).
+func isXID(id string) bool {
+	if len(id) != 20 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'v') {
+			return false
+		}
+	}
+	return true
 }
 
 // collectionMethod is the requested rail: mobile_money, bank_transfer,

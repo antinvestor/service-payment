@@ -322,3 +322,19 @@ func TestFilterMethodsForContactKind(t *testing.T) {
 	phoneAll := business.FilterMethodsForContactKind(all, business.ContactKindFromString("phone"))
 	assert.Len(t, phoneAll, len(all))
 }
+
+func TestHostedPageMethodsServeEmailContacts(t *testing.T) {
+	// A provider-hosted page asks for the phone or bank details itself, so
+	// a payer known by email may still pick its mobile money or bank method.
+	reg, err := business.BuildMethodRegistry("fincra",
+		`[{"key":"fincra_momo","name":"Mobile money","route":"fincra","redirect":true,"method_type":"mobile_money"},`+
+			`{"key":"mpesa_push","name":"M-PESA","route":"mpesa","method_type":"mobile_money"}]`)
+	require.NoError(t, err)
+	email := business.ContactKindFromString("email")
+
+	keys := methodKeys(business.FilterMethodsForContactKind(reg.Methods, email))
+
+	assert.ElementsMatch(t, []string{"card", "fincra_momo"}, keys, "a phone push rail still needs a phone")
+	momo, _ := reg.Get("fincra_momo")
+	assert.True(t, business.MethodAllowedForContact(momo, email))
+}

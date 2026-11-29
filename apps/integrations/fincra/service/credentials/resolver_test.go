@@ -112,3 +112,24 @@ func TestConnectionErrors(t *testing.T) {
 		FromConnection(context.Background(), "acme")
 	require.Error(t, err)
 }
+
+func TestForTenancyWithoutSettingsUsesConfig(t *testing.T) {
+	creds, err := credentials.NewResolver(nil, baseConfig()).ForTenancy(context.Background(), "t1", "p1")
+	require.NoError(t, err)
+	assert.Equal(t, "sk-env", creds.SecretKey)
+	assert.Empty(t, creds.Connection)
+}
+
+func TestForTenancyEmptySettingIsNotFound(t *testing.T) {
+	settings := &fakeSettings{value: ""}
+	creds, err := credentials.NewResolver(settings, baseConfig()).ForTenancy(context.Background(), "t1", "")
+	require.NoError(t, err, "an empty setting means the tenancy has no account of its own")
+	assert.Equal(t, "sk-env", creds.SecretKey)
+	assert.Equal(t, credentials.TenancyConnectionName("t1", ""), settings.got.GetName())
+}
+
+func TestForTenancySettingsErrorFailsClosed(t *testing.T) {
+	settings := &fakeSettings{err: errors.New("settings down")}
+	_, err := credentials.NewResolver(settings, baseConfig()).ForTenancy(context.Background(), "t1", "p1")
+	require.Error(t, err)
+}

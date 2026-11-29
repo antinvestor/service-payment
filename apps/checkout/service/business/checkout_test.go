@@ -30,6 +30,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -194,16 +195,21 @@ type fakePaymentClient struct {
 	statusResp *commonv1.StatusResponse
 	statusErr  error
 	lastPrompt *paymentv1.InitiatePromptRequest
+	// promptTenancy and statusTenancy are the tenancy named on the calls
+	// (sent as X-Tenant-Id / X-Partition-Id).
+	promptTenancy util.TenancyInfo
+	statusTenancy util.TenancyInfo
 	// statusByID, when set, answers Status per prompt id (IN_PROCESS if absent).
 	statusByID map[string]*commonv1.StatusResponse
 	polled     []string
 }
 
 func (f *fakePaymentClient) InitiatePrompt(
-	_ context.Context,
+	ctx context.Context,
 	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
 	f.lastPrompt = req
+	f.promptTenancy = util.GetTenancy(ctx)
 	if f.promptErr != nil {
 		return nil, f.promptErr
 	}
@@ -216,10 +222,11 @@ func (f *fakePaymentClient) InitiatePrompt(
 }
 
 func (f *fakePaymentClient) Status(
-	_ context.Context,
+	ctx context.Context,
 	req *commonv1.StatusRequest,
 ) (*commonv1.StatusResponse, error) {
 	f.polled = append(f.polled, req.GetId())
+	f.statusTenancy = util.GetTenancy(ctx)
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -1095,6 +1102,32 @@ func TestPay_HappyPath(t *testing.T) {
 	assert.Equal(t, "INV-99", extraMap["meta_invoice"])
 }
 
+// The prompt is raised, and polled, in the session's tenancy: the hosted
+// page's requests carry no claims, and the payment routes by partition.
+func TestPay_PromptCarriesTheSessionTenancy(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+
+	s := &models.CheckoutSession{
+		Ref: "sess-tenancy", Status: models.SessionStatusPending, ExpiresAt: fixedNow().Add(20 * time.Minute),
+		Amount: "150.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+	}
+	s.TenantID, s.PartitionID = "d7gi6lkpf2t67dlsqre0", "d7gi6lkpf2t67dlsqreg"
+	sessionRepo.sessions["sess-tenancy"] = s
+
+	updated, err := b.Pay(context.Background(), "sess-tenancy", business.PayInput{MethodKey: "mpesa", PhoneNumber: "254712345678"})
+	require.NoError(t, err)
+	require.NotNil(t, payCli.promptTenancy, "the prompt names the session's tenancy")
+	assert.Equal(t, "d7gi6lkpf2t67dlsqre0", payCli.promptTenancy.GetTenantID())
+	assert.Equal(t, "d7gi6lkpf2t67dlsqreg", payCli.promptTenancy.GetPartitionID())
+
+	_, err = b.RefreshStatus(context.Background(), updated)
+	require.NoError(t, err)
+	require.NotNil(t, payCli.statusTenancy, "the status poll names it too")
+	assert.Equal(t, "d7gi6lkpf2t67dlsqreg", payCli.statusTenancy.GetPartitionID())
+}
+
 // 6b. Pay with recognized payer (ProfileID + ContactID).
 func TestPay_RecognizedPayer(t *testing.T) {
 	sessionRepo := newFakeSessionRepo()
@@ -1546,6 +1579,31 @@ func TestRefreshStatus_Failed(t *testing.T) {
 	updated, err := b.RefreshStatus(ctx, s)
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+}
+
+// RefreshStatus records the failure code of a prompt the provider could not
+// take (provider not configured), and a new attempt clears it.
+func TestRefreshStatus_FailedProviderUnavailable(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	extras, err := structpb.NewStruct(map[string]any{
+		"failure_code":    "CREDENTIALS_ERROR",
+		"failure_message": "The payment provider is not configured",
+	})
+	require.NoError(t, err)
+	payCli := &fakePaymentClient{statusResp: &commonv1.StatusResponse{Status: commonv1.STATUS_FAILED, Extras: extras}}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+
+	s := &models.CheckoutSession{Ref: "sess-unconfigured", Status: models.SessionStatusProcessing, PromptID: "p-9"}
+	sessionRepo.sessions["sess-unconfigured"] = s
+
+	updated, err := b.RefreshStatus(context.Background(), s)
+	require.NoError(t, err)
+	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+	assert.True(t, business.ProviderUnavailable(updated))
+
+	other := &models.CheckoutSession{Metadata: map[string]any{business.MetaFailureCode: "INSUFFICIENT_FUNDS"}}
+	assert.False(t, business.ProviderUnavailable(other), "a payer-side failure is an ordinary failure")
+	assert.False(t, business.ProviderUnavailable(nil))
 }
 
 // 8d. RefreshStatus transport error → still processing, nil error.

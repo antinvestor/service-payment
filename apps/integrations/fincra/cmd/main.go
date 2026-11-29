@@ -54,6 +54,14 @@ func main() {
 	logger := svc.Log(ctx)
 	eventsMan := svc.EventsManager()
 
+	if missing := cfg.MissingAccountSettings(); len(missing) > 0 {
+		// The service still starts and stays ready: collections fail with
+		// CREDENTIALS_ERROR ("payments temporarily unavailable" on the pay
+		// page) and webhooks answer 503 until the account is configured.
+		logger.WithField("missing", missing).
+			Warn("Fincra account not configured: payments are unavailable until these are set")
+	}
+
 	paymentCli, err := setupPaymentClient(ctx, cfg)
 	if err != nil {
 		logger.WithError(err).Fatal("could not setup payment client")

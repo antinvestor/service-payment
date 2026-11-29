@@ -38,8 +38,12 @@ type Method struct {
 	Prefixes   []string `json:"prefixes"`
 	Currencies []string `json:"currencies"`
 	Countries  []string `json:"countries"`
-	Redirect   bool     `json:"redirect"`
-	Embed      bool     `json:"embed"` // card form on pay.stawi.org
+	// Redirect marks a provider-hosted page that collects the instrument
+	// itself (Fincra with FINCRA_COLLECTION_MODE=checkout; in direct mode
+	// the Fincra worker still sends a payer without a phone to its hosted
+	// page). Only such methods are offered to payers known by email alone.
+	Redirect bool `json:"redirect"`
+	Embed    bool `json:"embed"` // card form on pay.stawi.org
 	// WholeAmounts marks rails that can only charge whole currency units.
 	// Routes whose provider descriptor says so are always treated this way.
 	WholeAmounts bool `json:"whole_amounts"`
@@ -282,7 +286,8 @@ func IsCardMethod(m Method) bool {
 }
 
 // FilterMethodsForContactKind enforces product rule:
-//   - email contact → card only
+//   - email contact → card, and provider-hosted pages (the provider asks for
+//     the phone or bank details itself)
 //   - phone contact → mobile money and/or card (whatever is already available)
 //   - unknown → no change
 func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
@@ -292,7 +297,7 @@ func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
 	if kind == contactKindEmail {
 		var out []Method
 		for _, m := range methods {
-			if IsCardMethod(m) {
+			if MethodAllowedForContact(m, kind) {
 				out = append(out, m)
 			}
 		}
@@ -305,7 +310,7 @@ func FilterMethodsForContactKind(methods []Method, kind contactKind) []Method {
 // MethodAllowedForContact reports whether method may charge with the given contact kind.
 func MethodAllowedForContact(m Method, kind contactKind) bool {
 	if kind == contactKindEmail {
-		return IsCardMethod(m)
+		return IsCardMethod(m) || m.Redirect
 	}
 	// phone or unknown: any method in the catalog resolution is fine.
 	return true

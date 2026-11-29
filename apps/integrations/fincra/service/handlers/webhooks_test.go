@@ -32,6 +32,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/fincratest"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/handlers"
 	"github.com/pitabwire/frame/v3/security"
+	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,7 +43,9 @@ type fakePaymentClient struct {
 
 	statusReq *commonv1.StatusUpdateRequest
 	claims    *security.AuthenticationClaims
-	err       error
+	// named is the tenancy the client sends as X-Tenant-Id / X-Partition-Id.
+	named util.TenancyInfo
+	err   error
 }
 
 func (f *fakePaymentClient) StatusUpdate(
@@ -51,6 +54,7 @@ func (f *fakePaymentClient) StatusUpdate(
 ) (*commonv1.StatusUpdateResponse, error) {
 	f.statusReq = req
 	f.claims = security.ClaimsFromContext(ctx)
+	f.named = util.GetTenancy(ctx)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -405,7 +409,7 @@ func tenantConnection(tenantID string) string {
 		`","X-FINCRA_WEBHOOK_SECRET":"tenant-secret"` + binding + `}`
 }
 
-func (h *harness) postWithSettings(t *testing.T, settings *fakeSettings, target, body, signature string) *httptest.ResponseRecorder {
+func (h *harness) postWithSettings(t *testing.T, settings settingsv1connect.SettingsServiceClient, target, body, signature string) *httptest.ResponseRecorder {
 	t.Helper()
 	server := handlers.NewFincraWebhookServer(h.payment, client.NewClient(), credentials.NewResolver(settings, h.cfg))
 	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))

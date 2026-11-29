@@ -367,7 +367,7 @@ func TestASettledStatusIsFinal(t *testing.T) {
 			f := newContinuationFixture(tt.settled, nil)
 			events := &emittedStatuses{}
 			f.pb.eventMan = events
-			resp, err := f.pb.StatusUpdate(context.Background(), update(tt.update))
+			resp, err := f.pb.StatusUpdate(internalCaller(context.Background()), update(tt.update))
 			require.NoError(t, err)
 			if tt.saved {
 				require.Len(t, events.saved, 1)

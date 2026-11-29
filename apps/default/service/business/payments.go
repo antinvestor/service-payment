@@ -48,6 +48,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
 )
 
 func NewPaymentBusiness(
@@ -498,6 +499,9 @@ func (pb *paymentBusiness) Status(
 	var extras data.JSONMap
 	extras = extras.FromProtoStruct(statusReq.GetExtras())
 	entityType := extras.GetString("entity_type")
+	if _, err := pb.requireStatusEntity(ctx, statusReq.GetId(), entityType); err != nil {
+		return nil, err
+	}
 
 	status, err := pb.statusRepo.GetByEntity(ctx, statusReq.GetId(), entityType)
 	if err != nil {
@@ -524,6 +528,11 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
+	owner, err := pb.requireStatusEntity(ctx, req.GetId(), entityType)
+	if err != nil {
+		logger.WithError(err).WithField("entity_type", entityType).Warn("status update for no record in the caller's tenancy")
+		return nil, err
+	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update
 	// (a redelivered worker message, a webhook arriving after the worker's
@@ -546,6 +555,11 @@ func (pb *paymentBusiness) StatusUpdate(
 		Extra:      extras,
 	}
 	status.GenID(ctx)
+	if owner != nil {
+		// A status belongs to its prompt's or payment's tenancy, whoever
+		// relays it (an integration worker's token is the root partition's).
+		status.TenantID, status.PartitionID, status.AccessID = owner.TenantID, owner.PartitionID, owner.AccessID
+	}
 
 	if err = pb.eventMan.Emit(ctx, events.EventNameStatusSave, status); err != nil {
 		logger.WithError(err).Warn("could not emit status save")
@@ -553,6 +567,88 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// Status entity types whose record a status update must find.
+const (
+	entityTypePrompt  = "prompt"
+	entityTypePayment = "payment"
+)
+
+// requireStatusEntity checks that the prompt or payment a status call is
+// about exists and belongs to the caller (callerOwns). A record in another
+// tenancy, or no record, is not found: a status is never read or written
+// across tenants. Other entity types are not checked.
+func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityType string) (*data.BaseModel, error) {
+	var owner *data.BaseModel
+	switch entityType {
+	case entityTypePrompt:
+		if pb.promptRepo == nil {
+			return nil, nil
+		}
+		p, err := pb.promptRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("status of prompt %s: %w", id, err)
+		}
+		owner = &p.BaseModel
+	case entityTypePayment:
+		if pb.paymentRepo == nil {
+			return nil, nil
+		}
+		p, err := pb.paymentRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("status of payment %s: %w", id, err)
+		}
+		owner = &p.BaseModel
+	default:
+		return nil, nil
+	}
+	if !callerOwns(ctx, owner) {
+		return nil, fmt.Errorf("%s %s is not in the caller's tenancy: %w", entityType, id, gorm.ErrRecordNotFound)
+	}
+	return owner, nil
+}
+
+// scopeToCaller adds the caller's tenancy to a search. An internal caller
+// that names no tenancy is left to RLS (its token's tenancy binds it).
+func scopeToCaller(ctx context.Context, filters map[string]any) (map[string]any, error) {
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil {
+		return nil, connect.NewError(connect.CodeUnauthenticated, "no caller")
+	}
+	if claims.IsInternalSystem() && util.GetTenancy(ctx) == nil {
+		return filters, nil
+	}
+	if claims.GetTenantID() == "" || claims.GetPartitionID() == "" {
+		return nil, connect.NewError(connect.CodePermissionDenied, "the caller has no tenancy")
+	}
+	if filters == nil {
+		filters = map[string]any{}
+	}
+	filters["tenant_id = ?"] = claims.GetTenantID()
+	filters["partition_id = ?"] = claims.GetPartitionID()
+	return filters, nil
+}
+
+// callerOwns reports whether the record belongs to the caller's tenancy:
+// the tenancy an internal caller names (X-Tenant-Id / X-Partition-Id, which
+// Frame applies only when both are set), otherwise the token's own. An
+// internal caller that names no tenancy (an integration worker relaying a
+// provider outcome) is trusted; Frame's RLS still scopes its reads. A caller
+// with an incomplete tenancy owns nothing.
+func callerOwns(ctx context.Context, owner *data.BaseModel) bool {
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil {
+		return false
+	}
+	if claims.IsInternalSystem() && util.GetTenancy(ctx) == nil {
+		return true
+	}
+	tenantID, partitionID := claims.GetTenantID(), claims.GetPartitionID()
+	if tenantID == "" || partitionID == "" {
+		return false
+	}
+	return owner.TenantID == tenantID && owner.PartitionID == partitionID
 }
 
 func (pb *paymentBusiness) convertPaymentsToAPI(
@@ -598,6 +694,10 @@ func (pb *paymentBusiness) Search(
 
 	andFilters, orFilters, err := paymentSearchFilters(searchQuery)
 	if err != nil {
+		return nil, err
+	}
+	// The caller's tenancy bounds every search (defence in depth beside RLS).
+	if andFilters, err = scopeToCaller(ctx, andFilters); err != nil {
 		return nil, err
 	}
 	if len(andFilters) > 0 {
@@ -673,6 +773,10 @@ func (pb *paymentBusiness) Release(
 	if err != nil {
 		logger.WithError(err).Warn("could not fetch payment by id")
 		return nil, err
+	}
+	if !callerOwns(ctx, &p.BaseModel) {
+		logger.Warn("release of a payment outside the caller's tenancy refused")
+		return nil, fmt.Errorf("payment %s is not in the caller's tenancy: %w", p.GetID(), gorm.ErrRecordNotFound)
 	}
 
 	if !p.IsReleased() {

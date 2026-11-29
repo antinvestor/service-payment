@@ -103,16 +103,64 @@ session expiry.
 
 ## Tenancy and webhooks
 
-Set one webhook URL per Fincra environment on the dashboard:
+Set one webhook URL per Fincra environment on the dashboard. Three path forms
+are served; anything else under `/webhook/fincra` is 404:
 
 ```
-POST https://<integration>/webhook/fincra?tenant_id=…&partition_id=…[&connection=…]
+POST https://<integration>/webhook/fincra                               tenancy from the record
+POST https://<integration>/webhook/fincra/{tenant_id}                   narrowed to a tenant
+POST https://<integration>/webhook/fincra/{tenant_id}/{partition_id}    narrowed to a partition
 ```
+
+Path ids must be xids (20 characters, `0-9a-v`). The older
+`?tenant_id=…&partition_id=…` query form is still read; a query id that
+repeats a path id must agree with it (else 404). `?connection=…` selects a
+named settings connection as before.
+
+- The URL tenancy is untrusted: it only narrows. It picks the account that
+  verifies the signature (the settings connection
+  `tenant:<tenant_id>/partition:<partition_id>`, then `tenant:<tenant_id>`,
+  each bound to that tenancy through `X-FINCRA_TENANT_ID` /
+  `X-FINCRA_PARTITION_ID`; without one, or without a settings service, the
+  service's own account), and it is the only tenancy the outcome may be
+  recorded under. A settings error fails closed (503); a connection bound to
+  another tenancy is refused (503).
+- The signature is verified before anything is read or recorded. The record is
+  then re-read from Fincra; tenancy in its metadata that differs from the URL
+  is refused (403, logged with both tenancies). The status update runs under
+  the URL tenancy, so the payment service looks the prompt up only within it;
+  a record it does not hold there is answered 404.
+- Fincra's hosted checkout API takes no per-transaction webhook URL (only the
+  dashboard one), so a shared Fincra account uses the plain form and hosted
+  checkouts are attributed from their metadata. The tenancy forms are for a
+  tenant's (or partition's) own Fincra account, whose dashboard carries that
+  tenancy's URL.
 
 - Hosted checkouts store `tenant_id` / `partition_id` / `prompt_id` in Fincra
   `metadata`; the verified record's metadata wins over the URL.
 - Direct charges send a per-request `webhookUrl` built from
-  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy and connection.
+  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy in the path
+  (`/webhook/fincra/{tenant_id}/{partition_id}`) and the account that made the
+  charge as a query: `connection=<name>`, or `account=default` for the
+  service's own account. A minted URL is therefore verified with that account,
+  never with another account the tenancy holds; `account` takes no other value
+  and is not combined with `connection` (404).
+- The status update names the URL tenancy to the payment service
+  (`X-Tenant-Id` / `X-Partition-Id`; Frame applies it only when both ids are
+  set, so a webhook resolving to half a tenancy is refused 422, as is a
+  tenant-wide connection's webhook without a partition). Payment's tables are
+  under Frame's fail-closed RLS, and `StatusUpdate`, `Status`, `Release` and
+  `Search` also check the record against the caller (the named tenancy, or a
+  token's own; an internal caller naming none is a trusted platform worker).
+  A record outside the caller's tenancy is not found (the webhook answers
+  404), and a status is stamped with its prompt's or payment's tenancy.
+- Settings lookups for tenancy connections, which unsigned requests can
+  cause, are bounded: missing connections are remembered for 5 minutes
+  (Frame in-memory cache, at most 100k names) and lookups are rate-limited to
+  5/s with a burst of 20; beyond that the webhook answers 503 and Fincra
+  delivers again.
+- In direct mode a mobile money prompt without a phone (a payer known only by
+  email) goes to the hosted checkout, which asks for the phone.
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes
   neither a per-request `webhookUrl` nor `metadata`. A Fincra account's payout
   results are therefore recorded under the tenancy (and `connection`) on that

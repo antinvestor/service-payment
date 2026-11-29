@@ -35,6 +35,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -1043,6 +1044,7 @@ func (b *CheckoutBusiness) Pay(
 
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
+	delete(session.Metadata, MetaFailureCode)
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1198,7 +1200,7 @@ func (b *CheckoutBusiness) sendPrompt(
 		Extra:  extra,
 	}
 
-	resp, respErr := b.paymentCli.InitiatePrompt(ctx, promptReq)
+	resp, respErr := b.paymentCli.InitiatePrompt(sessionTenancy(ctx, session), promptReq)
 	if respErr != nil {
 		return "", fmt.Errorf("initiate prompt: %w", respErr)
 	}
@@ -1289,7 +1291,7 @@ func (b *CheckoutBusiness) Authorize(
 		Route:  route,
 		Extra:  extra,
 	}
-	if _, err := b.paymentCli.InitiatePrompt(ctx, promptReq); err != nil {
+	if _, err := b.paymentCli.InitiatePrompt(sessionTenancy(ctx, session), promptReq); err != nil {
 		return nil, fmt.Errorf("authorize prompt: %w", err)
 	}
 	return session, nil
@@ -1446,7 +1448,7 @@ func (b *CheckoutBusiness) RefreshStatus(
 	var current *commonv1.StatusResponse
 	currentMismatch := false
 	for _, promptID := range promptIDs {
-		resp, ok := b.pollPrompt(ctx, promptID)
+		resp, ok := b.pollPrompt(sessionTenancy(ctx, session), promptID)
 		if !ok {
 			continue
 		}
@@ -1481,6 +1483,10 @@ func (b *CheckoutBusiness) RefreshStatus(
 		return session, nil
 	}
 	if current.GetStatus() == commonv1.STATUS_FAILED {
+		if code := firstStringField(current.GetExtras().GetFields(), "failure_code"); code != "" {
+			session.Metadata = ensureMetadata(session.Metadata)
+			session.Metadata[MetaFailureCode] = code
+		}
 		return b.failSession(ctx, session)
 	}
 	// Capture provider next steps (3DS URL, PIN/OTP, charge/token ids) while processing.
@@ -1575,6 +1581,39 @@ func (b *CheckoutBusiness) promptStillLive(session *models.CheckoutSession) bool
 		timeout = time.Duration(b.cfg.PromptTimeoutSeconds) * time.Second
 	}
 	return b.now().Before(session.LastAttemptAt.Add(timeout))
+}
+
+// sessionTenancy names the session's tenancy on calls to the payment service
+// (the client sends it as X-Tenant-Id / X-Partition-Id), so the prompt is
+// raised in the payer's partition: its payment routes there (the partition's
+// rx route and receipt) and the provider's record carries that tenancy. The
+// hosted page's requests carry no claims of their own.
+func sessionTenancy(ctx context.Context, session *models.CheckoutSession) context.Context {
+	if session == nil || session.TenantID == "" || session.PartitionID == "" {
+		return ctx
+	}
+	return util.SetTenancy(ctx, &security.AuthenticationClaims{
+		TenantID: session.TenantID, PartitionID: session.PartitionID, AccessID: session.AccessID,
+	})
+}
+
+// MetaFailureCode is the session metadata key holding the failure_code of
+// the current prompt when it failed.
+const MetaFailureCode = "_failure_code"
+
+// FailureCodeProviderUnavailable is the failure_code a rail reports when
+// its provider account is not configured (Fincra CREDENTIALS_ERROR): the
+// payer did nothing wrong and cannot pay with that rail for now.
+const FailureCodeProviderUnavailable = "CREDENTIALS_ERROR"
+
+// ProviderUnavailable reports whether the session's last attempt failed
+// because the rail's provider is not configured.
+func ProviderUnavailable(session *models.CheckoutSession) bool {
+	if session == nil || session.Metadata == nil {
+		return false
+	}
+	code, _ := session.Metadata[MetaFailureCode].(string)
+	return strings.EqualFold(code, FailureCodeProviderUnavailable)
 }
 
 // defaultPromptTimeout applies when CHECKOUT_PROMPT_TIMEOUT_SECONDS is unset.

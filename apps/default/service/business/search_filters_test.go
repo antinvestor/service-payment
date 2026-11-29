@@ -97,7 +97,7 @@ func (s *paymentSearchSuite) business() (context.Context, *paymentBusiness) {
 			State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_QUEUED.Number()),
 		}))
 	}
-	return ctx, pb
+	return internalCaller(ctx), pb
 }
 
 func (s *paymentSearchSuite) search(ctx context.Context, pb *paymentBusiness, req *commonv1.SearchRequest) ([]*paymentv1.Payment, error) {

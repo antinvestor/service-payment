@@ -16,6 +16,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
@@ -23,6 +24,9 @@ import (
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
+	"connectrpc.com/connect/v2"
+	"github.com/pitabwire/util"
+
 	"github.com/antinvestor/service-payments/apps/default/service/business"
 	"github.com/antinvestor/service-payments/pkg/connecterr"
 )
@@ -150,7 +154,7 @@ func (ps *PaymentServer) Search(
 ) error {
 	resultPipe, err := ps.PaymentBusiness.Search(ctx, req)
 	if err != nil {
-		return connecterr.From(err)
+		return searchError(ctx, err)
 	}
 
 	// Read from the result pipe and stream back to client
@@ -161,7 +165,7 @@ func (ps *PaymentServer) Search(
 		}
 
 		if result.IsError() {
-			return result.Error()
+			return searchError(ctx, result.Error())
 		}
 
 		// Stream each payment back to the client
@@ -170,6 +174,21 @@ func (ps *PaymentServer) Search(
 			return connecterr.From(err)
 		}
 	}
+}
+
+// searchError returns a search failure to the caller: connect and context
+// errors keep their code; anything else may carry database text, so it is
+// logged and replaced by a plain Internal error.
+func searchError(ctx context.Context, err error) error {
+	var connectErr *connect.Error
+	if errors.As(err, &connectErr) {
+		return connectErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return connecterr.From(err)
+	}
+	util.Log(ctx).WithError(err).Error("payment search failed")
+	return connect.NewError(connect.CodeInternal, "payment search failed")
 }
 
 func (ps *PaymentServer) Reconcile(

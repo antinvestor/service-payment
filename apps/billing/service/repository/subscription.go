@@ -166,7 +166,7 @@ func (r *subscriptionRepository) SearchAsESQ(
 				result := r.Pool().DB(ctx, true).Where(sqlQuery.sql, sqlQuery.args...).
 					Offset(sqlQuery.offset).Limit(sqlQuery.batchSize).Find(&list)
 				if result.Error != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(result.Error))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, result.Error))
 				}
 
 				if err := jobResult.WriteResult(ctx, list); err != nil {

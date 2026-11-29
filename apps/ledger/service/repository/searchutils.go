@@ -15,12 +15,16 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pitabwire/util"
 	"gorm.io/gorm/schema"
 
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -110,6 +114,70 @@ func jsonify(input interface{}) string {
 	return string(j)
 }
 
+// Search comparison operators.
+const (
+	opIs    = "is"
+	opIsNot = "isnot"
+	opIn    = "in"
+	opNotIn = "notin"
+	opNin   = "nin"
+)
+
+// searchOps are the comparison operators a field or range may use.
+var searchOps = map[string]struct{}{
+	"eq": {}, "ne": {}, "gt": {}, "lt": {}, "gte": {}, "lte": {}, "like": {}, "notlike": {},
+	opIs: {}, opIsNot: {}, opIn: {}, opNotIn: {}, opNin: {},
+}
+
+func isListOp(op string) bool { return op == opIn || op == opNotIn || op == opNin }
+
+func isScalar(v interface{}) bool {
+	switch v.(type) {
+	case string, float64, bool:
+		return true
+	default:
+		return false
+	}
+}
+
+func invalidSearchValue(kind, key, op, why string) apperrors.ApplicationError {
+	return apperrors.ErrSearchQueryHasInvalidFormat.Extend(fmt.Sprintf("%s %q %s: %s", kind, key, op, why))
+}
+
+// validateComparisons checks each operator and the shape of its value:
+// is/isnot take null, the list operators a non-empty array of scalars, and
+// every other operator a scalar.
+func validateComparisons(items []map[string]map[string]interface{}, kind string) apperrors.ApplicationError {
+	for _, item := range items {
+		for key, comparison := range item {
+			for op, value := range comparison {
+				if _, ok := searchOps[op]; !ok {
+					return invalidSearchValue(kind, key, op, "unknown operator")
+				}
+				switch {
+				case op == opIs || op == opIsNot:
+					if value != nil {
+						return invalidSearchValue(kind, key, op, "value must be null")
+					}
+				case isListOp(op):
+					values, ok := value.([]interface{})
+					if !ok || len(values) == 0 {
+						return invalidSearchValue(kind, key, op, "value must be a non-empty array")
+					}
+					for _, v := range values {
+						if !isScalar(v) {
+							return invalidSearchValue(kind, key, op, "array items must be strings, numbers or booleans")
+						}
+					}
+				case !isScalar(value):
+					return invalidSearchValue(kind, key, op, "value must be a string, number or boolean")
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func sqlComparisonOp(op string) string {
 	switch op {
 	case "gt":
@@ -126,16 +194,24 @@ func sqlComparisonOp(op string) string {
 		return "LIKE"
 	case "notlike":
 		return "NOT LIKE"
-	case "is":
+	case opIs:
 		return "IS"
-	case "isnot":
+	case opIsNot:
 		return "IS NOT"
-	case "in":
+	case opIn:
 		return "IN"
-	case "notin":
+	case opNotIn, opNin:
 		return "NOT IN"
 	}
 	return "="
+}
+
+// nullCheck returns "IS NULL" or "IS NOT NULL" for the is/isnot operators.
+func nullCheck(op string) string {
+	if op == opIsNot {
+		return "IS NOT NULL"
+	}
+	return "IS NULL"
 }
 
 // convertTermsToSQL matches each term by jsonb containment of data's key.
@@ -171,37 +247,37 @@ func convertRangesToSQL(ranges []map[string]map[string]interface{}) ([]string, [
 }
 
 // getSQLConditionAndArgsFromRange compares data's key with value. The key is
-// always the first bind parameter of each comparison.
+// always the first bind parameter of each comparison. The value has been
+// checked by validateComparisons.
 func getSQLConditionAndArgsFromRange(key string, op string, value interface{}) (string, []interface{}) {
-	getConditionAndArgs := func(op string, val interface{}) (string, []interface{}) {
-		switch val.(type) {
-		case int, int8, int16, int32, int64, float32, float64:
+	compare := func(op string, val interface{}) (string, []interface{}) {
+		if _, ok := val.(float64); ok {
 			return fmt.Sprintf("(data ->> ?::text)::float %s ?", sqlComparisonOp(op)), []interface{}{key, val}
-		case nil:
-			return fmt.Sprintf("data ->> ?::text %s NULL", sqlComparisonOp(op)), []interface{}{key}
-		default:
-			return fmt.Sprintf("data ->> ?::text %s ?", sqlComparisonOp(op)), []interface{}{key, val}
 		}
+		return fmt.Sprintf("data ->> ?::text %s ?", sqlComparisonOp(op)), []interface{}{key, val}
 	}
 
-	switch op {
-	case "in", "nin":
-		// Convert IN, NOT IN condition to OR of EQ and NE conditions
-		opnew := "eq"
-		if op == "nin" {
-			opnew = "ne"
+	switch {
+	case op == opIs || op == opIsNot:
+		return "data ->> ?::text " + nullCheck(op), []interface{}{key}
+	case isListOp(op):
+		// in matches any listed value; nin/notin matches none of them. The
+		// group is parenthesised so it stays one operand of the enclosing AND.
+		cmp, join := "eq", " OR "
+		if op != opIn {
+			cmp, join = "ne", " AND "
 		}
 		values, _ := value.([]interface{})
 		conditions := make([]string, 0, len(values))
 		args := []interface{}{}
 		for _, val := range values {
-			c, a := getConditionAndArgs(opnew, val)
+			c, a := compare(cmp, val)
 			conditions = append(conditions, c)
 			args = append(args, a...)
 		}
-		return strings.Join(conditions, " OR "), args
+		return "(" + strings.Join(conditions, join) + ")", args
 	default:
-		return getConditionAndArgs(op, value)
+		return compare(op, value)
 	}
 }
 
@@ -215,6 +291,10 @@ func convertFieldsToSQL(
 		var conditions []string
 		for key, comparison := range field {
 			for op, value := range comparison {
+				if op == opIs || op == opIsNot {
+					conditions = append(conditions, cols[key]+" "+nullCheck(op))
+					continue
+				}
 				conditions = append(conditions, fmt.Sprintf("%s %s ?", cols[key], sqlComparisonOp(op)))
 				args = append(args, value)
 			}
@@ -222,4 +302,18 @@ func convertFieldsToSQL(
 		where = append(where, "("+strings.Join(conditions, " AND ")+")")
 	}
 	return where, args
+}
+
+// searchQueryError converts a database error from running a search. A
+// Postgres data exception (SQLSTATE class 22: a value that does not fit the
+// compared column, such as "abc" against a numeric) is the caller's query;
+// anything else is a system failure. The database text is logged, never
+// returned.
+func searchQueryError(ctx context.Context, err error) apperrors.ApplicationError {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+		return apperrors.ErrSearchQueryHasInvalidFormat.Extend("a search value does not match the type of its field")
+	}
+	util.Log(ctx).WithError(err).Error("search query failed")
+	return apperrors.ErrSystemFailure
 }

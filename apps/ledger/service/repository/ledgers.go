@@ -108,7 +108,7 @@ func (l *ledgerRepository) paginateLedgerSearch(
 			if data.ErrorIsNoRows(dbErr) {
 				return jobResult.WriteError(ctx, apperrors.ErrLedgerNotFound)
 			}
-			return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(dbErr))
+			return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 		}
 
 		errR := jobResult.WriteResult(ctx, ledgerList)

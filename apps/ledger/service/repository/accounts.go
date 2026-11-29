@@ -246,10 +246,7 @@ func (a *accountRepository) paginateAccountSearch(
 			if data.ErrorIsNoRows(dbErr) {
 				return jobResult.WriteError(ctx, apperrors.ErrAccountsNotFound)
 			}
-			return jobResult.WriteError(
-				ctx,
-				apperrors.ErrSystemFailure.Override(dbErr).Extend("Query execution error"),
-			)
+			return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 		}
 
 		dbErr = jobResult.WriteResult(ctx, accountList)

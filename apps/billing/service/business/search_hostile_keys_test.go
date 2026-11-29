@@ -119,3 +119,59 @@ func requireInvalidSearchKeys(t *testing.T, err error, msgAndArgs ...any) {
 	require.True(t, errors.As(err, &appErr), "want an application error, got %v", err)
 	require.Equal(t, apperrors.ErrSearchQueryHasInvalidKeys.ErrorCode(), appErr.ErrorCode(), msgAndArgs...)
 }
+
+// TestSearch_OperatorsValuesAndPaging covers the comparison and paging rules
+// the billing searches share with ledger.
+func (ss *SearchKeysSuite) TestSearch_OperatorsValuesAndPaging() {
+	ss.WithTestDependencies(ss.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ss.CreateService(t, dep)
+		ctx = ss.WithAuthClaims(ctx, "tenant-o", "partition-o", util.IDString())
+
+		for _, ch := range []string{"web", "app"} {
+			_, err := resources.SubscriptionBusiness.CreateSubscription(ctx, &models.Subscription{
+				ProfileID: util.IDString(), PlanID: util.IDString(), CatalogVersionID: util.IDString(),
+				Currency: "KES", Data: map[string]any{"channel": ch},
+			})
+			require.NoError(t, err)
+		}
+
+		for name, tc := range map[string]struct {
+			q    string
+			want int
+		}{
+			"nin excludes every listed value": {`{"query":{"must":{"ranges":[{"channel":{"nin":["web","app"]}}]}}}`, 0},
+			"nin one value":                   {`{"query":{"must":{"ranges":[{"channel":{"nin":["web"]}}]}}}`, 1},
+			"in stays one AND operand":        {`{"query":{"must":{"ranges":[{"channel":{"eq":"nomatch","in":["web","app"]}}]}}}`, 0},
+			"range isnot null":                {`{"query":{"must":{"ranges":[{"channel":{"isnot":null}}]}}}`, 2},
+			"field is null":                   {`{"query":{"must":{"fields":[{"id":{"is":null}}]}}}`, 0},
+			"field isnot null":                {`{"query":{"must":{"fields":[{"id":{"isnot":null}}]}}}`, 2},
+			"second page":                     {`{"from":1,"size":1,"query":{"must":{"fields":[{"currency":{"eq":"KES"}}]}}}`, 1},
+			"past the end":                    {`{"from":2,"size":1,"query":{"must":{"fields":[{"currency":{"eq":"KES"}}]}}}`, 0},
+			"no conditions second page":       {`{"from":1,"size":1}`, 1},
+		} {
+			got, err := searchSubscriptions(ctx, resources, tc.q)
+			require.NoError(t, err, name)
+			require.Len(t, got, tc.want, name)
+		}
+
+		for name, q := range map[string]string{
+			"field array value":   `{"query":{"must":{"fields":[{"id":{"eq":["a","b"]}}]}}}`,
+			"field object value":  `{"query":{"must":{"fields":[{"id":{"eq":{"a":"b"}}}]}}}`,
+			"field in empty":      `{"query":{"must":{"fields":[{"id":{"in":[]}}]}}}`,
+			"field unknown op":    `{"query":{"must":{"fields":[{"id":{"eq) OR (1=1":"x"}}]}}}`,
+			"field type mismatch": `{"query":{"must":{"fields":[{"created_at":{"gt":"not-a-time"}}]}}}`,
+			"range in non-array":  `{"query":{"must":{"ranges":[{"channel":{"in":"web"}}]}}}`,
+			"range nested op":     `{"query":{"must":{"ranges":[{"channel":{"eq":{"gt":1}}}]}}}`,
+			"range type mismatch": `{"query":{"must":{"ranges":[{"channel":{"gt":1e308}}]}}}`,
+		} {
+			got, err := searchSubscriptions(ctx, resources, q)
+			var appErr apperrors.ApplicationError
+			require.True(t, errors.As(err, &appErr), "%s: want an application error, got %v", name, err)
+			require.Contains(t, []int32{
+				apperrors.ErrSearchQueryHasInvalidFormat.ErrorCode(),
+				apperrors.ErrSearchQueryHasInvalidKeys.ErrorCode(),
+			}, appErr.ErrorCode(), "%s: %v", name, err)
+			require.Empty(t, got, name)
+		}
+	})
+}

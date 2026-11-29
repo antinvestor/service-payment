@@ -15,8 +15,17 @@
 package business
 
 import (
+	"context"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pitabwire/util"
+
+	"github.com/antinvestor/service-payments/pkg/connecterr"
 )
 
 // SearchRequest.properties name payment columns that become SQL. frame's
@@ -41,6 +50,13 @@ var defaultPaymentSearchColumns = []string{"id", "transaction_id", "reference_id
 // (query matched against each requested property) for a payment search. Any
 // property outside the allow-list is an InvalidArgument error.
 func paymentSearchFilters(req *commonv1.SearchRequest) (and, or map[string]any, err error) {
+	for field, text := range map[string]string{"id_query": req.GetIdQuery(), "query": req.GetQuery()} {
+		if !storableText(text) {
+			return nil, nil, connect.Errorf(connect.CodeInvalidArgument,
+				"search %s: must be valid UTF-8 without NUL characters", field)
+		}
+	}
+
 	if id := req.GetIdQuery(); id != "" {
 		and = map[string]any{"id = ?": id}
 	}
@@ -63,4 +79,36 @@ func paymentSearchFilters(req *commonv1.SearchRequest) (and, or map[string]any, 
 		or[prop+" = ?"] = q
 	}
 	return and, or, nil
+}
+
+// storableText reports whether Postgres can compare s with a text column:
+// valid UTF-8 with no NUL character.
+func storableText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// errPaymentSearchFailed is what a caller sees when a search fails inside
+// the service; the cause is logged.
+var errPaymentSearchFailed = connect.NewError(connect.CodeInternal, "payment search failed")
+
+// paymentSearchError converts an error from running a payment search into
+// one safe to return: connect and context errors keep their code, a
+// Postgres data exception (SQLSTATE class 22) is InvalidArgument, and
+// anything else is logged and returned as errPaymentSearchFailed. Database
+// text never reaches the caller.
+func paymentSearchError(ctx context.Context, err error) error {
+	var connectErr *connect.Error
+	switch {
+	case errors.As(err, &connectErr):
+		return connectErr
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return connecterr.From(err)
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+		return connect.NewError(connect.CodeInvalidArgument, "search value is not valid")
+	}
+	util.Log(ctx).WithError(err).Error("payment search failed")
+	return errPaymentSearchFailed
 }

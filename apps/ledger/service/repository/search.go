@@ -95,25 +95,34 @@ type SearchRawQuery struct {
 
 // SearchSQLQuery hold information of search SQL query.
 type SearchSQLQuery struct {
-	sql    string
-	args   []interface{}
+	sql  string
+	args []interface{}
+	// offset is the row to read the next batch from; it starts at the
+	// query's "from". limit is the most rows to return (the query's "size")
+	// and loaded how many have been returned so far.
 	offset int
 	limit  int
+	loaded int
 
 	batchSize int
 }
 
+// canLoad reports whether another batch should be read: fewer than limit
+// rows have been returned so far and the last batch was full.
 func (sq *SearchSQLQuery) canLoad() bool {
-	return sq.offset < sq.limit
+	return sq.loaded < sq.limit && sq.batchSize > 0
 }
 
+// stop records a batch of loadedCount rows read at offset, advances to the
+// next batch and reports whether the search is complete.
 func (sq *SearchSQLQuery) stop(loadedCount int) bool {
+	full := loadedCount >= sq.batchSize
 	sq.offset += loadedCount
-	if sq.offset+sq.batchSize > sq.limit {
-		sq.batchSize = sq.limit - sq.offset
+	sq.loaded += loadedCount
+	if remaining := sq.limit - sq.loaded; remaining < sq.batchSize {
+		sq.batchSize = remaining
 	}
-
-	return loadedCount < sq.batchSize
+	return !full || !sq.canLoad()
 }
 
 // NewSearchRawQuery returns a new instance of `SearchRawQuery`.
@@ -153,6 +162,10 @@ func NewSearchRawQuery(
 		validateJSONKeys(should.Terms, "term"),
 		validateJSONKeys(must.RangeItems, "range"),
 		validateJSONKeys(should.RangeItems, "range"),
+		validateComparisons(must.Fields, "field"),
+		validateComparisons(should.Fields, "field"),
+		validateComparisons(must.RangeItems, "range"),
+		validateComparisons(should.RangeItems, "range"),
 	} {
 		if err != nil {
 			return nil, err
@@ -195,16 +208,6 @@ func (rawQuery *SearchRawQuery) ToQueryConditions() *SearchSQLQuery {
 	rangesWhere, rangesArgs = convertRangesToSQL(shouldClause.RangeItems)
 	shouldWhere = append(shouldWhere, rangesWhere...)
 	conditionArgs = append(conditionArgs, rangesArgs...)
-
-	if len(mustWhere) == 0 && len(shouldWhere) == 0 {
-		return &SearchSQLQuery{
-			sql:       conditionSQL,
-			args:      conditionArgs,
-			offset:    0,
-			limit:     SystemBatchSize,
-			batchSize: SystemBatchSize,
-		}
-	}
 
 	if len(mustWhere) != 0 {
 		conditionSQL += "(" + strings.Join(mustWhere, " AND ") + ")"

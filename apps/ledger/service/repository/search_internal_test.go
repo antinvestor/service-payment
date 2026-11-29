@@ -16,6 +16,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -161,22 +162,40 @@ func TestToQueryConditions_WithMustAndShould(t *testing.T) {
 	assert.Contains(t, sq.sql, "AND")
 }
 
-func TestSearchSQLQuery_CanLoad(t *testing.T) {
-	sq := &SearchSQLQuery{offset: 0, limit: 100}
-	assert.True(t, sq.canLoad())
+func TestSearchSQLQuery_Paging(t *testing.T) {
+	cases := []struct {
+		name          string
+		from, size    int
+		batches       []int // rows each batch returns
+		wantOffsets   []int // offset each batch is read from
+		wantBatchSize []int // rows each batch asks for
+	}{
+		{"one short batch", 0, 100, []int{10}, []int{0}, []int{30}},
+		{"full batches then short", 0, 100, []int{30, 30, 5}, []int{0, 30, 60}, []int{30, 30, 30}},
+		{"size caps the last batch", 0, 40, []int{30, 10}, []int{0, 30}, []int{30, 10}},
+		{"from past size still reads", 5, 1, []int{1}, []int{5}, []int{1}},
+		{"second page of one", 1, 1, []int{1}, []int{1}, []int{1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rq, err := NewSearchRawQuery(context.Background(),
+				fmt.Sprintf(`{"from":%d,"size":%d}`, tc.from, tc.size), ledgerSearchColumns)
+			require.NoError(t, err)
+			sq := rq.ToQueryConditions()
 
-	sq.offset = 100
-	assert.False(t, sq.canLoad())
-}
-
-func TestSearchSQLQuery_Stop(t *testing.T) {
-	sq := &SearchSQLQuery{offset: 0, limit: 100, batchSize: 30}
-	stopped := sq.stop(30)
-	assert.False(t, stopped)
-	assert.Equal(t, 30, sq.offset)
-
-	stopped = sq.stop(10)
-	assert.True(t, stopped)
+			var offsets, sizes []int
+			for _, n := range tc.batches {
+				require.True(t, sq.canLoad())
+				offsets = append(offsets, sq.offset)
+				sizes = append(sizes, sq.batchSize)
+				if sq.stop(n) {
+					break
+				}
+			}
+			assert.Equal(t, tc.wantOffsets, offsets)
+			assert.Equal(t, tc.wantBatchSize, sizes)
+		})
+	}
 }
 
 func TestValidateFieldKeys(t *testing.T) {
@@ -253,20 +272,23 @@ func TestGetSQLConditionAndArgsFromRange_Nil(t *testing.T) {
 	condition, args := getSQLConditionAndArgsFromRange("field", "is", nil)
 	assert.Equal(t, "data ->> ?::text IS NULL", condition)
 	assert.Equal(t, []interface{}{"field"}, args)
+
+	condition, args = getSQLConditionAndArgsFromRange("field", "isnot", nil)
+	assert.Equal(t, "data ->> ?::text IS NOT NULL", condition)
+	assert.Equal(t, []interface{}{"field"}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_In(t *testing.T) {
 	values := []interface{}{"a", "b", "c"}
 	condition, args := getSQLConditionAndArgsFromRange("status", "in", values)
-	assert.Equal(t, "data ->> ?::text = ? OR data ->> ?::text = ? OR data ->> ?::text = ?", condition)
+	assert.Equal(t, "(data ->> ?::text = ? OR data ->> ?::text = ? OR data ->> ?::text = ?)", condition)
 	assert.Equal(t, []interface{}{"status", "a", "status", "b", "status", "c"}, args)
 }
 
 func TestGetSQLConditionAndArgsFromRange_Nin(t *testing.T) {
 	values := []interface{}{"x", "y"}
 	condition, args := getSQLConditionAndArgsFromRange("status", "nin", values)
-	assert.Contains(t, condition, "!=")
-	assert.Contains(t, condition, "OR")
+	assert.Equal(t, "(data ->> ?::text != ? AND data ->> ?::text != ?)", condition)
 	assert.Equal(t, []interface{}{"status", "x", "status", "y"}, args)
 }
 
@@ -312,4 +334,37 @@ func requireInvalidSearchKeys(t *testing.T, err apperrors.ApplicationError, msgA
 	t.Helper()
 	require.NotNil(t, err, msgAndArgs...)
 	require.Equal(t, apperrors.ErrSearchQueryHasInvalidKeys.ErrorCode(), err.ErrorCode(), msgAndArgs...)
+}
+
+func TestConvertFieldsToSQL_NullChecksBindNothing(t *testing.T) {
+	where, args := convertFieldsToSQL([]map[string]map[string]interface{}{
+		{"parent_id": {"is": nil}},
+		{"type": {"isnot": nil}},
+	}, ledgerSearchColumns)
+	assert.Equal(t, []string{"(l.parent_id IS NULL)", "(l.type IS NOT NULL)"}, where)
+	assert.Empty(t, args)
+}
+
+func TestValidateComparisons(t *testing.T) {
+	ok := []map[string]map[string]interface{}{
+		{"a": {"eq": "x", "gt": float64(1), "ne": true}},
+		{"a": {"is": nil, "isnot": nil}},
+		{"a": {"in": []interface{}{"x", float64(2)}, "nin": []interface{}{"y"}, "notin": []interface{}{false}}},
+	}
+	assert.Nil(t, validateComparisons(ok, "range"))
+
+	for name, cmp := range map[string]map[string]interface{}{
+		"unknown op":       {"eq) OR (1=1": "x"},
+		"array scalar op":  {"eq": []interface{}{"x"}},
+		"object value":     {"eq": map[string]interface{}{"a": "b"}},
+		"null eq":          {"eq": nil},
+		"is non-null":      {"is": "true"},
+		"in empty":         {"in": []interface{}{}},
+		"in non-array":     {"in": "x"},
+		"in nested arrays": {"in": []interface{}{[]interface{}{"x"}}},
+	} {
+		err := validateComparisons([]map[string]map[string]interface{}{{"a": cmp}}, "field")
+		require.NotNil(t, err, name)
+		assert.Equal(t, apperrors.ErrSearchQueryHasInvalidFormat.ErrorCode(), err.ErrorCode(), name)
+	}
 }

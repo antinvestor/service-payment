@@ -17,7 +17,9 @@ package business
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
@@ -173,5 +175,90 @@ func TestPaymentSearchFilters_IsInvalidArgumentBeforeSQL(t *testing.T) {
 	var cerr *connect.Error
 	if !errors.As(err, &cerr) || cerr.Code() != connect.CodeInvalidArgument {
 		t.Fatalf("want InvalidArgument, got %v", err)
+	}
+}
+
+// TestSearch_PaymentWithoutStatus: a payment can exist without a status row
+// (Receive saves them through separate events; Send adds one only for some
+// payments; a status emit can fail). Such a payment must be returned with
+// an unknown status, not panic the worker and hang the stream.
+func (s *paymentSearchSuite) TestSearch_PaymentWithoutStatus() {
+	ctx, pb := s.business()
+	s.Require().NoError(pb.paymentRepo.Create(ctx, &models.Payment{
+		BaseModel: data.BaseModel{ID: "pay-search-n"}, ReferenceID: "REF-A", TransactionID: "TX-N",
+	}))
+
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	got, err := s.search(c, pb, &commonv1.SearchRequest{Query: "REF-A", Properties: []string{"reference_id"}})
+	s.Require().NoError(err)
+	byID := map[string]*paymentv1.Payment{}
+	for _, p := range got {
+		byID[p.GetId()] = p
+	}
+	s.Require().Len(byID, 2, "both payments, with and without a status")
+	s.Equal(commonv1.STATUS_UNKNOWN, byID["pay-search-n"].GetStatus())
+	s.Equal(commonv1.STATUS_QUEUED, byID["pay-search-a"].GetStatus())
+}
+
+type panickingStatusRepo struct {
+	repository.StatusRepository
+}
+
+func (panickingStatusRepo) GetByEntityIDList(context.Context, []string, string) (map[string]*models.Status, error) {
+	panic("status lookup exploded")
+}
+
+// TestSearch_WorkerFailureEndsTheSearch: a failure while building results
+// must end the search with an error instead of leaving the stream open.
+func (s *paymentSearchSuite) TestSearch_WorkerFailureEndsTheSearch() {
+	ctx, pb := s.business()
+	pb.statusRepo = panickingStatusRepo{pb.statusRepo}
+
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := s.search(c, pb, &commonv1.SearchRequest{Query: "REF-A", Properties: []string{"reference_id"}})
+	s.Require().Error(err)
+	s.Require().NoError(c.Err(), "the search must end before its deadline")
+	s.Equal(connect.CodeInternal, connect.CodeOf(err))
+	s.NotContains(err.Error(), "exploded", "internal detail must not reach the caller")
+}
+
+// TestSearch_InvalidTextIsInvalidArgument: text Postgres cannot store (a NUL
+// byte, invalid UTF-8) is the caller's error, and the database's message
+// must not reach them.
+func (s *paymentSearchSuite) TestSearch_InvalidTextIsInvalidArgument() {
+	ctx, pb := s.business()
+
+	for name, req := range map[string]*commonv1.SearchRequest{
+		"nul in query":       {Query: "REF-A\x00x", Properties: []string{"reference_id"}},
+		"invalid utf8 query": {Query: "REF-\xffA"},
+		"nul in id query":    {IdQuery: "pay\x00"},
+		"invalid utf8 id":    {IdQuery: "pay-\xfe"},
+	} {
+		s.Run(name, func() {
+			c, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			_, err := s.search(c, pb, req)
+			s.Require().Error(err)
+			s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "error: %v", err)
+			s.NotContains(strings.ToLower(err.Error()), "sqlstate")
+		})
+	}
+}
+
+func TestPaymentSearchError_HidesDatabaseText(t *testing.T) {
+	ctx := context.Background()
+	raw := errors.New(`ERROR: relation "payments" does not exist (SQLSTATE 42P01)`)
+	err := paymentSearchError(ctx, raw)
+	if connect.CodeOf(err) != connect.CodeInternal || strings.Contains(err.Error(), "SQLSTATE") {
+		t.Fatalf("want a clean Internal error, got %v", err)
+	}
+	invalid := connect.NewError(connect.CodeInvalidArgument, "bad")
+	if got := paymentSearchError(ctx, invalid); !errors.Is(got, invalid) {
+		t.Fatalf("connect errors must pass through, got %v", got)
+	}
+	if connect.CodeOf(paymentSearchError(ctx, context.DeadlineExceeded)) != connect.CodeDeadlineExceeded {
+		t.Fatal("deadline must stay DeadlineExceeded")
 	}
 }

@@ -280,7 +280,7 @@ func (t *transactionRepository) SearchAsESQ(
 
 				transactionList, dbErr := t.searchTransactions(ctx, sqlQuery)
 				if dbErr != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(dbErr))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 				}
 				dbErr = jobResult.WriteResult(ctx, transactionList)
 				if dbErr != nil {
@@ -389,7 +389,7 @@ func (t *transactionRepository) SearchEntries(
 
 				err1 := result.Error
 				if err1 != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(err1))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, err1))
 				}
 
 				err1 = jobResult.WriteResult(ctx, transactionEntriesList)

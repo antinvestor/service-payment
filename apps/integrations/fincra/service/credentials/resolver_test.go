@@ -17,6 +17,7 @@ package credentials_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -155,4 +156,19 @@ func TestForTenancyRemembersMissingConnections(t *testing.T) {
 		assert.Equal(t, "sk-env", creds.SecretKey)
 	}
 	assert.Equal(t, 2, settings.calls, "one lookup per connection name (partition, tenant), then remembered")
+}
+
+func TestForTenancyLookupsAreRateLimited(t *testing.T) {
+	settings := &countingSettings{}
+	r := credentials.NewResolver(settings, baseConfig())
+	throttled := 0
+	for i := range 200 {
+		// Distinct tenants: nothing is remembered between them.
+		_, err := r.ForTenancy(context.Background(), fmt.Sprintf("t%03d", i), "")
+		if errors.Is(err, credentials.ErrLookupThrottled) {
+			throttled++
+		}
+	}
+	assert.Positive(t, throttled, "a burst of unsigned tenancy lookups is cut off")
+	assert.LessOrEqual(t, settings.calls, 40, "settings sees at most about the burst")
 }

@@ -291,3 +291,30 @@ func TestWebhookPathSelectsTenancyAccount(t *testing.T) {
 		assert.Nil(t, h.payment.statusReq)
 	})
 }
+
+func TestWebhookIncompleteTenancyIsRefused(t *testing.T) {
+	t.Run("a record and URL naming only a tenant", func(t *testing.T) {
+		h := newHarness(t)
+		h.srv.PutCheckout(&client.CheckoutPayment{
+			Amount: 10, Currency: "USD", Reference: "fcr-p-tenancy01", MerchantReference: "prompt-t1", Status: "success",
+			Metadata: map[string]any{"prompt_id": "prompt-t1", "tenant_id": tenantA},
+		})
+		rr := h.post(t, "/webhook/fincra/"+tenantA, tenancyWebhook, signed(tenancyWebhook))
+		assert.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		assert.Nil(t, h.payment.statusReq, "a half tenancy would reach payment unscoped")
+	})
+
+	t.Run("a tenant-wide connection without a partition", func(t *testing.T) {
+		h := newHarness(t)
+		h.srv.PutCheckout(&client.CheckoutPayment{
+			Amount: 10, Currency: "USD", Reference: "fcr-p-tenancy01", MerchantReference: "prompt-t1", Status: "success",
+		})
+		settings := &tenancySettings{connections: map[string]string{
+			credentials.TenancyConnectionName(tenantA, ""): boundConnection(tenantA, "", "tenant-a-secret"),
+		}}
+		rr := h.postWithSettings(t, settings, "/webhook/fincra/"+tenantA, tenancyWebhook,
+			client.WebhookSignature("tenant-a-secret", []byte(tenancyWebhook)))
+		assert.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		assert.Nil(t, h.payment.statusReq)
+	})
+}

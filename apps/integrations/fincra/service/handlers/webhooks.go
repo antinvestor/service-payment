@@ -211,6 +211,17 @@ func (s *FincraWebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tenancy mismatch", http.StatusForbidden)
 		return
 	}
+	// The payment service applies a named tenancy only when both ids are
+	// set; half of one would be dropped and the update recorded unscoped.
+	// A tenant's own connection must always name its full tenancy.
+	if (tenantID == "") != (partitionID == "") || (creds.Connection != "" && partitionID == "") {
+		logger.WithFields(map[string]any{
+			"connection": creds.Connection, "tenant_id": tenantID, "partition_id": partitionID,
+		}).Error("webhook resolves to an incomplete tenancy, rejecting")
+		s.metrics.WebhookRejected(ctx, kind, "verification_failed")
+		http.Error(w, "incomplete tenancy", http.StatusUnprocessableEntity)
+		return
+	}
 	res.tenantID, res.partitionID = tenantID, partitionID
 	s.record(w, r, kind, res)
 }

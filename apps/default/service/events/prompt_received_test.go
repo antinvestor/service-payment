@@ -85,6 +85,9 @@ func TestReportedAmountMismatch(t *testing.T) {
 		{name: "less paid", reported: data.JSONMap{"amount": "29000", "currency": "UGX"}, want: "amount 29000, asked 30000"},
 		{name: "other currency", reported: data.JSONMap{"amount": "30000", "currency": "KES"}, want: "currency KES, asked UGX"},
 		{name: "unparsable amount", reported: data.JSONMap{"amount": "lots"}, want: `amount "lots" unparsable`},
+		{name: "numeric amount that agrees", reported: data.JSONMap{"amount": float64(30000), "currency": "UGX"}},
+		{name: "numeric amount that differs", reported: data.JSONMap{"amount": 29999.5}, want: "amount 29999.5, asked 30000"},
+		{name: "integer amount that differs", reported: data.JSONMap{"amount": 100}, want: "amount 100, asked 30000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

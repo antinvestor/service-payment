@@ -32,6 +32,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/util"
+	"golang.org/x/time/rate"
 )
 
 // ErrMissingCredentials indicates no Fincra secret key and business id could be resolved.
@@ -46,7 +47,21 @@ type Resolver struct {
 	// hold, so webhooks naming a tenancy (before their signature is checked)
 	// cost one settings lookup per name per absentTTL.
 	absent cache.RawCache
+	// lookups bounds the settings lookups ForTenancy makes (webhooks naming
+	// a tenancy reach it before their signature is checked).
+	lookups *rate.Limiter
 }
+
+// Settings lookups for tenancy connections: a sustained rate and a burst.
+// Beyond them ForTenancy fails closed (the webhook answers 503 and Fincra
+// delivers again later).
+const (
+	tenancyLookupsPerSecond = 5
+	tenancyLookupBurst      = 20
+)
+
+// ErrLookupThrottled means too many tenancy connection lookups were asked for.
+var ErrLookupThrottled = errors.New("too many Fincra connection lookups; retry later")
 
 // absentTTL bounds how long a missing tenancy connection is remembered: a
 // connection added later takes effect within it.
@@ -54,7 +69,10 @@ const absentTTL = 5 * time.Minute
 
 // NewResolver creates a credential resolver.
 func NewResolver(settingsCli settingsv1connect.SettingsServiceClient, cfg *config.FincraConfig) *Resolver {
-	return &Resolver{settingsCli: settingsCli, cfg: cfg, absent: cache.NewInMemoryCache()}
+	return &Resolver{
+		settingsCli: settingsCli, cfg: cfg, absent: cache.NewInMemoryCache(),
+		lookups: rate.NewLimiter(tenancyLookupsPerSecond, tenancyLookupBurst),
+	}
 }
 
 // FromHeaders resolves credentials from queue message headers, falling back
@@ -140,6 +158,9 @@ func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string)
 	for _, name := range names {
 		if known, _ := r.absent.Exists(ctx, name); known {
 			continue
+		}
+		if !r.lookups.Allow() {
+			return nil, ErrLookupThrottled
 		}
 		creds, err := r.FromConnection(ctx, name)
 		if isNotFound(err) {

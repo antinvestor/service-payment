@@ -16,7 +16,9 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -137,7 +139,7 @@ func reportedAmountMismatch(prompt *models.Prompt, status *models.Status) string
 			return fmt.Sprintf("currency %s, asked %s", cur, want)
 		}
 	}
-	raw := strings.TrimSpace(status.Extra.GetString(extraReportedAmount))
+	raw := reportedAmount(status)
 	if raw == "" {
 		return ""
 	}
@@ -157,10 +159,28 @@ func flagMismatch(payment *models.Payment, prompt *models.Prompt, status *models
 	payment.Extra["amount_mismatch"] = mismatch
 	payment.Extra["requested_amount"] = prompt.Amount.String()
 	payment.Extra["requested_currency"] = prompt.Extra.GetString("currency")
-	if got, err := decimalx.NewFromString(strings.TrimSpace(status.Extra.GetString(extraReportedAmount))); err == nil {
+	if got, err := decimalx.NewFromString(reportedAmount(status)); err == nil {
 		payment.Amount = &got
 	}
 	if cur := strings.ToUpper(strings.TrimSpace(status.Extra.GetString(extraReportedCurrency))); cur != "" {
 		payment.Currency = cur
 	}
+}
+
+// reportedAmount reads the provider-reported amount as a decimal string,
+// whether the extras carry it as text ("100.50") or as a JSON number.
+func reportedAmount(status *models.Status) string {
+	switch v := status.Extra[extraReportedAmount].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case json.Number:
+		return v.String()
+	}
+	return ""
 }

@@ -146,13 +146,19 @@ named settings connection as before.
   never with another account the tenancy holds; `account` takes no other value
   and is not combined with `connection` (404).
 - The status update names the URL tenancy to the payment service
-  (`X-Tenant-Id` / `X-Partition-Id`). Payment `StatusUpdate` refuses, as not
-  found, an update for a prompt or payment that does not exist or does not
-  belong to a named tenancy (`requireStatusEntity`); the webhook answers 404.
-  The payment tables are not enrolled in Frame's RLS (plain AutoMigrate), so
-  this check is the tenancy guard.
-- Missing tenancy connections are remembered for 5 minutes, so unsigned
-  requests naming a tenancy cost one settings lookup per name per window.
+  (`X-Tenant-Id` / `X-Partition-Id`; Frame applies it only when both ids are
+  set, so a webhook resolving to half a tenancy is refused 422, as is a
+  tenant-wide connection's webhook without a partition). Payment's tables are
+  under Frame's fail-closed RLS, and `StatusUpdate`, `Status`, `Release` and
+  `Search` also check the record against the caller (the named tenancy, or a
+  token's own; an internal caller naming none is a trusted platform worker).
+  A record outside the caller's tenancy is not found (the webhook answers
+  404), and a status is stamped with its prompt's or payment's tenancy.
+- Settings lookups for tenancy connections, which unsigned requests can
+  cause, are bounded: missing connections are remembered for 5 minutes
+  (Frame in-memory cache, at most 100k names) and lookups are rate-limited to
+  5/s with a burst of 20; beyond that the webhook answers 503 and Fincra
+  delivers again.
 - In direct mode a mobile money prompt without a phone (a payer known only by
   email) goes to the hosted checkout, which asks for the phone.
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes

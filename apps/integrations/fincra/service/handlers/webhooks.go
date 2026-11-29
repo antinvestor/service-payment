@@ -154,7 +154,11 @@ func (s *FincraWebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	creds, err := s.resolveCredentials(ctx, r.URL.Query().Get("connection"), target)
 	if err != nil || creds.WebhookSecret == "" || (creds.Connection != "" && creds.TenantID == "") {
-		logger.WithError(err).Error("no webhook secret to verify Fincra webhook, rejecting")
+		if err != nil {
+			logger.WithError(err).Error("cannot resolve the account to verify the Fincra webhook, rejecting")
+		} else {
+			logger.Error("no webhook secret to verify Fincra webhook, rejecting")
+		}
 		s.metrics.WebhookRejected(ctx, "unknown", "verification_failed")
 		http.Error(w, "webhook verification unavailable", http.StatusServiceUnavailable)
 		return
@@ -228,6 +232,11 @@ func webhookTenancy(r *http.Request) (urlTenancy, bool) {
 	}
 	query := r.URL.Query()
 	queryTenant, queryPartition := query.Get("tenant_id"), query.Get("partition_id")
+	// Query ids name settings connections (tenant:<id>/partition:<id>), so
+	// they may not carry that syntax.
+	if strings.ContainsAny(queryTenant, "/:") || strings.ContainsAny(queryPartition, "/:") {
+		return urlTenancy{}, false
+	}
 	if (pathTenant != "" && queryTenant != "" && queryTenant != pathTenant) ||
 		(pathPartition != "" && queryPartition != "" && queryPartition != pathPartition) {
 		return urlTenancy{}, false

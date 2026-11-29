@@ -121,6 +121,8 @@ func TestWebhookBadPathIsNotFound(t *testing.T) {
 		"/webhook/fincra/" + tenantA + "?tenant_id=" + tenantB,
 		"/webhook/fincra/" + tenantA + "/" + partitionA + "?partition_id=" + partitionB,
 		"/webhook/fincrax",
+		"/webhook/fincra?tenant_id=" + tenantA + "%2Fpartition:" + partitionA,
+		"/webhook/fincra?tenant_id=t1&partition_id=p%3A1",
 	} {
 		t.Run(target, func(t *testing.T) {
 			h := newHarness(t)

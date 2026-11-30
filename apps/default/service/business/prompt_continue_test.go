@@ -94,7 +94,7 @@ func newContinuationFixture(status commonv1.STATUS, reported map[string]any) *co
 		SourceContactID: "+254700000000",
 		RecipientID:     "payer-1",
 		Amount:          &amount,
-		Route:           "flutterwave",
+		Route:           "fincra",
 		State:           int32(commonv1.STATE_CREATED.Number()),
 		Status:          int32(commonv1.STATUS_QUEUED.Number()),
 		Extra:           data.JSONMap{"currency": "KES", "customer_email": "payer@example.com"},
@@ -140,7 +140,7 @@ func authorizeRequest(t *testing.T, id string, extras map[string]any) *paymentv1
 	require.NoError(t, err)
 	return &paymentv1.InitiatePromptRequest{
 		Id:     id,
-		Route:  "flutterwave",
+		Route:  "fincra",
 		Source: &commonv1.ContactLink{ProfileId: "payer-1"},
 		Amount: &commonv1.Money{CurrencyCode: "KES", Units: 1500},
 		Extra:  extra,
@@ -166,7 +166,7 @@ func TestAuthorizeStepReachesTheProvider(t *testing.T) {
 	sent := f.queue.last(t)
 	extras := sent.GetExtra().AsMap()
 	require.Equal(t, "prompt-1", sent.GetId())
-	require.Equal(t, "flutterwave", sent.GetRoute())
+	require.Equal(t, "fincra", sent.GetRoute())
 	require.Equal(t, "authorize", extras["action"])
 	require.Equal(t, "pin", extras["authorization_type"])
 	require.Equal(t, "chg_123", extras["charge_id"])
@@ -234,7 +234,7 @@ func TestAuthorizeStepIsRefused(t *testing.T) {
 			status: commonv1.STATUS_IN_PROCESS,
 			req: func(t *testing.T) *paymentv1.InitiatePromptRequest {
 				r := authorizeRequest(t, "prompt-1", map[string]any{"authorization_type": "otp", "otp": "1"})
-				r.Route = "fincra"
+				r.Route = "mpesa"
 				return r
 			},
 			code: connect.CodeInvalidArgument,
@@ -292,7 +292,7 @@ func TestAskingAgainAnswersTheLatestStatus(t *testing.T) {
 	f := newContinuationFixture(commonv1.STATUS_SUCCESSFUL, nil)
 	again := &paymentv1.InitiatePromptRequest{
 		Id:     "prompt-1",
-		Route:  "flutterwave",
+		Route:  "fincra",
 		Source: &commonv1.ContactLink{ProfileId: "payer-1"},
 		Amount: &commonv1.Money{CurrencyCode: "KES", Units: 1500},
 	}

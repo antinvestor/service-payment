@@ -335,7 +335,7 @@ class PaymentMethod extends $pb.GeneratedMessage {
   @$pb.TagNumber(8)
   void clearWholeAmounts() => $_clearField(8);
 
-  /// The provider manages recurring billing itself (Polar, Stripe).
+  /// The provider manages recurring billing itself (Polar).
   @$pb.TagNumber(9)
   $core.bool get subscriptions => $_getBF(8);
   @$pb.TagNumber(9)

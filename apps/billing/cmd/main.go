@@ -144,7 +144,7 @@ func main() {
 	// Create billing business layers
 	catalogBus := business.NewCatalogBusiness(workMan, catalogVersionRepo, planRepo, componentRepo, tierRepo)
 	subscriptionBus := business.NewSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
-	// Provider-managed subscriptions (Polar, Stripe charge; billing mirrors).
+	// Provider-managed subscriptions (Polar charges; billing mirrors).
 	providerSubs := business.NewPolarSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
 	providerCommandURIs, pcErr := business.ParseProviderCommandURIs(cfg.ProviderCommandURIs)
 	if pcErr != nil {

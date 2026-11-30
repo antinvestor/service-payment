@@ -126,7 +126,7 @@ func (s *renewalProcessor) ProcessSubscription(
 	}
 	now := time.Now().UTC()
 
-	// A provider (Polar, Stripe) charges this subscription and reports by
+	// A provider (Polar) charges this subscription and reports by
 	// webhook: billing never raises its own renewal charge for it.
 	if IsProviderManaged(sub) {
 		_ = s.scheduler.CancelReminder(ctx, subscriptionID)

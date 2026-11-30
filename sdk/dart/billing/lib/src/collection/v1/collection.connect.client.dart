@@ -66,7 +66,7 @@ extension type CollectionServiceClient (connect.Transport _transport) {
   }
 
   /// SyncProviderSubscription mirrors provider-managed subscription state
-  /// (webhooks from Polar, Stripe) into billing. Grant provider_subscription_sync
+  /// (webhooks from Polar) into billing. Grant provider_subscription_sync
   /// to integration service accounts only.
   Future<collectionv1collection.SyncProviderSubscriptionResponse> syncProviderSubscription(
     collectionv1collection.SyncProviderSubscriptionRequest input, {

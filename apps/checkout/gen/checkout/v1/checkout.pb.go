@@ -286,7 +286,7 @@ type PaymentMethod struct {
 	Countries []string `protobuf:"bytes,7,rep,name=countries,proto3" json:"countries,omitempty"`
 	// Only whole currency units can be charged.
 	WholeAmounts bool `protobuf:"varint,8,opt,name=whole_amounts,json=wholeAmounts,proto3" json:"whole_amounts,omitempty"`
-	// The provider manages recurring billing itself (Polar, Stripe).
+	// The provider manages recurring billing itself (Polar).
 	Subscriptions bool `protobuf:"varint,9,opt,name=subscriptions,proto3" json:"subscriptions,omitempty"`
 	// A provider product reference (product_id metadata) is required.
 	RequiresProductId bool `protobuf:"varint,10,opt,name=requires_product_id,json=requiresProductId,proto3" json:"requires_product_id,omitempty"`

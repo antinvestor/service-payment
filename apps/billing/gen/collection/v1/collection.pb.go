@@ -643,12 +643,12 @@ func (x *CancelSubscriptionResponse) GetVoidedInvoiceId() string {
 
 // CollectionService is the merchant-facing simplified payment collection API.
 // SyncProviderSubscriptionRequest mirrors a provider-managed subscription
-// (Polar, Stripe) into billing. Integration workers call it from provider
+// (Polar) into billing. Integration workers call it from provider
 // webhooks; billing keeps the subscription row, lifecycle fan-out and
 // renewal bookkeeping in step with the provider.
 type SyncProviderSubscriptionRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Payment route of the provider (polar, stripe).
+	// Payment route of the provider (polar).
 	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
 	// Normalized event: subscription.updated, subscription.billed,
 	// subscription.payment_failed.

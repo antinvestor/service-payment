@@ -38,7 +38,7 @@ abstract final class CollectionService {
   );
 
   /// SyncProviderSubscription mirrors provider-managed subscription state
-  /// (webhooks from Polar, Stripe) into billing. Grant provider_subscription_sync
+  /// (webhooks from Polar) into billing. Grant provider_subscription_sync
   /// to integration service accounts only.
   static const syncProviderSubscription = connect.Spec(
     '/$name/SyncProviderSubscription',

@@ -26,7 +26,7 @@ import (
 )
 
 // Clues are the quick-repeat hints stored under the "checkout" key of a
-// profile's properties payload (Stripe Link-style memory).
+// profile's properties payload (one-click memory).
 //
 // Profiles typically have multiple contacts (email + phones). After a successful
 // payment we record which contact(s) were preferred so the next checkout can

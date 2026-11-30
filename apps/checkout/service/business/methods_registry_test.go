@@ -42,6 +42,13 @@ func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknownpsp")
 
+	// Retired rails cannot be configured back into checkout.
+	for _, retired := range []string{"stripe", "flutterwave"} {
+		_, err = business.BuildMethodRegistry("fincra,"+retired, "")
+		require.Error(t, err, retired)
+		assert.Contains(t, err.Error(), retired)
+	}
+
 	_, err = business.BuildMethodRegistry("", "")
 	require.Error(t, err)
 }

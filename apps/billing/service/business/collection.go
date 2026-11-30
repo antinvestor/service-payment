@@ -322,7 +322,7 @@ func (b *collectionBusiness) StartSubscription(
 		return nil, err
 	}
 
-	// A provider product (Polar, Stripe) is charged by the provider.
+	// A provider product (Polar) is charged by the provider.
 	if provider, productID := ProviderProductFor(plan); provider != "" && productID != "" {
 		return b.startProviderSubscription(ctx, in, plan, components, provider, productID)
 	}

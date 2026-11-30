@@ -393,8 +393,8 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 }
 
 // productIDKeys are the metadata keys product apps use for a provider
-// catalog product (Polar product, Stripe price). First non-empty wins.
-var productIDKeys = []string{collection.ExtraProductID, "productId", "polarProductId", "stripePriceId"}
+// catalog product (Polar product). First non-empty wins.
+var productIDKeys = []string{collection.ExtraProductID, "productId", "polarProductId"}
 
 // MetadataProductID returns the provider product reference in session metadata.
 func MetadataProductID(meta map[string]string) string {
@@ -1839,7 +1839,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 }
 
 // writeClues persists checkout clues to the payer's profile (best-effort).
-// Always stores the method key so the next visit can preselect like Stripe Link,
+// Always stores the method key so the next visit can preselect one-click,
 // including card/redirect payments that may not have a linked contact.
 //
 // Also marks preferred payment contacts (phone + email) when the profile has
@@ -1902,7 +1902,7 @@ func (b *CheckoutBusiness) writeClues(ctx context.Context, session *models.Check
 		LastCountry:        country,
 		LastPaidAt:         b.now().Format(time.RFC3339),
 	}
-	// Tokenized card for Stripe Link-style reuse and subscription renewals.
+	// Tokenized card for one-click reuse and subscription renewals.
 	if session.Metadata != nil {
 		if pmd, _ := session.Metadata["_payment_method_id"].(string); pmd != "" {
 			clues.PaymentMethodID = pmd

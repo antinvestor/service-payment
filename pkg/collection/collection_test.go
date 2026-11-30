@@ -113,7 +113,16 @@ func TestProviderRegistry(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "fincra", card.Route)
 	require.True(t, collection.RouteRequiresWholeAmount("fincra"))
-	require.False(t, collection.RouteRequiresWholeAmount("stripe"))
+	require.False(t, collection.RouteRequiresWholeAmount("pawapay"))
+	// Retired rails are unknown: they cannot be configured or selected, while
+	// stored rows keep their route string.
+	for _, retired := range []string{"stripe", "flutterwave"} {
+		_, ok = collection.ProviderByRoute(retired)
+		require.False(t, ok, retired)
+		_, ok = collection.ProviderByMethodKey(retired)
+		require.False(t, ok, retired)
+		require.False(t, collection.RouteRequiresWholeAmount(retired), retired)
+	}
 	subs := collection.SubscriptionProviders()
 	require.NotEmpty(t, subs)
 	for _, s := range subs {

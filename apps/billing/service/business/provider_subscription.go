@@ -30,7 +30,7 @@ import (
 	"github.com/pitabwire/util"
 )
 
-// Provider-managed subscriptions: the provider (Polar, Stripe) charges the
+// Provider-managed subscriptions: the provider (Polar) charges the
 // payer on its own schedule and reports every change by webhook; billing
 // mirrors that state, fans lifecycle events out to product systems and
 // never raises its own renewal charges for these subscriptions.
@@ -156,7 +156,7 @@ type PolarSubscriptionStart struct {
 // MirrorInput carries provider-reported state to apply to the matching
 // billing Subscription.
 type MirrorInput struct {
-	// Provider route (polar, stripe). Empty means polar for older callers.
+	// Provider route (polar). Empty means polar for older callers.
 	Provider string
 	// Event is one of the collection.SubscriptionEvent* names; empty means
 	// a status update.

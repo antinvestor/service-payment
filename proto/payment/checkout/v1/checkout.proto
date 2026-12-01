@@ -65,7 +65,7 @@ message PaymentMethod {
   repeated string countries = 7;
   // Only whole currency units can be charged.
   bool whole_amounts = 8;
-  // The provider manages recurring billing itself (Polar, Stripe).
+  // The provider manages recurring billing itself (Polar).
   bool subscriptions = 9;
   // A provider product reference (product_id metadata) is required.
   bool requires_product_id = 10;

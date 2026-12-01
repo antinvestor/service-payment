@@ -43,7 +43,7 @@ func TestInitiatePrompt_RefusesRouteWithoutQueue(t *testing.T) {
 	assert.ElementsMatch(t, []string{"fincra", "mpesa"}, pb.PromptRoutes())
 
 	_, err := pb.InitiatePrompt(context.Background(), &paymentv1.InitiatePromptRequest{
-		Route:  "stripe",
+		Route:  "airtel",
 		Source: &commonv1.ContactLink{ContactId: "+254700000000"},
 		Amount: &commonv1.Money{CurrencyCode: "KES", Units: 10},
 	})

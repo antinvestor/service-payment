@@ -1,4 +1,4 @@
-# Provider-managed subscriptions (Polar, Stripe)
+# Provider-managed subscriptions (Polar)
 
 Billing can hand recurring collection to a provider that runs its own
 subscription engine. The provider charges the payer on its schedule and
@@ -34,8 +34,8 @@ Set on `Plan.data`:
 
 | Key | Value |
 |-----|-------|
-| `paymentProvider` | payment route of the provider: `polar` or `stripe` |
-| `providerProductId` | the provider's product (Polar product id, Stripe price id) |
+| `paymentProvider` | payment route of the provider: `polar` |
+| `providerProductId` | the provider's product (Polar product id) |
 | `polarProductId` | legacy form, still read as `paymentProvider=polar` |
 
 The plan must also carry a flat-fee component: the hosted page shows that
@@ -99,12 +99,6 @@ Prompts need `product_id` (checkout forwards the session's `product_id`,
 checkout it already opened; outcome-unknown answers from Polar are
 redelivered rather than failed. Checkout `confirmed` is still processing;
 only `succeeded` settles the prompt.
-
-## Stripe integration
-
-See `apps/integrations/stripe` (hosted Checkout Sessions, `customer.subscription.*`
-and `invoice.*` webhooks mirrored the same way). `providerProductId` is the
-Stripe Price id.
 
 ## Adding a provider
 

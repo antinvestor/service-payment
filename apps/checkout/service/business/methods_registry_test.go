@@ -42,6 +42,14 @@ func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknownpsp")
 
+	// CHECKOUT_ROUTES refuses retired rails (a CHECKOUT_METHODS override is not
+	// validated against the provider registry).
+	for _, retired := range []string{"stripe", "flutterwave"} {
+		_, err = business.BuildMethodRegistry("fincra,"+retired, "")
+		require.Error(t, err, retired)
+		assert.Contains(t, err.Error(), retired)
+	}
+
 	_, err = business.BuildMethodRegistry("", "")
 	require.Error(t, err)
 }

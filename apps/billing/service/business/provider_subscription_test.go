@@ -187,10 +187,10 @@ func TestProviderProductFor(t *testing.T) {
 	assert.Equal(t, "polar", p)
 	assert.Equal(t, "prod_1", id)
 	p, id = business.ProviderProductFor(&models.Plan{Data: map[string]any{
-		models.PlanDataPaymentProvider: "Stripe", models.PlanDataProviderProductID: "price_1",
+		models.PlanDataPaymentProvider: " Polar ", models.PlanDataProviderProductID: "prod_2",
 	}})
-	assert.Equal(t, "stripe", p)
-	assert.Equal(t, "price_1", id)
+	assert.Equal(t, "polar", p)
+	assert.Equal(t, "prod_2", id)
 	p, _ = business.ProviderProductFor(&models.Plan{})
 	assert.Empty(t, p)
 	assert.True(t, business.IsProviderManaged(&models.Subscription{Data: map[string]any{"collectionMode": "polar"}}))

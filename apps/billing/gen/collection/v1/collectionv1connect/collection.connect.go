@@ -105,7 +105,7 @@ type CollectionServiceClient interface {
 	// Source of truth is the checkout session status — never trust browser redirects alone.
 	ConfirmPayment(context.Context, *v1.ConfirmPaymentRequest) (*v1.ConfirmPaymentResponse, error)
 	// SyncProviderSubscription mirrors provider-managed subscription state
-	// (webhooks from Polar, Stripe) into billing. Grant provider_subscription_sync
+	// (webhooks from Polar) into billing. Grant provider_subscription_sync
 	// to integration service accounts only.
 	SyncProviderSubscription(context.Context, *v1.SyncProviderSubscriptionRequest) (*v1.SyncProviderSubscriptionResponse, error)
 	// CancelSubscription cancels a subscription (and voids unpaid first invoices).
@@ -130,7 +130,7 @@ type CollectionServiceHandler interface {
 	// Source of truth is the checkout session status — never trust browser redirects alone.
 	ConfirmPayment(context.Context, *v1.ConfirmPaymentRequest) (*v1.ConfirmPaymentResponse, error)
 	// SyncProviderSubscription mirrors provider-managed subscription state
-	// (webhooks from Polar, Stripe) into billing. Grant provider_subscription_sync
+	// (webhooks from Polar) into billing. Grant provider_subscription_sync
 	// to integration service accounts only.
 	SyncProviderSubscription(context.Context, *v1.SyncProviderSubscriptionRequest) (*v1.SyncProviderSubscriptionResponse, error)
 	// CancelSubscription cancels a subscription (and voids unpaid first invoices).

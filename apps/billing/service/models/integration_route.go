@@ -71,7 +71,7 @@ const (
 	SubscriptionEventPaymentFailed = "subscription.payment_failed"
 	SubscriptionEventPastDue       = "subscription.past_due"
 
-	// Provider-managed subscriptions (Polar, Stripe charge the payer).
+	// Provider-managed subscriptions (Polar charges the payer).
 	// SubDataCollectionMode is CollectionModeProvider for those rows.
 	SubDataCollectionMode  = "collectionMode"
 	CollectionModeProvider = "provider"
@@ -94,7 +94,7 @@ const (
 // Plan.Data keys that hand collection to a provider.
 const (
 	// PlanDataPaymentProvider is the payment route that charges the plan
-	// (polar, stripe). Empty = billing collects the plan itself.
+	// (polar). Empty = billing collects the plan itself.
 	PlanDataPaymentProvider = "paymentProvider"
 	// PlanDataProviderProductID is the provider's product / price id.
 	PlanDataProviderProductID = "providerProductId"

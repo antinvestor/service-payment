@@ -30,7 +30,7 @@ import (
 //   - Prefixes: E.164 country/network prefixes for MSISDN locality (e.g. "254")
 //   - Countries: ISO 3166-1 alpha-2 country codes (e.g. "KE") for geo headers
 //   - Redirect: provider-hosted page (legacy); prefer Embed for cards
-//   - Embed: collect instrument on our page (Stripe Link style for cards)
+//   - Embed: collect instrument on our page (one-click style for cards)
 type Method struct {
 	Key        string   `json:"key"`
 	Name       string   `json:"name"`
@@ -330,7 +330,7 @@ func (r *MethodRegistry) Available(restriction []string, currency ...string) []M
 	return res.Available
 }
 
-// Resolve filters and ranks methods for a checkout session (Stripe Link style).
+// Resolve filters and ranks methods for a checkout session (one-click style).
 func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 	phones := collectPhones(f.Phone, f.Phones)
 	phone := ""
@@ -549,7 +549,7 @@ func preselect(methods []Method, clueKey, guestKey, phone, country string) (Meth
 	if len(methods) == 0 {
 		return Method{}, "empty"
 	}
-	// 1) Cached profile clue (Stripe Link "last used")
+	// 1) Cached profile clue ("last used")
 	if clueKey != "" {
 		if m, ok := findMethod(methods, clueKey); ok {
 			return m, "cached_profile"

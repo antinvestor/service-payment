@@ -17,7 +17,7 @@ package collection
 import "time"
 
 // Provider-managed subscription contracts shared by billing and the
-// integration workers (Polar, Stripe).
+// integration workers (Polar).
 
 // Normalized provider subscription statuses. Integrations map the
 // provider's own vocabulary onto these before calling billing.

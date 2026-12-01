@@ -127,11 +127,6 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true, Dormant: true,
 	},
 	{
-		Route: "stripe", Name: "Card (Stripe)", MethodKey: "stripe",
-		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		Collect: true, SavedInstrument: true, Subscriptions: true, Refunds: true,
-	},
-	{
 		Route: "polar", Name: "Polar", MethodKey: "polar",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,

@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -25,7 +26,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
 	"github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util/decimalx"
 )
@@ -98,7 +101,7 @@ func (b *accountBusiness) CreateAccount(
 	}
 
 	var ledger *models.Ledger
-	ledger, err = b.ledgerRepo.GetByID(ctx, req.GetLedgerId())
+	ledger, err = b.resolveLedger(ctx, req.GetLedgerId())
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +139,39 @@ func (b *accountBusiness) CreateAccount(
 
 	// Convert back to API type
 	return accountModel.ToAPI(), nil
+}
+
+// resolveLedger loads the ledger an account opens in. A system ledger of
+// the caller's own partition (ledgerchart) is created first when it does
+// not exist yet, so services that hold account_manage can open accounts in
+// it without ledger_manage. The insert ignores an existing row, which keeps
+// concurrent first postings from aborting the request transaction.
+func (b *accountBusiness) resolveLedger(ctx context.Context, ledgerID string) (*models.Ledger, error) {
+	partitionID, code, isSystem := ledgerchart.ParseLedgerID(ledgerID)
+	if !isSystem || partitionID != security.ClaimsFromContext(ctx).GetPartitionID() {
+		return b.ledgerRepo.GetByID(ctx, ledgerID)
+	}
+
+	ledgerType, _ := ledgerchart.SystemLedgerType(code)
+	system := &models.Ledger{
+		Type: models.FromLedgerType(ledgerType),
+		Data: data.JSONMap{"system_ledger": code},
+	}
+	system.GenID(ctx)
+	system.ID = ledgerID
+	if err := b.ledgerRepo.BulkCreate(ctx, []*models.Ledger{system}); err != nil {
+		return nil, fmt.Errorf("create system ledger %s: %w", ledgerID, err)
+	}
+
+	ledger, err := b.ledgerRepo.GetByID(ctx, ledgerID)
+	if err != nil {
+		return nil, err
+	}
+	if ledger.Type != system.Type {
+		return nil, apperrors.ErrBadDataSupplied.Extend(
+			fmt.Sprintf("system ledger %s has type %s, want %s", ledgerID, ledger.Type, system.Type))
+	}
+	return ledger, nil
 }
 
 // SearchAccounts searches for accounts based on query.

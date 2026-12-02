@@ -186,3 +186,29 @@ RESERVATION`. These are single-entry transactions that contribute to
 `reserved_balance` only — they don't affect `balance` or
 `un_cleared_balance`. When the authorisation completes, post a normal
 transaction and (optionally) reverse the reservation.
+
+## 10. System ledgers per partition
+
+Ledger and account ids are global primary keys, but every row belongs to
+one partition. A fixed id such as `main_ledger` can therefore exist in only
+one partition. Services that post on behalf of every partition use the
+system ledgers named in `pkg/ledgerchart`:
+
+| Code              | Type      | Id                          |
+|-------------------|-----------|-----------------------------|
+| `pay_assets`      | ASSET     | `<partition>.pay_assets`      |
+| `pay_liabilities` | LIABILITY | `<partition>.pay_liabilities` |
+
+The ledger creates a system ledger the first time `CreateAccount` names it
+from that partition (the insert ignores an existing row, so concurrent
+first postings are safe). Callers need `account_manage`, never
+`ledger_manage`. A request naming another partition's system ledger is
+treated as an ordinary missing ledger (`NotFound`), and `CreateLedger`
+refuses a system ledger id with a type other than its own.
+
+Account ids in system ledgers follow `<partition>.<code>.<CURRENCY>`
+(`ledgerchart.AccountID`). service-payment looks them up with the
+structured search (`{"query":{"must":{"fields":[{"id":{"eq":"…"}}]}}}`)
+and opens them on first use, one per currency. A received payment posts a
+pending receipt — DR `mno_float`, CR `unidentified` — with transaction id
+`<payment>-deposit-step1` and `external_ref` set to the payment id.

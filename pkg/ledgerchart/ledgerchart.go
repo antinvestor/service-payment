@@ -1,0 +1,123 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package ledgerchart names the system ledgers service-ledger keeps for
+// every partition, and the ids of the accounts other services hold in them.
+//
+// Ledger and account ids are global primary keys while their rows belong
+// to one partition, so a fixed id such as "main_ledger" could exist in only
+// one partition. A system ledger's id is therefore its partition id and its
+// code ("<partition>.<code>"), and an account's id adds its own code and its
+// currency ("<partition>.<code>.<CURRENCY>").
+//
+// service-ledger creates a system ledger the first time an account is
+// opened in it from that partition, with the type this package fixes, so a
+// caller needs account_manage only, never ledger_manage.
+package ledgerchart
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
+)
+
+// System ledger codes.
+const (
+	// LedgerPaymentsAssets holds what a partition owns from payments, such
+	// as the float a mobile operator holds for it.
+	LedgerPaymentsAssets = "pay_assets"
+	// LedgerPaymentsLiabilities holds what a partition owes from payments,
+	// such as deposits not yet matched to a member.
+	LedgerPaymentsLiabilities = "pay_liabilities"
+)
+
+// maxIDLength is the width of the ledger and account id columns.
+const maxIDLength = 50
+
+const separator = "."
+
+var (
+	// ErrInvalidPartition reports a partition id that cannot name a system ledger.
+	ErrInvalidPartition = errors.New("ledgerchart: partition id is empty or malformed")
+	// ErrUnknownLedger reports a code that names no system ledger.
+	ErrUnknownLedger = errors.New("ledgerchart: unknown system ledger")
+	// ErrInvalidAccount reports an account code or currency that cannot form an id.
+	ErrInvalidAccount = errors.New("ledgerchart: invalid account code or currency")
+)
+
+// codePattern bounds partition ids and account codes to characters that
+// cannot hold the separator.
+var codePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
+// currencyPattern matches the ledger's own asset code rule.
+var currencyPattern = regexp.MustCompile(`^[A-Z0-9]{3,10}$`)
+
+// SystemLedgerType reports the ledger type of a system ledger code.
+func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
+	switch code {
+	case LedgerPaymentsAssets:
+		return ledgerv1.LedgerType_ASSET, true
+	case LedgerPaymentsLiabilities:
+		return ledgerv1.LedgerType_LIABILITY, true
+	default:
+		return ledgerv1.LedgerType_ASSET, false
+	}
+}
+
+// LedgerID returns the id of partitionID's system ledger code.
+func LedgerID(partitionID, code string) (string, error) {
+	if !codePattern.MatchString(partitionID) {
+		return "", ErrInvalidPartition
+	}
+	if _, ok := SystemLedgerType(code); !ok {
+		return "", fmt.Errorf("%w: %q", ErrUnknownLedger, code)
+	}
+	id := partitionID + separator + code
+	if len(id) > maxIDLength {
+		return "", ErrInvalidPartition
+	}
+	return id, nil
+}
+
+// ParseLedgerID reports the partition and code of a system ledger id.
+func ParseLedgerID(id string) (string, string, bool) {
+	partitionID, code, found := strings.Cut(id, separator)
+	if !found || !codePattern.MatchString(partitionID) {
+		return "", "", false
+	}
+	if _, ok := SystemLedgerType(code); !ok {
+		return "", "", false
+	}
+	return partitionID, code, true
+}
+
+// AccountID returns the id of partitionID's account code in currency.
+// The currency is upper-cased, as the ledger stores it.
+func AccountID(partitionID, code, currency string) (string, error) {
+	if !codePattern.MatchString(partitionID) {
+		return "", ErrInvalidPartition
+	}
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if !codePattern.MatchString(code) || !currencyPattern.MatchString(currency) {
+		return "", fmt.Errorf("%w: code %q currency %q", ErrInvalidAccount, code, currency)
+	}
+	id := strings.Join([]string{partitionID, code, currency}, separator)
+	if len(id) > maxIDLength {
+		return "", fmt.Errorf("%w: id %q is longer than %d", ErrInvalidAccount, id, maxIDLength)
+	}
+	return id, nil
+}

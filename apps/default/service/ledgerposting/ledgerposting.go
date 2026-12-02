@@ -61,6 +61,11 @@ const (
 // would only repeat the failure.
 var ErrPermanent = errors.New("ledger posting cannot succeed")
 
+// ErrAccountHeldElsewhere reports an account id the ledger holds for a
+// partition other than the poster's. It is retried, not dropped: the
+// posting is kept until the conflicting row is removed.
+var ErrAccountHeldElsewhere = errors.New("ledger account id is held by another partition")
+
 // Deposit is a received payment to post.
 type Deposit struct {
 	PaymentID    string           `json:"payment_id"`
@@ -193,9 +198,22 @@ func (p *Poster) ensureAccount(
 		Currency: currency,
 		Data:     accountData.ToProtoStruct(),
 	})
-	// A concurrent posting may open the same account first.
-	if err != nil && connect.CodeOf(err) != connect.CodeAlreadyExists {
+	if err == nil {
+		return accountID, nil
+	}
+	if connect.CodeOf(err) != connect.CodeAlreadyExists {
 		return "", classify(fmt.Errorf("create account %s: %w", accountID, err))
+	}
+
+	// A concurrent posting may have opened the account first. If the
+	// partition still cannot see it, another partition holds the id: keep
+	// the posting for retry (and alerting) rather than drop it.
+	exists, err = p.accountExists(ctx, accountID)
+	if err != nil {
+		return "", classify(fmt.Errorf("search account %s: %w", accountID, err))
+	}
+	if !exists {
+		return "", fmt.Errorf("%w: %s", ErrAccountHeldElsewhere, accountID)
 	}
 	return accountID, nil
 }

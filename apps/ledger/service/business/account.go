@@ -30,6 +30,7 @@ import (
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 )
 
@@ -100,6 +101,10 @@ func (b *accountBusiness) CreateAccount(
 		return nil, err
 	}
 
+	if err = checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+
 	var ledger *models.Ledger
 	ledger, err = b.resolveLedger(ctx, req.GetLedgerId())
 	if err != nil {
@@ -141,6 +146,18 @@ func (b *accountBusiness) CreateAccount(
 	return accountModel.ToAPI(), nil
 }
 
+// checkReservedID refuses a ledger or account id that ledgerchart reserves
+// for a partition other than the caller's, so no partition can take the id
+// another partition's postings need.
+func checkReservedID(ctx context.Context, id string) error {
+	owner, reserved := ledgerchart.ReservedPartition(id)
+	if !reserved || owner == security.ClaimsFromContext(ctx).GetPartitionID() {
+		return nil
+	}
+	return apperrors.ErrBadDataSupplied.Extend(
+		fmt.Sprintf("id %s is reserved for partition %s", id, owner))
+}
+
 // resolveLedger loads the ledger an account opens in. A system ledger of
 // the caller's own partition (ledgerchart) is created first when it does
 // not exist yet, so services that hold account_manage can open accounts in
@@ -164,8 +181,25 @@ func (b *accountBusiness) resolveLedger(ctx context.Context, ledgerID string) (*
 	}
 
 	ledger, err := b.ledgerRepo.GetByID(ctx, ledgerID)
+	if data.ErrorIsNoRows(err) {
+		// The insert found the id taken, yet the caller's partition cannot
+		// see the row: another partition holds it. Fail loudly (Internal,
+		// so callers retry and alert) rather than as a missing ledger.
+		util.Log(ctx).WithField("ledger_id", ledgerID).
+			Error("system ledger id is held by another partition (row not visible)")
+		return nil, apperrors.ErrSystemFailure.Extend(
+			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
+	}
 	if err != nil {
 		return nil, err
+	}
+	if ledger.PartitionID != partitionID {
+		// Seen only by callers that bypass RLS: the row is another
+		// partition's, taken before the id was reserved.
+		util.Log(ctx).WithField("ledger_id", ledgerID).WithField("holder_partition", ledger.PartitionID).
+			Error("system ledger id is held by another partition")
+		return nil, apperrors.ErrSystemFailure.Extend(
+			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
 	}
 	if ledger.Type != system.Type {
 		return nil, apperrors.ErrBadDataSupplied.Extend(

@@ -202,9 +202,20 @@ system ledgers named in `pkg/ledgerchart`:
 The ledger creates a system ledger the first time `CreateAccount` names it
 from that partition (the insert ignores an existing row, so concurrent
 first postings are safe). Callers need `account_manage`, never
-`ledger_manage`. A request naming another partition's system ledger is
-treated as an ordinary missing ledger (`NotFound`), and `CreateLedger`
-refuses a system ledger id with a type other than its own.
+`ledger_manage`. `CreateLedger` refuses a system ledger id with a type
+other than its own.
+
+These ids are reserved for their partition (the prefix is an xid
+partition id, so ordinary ids such as `acme.cash.USD` stay free):
+
+- `CreateLedger` and `CreateAccount` refuse a reserved id of another
+  partition (`InvalidArgument`); a ledger id of another partition named
+  in `CreateAccount` is an ordinary missing ledger (`NotFound`).
+- A reserved id already held by another partition (written before the
+  reservation, or directly in the database) fails as `Internal` — never
+  `NotFound` — when its owner opens an account in that ledger or posts to
+  that account, and is logged as `held by another partition`. Posters
+  retry and alert; nothing is posted into the other partition's row.
 
 Account ids in system ledgers follow `<partition>.<code>.<CURRENCY>`
 (`ledgerchart.AccountID`). service-payment looks them up with the

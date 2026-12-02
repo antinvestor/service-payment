@@ -59,8 +59,12 @@ var (
 	ErrInvalidAccount = errors.New("ledgerchart: invalid account code or currency")
 )
 
-// codePattern bounds partition ids and account codes to characters that
-// cannot hold the separator.
+// partitionPattern matches a partition id (an xid). Only ids that start
+// with one are reserved, so ordinary ids such as "acme.cash.USD" stay free.
+var partitionPattern = regexp.MustCompile(`^[0-9a-v]{20}$`)
+
+// codePattern bounds account codes to characters that cannot hold the
+// separator.
 var codePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
 // currencyPattern matches the ledger's own asset code rule.
@@ -80,23 +84,19 @@ func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
 
 // LedgerID returns the id of partitionID's system ledger code.
 func LedgerID(partitionID, code string) (string, error) {
-	if !codePattern.MatchString(partitionID) {
+	if !partitionPattern.MatchString(partitionID) {
 		return "", ErrInvalidPartition
 	}
 	if _, ok := SystemLedgerType(code); !ok {
 		return "", fmt.Errorf("%w: %q", ErrUnknownLedger, code)
 	}
-	id := partitionID + separator + code
-	if len(id) > maxIDLength {
-		return "", ErrInvalidPartition
-	}
-	return id, nil
+	return partitionID + separator + code, nil
 }
 
 // ParseLedgerID reports the partition and code of a system ledger id.
 func ParseLedgerID(id string) (string, string, bool) {
 	partitionID, code, found := strings.Cut(id, separator)
-	if !found || !codePattern.MatchString(partitionID) {
+	if !found || !partitionPattern.MatchString(partitionID) {
 		return "", "", false
 	}
 	if _, ok := SystemLedgerType(code); !ok {
@@ -108,7 +108,7 @@ func ParseLedgerID(id string) (string, string, bool) {
 // AccountID returns the id of partitionID's account code in currency.
 // The currency is upper-cased, as the ledger stores it.
 func AccountID(partitionID, code, currency string) (string, error) {
-	if !codePattern.MatchString(partitionID) {
+	if !partitionPattern.MatchString(partitionID) {
 		return "", ErrInvalidPartition
 	}
 	currency = strings.ToUpper(strings.TrimSpace(currency))
@@ -120,4 +120,28 @@ func AccountID(partitionID, code, currency string) (string, error) {
 		return "", fmt.Errorf("%w: id %q is longer than %d", ErrInvalidAccount, id, maxIDLength)
 	}
 	return id, nil
+}
+
+// ParseAccountID reports the partition, code and currency of an account id
+// in the chart's form.
+func ParseAccountID(id string) (string, string, string, bool) {
+	parts := strings.Split(id, separator)
+	if len(parts) != 3 || !partitionPattern.MatchString(parts[0]) ||
+		!codePattern.MatchString(parts[1]) || !currencyPattern.MatchString(parts[2]) {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
+// ReservedPartition reports the partition a system ledger id or a chart
+// account id is reserved for. Only that partition may create the row:
+// another creating it first would hold the id the owner's postings need.
+func ReservedPartition(id string) (string, bool) {
+	if partitionID, _, ok := ParseLedgerID(id); ok {
+		return partitionID, true
+	}
+	if partitionID, _, _, ok := ParseAccountID(id); ok {
+		return partitionID, true
+	}
+	return "", false
 }

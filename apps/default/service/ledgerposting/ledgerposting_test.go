@@ -16,6 +16,7 @@ package ledgerposting_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -341,6 +342,35 @@ func (s *postingSuite) TestPostDeposit_ClassifiesFailures() {
 	err := poster.PostDeposit(ctx, partitionA, deposit(util.IDString(), "KES", 10))
 	s.Require().Error(err)
 	s.Require().NotErrorIs(err, ledgerposting.ErrPermanent)
+}
+
+// An account id held by another partition (written before the ledger
+// reserved chart ids) keeps the posting for retry instead of dropping it.
+func (s *postingSuite) TestPostDeposit_RetriesWhenAnotherPartitionHoldsTheAccount() {
+	l := s.startLedger()
+	ctxA := partitionMember(l.ctx, tenantA, partitionA)
+	squatLedger := &models.Ledger{Type: models.LedgerTypeAsset}
+	squatLedger.GenID(ctxA)
+	s.Require().NoError(l.ledgers.Create(ctxA, squatLedger))
+	squat := &models.Account{LedgerID: squatLedger.ID, LedgerType: models.LedgerTypeAsset, Currency: "KES"}
+	squat.GenID(ctxA)
+	squat.ID = s.accountID(partitionB, ledgerposting.AccountMobileOperator, "KES")
+	s.Require().NoError(l.accounts.Create(ctxA, squat))
+
+	poster := ledgerposting.NewPoster(l.client)
+	err := poster.PostDeposit(serviceCaller(s.T().Context(), tenantB, partitionB), partitionB,
+		deposit(util.IDString(), "KES", 10))
+	// A caller confined by RLS cannot see the row and reports it held
+	// elsewhere; an internal caller that bypasses RLS sees it and the ledger
+	// refuses to post into it (Internal). Either way the posting is kept.
+	s.Require().Error(err, "B's money must never post into A's account")
+	s.Require().NotErrorIs(err, ledgerposting.ErrPermanent)
+	s.True(errors.Is(err, ledgerposting.ErrAccountHeldElsewhere) || connect.CodeOf(err) == connect.CodeInternal,
+		"unexpected error %v", err)
+
+	count, countErr := l.accounts.CountByLedgerID(ctxA, squatLedger.ID)
+	s.Require().NoError(countErr)
+	s.Equal(int64(1), count)
 }
 
 func (s *postingSuite) TestLedgerDepositEvent_RetriesOnlyTransientFailures() {

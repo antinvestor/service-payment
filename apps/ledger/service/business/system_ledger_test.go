@@ -15,13 +15,16 @@
 package business_test
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -90,6 +93,12 @@ func (s *SystemLedgerSuite) TestCreateAccount_CreatesTheCallersSystemLedger() {
 			require.Equal(t, tt.ledgerType, ledger.Type)
 			require.Equal(t, sysTenantA, ledger.TenantID)
 			require.Equal(t, sysPartitionA, ledger.PartitionID)
+
+			row, err := res.AccountRepository.GetByID(ctxA, accountID)
+			require.NoError(t, err)
+			require.NotNil(t, row)
+			require.Equal(t, sysTenantA, row.TenantID, "the account belongs to the caller's tenant")
+			require.Equal(t, sysPartitionA, row.PartitionID, "the account belongs to the caller's partition")
 		}
 	})
 }
@@ -182,5 +191,130 @@ func (s *SystemLedgerSuite) TestCreateAccount_OrdinaryLedgerStillRequired() {
 		})
 		require.Error(t, err, "an ordinary ledger is never created implicitly")
 		require.Equal(t, connect.CodeNotFound, connect.CodeOf(handlers.ToConnectError(err)))
+	})
+}
+
+// A partition must not take the ids ledgerchart reserves for another: the
+// owner's postings would then fail or land in rows the taker controls.
+func (s *SystemLedgerSuite) TestReservedIDs_RefusedOutsideTheirPartition() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, res := s.CreateService(t, dep)
+		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
+		ctxB := s.WithAuthClaims(ctx, sysTenantB, sysPartitionB, util.IDString())
+		ledgerB := s.systemLedgerID(t, sysPartitionB, ledgerchart.LedgerPaymentsAssets)
+		accountB, err := ledgerchart.AccountID(sysPartitionB, "mno_float", "KES")
+		require.NoError(t, err)
+
+		_, err = res.LedgerBusiness.CreateLedger(ctxA, &ledgerv1.CreateLedgerRequest{
+			Id: ledgerB, Type: ledgerv1.LedgerType_ASSET,
+		})
+		require.Error(t, err, "A must not create B's system ledger")
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(handlers.ToConnectError(err)))
+
+		_, err = res.LedgerBusiness.CreateLedger(ctxA, &ledgerv1.CreateLedgerRequest{
+			Id: "a-cash", Type: ledgerv1.LedgerType_ASSET,
+		})
+		require.NoError(t, err)
+		_, err = res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
+			Id: accountB, LedgerId: "a-cash", Currency: "KES",
+		})
+		require.Error(t, err, "A must not create an account under B's reserved id")
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(handlers.ToConnectError(err)))
+
+		// Ordinary dotted ids are not reserved.
+		_, err = res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
+			Id: "acme.cash.KES", LedgerId: "a-cash", Currency: "KES",
+		})
+		require.NoError(t, err)
+
+		// B still opens both ids itself, as B.
+		account, err := res.AccountBusiness.CreateAccount(ctxB, &ledgerv1.CreateAccountRequest{
+			Id: accountB, LedgerId: ledgerB, Currency: "KES",
+		})
+		require.NoError(t, err)
+		require.Equal(t, ledgerB, account.GetLedger())
+		row, err := res.AccountRepository.GetByID(ctxB, accountB)
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		require.Equal(t, sysTenantB, row.TenantID)
+		require.Equal(t, sysPartitionB, row.PartitionID)
+	})
+}
+
+// A system ledger id already held by another partition (written before the
+// reservation, or straight to the database) fails loudly as Internal so the
+// poster retries and alerts, instead of reading as a missing ledger.
+func (s *SystemLedgerSuite) TestSquattedSystemLedger_FailsAsInternal() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, res := s.CreateService(t, dep)
+		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
+		ctxB := s.WithAuthClaims(ctx, sysTenantB, sysPartitionB, util.IDString())
+		ledgerB := s.systemLedgerID(t, sysPartitionB, ledgerchart.LedgerPaymentsAssets)
+
+		squat := &models.Ledger{Type: models.LedgerTypeAsset}
+		squat.GenID(ctxA)
+		squat.ID = ledgerB
+		require.NoError(t, res.LedgerRepository.Create(ctxA, squat))
+
+		// Confined by RLS, B cannot see the row; an internal service account
+		// acting for B bypasses RLS and sees A's row. Both must fail loudly.
+		internalB := internalCaller(ctx, sysTenantB, sysPartitionB)
+		for name, callerCtx := range map[string]context.Context{"member": ctxB, "internal service": internalB} {
+			_, err := res.AccountBusiness.CreateAccount(callerCtx, &ledgerv1.CreateAccountRequest{
+				Id: sysPartitionB + ".mno_float.KES", LedgerId: ledgerB, Currency: "KES",
+			})
+			require.Error(t, err, name)
+			require.Equal(t, connect.CodeInternal, connect.CodeOf(handlers.ToConnectError(err)), name)
+		}
+	})
+}
+
+// internalCaller is an internal service account acting for a partition, as
+// the authentication interceptor builds it from the X-Partition-Id header.
+func internalCaller(ctx context.Context, tenantID, partitionID string) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: "c2f4j7au6s7f91uqnojg", PartitionID: "c2f4j7au6s7f91uqnokg",
+		ProfileID: "svc", Roles: []string{security.ConstantSystemInternalRole},
+	}
+	claims.Subject = "svc"
+	return security.EnrichTenancyClaims(claims.ClaimsToContext(ctx), tenantID, partitionID, util.IDString())
+}
+
+// A reserved account id taken by another partition (before reservation, or
+// by a caller that bypasses RLS) never receives the owner's postings.
+func (s *SystemLedgerSuite) TestTransact_RefusesReservedAccountHeldByAnotherPartition() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, res := s.CreateService(t, dep)
+		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
+
+		_, err := res.LedgerBusiness.CreateLedger(ctxA, &ledgerv1.CreateLedgerRequest{
+			Id: "a-cash", Type: ledgerv1.LedgerType_ASSET,
+		})
+		require.NoError(t, err)
+		_, err = res.LedgerBusiness.CreateLedger(ctxA, &ledgerv1.CreateLedgerRequest{
+			Id: "a-owed", Type: ledgerv1.LedgerType_LIABILITY,
+		})
+		require.NoError(t, err)
+
+		squatID, err := ledgerchart.AccountID(sysPartitionB, "mno_float", "KES")
+		require.NoError(t, err)
+		squat := &models.Account{LedgerID: "a-cash", LedgerType: models.LedgerTypeAsset, Currency: "KES"}
+		squat.GenID(ctxA)
+		squat.ID = squatID
+		require.NoError(t, res.AccountRepository.Create(ctxA, squat))
+		_, err = res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
+			Id: "a-owed-kes", LedgerId: "a-owed", Currency: "KES",
+		})
+		require.NoError(t, err)
+
+		_, err = res.TransactionBusiness.CreateTransaction(ctxA, &ledgerv1.CreateTransactionRequest{
+			Id: util.IDString(), Currency: "KES", Type: ledgerv1.TransactionType_NORMAL,
+			Entries: []*ledgerv1.TransactionEntry{
+				{AccountId: squatID, Amount: &commonv1.Money{CurrencyCode: "KES", Units: 5}},
+				{AccountId: "a-owed-kes", Credit: true, Amount: &commonv1.Money{CurrencyCode: "KES", Units: 5}},
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, connect.CodeInternal, connect.CodeOf(handlers.ToConnectError(err)))
 	})
 }

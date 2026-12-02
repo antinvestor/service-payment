@@ -28,8 +28,10 @@ import (
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
 	"github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -532,6 +534,16 @@ func (b *transactionBusiness) Validate(
 			return nil, apperrors.ErrAccountNotFound.Extend(
 				fmt.Sprintf("Account %s was not found in the system", entry.AccountID),
 			)
+		}
+
+		// A reserved account id held by a partition other than its owner
+		// was taken before the reservation; never post the owner's money
+		// into it. Internal, so the poster retries and alerts.
+		if owner, reserved := ledgerchart.ReservedPartition(account.ID); reserved && account.PartitionID != owner {
+			util.Log(ctx).WithField("account_id", account.ID).
+				Error("reserved account id is held by another partition")
+			return nil, apperrors.ErrSystemFailure.Extend(
+				fmt.Sprintf("account %s is held by another partition", account.ID))
 		}
 
 		if !strings.EqualFold(txn.Currency, account.Currency) {

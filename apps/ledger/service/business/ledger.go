@@ -76,6 +76,9 @@ func (b *ledgerBusiness) CreateLedger(
 		return nil, err
 	}
 
+	if err = checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
 	// A system ledger id is reserved for the type ledgerchart gives it.
 	if _, code, isSystem := ledgerchart.ParseLedgerID(req.GetId()); isSystem {
 		if want, _ := ledgerchart.SystemLedgerType(code); req.GetType() != want {

@@ -40,7 +40,7 @@ func TestLedgerID(t *testing.T) {
 		{"liabilities", partition, ledgerchart.LedgerPaymentsLiabilities, partition + ".pay_liabilities", nil},
 		{"empty partition", "", ledgerchart.LedgerPaymentsAssets, "", ledgerchart.ErrInvalidPartition},
 		{"partition with separator", "a.b", ledgerchart.LedgerPaymentsAssets, "", ledgerchart.ErrInvalidPartition},
-		{"partition too long", strings.Repeat("a", 40), ledgerchart.LedgerPaymentsLiabilities, "", ledgerchart.ErrInvalidPartition},
+		{"partition not an xid", "acme", ledgerchart.LedgerPaymentsLiabilities, "", ledgerchart.ErrInvalidPartition},
 		{"unknown code", partition, "main_ledger", "", ledgerchart.ErrUnknownLedger},
 	}
 	for _, tt := range tests {
@@ -107,6 +107,7 @@ func TestAccountID(t *testing.T) {
 		{"code with separator", partition, "mno.float", "KES", "", ledgerchart.ErrInvalidAccount},
 		{"empty partition", "", "mno_float", "KES", "", ledgerchart.ErrInvalidPartition},
 		{"too long", partition, strings.Repeat("x", 25), "ABCDEFGHIJ", "", ledgerchart.ErrInvalidAccount},
+		{"partition not an xid", "acme", "cash", "USD", "", ledgerchart.ErrInvalidPartition},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -119,5 +120,29 @@ func TestAccountID(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestReservedPartition(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		id   string
+		want string
+		ok   bool
+	}{
+		{partition + ".pay_assets", partition, true},
+		{partition + ".mno_float.KES", partition, true},
+		{partition + ".anything.USDC", partition, true},
+		{"acme.cash.USD", "", false},
+		{"main_ledger", "", false},
+		{partition + ".main_ledger", "", false},
+		{partition + ".mno_float.kes", "", false},
+		{partition + ".a.b.KES", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := ledgerchart.ReservedPartition(tt.id)
+		require.Equal(t, tt.ok, ok, "%q", tt.id)
+		require.Equal(t, tt.want, got, "%q", tt.id)
 	}
 }

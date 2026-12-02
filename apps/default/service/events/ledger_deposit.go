@@ -85,6 +85,9 @@ func (e *LedgerDeposit) Execute(ctx context.Context, payload any) error {
 
 // reasonOf is a bounded label for a posting failure.
 func reasonOf(err error) string {
+	if errors.Is(err, ledgerposting.ErrAccountHeldElsewhere) {
+		return "account_held_elsewhere"
+	}
 	var connectErr *connect.Error
 	if errors.As(err, &connectErr) {
 		return connectErr.Code().String()

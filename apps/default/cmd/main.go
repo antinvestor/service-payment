@@ -38,6 +38,8 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/business"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/handlers"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
+	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3"
@@ -185,6 +187,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewAccountSave(accountRepo),
 			events.NewCostSave(costRepo),
 			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
+			events.NewLedgerDeposit(ledgerposting.NewPoster(ledgerCli), metrics.NewMetrics()),
 		))
 
 	// Initialize the service with all options

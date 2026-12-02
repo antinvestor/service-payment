@@ -1,0 +1,429 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package ledgerposting_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
+	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
+	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/antinvestor/common/v3/interceptors"
+	"github.com/pitabwire/frame/v3"
+	"github.com/pitabwire/frame/v3/config"
+	"github.com/pitabwire/frame/v3/datastore"
+	"github.com/pitabwire/frame/v3/frametests"
+	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/pitabwire/frame/v3/frametests/deps/testpostgres"
+	"github.com/pitabwire/frame/v3/frametests/rlstest"
+	"github.com/pitabwire/frame/v3/security"
+	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
+	utilmoney "github.com/pitabwire/util/moneyx"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/antinvestor/service-payments/apps/default/service/business"
+	"github.com/antinvestor/service-payments/apps/default/service/events"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
+	"github.com/antinvestor/service-payments/apps/default/service/metrics"
+	prepository "github.com/antinvestor/service-payments/apps/default/service/repository"
+	lconfig "github.com/antinvestor/service-payments/apps/ledger/config"
+	lbusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
+	lhandlers "github.com/antinvestor/service-payments/apps/ledger/service/handlers"
+	"github.com/antinvestor/service-payments/apps/ledger/service/models"
+	lrepository "github.com/antinvestor/service-payments/apps/ledger/service/repository"
+	"github.com/antinvestor/service-payments/internal/rlsadmin"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
+)
+
+const (
+	rootTenant, rootPartition = "c2f4j7au6s7f91uqnojg", "c2f4j7au6s7f91uqnokg"
+	tenantA, partitionA       = "d7gi6lkpf2t67dlsqre0", "d7gi6lkpf2t67dlsqreg"
+	tenantB, partitionB       = "d7gi6lkpf2t67dlsqrh0", "d7gi6lkpf2t67dlsqrhg"
+)
+
+// postingSuite posts payments to a real service-ledger: the ledger's
+// Connect handlers over its own Postgres database with RLS enforced,
+// reached over HTTP through the same partition-propagating client the
+// payment service uses.
+type postingSuite struct {
+	frametests.FrameBaseTestSuite
+}
+
+func TestPostingSuite(t *testing.T) {
+	suite.Run(t, new(postingSuite))
+}
+
+func (s *postingSuite) SetupSuite() {
+	s.InitResourceFunc = func(_ context.Context) []definition.TestResource {
+		return []definition.TestResource{
+			testpostgres.NewWithOpts("ledger_posting",
+				definition.WithUserName("ant"), definition.WithCredential("s3cr3t"),
+				definition.WithEnableLogging(false)),
+		}
+	}
+	s.FrameBaseTestSuite.SetupSuite()
+}
+
+// database returns a fresh database under RLS for one service.
+func (s *postingSuite) database(ctx context.Context) string {
+	var db definition.DependancyConn
+	for _, r := range s.Resources() {
+		if r.Name() == testpostgres.PostgresqlDBImage && r.GetDS(ctx).IsDB() {
+			db = r
+		}
+	}
+	s.Require().NotNil(db)
+	dsn, cleanup, err := db.GetRandomisedDS(ctx, util.RandomAlphaNumericString(8))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { cleanup(ctx) })
+	s.Require().NoError(rlstest.CreateRole(ctx, dsn.String()))
+	return dsn.String()
+}
+
+func (s *postingSuite) enableRLS(ctx context.Context, dsn string, provider *rlstest.Provider) {
+	s.Require().NoError(rlstest.GrantAll(ctx, dsn))
+	s.Require().NoError(rlsadmin.GrantOwnership(ctx, dsn))
+	provider.Enable()
+}
+
+// useOwnEventsQueue gives a service under test its own in-memory events
+// queue: both services run in this process, where mem:// topics are shared.
+func useOwnEventsQueue(cfg *config.ConfigurationDefault) {
+	name := "events-" + util.RandomAlphaNumericString(8)
+	cfg.EventsQueueName = name
+	cfg.EventsQueueURL = "mem://" + name
+}
+
+// serviceCaller is an internal service account acting for a partition, as
+// the authentication interceptor builds it from the token and the
+// X-Tenant-Id / X-Partition-Id headers.
+func serviceCaller(ctx context.Context, tenantID, partitionID string) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: rootTenant, PartitionID: rootPartition, ProfileID: "service-payment-profile",
+		Roles: []string{security.ConstantSystemInternalRole},
+	}
+	claims.Subject = "service-payment-profile"
+	ctx = claims.ClaimsToContext(ctx)
+	return security.EnrichTenancyClaims(ctx, tenantID, partitionID, util.IDString())
+}
+
+// asServiceAccount authenticates every ledger request as an internal
+// service account and scopes it to the partition the caller sent.
+func asServiceAccount() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			info, ok := connect.CallInfoForServerContext(ctx)
+			if !ok {
+				return connect.NewError(connect.CodeUnauthenticated, "no call info")
+			}
+			h := info.RequestHeader()
+			return next(serviceCaller(ctx, h.Get("X-Tenant-Id"), h.Get("X-Partition-Id")), spec, stream)
+		}
+	}
+}
+
+type ledgerEnv struct {
+	ctx      context.Context
+	accounts lrepository.AccountRepository
+	ledgers  lrepository.LedgerRepository
+	txns     lbusiness.TransactionBusiness
+	client   ledgerv1connect.LedgerServiceClient
+	server   *httptest.Server
+}
+
+func (s *postingSuite) startLedger() *ledgerEnv {
+	ctx := s.T().Context()
+	dsn := s.database(ctx)
+	rlsProv := rlstest.New()
+	cfg, err := config.FromEnv[lconfig.LedgerConfig]()
+	s.Require().NoError(err)
+	cfg.RunServiceSecurely = false
+	cfg.ServerPort = ""
+	cfg.DatabaseMigrate = true
+	cfg.DatabasePrimaryURL = []string{dsn}
+	cfg.DatabaseReplicaURL = []string{dsn}
+	useOwnEventsQueue(&cfg.ConfigurationDefault)
+	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithName("ledger-under-test"), frame.WithConfig(&cfg),
+		frame.WithTenancyProvider(rlsProv), frametests.WithNoopDriver(), frame.WithDatastore())
+	s.T().Cleanup(func() { svc.Stop(ctx) })
+
+	dbManager := svc.DatastoreManager()
+	s.Require().NoError(lrepository.Migrate(ctx, dbManager, "../../../ledger/migrations/0001"))
+	s.enableRLS(ctx, dsn, rlsProv)
+
+	dbPool := dbManager.GetPool(ctx, datastore.DefaultPoolName)
+	workMan := svc.WorkManager()
+	ledgerRepo := lrepository.NewLedgerRepository(ctx, dbPool, workMan)
+	accountRepo := lrepository.NewAccountRepository(ctx, dbPool, workMan)
+	txnRepo := lrepository.NewTransactionRepository(ctx, dbPool, workMan, accountRepo)
+	txns := lbusiness.NewTransactionBusiness(workMan, accountRepo, txnRepo)
+	impl := lhandlers.NewLedgerServer(
+		lbusiness.NewLedgerBusiness(workMan, ledgerRepo, accountRepo),
+		lbusiness.NewAccountBusiness(workMan, ledgerRepo, accountRepo),
+		txns,
+		lbusiness.NewReportBusiness(lrepository.NewReportRepository(dbPool)),
+		lbusiness.NewBookBusiness(lrepository.NewBookRepository(ctx, dbPool, workMan)),
+	)
+	s.Require().NoError(svc.Run(ctx, ""))
+
+	server := connect.NewServer(asServiceAccount())
+	ledgerv1connect.RegisterLedgerServiceHandler(server, impl)
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Serve under the ledger service's context, as frame does.
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	s.T().Cleanup(srv.Close)
+
+	client := ledgerv1connect.NewLedgerServiceClient(connect.NewClient(
+		connecthttp.NewTransport(srv.Client(), srv.URL),
+		interceptors.NewPartitionInfoInterceptor("service_payment"),
+	))
+	return &ledgerEnv{ctx: ctx, accounts: accountRepo, ledgers: ledgerRepo, txns: txns, client: client, server: srv}
+}
+
+// inPartition is a ledger-side reader confined to one partition by RLS,
+// used to check what was posted.
+func (l *ledgerEnv) inPartition(tenantID, partitionID string) context.Context {
+	return partitionMember(l.ctx, tenantID, partitionID)
+}
+
+// partitionMember is a non-internal caller of one partition.
+func partitionMember(ctx context.Context, tenantID, partitionID string) context.Context {
+	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID, ProfileID: "reader"}
+	claims.Subject = "reader"
+	return claims.ClaimsToContext(ctx)
+}
+
+func (s *postingSuite) accountID(partitionID, code, currency string) string {
+	id, err := ledgerchart.AccountID(partitionID, code, currency)
+	s.Require().NoError(err)
+	return id
+}
+
+// requireReceipt asserts payment's pending receipt is posted once in the
+// partition: DR mobile operator, CR unidentified deposits, both for amount.
+func (s *postingSuite) requireReceipt(
+	l *ledgerEnv, tenantID, partitionID, paymentID, currency string, amount decimalx.Decimal,
+) {
+	ctx := l.inPartition(tenantID, partitionID)
+	txn, err := l.txns.GetTransaction(ctx, paymentID+"-deposit-step1")
+	s.Require().NoError(err, "the deposit must be posted to the ledger")
+	s.Equal(currency, txn.GetCurrencyCode())
+	s.Equal(ledgerv1.TransactionStatus_PENDING, txn.GetStatus())
+	s.Equal(paymentID, txn.GetExternalRef())
+
+	operator := s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
+	unidentified := s.accountID(partitionID, ledgerposting.AccountUnidentifiedDeposits, currency)
+	entries := map[string]bool{}
+	for _, e := range txn.GetEntries() {
+		entries[e.GetAccountId()] = e.GetCredit()
+		got := e.GetAmount()
+		s.Equal(currency, got.GetCurrencyCode())
+		s.True(utilmoney.FromMoney(got).Equal(amount), "entry %s amount", e.GetAccountId())
+	}
+	s.Equal(map[string]bool{operator: false, unidentified: true}, entries)
+
+	for code, want := range map[string]string{
+		ledgerposting.AccountMobileOperator:       models.AccountTypeAsset,
+		ledgerposting.AccountUnidentifiedDeposits: models.AccountTypeLiability,
+	} {
+		account, accErr := l.accounts.GetByID(ctx, s.accountID(partitionID, code, currency))
+		s.Require().NoError(accErr)
+		s.Require().NotNil(account, "account %s must exist", code)
+		s.Equal(want, account.AccountType)
+		s.Equal(currency, account.Currency)
+	}
+}
+
+func deposit(paymentID, currency string, units int64) *ledgerposting.Deposit {
+	return &ledgerposting.Deposit{
+		PaymentID: paymentID, ReferenceID: "REF-" + paymentID, Currency: currency,
+		Amount: decimalx.NewFromInt64(units), SenderTel: "+256700000001",
+	}
+}
+
+func (s *postingSuite) TestPostDeposit_OpensAccountsAndPostsOnce() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	first := deposit(util.IDString(), "KES", 1500)
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, first))
+	s.requireReceipt(l, tenantA, partitionA, first.PaymentID, "KES", decimalx.NewFromInt64(1500))
+
+	// Redelivery of the same deposit resolves to the same transaction.
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, first))
+
+	// A second deposit reuses the accounts; another currency opens its own.
+	second := deposit(util.IDString(), "kes", 250)
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, second))
+	s.requireReceipt(l, tenantA, partitionA, second.PaymentID, "KES", decimalx.NewFromInt64(250))
+	usd := deposit(util.IDString(), "USD", 10)
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, usd))
+	s.requireReceipt(l, tenantA, partitionA, usd.PaymentID, "USD", decimalx.NewFromInt64(10))
+
+	ledgerCtx := l.inPartition(tenantA, partitionA)
+	for _, code := range []string{ledgerchart.LedgerPaymentsAssets, ledgerchart.LedgerPaymentsLiabilities} {
+		ledgerID, err := ledgerchart.LedgerID(partitionA, code)
+		s.Require().NoError(err)
+		count, err := l.accounts.CountByLedgerID(ledgerCtx, ledgerID)
+		s.Require().NoError(err)
+		s.Equal(int64(2), count, "one %s account per currency", code)
+	}
+}
+
+func (s *postingSuite) TestPostDeposit_KeepsPartitionsApart() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+
+	depA := deposit(util.IDString(), "KES", 100)
+	depB := deposit(util.IDString(), "KES", 200)
+	s.Require().NoError(poster.PostDeposit(serviceCaller(s.T().Context(), tenantA, partitionA), partitionA, depA))
+	s.Require().NoError(poster.PostDeposit(serviceCaller(s.T().Context(), tenantB, partitionB), partitionB, depB))
+	s.requireReceipt(l, tenantA, partitionA, depA.PaymentID, "KES", decimalx.NewFromInt64(100))
+	s.requireReceipt(l, tenantB, partitionB, depB.PaymentID, "KES", decimalx.NewFromInt64(200))
+
+	_, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), depB.PaymentID+"-deposit-step1")
+	s.Require().Error(err, "partition A must not see partition B's posting")
+	account, err := l.accounts.GetByID(l.inPartition(tenantA, partitionA),
+		s.accountID(partitionB, ledgerposting.AccountMobileOperator, "KES"))
+	s.True(err != nil || account == nil, "partition A must not see partition B's accounts")
+}
+
+func (s *postingSuite) TestPostDeposit_ClassifiesFailures() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	permanent := []struct {
+		name        string
+		partitionID string
+		deposit     *ledgerposting.Deposit
+	}{
+		{"no currency", partitionA, deposit(util.IDString(), "", 10)},
+		{"invalid currency", partitionA, deposit(util.IDString(), "K$", 10)},
+		{"zero amount", partitionA, deposit(util.IDString(), "KES", 0)},
+		{"no partition", "", deposit(util.IDString(), "KES", 10)},
+		// The ledger refuses to open another partition's system ledger.
+		{"partition other than the caller's", partitionB, deposit(util.IDString(), "KES", 10)},
+	}
+	for _, tt := range permanent {
+		s.Run(tt.name, func() {
+			err := poster.PostDeposit(ctx, tt.partitionID, tt.deposit)
+			s.Require().ErrorIs(err, ledgerposting.ErrPermanent)
+		})
+	}
+
+	// A ledger that cannot be reached is worth retrying.
+	l.server.Close()
+	err := poster.PostDeposit(ctx, partitionA, deposit(util.IDString(), "KES", 10))
+	s.Require().Error(err)
+	s.Require().NotErrorIs(err, ledgerposting.ErrPermanent)
+}
+
+func (s *postingSuite) TestLedgerDepositEvent_RetriesOnlyTransientFailures() {
+	l := s.startLedger()
+	handler := events.NewLedgerDeposit(ledgerposting.NewPoster(l.client), metrics.NewMetrics())
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	ok := deposit(util.IDString(), "KES", 70)
+	s.Require().NoError(handler.Execute(ctx, ok))
+	s.requireReceipt(l, tenantA, partitionA, ok.PaymentID, "KES", decimalx.NewFromInt64(70))
+
+	s.Require().NoError(handler.Execute(ctx, deposit(util.IDString(), "K$", 70)),
+		"a posting the ledger can never accept is acknowledged, not redelivered forever")
+
+	l.server.Close()
+	s.Require().Error(handler.Execute(ctx, deposit(util.IDString(), "KES", 70)),
+		"a ledger outage is handed back to the queue for redelivery")
+}
+
+// TestReceive_PostsTheDepositToTheLedger runs the whole path: a payment is
+// received, its events go through the payment service's queue, and the
+// ledger posting handler records the receipt in the real ledger.
+func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
+	l := s.startLedger()
+
+	ctx := s.T().Context()
+	dsn := s.database(ctx)
+	rlsProv := rlstest.New()
+	cfg, err := config.FromEnv[config.ConfigurationDefault]()
+	s.Require().NoError(err)
+	cfg.RunServiceSecurely = false
+	cfg.ServerPort = ""
+	cfg.DatabaseMigrate = true
+	cfg.DatabasePrimaryURL = []string{dsn}
+	cfg.DatabaseReplicaURL = []string{dsn}
+	useOwnEventsQueue(&cfg)
+	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithName("payment-under-test"), frame.WithConfig(&cfg),
+		frame.WithTenancyProvider(rlsProv), frametests.WithNoopDriver(), frame.WithDatastore())
+	s.T().Cleanup(func() { svc.Stop(ctx) })
+	s.Require().NoError(prepository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
+	s.enableRLS(ctx, dsn, rlsProv)
+
+	dbPool := svc.DatastoreManager().GetPool(ctx, datastore.DefaultPoolName)
+	workMan := svc.WorkManager()
+	evtsMan := svc.EventsManager()
+	paymentRepo := prepository.NewPaymentRepository(ctx, dbPool, workMan)
+	costRepo := prepository.NewCostRepository(ctx, dbPool, workMan)
+	statusRepo := prepository.NewStatusRepository(ctx, dbPool, workMan)
+	promptRepo := prepository.NewPromptRepository(ctx, dbPool, workMan)
+	svc.Init(ctx, frame.WithRegisterEvents(
+		events.NewPaymentSave(paymentRepo, evtsMan),
+		events.NewCostSave(costRepo),
+		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
+		events.NewLedgerDeposit(ledgerposting.NewPoster(l.client), metrics.NewMetrics()),
+	))
+	s.Require().NoError(svc.Run(ctx, ""))
+
+	pb, err := business.NewPaymentBusiness(ctx, workMan, nil, "", "", evtsMan, nil, nil, l.client,
+		paymentRepo, statusRepo, costRepo, prepository.NewAccountRepository(ctx, dbPool, workMan),
+		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
+	s.Require().NoError(err)
+
+	// The collecting integration reports a deposit into partition A.
+	caller := serviceCaller(ctx, tenantA, partitionA)
+	paymentID := util.IDString()
+	_, err = pb.Receive(caller, &paymentv1.Payment{
+		Id:          paymentID,
+		ReferenceId: "MPESA-" + paymentID,
+		Route:       "mpesa",
+		Amount:      &commonv1.Money{CurrencyCode: "KES", Units: 1250, Nanos: 500_000_000},
+		Source:      &commonv1.ContactLink{ProfileName: "Achieng", Detail: "+254700000001"},
+	})
+	s.Require().NoError(err, "a payment is accepted whatever the ledger does")
+
+	ledgerCtx := l.inPartition(tenantA, partitionA)
+	s.Require().Eventually(func() bool {
+		_, getErr := l.txns.GetTransaction(ledgerCtx, paymentID+"-deposit-step1")
+		return getErr == nil
+	}, 30*time.Second, 100*time.Millisecond, "the received payment must reach the ledger")
+	s.requireReceipt(l, tenantA, partitionA, paymentID, "KES", decimalx.New(12505, -1))
+
+	s.Require().Eventually(func() bool {
+		p, getErr := paymentRepo.GetByID(partitionMember(ctx, tenantA, partitionA), paymentID)
+		return getErr == nil && p != nil && len(p.CostIDs) == 1
+	}, 30*time.Second, 100*time.Millisecond, "the payment itself is saved with its cost")
+}

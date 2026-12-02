@@ -21,19 +21,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
-	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/default/service/contacts"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
@@ -233,38 +232,6 @@ func (pb *paymentBusiness) Send(
 		return nil, err
 	}
 
-	senderTel := ""
-	if message.GetSource() != nil {
-		senderTel = message.GetSource().GetDetail()
-	}
-
-	// try member name from source profile name or extras
-	memberName := ""
-	if message.GetSource() != nil {
-		memberName = message.GetSource().GetProfileName()
-		if memberName == "" {
-			var sourceExtras data.JSONMap
-			sourceExtras = sourceExtras.FromProtoStruct(message.GetSource().GetExtras())
-			memberName = sourceExtras.GetString("member_name")
-		}
-	}
-
-	// try group name from payment-level extras first, then source extras
-	groupName := ""
-	if message.GetSource() != nil {
-		var sourceExtras data.JSONMap
-		sourceExtras = sourceExtras.FromProtoStruct(message.GetSource().GetExtras())
-		groupName = sourceExtras.GetString("group_name")
-	}
-
-	// Create ledger transaction for outbound payment
-	if pb.ledgerCli != nil && p.Amount != nil {
-		if ledgerErr := pb.createDepositStep1(ctx, p, senderTel, groupName, memberName); ledgerErr != nil {
-			util.Log(ctx).WithError(ledgerErr).Warn("could not create ledger transaction for send")
-			// Don't fail the payment if ledger fails, just log the error
-		}
-	}
-
 	if referenceID == "" {
 		status.GenID(ctx)
 		if err = pb.statusRepo.Create(ctx, status); err != nil {
@@ -458,16 +425,7 @@ func (pb *paymentBusiness) Receive(
 		groupName = sourceExtras.GetString("group_name")
 	}
 
-	// Create ledger transaction for inbound payment
-	if pb.ledgerCli != nil && p.Amount != nil {
-		if ledgerErr := pb.createDepositStep1(ctx, p, senderTel, groupName, memberName); ledgerErr != nil {
-			util.Log(ctx).
-				WithError(ledgerErr).
-				Warn("could not create ledger transaction for receive")
-
-			// Don't fail the payment if ledger fails, just log the error
-		}
-	}
+	pb.queueDepositPosting(ctx, p, senderTel, groupName, memberName)
 
 	// Unified status
 	status := &models.Status{
@@ -1208,153 +1166,33 @@ func generateTransactionRef() string {
 	return fmt.Sprintf("%c%05d", rune(asciiChar), timeComponent%hundredKMod)
 }
 
-// createDepositStep1 creates the initial receipt transaction:
-// DR – Mobile Operator
-// CR - Unidentified Deposits.
-func (pb *paymentBusiness) createDepositStep1(
+// queueDepositPosting queues the ledger posting of a received payment.
+// Posting runs from the durable events queue (events.LedgerDeposit) so a
+// ledger outage or rejection never fails the payment; a failure to queue
+// is counted and logged, not returned.
+func (pb *paymentBusiness) queueDepositPosting(
 	ctx context.Context,
 	payment *models.Payment,
 	senderTel, groupName, memberName string,
-) error {
-	if pb.ledgerCli == nil {
-		return nil
+) {
+	if pb.ledgerCli == nil || payment.Amount == nil {
+		return
 	}
-	logger := util.Log(ctx).WithField("payment_id", payment.ID)
-
-	// prepare account refs (pick consistent canonical refs)
-	mobileOpRef := "mobile_operator"
-	unidentifiedRef := "unidentified_deposits"
-
-	// ensure accounts exist
-	ledgerRef := "main_ledger" // adjust if you have ledger identifiers
-	if err := pb.ensureLedgerAccount(ctx, mobileOpRef, ledgerRef, "mobile_operator"); err != nil {
-		return err
-	}
-	if err := pb.ensureLedgerAccount(ctx, unidentifiedRef, ledgerRef, "suspense"); err != nil {
-		return err
-	}
-
-	// amount as Money (reuse money utility)
-	amount := utilmoney.ToMoney(payment.Currency, decimalx.DerefOr(payment.Amount, decimalx.Zero()))
-
-	// transaction reference (idempotency key)
-	txRef := fmt.Sprintf("%s-deposit-step1", payment.ID)
-
-	// OPTIONAL: idempotency check - depends on ledger API support
-	// TODO: implement SearchTransactions or get by reference if ledger API has it.
-	// if exists { log and return nil }
-
-	// Build entries: DR MobileOperator, CR UnidentifiedDeposits
-	entries := []*ledgerv1.TransactionEntry{
-		{
-			AccountId:     mobileOpRef,
-			TransactionId: txRef,
-			TransactedAt:  time.Now().Format(time.RFC3339),
-			Amount:        amount,
-			Credit:        false, // debit
-		},
-		{
-			AccountId:     unidentifiedRef,
-			TransactionId: txRef,
-			TransactedAt:  time.Now().Format(time.RFC3339),
-			Amount:        amount,
-			Credit:        true, // credit
-		},
-	}
-
-	extra := &data.JSONMap{
-		"payment_id":   payment.ID,
-		"payment_type": "DEPOSIT_STEP1",
-		"narrative":    fmt.Sprintf("Funds deposited: %s", senderTel),
-		"comments":     fmt.Sprintf("Funds deposited from %s", senderTel),
-		"sender_tel":   senderTel,
-		"member_name":  memberName,
-		"group_name":   groupName,
-		"original_ref": payment.ReferenceID,
-	}
-
-	// Create transaction
-	transaction := &ledgerv1.CreateTransactionRequest{
-		Id:           txRef,
+	deposit := &ledgerposting.Deposit{
+		PaymentID:    payment.GetID(),
+		ReferenceID:  payment.ReferenceID,
 		Currency:     payment.Currency,
-		TransactedAt: time.Now().Format(time.RFC3339),
-		Data:         extra.ToProtoStruct(),
-		Entries:      entries,
-		Cleared:      false,
-		Type:         ledgerv1.TransactionType_NORMAL,
+		Amount:       *payment.Amount,
+		TransactedAt: time.Now().UTC(),
+		SenderTel:    senderTel,
+		MemberName:   memberName,
+		GroupName:    groupName,
 	}
-
-	if _, err := pb.ledgerCli.CreateTransaction(ctx, transaction); err != nil {
-		logger.WithError(err).Error("failed to create deposit step1 transaction")
-		return err
+	if err := pb.eventMan.Emit(ctx, events.EventNameLedgerDeposit, deposit); err != nil {
+		pb.obs.RecordLedgerPosting(ctx, metrics.LedgerPostingNotQueued, "")
+		util.Log(ctx).WithError(err).WithField("payment_id", payment.GetID()).
+			Error("could not queue ledger posting for received payment")
 	}
-	logger.Debug("created deposit step1 transaction")
-	return nil
-}
-
-// ensureLedgerAccount ensures that an account exists in the ledger service.
-func (pb *paymentBusiness) ensureLedgerAccount(
-	ctx context.Context,
-	accountRef, ledgerRef string,
-	profileType string,
-) error {
-	if pb.ledgerCli == nil {
-		return nil
-	}
-
-	logger := util.Log(ctx).WithField("account_ref", accountRef)
-
-	// Check if account already exists
-	searchReq := &commonv1.SearchRequest{
-		Query: fmt.Sprintf("reference:%s", accountRef),
-	}
-
-	accountStream, err := pb.ledgerCli.SearchAccounts(ctx, searchReq)
-	if err != nil {
-		logger.WithError(err).Error("failed to search for existing account")
-		return err
-	}
-	defer func() { _ = accountStream.Close() }()
-
-	var accounts []*ledgerv1.Account
-	for {
-		msg, recvErr := accountStream.Receive()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-		if recvErr != nil {
-			return recvErr
-		}
-
-		accounts = append(accounts, msg.GetData()...)
-	}
-
-	if len(accounts) > 0 {
-		logger.Debug("account already exists")
-		return nil
-	}
-
-	accountData := data.JSONMap{
-		"profile_type": profileType,
-		"created_by":   "payment_service",
-	}
-
-	// Account doesn't exist, create it
-	account := &ledgerv1.CreateAccountRequest{
-		Id:       accountRef,
-		Currency: "",
-		LedgerId: ledgerRef,
-		Data:     accountData.ToProtoStruct(),
-	}
-
-	_, err = pb.ledgerCli.CreateAccount(ctx, account)
-	if err != nil {
-		logger.WithError(err).Error("failed to create ledger account")
-		return err
-	}
-
-	logger.Debug("successfully created ledger account")
-	return nil
 }
 
 // buildCustomersFromRequest builds customer models from the request.

@@ -35,6 +35,10 @@ func ToConnectError(err error) error {
 		return nil
 	}
 
+	if code, ok := businessErrorCode(err); ok {
+		return connect.NewError(code, err.Error()).WithCause(err)
+	}
+
 	var appErr apperrors.ApplicationError
 	if !errors.As(err, &appErr) {
 		// connect v2 sends only a *connect.Error it was handed; anything else
@@ -81,6 +85,44 @@ func ToConnectError(err error) error {
 	default:
 		return connect.NewError(connect.CodeInternal, appErr.Error()).WithCause(appErr)
 	}
+}
+
+// businessErrorCode maps the business layer's request validation errors,
+// which are plain sentinels rather than ApplicationErrors, onto the code a
+// caller can act on. Without it a malformed request surfaced as Internal.
+func businessErrorCode(err error) (connect.Code, bool) {
+	for _, invalid := range []error{
+		business.ErrLedgerReferenceRequired,
+		business.ErrLedgerIDRequired,
+		business.ErrAccountReferenceRequired,
+		business.ErrAccountIDRequired,
+		business.ErrAccountLedgerIDRequired,
+		business.ErrAccountCurrencyInvalid,
+		business.ErrTransactionReferenceRequired,
+		business.ErrTransactionIDRequired,
+		business.ErrTransactionAccountIDRequired,
+		business.ErrTransactionCurrencyRequired,
+		business.ErrTransactionNonZeroSum,
+		business.ErrTransactionInvalidDrCrEntry,
+		business.ErrTransactionEntryZeroAmount,
+		business.ErrTransactionAccountsDifferCurrency,
+		business.ErrBookNameRequired,
+		business.ErrBookTypeRequired,
+	} {
+		if errors.Is(err, invalid) {
+			return connect.CodeInvalidArgument, true
+		}
+	}
+	for _, missing := range []error{
+		business.ErrAccountNotFound,
+		business.ErrTransactionEntriesNotFound,
+		business.ErrTransactionAccountNotFound,
+	} {
+		if errors.Is(err, missing) {
+			return connect.CodeNotFound, true
+		}
+	}
+	return connect.CodeUnknown, false
 }
 
 // LedgerServer is the ConnectRPC LedgerService implementation. It is a

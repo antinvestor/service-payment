@@ -16,6 +16,7 @@ package handlers_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/antinvestor/service-payments/apps/ledger/service/authz"
+	"github.com/antinvestor/service-payments/apps/ledger/service/business"
 	"github.com/antinvestor/service-payments/apps/ledger/service/handlers"
 	"github.com/antinvestor/service-payments/apps/ledger/tests"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -61,6 +63,35 @@ func TestToConnectError_NonApplicationError(t *testing.T) {
 	assert.Equal(t, connect.CodeInternal, connectErr.Code())
 	assert.Equal(t, "plain error", connectErr.Message())
 	assert.ErrorIs(t, result, plainErr)
+}
+
+// Request validation errors from the business layer are the caller's to
+// fix; they must not reach the client as Internal (HTTP 500).
+func TestToConnectError_BusinessValidationErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		code connect.Code
+	}{
+		{"account currency invalid", business.ErrAccountCurrencyInvalid, connect.CodeInvalidArgument},
+		{"account ledger id required", business.ErrAccountLedgerIDRequired, connect.CodeInvalidArgument},
+		{"ledger reference required", business.ErrLedgerReferenceRequired, connect.CodeInvalidArgument},
+		{"transaction currency required", business.ErrTransactionCurrencyRequired, connect.CodeInvalidArgument},
+		{"book name required", business.ErrBookNameRequired, connect.CodeInvalidArgument},
+		{"wrapped validation error", fmt.Errorf("create: %w", business.ErrTransactionReferenceRequired),
+			connect.CodeInvalidArgument},
+		{"account not found", business.ErrAccountNotFound, connect.CodeNotFound},
+		{"repository type error stays internal", business.ErrInvalidLedgerType, connect.CodeInternal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := handlers.ToConnectError(tt.err)
+			var connectErr *connect.Error
+			require.ErrorAs(t, result, &connectErr)
+			assert.Equal(t, tt.code, connectErr.Code())
+			assert.ErrorIs(t, result, tt.err)
+		})
+	}
 }
 
 func TestToConnectError_InvalidArgument(t *testing.T) {

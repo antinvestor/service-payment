@@ -33,13 +33,10 @@ package ledgerposting
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 
@@ -76,19 +73,11 @@ var ErrPermanent = errors.New("ledger posting cannot succeed")
 // permanent: the posting is dropped, counted and logged for an operator.
 var ErrAccountHeldElsewhere = errors.New("ledger account id is held by another partition")
 
-// apiID is the ledger API's id rule.
-var apiID = regexp.MustCompile(`^[0-9a-z_-]{3,40}$`)
-
-// ledgerRef derives a ledger API id from base and suffix: "<base>-<suffix>"
-// when that fits the API's id rule, else a digest of base, so any payment
-// id maps to one stable, valid id.
-func ledgerRef(base, suffix string) string {
-	if ref := base + "-" + suffix; apiID.MatchString(ref) {
-		return ref
-	}
-	sum := sha256.Sum256([]byte(base))
-	return "p" + hex.EncodeToString(sum[:])[:24] + "-" + suffix
-}
+// ErrConflict reports a deposit whose transaction id the ledger already holds
+// with different entries (another amount or currency). It is acknowledged,
+// not retried, but counted apart from drops: it points at a payment whose
+// amount changed after it was first posted.
+var ErrConflict = errors.New("ledger holds the deposit with different entries")
 
 // Deposit is received money to post, with the tenancy it belongs to.
 type Deposit struct {
@@ -129,9 +118,10 @@ func DepositOf(p *models.Payment) *Deposit {
 	}
 }
 
-// TransactionID is the ledger transaction id of the deposit's receipt.
-func (d *Deposit) TransactionID() string {
-	return ledgerRef(d.PaymentID, "deposit-step1")
+// TransactionID is the ledger transaction id of the deposit's receipt in
+// partitionID: a digest of the payment id, reserved for the partition.
+func (d *Deposit) TransactionID(partitionID string) (string, error) {
+	return ledgerchart.TransactionID(partitionID, d.PaymentID+"/deposit-step1")
 }
 
 // Validate reports whether the deposit can be posted at all.
@@ -196,7 +186,12 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		transactedAt = time.Now()
 	}
 	at := transactedAt.UTC().Format(time.RFC3339)
-	txID := d.TransactionID()
+	txID, err := d.TransactionID(partitionID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPermanent, err)
+	}
+	debitID, _ := ledgerchart.TransactionID(partitionID, txID+"/dr")
+	creditID, _ := ledgerchart.TransactionID(partitionID, txID+"/cr")
 
 	extra := data.JSONMap{
 		"payment_id":   d.PaymentID,
@@ -218,19 +213,16 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		Cleared:      d.Cleared,
 		Type:         ledgerv1.TransactionType_NORMAL,
 		Entries: []*ledgerv1.TransactionEntry{
-			{Id: ledgerRef(txID, "dr"), AccountId: operator, TransactionId: txID,
+			{Id: debitID, AccountId: operator, TransactionId: txID,
 				TransactedAt: at, Amount: amount, Credit: false},
-			{Id: ledgerRef(txID, "cr"), AccountId: suspense, TransactionId: txID,
+			{Id: creditID, AccountId: suspense, TransactionId: txID,
 				TransactedAt: at, Amount: amount, Credit: true},
 		},
 	})
 	if connect.CodeOf(err) == connect.CodeAlreadyExists {
-		// The transaction id is derived from the payment: it is already
-		// posted (a redelivery, or a replayed status that rebuilt the
-		// deposit with another timestamp).
-		util.Log(ctx).WithField("payment_id", d.PaymentID).WithField("transaction_id", txID).
-			Debug("deposit already posted to ledger")
-		return nil
+		// The ledger accepts a replay with the same entries as the posting
+		// it already holds; AlreadyExists means the entries differ.
+		return fmt.Errorf("%w: transaction %s: %w", ErrConflict, txID, err)
 	}
 	if err != nil {
 		return classify(fmt.Errorf("create transaction %s: %w", txID, err))

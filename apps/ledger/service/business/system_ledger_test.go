@@ -337,3 +337,69 @@ func (s *SystemLedgerSuite) TestCreateAccount_DuplicateIDIsAlreadyExists() {
 		require.Equal(t, connect.CodeAlreadyExists, connect.CodeOf(handlers.ToConnectError(err)))
 	})
 }
+
+// Derived transaction ids are reserved for their partition too: another
+// partition can neither create one nor, having taken it earlier, make the
+// owner's posting land in its row.
+func (s *SystemLedgerSuite) TestTransactionIDs_ReservedForTheirPartition() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, res := s.CreateService(t, dep)
+		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
+		ctxB := s.WithAuthClaims(ctx, sysTenantB, sysPartitionB, util.IDString())
+
+		openPair := func(callerCtx context.Context, partitionID string) (string, string) {
+			debit := partitionID + "-operator-kes"
+			credit := partitionID + "-suspense-kes"
+			for id, code := range map[string]string{
+				debit: ledgerchart.LedgerPaymentsAssets, credit: ledgerchart.LedgerPaymentsLiabilities,
+			} {
+				_, err := res.AccountBusiness.CreateAccount(callerCtx, &ledgerv1.CreateAccountRequest{
+					Id: id, LedgerId: s.systemLedgerID(t, partitionID, code), Currency: "KES",
+				})
+				require.NoError(t, err)
+			}
+			return debit, credit
+		}
+		post := func(callerCtx context.Context, txID, debit, credit string) error {
+			_, err := res.TransactionBusiness.CreateTransaction(callerCtx, &ledgerv1.CreateTransactionRequest{
+				Id: txID, Currency: "KES", Type: ledgerv1.TransactionType_NORMAL,
+				Entries: []*ledgerv1.TransactionEntry{
+					{AccountId: debit, Amount: &commonv1.Money{CurrencyCode: "KES", Units: 5}},
+					{AccountId: credit, Credit: true, Amount: &commonv1.Money{CurrencyCode: "KES", Units: 5}},
+				},
+			})
+			return err
+		}
+		debitA, creditA := openPair(ctxA, sysPartitionA)
+		debitB, creditB := openPair(ctxB, sysPartitionB)
+
+		txB, err := ledgerchart.TransactionID(sysPartitionB, "pay-1/deposit-step1")
+		require.NoError(t, err)
+		err = post(ctxA, txB, debitA, creditA)
+		require.Error(t, err, "A must not create B's transaction id")
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(handlers.ToConnectError(err)))
+
+		// A took the id before it was reserved: write the row directly.
+		squat := &models.Transaction{Currency: "KES", TransactionType: ledgerv1.TransactionType_NORMAL.String(),
+			Status: models.TransactionStatusPending}
+		squat.GenID(ctxA)
+		squat.ID = txB
+		require.NoError(t, res.TransactionRepository.Create(ctxA, squat))
+
+		for name, callerCtx := range map[string]context.Context{
+			"member": ctxB, "internal service": internalCaller(ctx, sysTenantB, sysPartitionB),
+		} {
+			err = post(callerCtx, txB, debitB, creditB)
+			require.Error(t, err, name)
+			require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(handlers.ToConnectError(err)), name)
+		}
+
+		// B's other derived ids still post.
+		txB2, err := ledgerchart.TransactionID(sysPartitionB, "pay-2/deposit-step1")
+		require.NoError(t, err)
+		require.NoError(t, post(ctxB, txB2, debitB, creditB))
+		stored, err := res.TransactionRepository.GetByID(ctxB, txB2)
+		require.NoError(t, err)
+		require.Equal(t, sysPartitionB, stored.PartitionID)
+	})
+}

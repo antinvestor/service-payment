@@ -300,16 +300,18 @@ fails with the ledger.
   error level with the payment id, and counted as dropped.
 
 Metric: `payment_ledger_postings_total{outcome, reason}`, tenant- and
-partition-scoped; `outcome` is `posted`, `retried`, `dropped` or
-`not_queued`, `reason` a Connect code name, `account_held_elsewhere`,
-`local` or `none`.
+partition-scoped; `outcome` is `posted`, `retried`, `dropped`,
+`conflict` (the ledger holds the payment's receipt with other entries,
+e.g. a changed amount; acknowledged and logged at warn) or `not_queued`;
+`reason` is a Connect code name, `account_held_elsewhere`, `local` or
+`none`.
 
 Alerts:
 
 ```promql
 # Page: a posting was dropped and needs reconciliation.
 sum by (tenant_id, partition_id, reason) (
-  increase(payment_ledger_postings_total{outcome=~"dropped|not_queued"}[15m])
+  increase(payment_ledger_postings_total{outcome=~"dropped|not_queued|conflict"}[15m])
 ) > 0
 
 # Warn: postings keep failing transiently (ledger down, missing grant).

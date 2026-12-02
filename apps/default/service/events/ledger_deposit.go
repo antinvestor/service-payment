@@ -74,6 +74,10 @@ func outcome(ctx context.Context, m *metrics.Metrics, event, paymentID string, e
 	case err == nil:
 		m.RecordLedgerPosting(ctx, metrics.LedgerPostingPosted, "")
 		return nil
+	case errors.Is(err, ledgerposting.ErrConflict):
+		m.RecordLedgerPosting(ctx, metrics.LedgerPostingConflict, reasonOf(err))
+		logger.WithError(err).Warn("ledger holds this payment's receipt with different entries; reconcile")
+		return nil
 	case errors.Is(err, ledgerposting.ErrPermanent):
 		m.RecordLedgerPosting(ctx, metrics.LedgerPostingDropped, reasonOf(err))
 		logger.WithError(err).Error("ledger rejected payment posting; reconcile manually")

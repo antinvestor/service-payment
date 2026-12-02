@@ -109,7 +109,7 @@ func NewMetrics() *Metrics {
 
 		ledgerPostings: bm.Counter(
 			"payment_ledger_postings_total",
-			"Payment ledger postings by outcome: posted, retried or dropped",
+			"Payment ledger postings by outcome: posted, retried, dropped, conflict or not_queued",
 		),
 	}
 }
@@ -186,6 +186,9 @@ const (
 	// LedgerPostingDropped is a posting the ledger rejected for good; it
 	// needs reconciliation and should page.
 	LedgerPostingDropped = "dropped"
+	// LedgerPostingConflict is a posting the ledger already holds with
+	// different entries.
+	LedgerPostingConflict = "conflict"
 	// LedgerPostingNotQueued is a posting that could not be queued.
 	LedgerPostingNotQueued = "not_queued"
 )

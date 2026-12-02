@@ -103,6 +103,10 @@ func (b *transactionBusiness) CreateTransaction(
 		return nil, ErrTransactionCurrencyRequired
 	}
 
+	if err := checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+
 	// Convert API request to model
 	transactionModel := models.TransactionFromAPI(ctx, &ledgerv1.Transaction{
 		Id:           req.GetId(),
@@ -732,6 +736,15 @@ func (b *transactionBusiness) resolveDuplicate(
 	}
 
 	storedTxn, verifyErr := b.transactionRepo.GetByID(ctx, transaction.GetID())
+	if owner, reserved := ledgerchart.ReservedPartition(transaction.GetID()); reserved &&
+		(data.ErrorIsNoRows(verifyErr) || (verifyErr == nil && storedTxn.PartitionID != owner)) {
+		// A reserved id another partition took (hidden by RLS, or seen by
+		// a caller that bypasses it): no retry can post the owner's money.
+		util.Log(ctx).WithField("transaction_id", transaction.GetID()).
+			Error("reserved transaction id is held by another partition")
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
+			fmt.Sprintf("transaction %s is held by another partition", transaction.GetID()))
+	}
 	if verifyErr != nil {
 		return nil, apperrors.ErrSystemFailure.Override(verifyErr)
 	}

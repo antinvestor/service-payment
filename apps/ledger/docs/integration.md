@@ -209,16 +209,19 @@ first postings are safe). Callers need `account_manage`, never
 `ledger_manage`. `CreateLedger` refuses a system ledger id with a type
 other than its own.
 
-These ids are reserved for their partition (the prefix must be an xid
-partition id, so ordinary ids such as `acme-cash-usd` stay free):
+Derived transaction ids, `<partition>-<18 hex>`
+(`ledgerchart.TransactionID`), belong to the same scheme. These ids are
+reserved for their partition (the prefix must be an xid partition id, so
+ordinary ids such as `acme-cash-usd` stay free):
 
-- `CreateLedger` and `CreateAccount` refuse a reserved id of another
+- `CreateLedger`, `CreateAccount` and `CreateTransaction` refuse a reserved id of another
   partition (`InvalidArgument`); a ledger id of another partition named
   in `CreateAccount` is an ordinary missing ledger (`NotFound`).
 - A reserved id already held by another partition (written before the
   reservation, or directly in the database) fails as
   `FailedPrecondition` — never `NotFound` — when its owner opens an
-  account in that ledger or posts to that account, and is logged as
+  account in that ledger, posts to that account or posts under that
+  transaction id, and is logged as
   `held by another partition`. Retrying cannot fix it; an operator must
   remove the row. Nothing is posted into the other partition's row.
 
@@ -229,9 +232,11 @@ service-payment looks its accounts up with the structured search
 first use, one per currency: `operator` (mobile operator float, in
 `pay_assets`) and `suspense` (deposits not yet matched to a member, in
 `pay_liabilities`). Money received is a receipt, DR `operator`, CR
-`suspense`, with transaction id `<payment>-deposit-step1` (a digest of
-the payment id when that does not fit the id rule) and `external_ref`
-set to the payment id:
+`suspense`, with transaction id `<partition>-<18 hex digest of
+"<payment>/deposit-step1">` (entry ids likewise) and `external_ref` set
+to the payment id. A replay with the same entries returns the stored
+transaction; one with other entries is `AlreadyExists`, which the poster
+counts as a conflict:
 
 | Source                                   | Receipt        |
 |------------------------------------------|----------------|

@@ -44,6 +44,9 @@ import (
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
 	"github.com/stretchr/testify/suite"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/antinvestor/service-payments/apps/default/service/business"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
@@ -235,7 +238,7 @@ func (s *postingSuite) requireReceipt(
 	l *ledgerEnv, tenantID, partitionID, paymentID, currency string, amount decimalx.Decimal,
 ) {
 	ctx := l.inPartition(tenantID, partitionID)
-	txn, err := l.txns.GetTransaction(ctx, deposit(paymentID, currency, 1).TransactionID())
+	txn, err := l.txns.GetTransaction(ctx, s.txID(partitionID, paymentID))
 	s.Require().NoError(err, "the deposit must be posted to the ledger")
 	s.Equal(currency, txn.GetCurrencyCode())
 	s.Equal(paymentID, txn.GetExternalRef())
@@ -261,6 +264,13 @@ func (s *postingSuite) requireReceipt(
 		s.Equal(want, account.AccountType)
 		s.Equal(currency, account.Currency)
 	}
+}
+
+// txID is the receipt transaction id of paymentID in partitionID.
+func (s *postingSuite) txID(partitionID, paymentID string) string {
+	id, err := (&ledgerposting.Deposit{PaymentID: paymentID}).TransactionID(partitionID)
+	s.Require().NoError(err)
+	return id
 }
 
 func deposit(paymentID, currency string, units int64) *ledgerposting.Deposit {
@@ -454,7 +464,7 @@ func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 // requireStatus waits for the payment's receipt to reach want.
 func (s *postingSuite) requireStatus(l *ledgerEnv, paymentID string, want ledgerv1.TransactionStatus) {
 	ledgerCtx := l.inPartition(tenantA, partitionA)
-	txID := deposit(paymentID, "KES", 1).TransactionID()
+	txID := s.txID(partitionA, paymentID)
 	var got ledgerv1.TransactionStatus
 	s.Require().Eventually(func() bool {
 		txn, err := l.txns.GetTransaction(ledgerCtx, txID)
@@ -545,7 +555,7 @@ func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 		got, err := env.statuses.GetByEntity(partitionMember(env.ctx, tenantA, partitionA), prompt.ID, "payment")
 		return err == nil && got != nil && got.Status == int32(commonv1.STATUS_FAILED.Number())
 	}, 30*time.Second, 100*time.Millisecond, "the failure status is saved")
-	txn, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), deposit(prompt.ID, "KES", 1).TransactionID())
+	txn, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, prompt.ID))
 	s.Require().NoError(err)
 	s.Equal(ledgerv1.TransactionStatus_POSTED, txn.GetStatus())
 	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
@@ -568,6 +578,45 @@ func (s *postingSuite) TestPostDeposit_ReplayIsNotAFailure() {
 	s.requireReceipt(l, tenantA, partitionA, d.PaymentID, "KES", decimalx.NewFromInt64(40))
 }
 
+// A payment posted again with other entries (another amount) is a conflict:
+// acknowledged, but counted and warned apart from drops, never posted twice.
+func (s *postingSuite) TestPostDeposit_ConflictingReplayIsCounted() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	first := deposit(util.IDString(), "KES", 40)
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, first))
+	changed := *first
+	changed.Amount = decimalx.NewFromInt64(41)
+	err := poster.PostDeposit(ctx, partitionA, &changed)
+	s.Require().ErrorIs(err, ledgerposting.ErrConflict)
+	s.Require().NotErrorIs(err, ledgerposting.ErrPermanent)
+	s.requireReceipt(l, tenantA, partitionA, first.PaymentID, "KES", decimalx.NewFromInt64(40))
+
+	reader := sdkmetric.NewManualReader()
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	s.T().Cleanup(func() { otel.SetMeterProvider(prev) })
+	handler := events.NewLedgerDeposit(poster, metrics.NewMetrics())
+	s.Require().NoError(handler.Execute(ctx, &changed), "a conflict is acknowledged, not redelivered")
+
+	var rm metricdata.ResourceMetrics
+	s.Require().NoError(reader.Collect(context.Background(), &rm))
+	var outcomes []string
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if sum, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "payment_ledger_postings_total" {
+				for _, dp := range sum.DataPoints {
+					v, _ := dp.Attributes.Value("outcome")
+					outcomes = append(outcomes, v.AsString())
+				}
+			}
+		}
+	}
+	s.Equal([]string{metrics.LedgerPostingConflict}, outcomes)
+}
+
 // Payment ids that do not fit the ledger's id rule still post, under a
 // stable derived id.
 func (s *postingSuite) TestPostDeposit_AcceptsAnyPaymentID() {
@@ -579,7 +628,7 @@ func (s *postingSuite) TestPostDeposit_AcceptsAnyPaymentID() {
 		d := deposit(id, "KES", 5)
 		s.Require().NoError(poster.PostDeposit(ctx, partitionA, d), id)
 		s.Require().NoError(poster.PostDeposit(ctx, partitionA, d), "redelivery of %s", id)
-		_, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), d.TransactionID())
+		_, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, id))
 		s.Require().NoError(err, id)
 	}
 }

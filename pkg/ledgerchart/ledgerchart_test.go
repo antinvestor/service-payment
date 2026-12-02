@@ -147,10 +147,50 @@ func TestReservedPartition(t *testing.T) {
 		{partition + "-operator-KES", "", false},
 		{partition + "-a-b-kes", "", false},
 		{strings.ToUpper(partition) + "-pay_assets", "", false},
+		{partition + "-0123456789abcdef01", partition, true},
+		{partition + "-0123456789abcdef0", "", false},
+		{partition + "-0123456789ABCDEF01", "", false},
 	}
 	for _, tt := range tests {
 		got, ok := ledgerchart.ReservedPartition(tt.id)
 		require.Equal(t, tt.ok, ok, "%q", tt.id)
 		require.Equal(t, tt.want, got, "%q", tt.id)
 	}
+}
+
+func TestTransactionID(t *testing.T) {
+	t.Parallel()
+
+	a, err := ledgerchart.TransactionID(partition, "pay-1/deposit-step1")
+	require.NoError(t, err)
+	require.Regexp(t, apiID, a, "the ledger API must accept the id")
+	owner, ok := ledgerchart.ParseTransactionID(a)
+	require.True(t, ok)
+	require.Equal(t, partition, owner)
+
+	again, err := ledgerchart.TransactionID(partition, "pay-1/deposit-step1")
+	require.NoError(t, err)
+	require.Equal(t, a, again, "the id is stable")
+
+	other, err := ledgerchart.TransactionID("d7gi6lkpf2t67dlsqrhg", "pay-1/deposit-step1")
+	require.NoError(t, err)
+	require.NotEqual(t, a, other, "partitions never share a transaction id")
+
+	// Every derived id is a digest: no caller-chosen key, however shaped,
+	// yields the id another key derives.
+	keys := []string{"pay-1/deposit-step1", "pay-2/deposit-step1", a, a + "/deposit-step1",
+		"p0123456789abcdef01234567/deposit-step1", "p0123456789abcdef01234567-deposit-step1"}
+	seen := map[string]string{}
+	for _, k := range keys {
+		id, idErr := ledgerchart.TransactionID(partition, k)
+		require.NoError(t, idErr)
+		require.NotEqual(t, k, id)
+		if prev, dup := seen[id]; dup {
+			t.Fatalf("keys %q and %q derive the same id %s", prev, k, id)
+		}
+		seen[id] = k
+	}
+
+	_, err = ledgerchart.TransactionID("acme", "k")
+	require.ErrorIs(t, err, ledgerchart.ErrInvalidPartition)
 }

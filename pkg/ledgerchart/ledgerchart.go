@@ -29,6 +29,8 @@
 package ledgerchart
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -128,14 +130,45 @@ func ParseAccountID(id string) (string, string, string, bool) {
 	return parts[0], parts[1], parts[2], true
 }
 
-// ReservedPartition reports the partition a system ledger id or a chart
-// account id is reserved for. Only that partition may create the row:
+// digestLength is the hex length of the digest in a transaction id: 72 bits.
+const digestLength = 18
+
+// transactionPattern matches a derived transaction (or entry) id.
+var transactionPattern = regexp.MustCompile(`^[0-9a-v]{20}-[0-9a-f]{18}$`)
+
+// TransactionID returns partitionID's transaction id for key (a value the
+// poster owns, such as "<payment id>/deposit-step1"):
+// "<partition>-<digest of key>". Every derived id has this one form, so a
+// caller-chosen key can never produce another key's id, and the partition
+// prefix reserves it for its partition like ledger and account ids.
+func TransactionID(partitionID, key string) (string, error) {
+	if !partitionPattern.MatchString(partitionID) {
+		return "", ErrInvalidPartition
+	}
+	sum := sha256.Sum256([]byte(key))
+	return partitionID + separator + hex.EncodeToString(sum[:])[:digestLength], nil
+}
+
+// ParseTransactionID reports the partition of a derived transaction id.
+func ParseTransactionID(id string) (string, bool) {
+	if !transactionPattern.MatchString(id) {
+		return "", false
+	}
+	partitionID, _, _ := strings.Cut(id, separator)
+	return partitionID, true
+}
+
+// ReservedPartition reports the partition a system ledger id, a chart
+// account id or a derived transaction id is reserved for. Only that partition may create the row:
 // another creating it first would hold the id the owner's postings need.
 func ReservedPartition(id string) (string, bool) {
 	if partitionID, _, ok := ParseLedgerID(id); ok {
 		return partitionID, true
 	}
 	if partitionID, _, _, ok := ParseAccountID(id); ok {
+		return partitionID, true
+	}
+	if partitionID, ok := ParseTransactionID(id); ok {
 		return partitionID, true
 	}
 	return "", false

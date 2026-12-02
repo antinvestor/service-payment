@@ -44,6 +44,10 @@ func TestDeposit_JSONRoundTrip(t *testing.T) {
 		require.Equal(t, in.PaymentID, out.PaymentID)
 		require.Equal(t, in.Currency, out.Currency)
 		require.Equal(t, in.SenderTel, out.SenderTel)
-		require.Equal(t, in.TransactionID(), out.TransactionID())
+		inID, err := in.TransactionID("d7gi6lkpf2t67dlsqreg")
+		require.NoError(t, err)
+		outID, err := out.TransactionID("d7gi6lkpf2t67dlsqreg")
+		require.NoError(t, err)
+		require.Equal(t, inID, outID)
 	}
 }

@@ -425,8 +425,6 @@ func (pb *paymentBusiness) Receive(
 		groupName = sourceExtras.GetString("group_name")
 	}
 
-	pb.queueDepositPosting(ctx, p, senderTel, groupName, memberName)
-
 	// Unified status
 	status := &models.Status{
 		EntityID:   p.GetID(),
@@ -441,6 +439,11 @@ func (pb *paymentBusiness) Receive(
 		util.Log(ctx).WithError(err).Warn("could not emit status event")
 		return nil, err
 	}
+
+	// Queued last: a Receive that fails is retried by its caller, and
+	// without a caller-chosen id the retry is a new payment, so a posting
+	// queued before the failure would be booked twice.
+	pb.queueDepositPosting(ctx, p, senderTel, groupName, memberName)
 
 	pb.paymentMetrics.RecordInitiated(ctx, p)
 

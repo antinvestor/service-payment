@@ -136,6 +136,11 @@ func (b *accountBusiness) CreateAccount(
 
 	// Create the account through repository
 	err = b.accountRepo.Create(ctx, accountModel)
+	if data.ErrorIsDuplicateKey(err) {
+		err = apperrors.ErrAccountWithReferenceExists.Extend(
+			fmt.Sprintf("account %s already exists", accountModel.ID))
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -318,3 +318,22 @@ func (s *SystemLedgerSuite) TestTransact_RefusesReservedAccountHeldByAnotherPart
 		require.Equal(t, connect.CodeInternal, connect.CodeOf(handlers.ToConnectError(err)))
 	})
 }
+
+// Opening an account under an id that exists is AlreadyExists, which the
+// payment poster treats as "opened concurrently" and re-checks.
+func (s *SystemLedgerSuite) TestCreateAccount_DuplicateIDIsAlreadyExists() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, res := s.CreateService(t, dep)
+		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
+		req := &ledgerv1.CreateAccountRequest{
+			Id:       sysPartitionA + ".mno_float.KES",
+			LedgerId: s.systemLedgerID(t, sysPartitionA, ledgerchart.LedgerPaymentsAssets),
+			Currency: "KES",
+		}
+		_, err := res.AccountBusiness.CreateAccount(ctxA, req)
+		require.NoError(t, err)
+		_, err = res.AccountBusiness.CreateAccount(ctxA, req)
+		require.Error(t, err)
+		require.Equal(t, connect.CodeAlreadyExists, connect.CodeOf(handlers.ToConnectError(err)))
+	})
+}

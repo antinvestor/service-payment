@@ -14,24 +14,32 @@
 
 // Package ledgerposting posts payments to service-ledger.
 //
-// A received payment is recorded as a pending receipt in its partition's
-// system ledgers (pkg/ledgerchart):
+// Received money is recorded as a receipt in its partition's system ledgers
+// (pkg/ledgerchart):
 //
-//	DR mobile operator float      (pay_assets)
-//	CR unidentified deposits      (pay_liabilities)
+//	DR operator: the float a mobile operator holds    (pay_assets)
+//	CR suspense: deposits not yet matched to a member (pay_liabilities)
 //
-// The accounts are opened on first use, one per currency. Posting runs from
-// a durable queue event after the payment is accepted, so a ledger outage
-// never fails a payment; a transient failure is retried by redelivery and a
-// permanent one is counted and logged for reconciliation.
+// The accounts are opened on first use, one per currency. A payment an
+// integration reports through Receive posts pending; money a successful
+// prompt collected posts cleared. Every ledger id is derived from the
+// payment, so redelivery resolves to the same rows.
+//
+// Posting runs from durable queue events after the payment is accepted, so
+// a ledger outage never fails a payment: a transient failure is redelivered
+// on the queue's backoff, and one no retry can fix is counted as dropped and
+// logged for reconciliation.
 package ledgerposting
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,10 +48,12 @@ import (
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
 
+	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 )
 
@@ -51,10 +61,10 @@ import (
 const (
 	// AccountMobileOperator is the float a mobile operator holds for the
 	// partition, in ledgerchart.LedgerPaymentsAssets.
-	AccountMobileOperator = "mno_float"
+	AccountMobileOperator = "operator"
 	// AccountUnidentifiedDeposits holds deposits not yet matched to a
 	// member, in ledgerchart.LedgerPaymentsLiabilities.
-	AccountUnidentifiedDeposits = "unidentified"
+	AccountUnidentifiedDeposits = "suspense"
 )
 
 // ErrPermanent marks a posting that can never succeed as sent: retrying it
@@ -62,27 +72,66 @@ const (
 var ErrPermanent = errors.New("ledger posting cannot succeed")
 
 // ErrAccountHeldElsewhere reports an account id the ledger holds for a
-// partition other than the poster's. It is retried, not dropped: the
-// posting is kept until the conflicting row is removed.
+// partition other than the poster's. Retrying cannot fix it, so it is
+// permanent: the posting is dropped, counted and logged for an operator.
 var ErrAccountHeldElsewhere = errors.New("ledger account id is held by another partition")
 
-// Deposit is a received payment to post.
+// apiID is the ledger API's id rule.
+var apiID = regexp.MustCompile(`^[0-9a-z_-]{3,40}$`)
+
+// ledgerRef derives a ledger API id from base and suffix: "<base>-<suffix>"
+// when that fits the API's id rule, else a digest of base, so any payment
+// id maps to one stable, valid id.
+func ledgerRef(base, suffix string) string {
+	if ref := base + "-" + suffix; apiID.MatchString(ref) {
+		return ref
+	}
+	sum := sha256.Sum256([]byte(base))
+	return "p" + hex.EncodeToString(sum[:])[:24] + "-" + suffix
+}
+
+// Deposit is received money to post, with the tenancy it belongs to.
 type Deposit struct {
 	PaymentID    string           `json:"payment_id"`
 	ReferenceID  string           `json:"reference_id"`
 	Currency     string           `json:"currency"`
 	Amount       decimalx.Decimal `json:"amount"`
 	TransactedAt time.Time        `json:"transacted_at"`
-	SenderTel    string           `json:"sender_tel,omitempty"`
-	MemberName   string           `json:"member_name,omitempty"`
-	GroupName    string           `json:"group_name,omitempty"`
+	// Cleared posts the receipt as settled: the money is known collected.
+	Cleared     bool   `json:"cleared,omitempty"`
+	SenderTel   string `json:"sender_tel,omitempty"`
+	MemberName  string `json:"member_name,omitempty"`
+	GroupName   string `json:"group_name,omitempty"`
+	TenantID    string `json:"tenant_id,omitempty"`
+	PartitionID string `json:"partition_id,omitempty"`
+	AccessID    string `json:"access_id,omitempty"`
 }
 
-// TransactionID is the ledger transaction id of the deposit's receipt. It is
-// derived from the payment so a redelivered posting resolves to the same
-// transaction.
+// DepositOf is the deposit of a received payment, in the payment's tenancy,
+// or nil when the payment carries no amount or currency to post.
+func DepositOf(p *models.Payment) *Deposit {
+	if p == nil || p.Amount == nil || strings.TrimSpace(p.Currency) == "" {
+		return nil
+	}
+	transactedAt := p.CreatedAt
+	if transactedAt.IsZero() {
+		transactedAt = time.Now()
+	}
+	return &Deposit{
+		PaymentID:    p.GetID(),
+		ReferenceID:  p.ReferenceID,
+		Currency:     p.Currency,
+		Amount:       *p.Amount,
+		TransactedAt: transactedAt.UTC(),
+		TenantID:     p.TenantID,
+		PartitionID:  p.PartitionID,
+		AccessID:     p.AccessID,
+	}
+}
+
+// TransactionID is the ledger transaction id of the deposit's receipt.
 func (d *Deposit) TransactionID() string {
-	return d.PaymentID + "-deposit-step1"
+	return ledgerRef(d.PaymentID, "deposit-step1")
 }
 
 // Validate reports whether the deposit can be posted at all.
@@ -98,6 +147,19 @@ func (d *Deposit) Validate() error {
 	return nil
 }
 
+// InTenancy scopes ctx to the deposit's tenancy, so ledger calls carry its
+// partition whoever emitted the event, and returns its partition. A deposit
+// without one keeps the caller's tenancy.
+func (d *Deposit) InTenancy(ctx context.Context) (context.Context, string) {
+	if d.TenantID == "" || d.PartitionID == "" {
+		return ctx, security.ClaimsFromContext(ctx).GetPartitionID()
+	}
+	tenancy := &security.AuthenticationClaims{
+		TenantID: d.TenantID, PartitionID: d.PartitionID, AccessID: d.AccessID,
+	}
+	return util.SetTenancy(ctx, tenancy), d.PartitionID
+}
+
 // Poster posts payments through a ledger client.
 type Poster struct {
 	ledgerCli ledgerv1connect.LedgerServiceClient
@@ -108,8 +170,9 @@ func NewPoster(ledgerCli ledgerv1connect.LedgerServiceClient) *Poster {
 	return &Poster{ledgerCli: ledgerCli}
 }
 
-// PostDeposit records d as a pending receipt in partitionID's ledgers. It is
-// idempotent: posting the same deposit again leaves one transaction.
+// PostDeposit records d as a receipt in partitionID's ledgers, pending
+// unless d.Cleared. It is idempotent: posting the same deposit again leaves
+// one transaction.
 func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit) error {
 	if err := d.Validate(); err != nil {
 		return err
@@ -120,7 +183,7 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 	if err != nil {
 		return err
 	}
-	unidentified, err := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsLiabilities,
+	suspense, err := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsLiabilities,
 		AccountUnidentifiedDeposits, d.Currency)
 	if err != nil {
 		return err
@@ -152,13 +215,23 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		Currency:     currency,
 		TransactedAt: at,
 		Data:         extra.ToProtoStruct(),
-		Cleared:      false,
+		Cleared:      d.Cleared,
 		Type:         ledgerv1.TransactionType_NORMAL,
 		Entries: []*ledgerv1.TransactionEntry{
-			{AccountId: operator, TransactionId: txID, TransactedAt: at, Amount: amount, Credit: false},
-			{AccountId: unidentified, TransactionId: txID, TransactedAt: at, Amount: amount, Credit: true},
+			{Id: ledgerRef(txID, "dr"), AccountId: operator, TransactionId: txID,
+				TransactedAt: at, Amount: amount, Credit: false},
+			{Id: ledgerRef(txID, "cr"), AccountId: suspense, TransactionId: txID,
+				TransactedAt: at, Amount: amount, Credit: true},
 		},
 	})
+	if connect.CodeOf(err) == connect.CodeAlreadyExists {
+		// The transaction id is derived from the payment: it is already
+		// posted (a redelivery, or a replayed status that rebuilt the
+		// deposit with another timestamp).
+		util.Log(ctx).WithField("payment_id", d.PaymentID).WithField("transaction_id", txID).
+			Debug("deposit already posted to ledger")
+		return nil
+	}
 	if err != nil {
 		return classify(fmt.Errorf("create transaction %s: %w", txID, err))
 	}
@@ -206,21 +279,21 @@ func (p *Poster) ensureAccount(
 	}
 
 	// A concurrent posting may have opened the account first. If the
-	// partition still cannot see it, another partition holds the id: keep
-	// the posting for retry (and alerting) rather than drop it.
+	// partition still cannot see it, another partition holds the id, which
+	// no retry can fix.
 	exists, err = p.accountExists(ctx, accountID)
 	if err != nil {
 		return "", classify(fmt.Errorf("search account %s: %w", accountID, err))
 	}
 	if !exists {
-		return "", fmt.Errorf("%w: %s", ErrAccountHeldElsewhere, accountID)
+		return "", fmt.Errorf("%w: %w: %s", ErrPermanent, ErrAccountHeldElsewhere, accountID)
 	}
 	return accountID, nil
 }
 
 // accountExists looks the account up with the ledger's structured search.
 func (p *Poster) accountExists(ctx context.Context, accountID string) (bool, error) {
-	query, err := accountByIDQuery(accountID)
+	query, err := byIDQuery(accountID)
 	if err != nil {
 		return false, err
 	}
@@ -247,7 +320,11 @@ func (p *Poster) accountExists(ctx context.Context, accountID string) (bool, err
 }
 
 // classify marks a ledger rejection that no retry can fix as permanent.
+// Nil stays nil.
 func classify(err error) error {
+	if err == nil {
+		return nil
+	}
 	switch connect.CodeOf(err) {
 	case connect.CodeInvalidArgument,
 		connect.CodeFailedPrecondition,
@@ -261,19 +338,19 @@ func classify(err error) error {
 	}
 }
 
-// accountByIDQuery is the ledger search query matching one account id.
-func accountByIDQuery(accountID string) (string, error) {
+// byIDQuery is the ledger search query matching one id.
+func byIDQuery(id string) (string, error) {
 	query := map[string]any{
 		"size": 1,
 		"query": map[string]any{
 			"must": map[string]any{
-				"fields": []map[string]any{{"id": map[string]any{"eq": accountID}}},
+				"fields": []map[string]any{{"id": map[string]any{"eq": id}}},
 			},
 		},
 	}
 	raw, err := json.Marshal(query)
 	if err != nil {
-		return "", fmt.Errorf("encode account search: %w", err)
+		return "", fmt.Errorf("encode search: %w", err)
 	}
 	return string(raw), nil
 }

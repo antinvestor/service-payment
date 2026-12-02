@@ -174,6 +174,10 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	serviceOptions = append(serviceOptions, promptPublisher, paymentLinkPublisher)
 	serviceOptions = append(serviceOptions, registerPromptRoutePublishers(ctx, cfg)...)
 
+	// Ledger postings run from these durable events (see ledgerposting).
+	ledgerPoster := ledgerposting.NewPoster(ledgerCli)
+	ledgerMetrics := metrics.NewMetrics()
+
 	// Register event handlers with proper constructors
 	serviceOptions = append(serviceOptions,
 		frame.WithRegisterEvents(
@@ -186,8 +190,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewPaymentLinkSave(paymentLinkRepo),
 			events.NewAccountSave(accountRepo),
 			events.NewCostSave(costRepo),
-			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
-			events.NewLedgerDeposit(ledgerposting.NewPoster(ledgerCli), metrics.NewMetrics()),
+			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
+			events.NewLedgerDeposit(ledgerPoster, ledgerMetrics),
 		))
 
 	// Initialize the service with all options

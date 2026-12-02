@@ -538,11 +538,11 @@ func (b *transactionBusiness) Validate(
 
 		// A reserved account id held by a partition other than its owner
 		// was taken before the reservation; never post the owner's money
-		// into it. Internal, so the poster retries and alerts.
+		// into it. FailedPrecondition: an operator must remove the row.
 		if owner, reserved := ledgerchart.ReservedPartition(account.ID); reserved && account.PartitionID != owner {
 			util.Log(ctx).WithField("account_id", account.ID).
 				Error("reserved account id is held by another partition")
-			return nil, apperrors.ErrSystemFailure.Extend(
+			return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
 				fmt.Sprintf("account %s is held by another partition", account.ID))
 		}
 

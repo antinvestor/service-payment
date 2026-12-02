@@ -115,7 +115,7 @@ func (s *SystemLedgerSuite) TestCreateAccount_ConcurrentFirstAccountsShareOneLed
 		for i := range workers {
 			wg.Go(func() {
 				_, errs[i] = res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
-					Id: fmt.Sprintf("%s.acc%d.KES", sysPartitionA, i), LedgerId: ledgerID, Currency: "KES",
+					Id: fmt.Sprintf("%s-acc%d-kes", sysPartitionA, i), LedgerId: ledgerID, Currency: "KES",
 				})
 			})
 		}
@@ -138,14 +138,14 @@ func (s *SystemLedgerSuite) TestCreateAccount_NeverCreatesAnotherPartitionsSyste
 		ledgerB := s.systemLedgerID(t, sysPartitionB, ledgerchart.LedgerPaymentsAssets)
 
 		_, err := res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
-			Id: sysPartitionA + ".squat.KES", LedgerId: ledgerB, Currency: "KES",
+			Id: sysPartitionA + "-squat-kes", LedgerId: ledgerB, Currency: "KES",
 		})
 		require.Error(t, err, "partition A must not create partition B's system ledger")
 		require.Equal(t, connect.CodeNotFound, connect.CodeOf(handlers.ToConnectError(err)))
 
 		// Partition B still gets its own ledger on its first account.
 		account, err := res.AccountBusiness.CreateAccount(ctxB, &ledgerv1.CreateAccountRequest{
-			Id: sysPartitionB + ".float.KES", LedgerId: ledgerB, Currency: "KES",
+			Id: sysPartitionB + "-float-kes", LedgerId: ledgerB, Currency: "KES",
 		})
 		require.NoError(t, err)
 		require.Equal(t, ledgerB, account.GetLedger())
@@ -174,7 +174,7 @@ func (s *SystemLedgerSuite) TestCreateLedger_ReservesSystemLedgerType() {
 
 		// An account then opens in the ledger created explicitly.
 		account, err := res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
-			Id: sysPartitionA + ".unidentified.KES", LedgerId: created.GetId(), Currency: "KES",
+			Id: sysPartitionA + "-suspense-kes", LedgerId: created.GetId(), Currency: "KES",
 		})
 		require.NoError(t, err)
 		require.Equal(t, ledgerID, account.GetLedger())
@@ -202,7 +202,7 @@ func (s *SystemLedgerSuite) TestReservedIDs_RefusedOutsideTheirPartition() {
 		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
 		ctxB := s.WithAuthClaims(ctx, sysTenantB, sysPartitionB, util.IDString())
 		ledgerB := s.systemLedgerID(t, sysPartitionB, ledgerchart.LedgerPaymentsAssets)
-		accountB, err := ledgerchart.AccountID(sysPartitionB, "mno_float", "KES")
+		accountB, err := ledgerchart.AccountID(sysPartitionB, "operator", "KES")
 		require.NoError(t, err)
 
 		_, err = res.LedgerBusiness.CreateLedger(ctxA, &ledgerv1.CreateLedgerRequest{
@@ -223,7 +223,7 @@ func (s *SystemLedgerSuite) TestReservedIDs_RefusedOutsideTheirPartition() {
 
 		// Ordinary dotted ids are not reserved.
 		_, err = res.AccountBusiness.CreateAccount(ctxA, &ledgerv1.CreateAccountRequest{
-			Id: "acme.cash.KES", LedgerId: "a-cash", Currency: "KES",
+			Id: "acme-cash-kes", LedgerId: "a-cash", Currency: "KES",
 		})
 		require.NoError(t, err)
 
@@ -242,9 +242,9 @@ func (s *SystemLedgerSuite) TestReservedIDs_RefusedOutsideTheirPartition() {
 }
 
 // A system ledger id already held by another partition (written before the
-// reservation, or straight to the database) fails loudly as Internal so the
-// poster retries and alerts, instead of reading as a missing ledger.
-func (s *SystemLedgerSuite) TestSquattedSystemLedger_FailsAsInternal() {
+// reservation, or straight to the database) fails as FailedPrecondition, an
+// error an operator must clear, instead of reading as a missing ledger.
+func (s *SystemLedgerSuite) TestSquattedSystemLedger_FailsAsFailedPrecondition() {
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, res := s.CreateService(t, dep)
 		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
@@ -261,10 +261,10 @@ func (s *SystemLedgerSuite) TestSquattedSystemLedger_FailsAsInternal() {
 		internalB := internalCaller(ctx, sysTenantB, sysPartitionB)
 		for name, callerCtx := range map[string]context.Context{"member": ctxB, "internal service": internalB} {
 			_, err := res.AccountBusiness.CreateAccount(callerCtx, &ledgerv1.CreateAccountRequest{
-				Id: sysPartitionB + ".mno_float.KES", LedgerId: ledgerB, Currency: "KES",
+				Id: sysPartitionB + "-operator-kes", LedgerId: ledgerB, Currency: "KES",
 			})
 			require.Error(t, err, name)
-			require.Equal(t, connect.CodeInternal, connect.CodeOf(handlers.ToConnectError(err)), name)
+			require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(handlers.ToConnectError(err)), name)
 		}
 	})
 }
@@ -296,7 +296,7 @@ func (s *SystemLedgerSuite) TestTransact_RefusesReservedAccountHeldByAnotherPart
 		})
 		require.NoError(t, err)
 
-		squatID, err := ledgerchart.AccountID(sysPartitionB, "mno_float", "KES")
+		squatID, err := ledgerchart.AccountID(sysPartitionB, "operator", "KES")
 		require.NoError(t, err)
 		squat := &models.Account{LedgerID: "a-cash", LedgerType: models.LedgerTypeAsset, Currency: "KES"}
 		squat.GenID(ctxA)
@@ -315,7 +315,7 @@ func (s *SystemLedgerSuite) TestTransact_RefusesReservedAccountHeldByAnotherPart
 			},
 		})
 		require.Error(t, err)
-		require.Equal(t, connect.CodeInternal, connect.CodeOf(handlers.ToConnectError(err)))
+		require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(handlers.ToConnectError(err)))
 	})
 }
 
@@ -326,7 +326,7 @@ func (s *SystemLedgerSuite) TestCreateAccount_DuplicateIDIsAlreadyExists() {
 		ctx, _, res := s.CreateService(t, dep)
 		ctxA := s.WithAuthClaims(ctx, sysTenantA, sysPartitionA, util.IDString())
 		req := &ledgerv1.CreateAccountRequest{
-			Id:       sysPartitionA + ".mno_float.KES",
+			Id:       sysPartitionA + "-operator-kes",
 			LedgerId: s.systemLedgerID(t, sysPartitionA, ledgerchart.LedgerPaymentsAssets),
 			Currency: "KES",
 		}

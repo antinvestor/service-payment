@@ -283,6 +283,44 @@ each renewal sends the payer to the hosted page. Provider-managed plans
 (Polar) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 
+## Ledger posting
+
+Received money is posted to service-ledger from durable events on the
+payment events queue (`payment.ledger.deposit`; see
+`apps/ledger/docs/integration.md` §10). A payment never waits on or
+fails with the ledger.
+
+- A transient failure (ledger unavailable, Internal, PermissionDenied,
+  Unauthenticated) is returned to the queue and redelivered on the
+  consumer's `consumer_backoff` (natspubsub ≥ v0.8.6 Naks with the
+  backoff; older versions redeliver immediately). Keep
+  `consumer_backoff` set on `EVENTS_QUEUE_URL`.
+- A failure no retry can fix (invalid amount or currency, an id held by
+  another partition) is acknowledged, logged at
+  error level with the payment id, and counted as dropped.
+
+Metric: `payment_ledger_postings_total{outcome, reason}`, tenant- and
+partition-scoped; `outcome` is `posted`, `retried`, `dropped` or
+`not_queued`, `reason` a Connect code name, `account_held_elsewhere`,
+`local` or `none`.
+
+Alerts:
+
+```promql
+# Page: a posting was dropped and needs reconciliation.
+sum by (tenant_id, partition_id, reason) (
+  increase(payment_ledger_postings_total{outcome=~"dropped|not_queued"}[15m])
+) > 0
+
+# Warn: postings keep failing transiently (ledger down, missing grant).
+sum by (reason) (rate(payment_ledger_postings_total{outcome="retried"}[15m]))
+  > 0 unless sum(rate(payment_ledger_postings_total{outcome="posted"}[15m])) > 0
+```
+
+Reconcile a dropped posting from its log line (`payment_id`): fix the
+cause, then re-emit the payment's status or post the receipt by hand with
+the transaction id above.
+
 ## Health checklist
 
 - [ ] `CHECKOUT_PUBLIC_BASE_URL` is public HTTPS  

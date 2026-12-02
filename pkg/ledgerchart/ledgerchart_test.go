@@ -15,6 +15,7 @@
 package ledgerchart_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -26,6 +27,9 @@ import (
 
 const partition = "d7gi6lkpf2t67dlsqreg"
 
+// apiID is the ledger API's id rule (proto buf.validate), anchored.
+var apiID = regexp.MustCompile(`^[0-9a-z_-]{3,40}$`)
+
 func TestLedgerID(t *testing.T) {
 	t.Parallel()
 
@@ -36,10 +40,10 @@ func TestLedgerID(t *testing.T) {
 		want      string
 		wantErr   error
 	}{
-		{"assets", partition, ledgerchart.LedgerPaymentsAssets, partition + ".pay_assets", nil},
-		{"liabilities", partition, ledgerchart.LedgerPaymentsLiabilities, partition + ".pay_liabilities", nil},
+		{"assets", partition, ledgerchart.LedgerPaymentsAssets, partition + "-pay_assets", nil},
+		{"liabilities", partition, ledgerchart.LedgerPaymentsLiabilities, partition + "-pay_liabilities", nil},
 		{"empty partition", "", ledgerchart.LedgerPaymentsAssets, "", ledgerchart.ErrInvalidPartition},
-		{"partition with separator", "a.b", ledgerchart.LedgerPaymentsAssets, "", ledgerchart.ErrInvalidPartition},
+		{"partition with separator", "a-b", ledgerchart.LedgerPaymentsAssets, "", ledgerchart.ErrInvalidPartition},
 		{"partition not an xid", "acme", ledgerchart.LedgerPaymentsLiabilities, "", ledgerchart.ErrInvalidPartition},
 		{"unknown code", partition, "main_ledger", "", ledgerchart.ErrUnknownLedger},
 	}
@@ -53,6 +57,7 @@ func TestLedgerID(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+			require.Regexp(t, apiID, got, "the ledger API must accept the id")
 
 			gotPartition, gotCode, ok := ledgerchart.ParseLedgerID(got)
 			require.True(t, ok, "a built id must parse back")
@@ -66,8 +71,8 @@ func TestParseLedgerID_RejectsOrdinaryIDs(t *testing.T) {
 	t.Parallel()
 
 	for _, id := range []string{
-		"", "main_ledger", partition, partition + ".", partition + ".main_ledger",
-		".pay_assets", "A.pay_assets", partition + ".pay_assets.extra",
+		"", "main_ledger", partition, partition + "-", partition + "-main_ledger",
+		"-pay_assets", "acme-pay_assets", partition + "-pay_assets-extra",
 	} {
 		_, _, ok := ledgerchart.ParseLedgerID(id)
 		require.False(t, ok, "%q must not parse as a system ledger id", id)
@@ -100,13 +105,13 @@ func TestAccountID(t *testing.T) {
 		want      string
 		wantErr   error
 	}{
-		{"upper-cases currency", partition, "mno_float", "kes", partition + ".mno_float.KES", nil},
-		{"token currency", partition, "unidentified", "USDC", partition + ".unidentified.USDC", nil},
-		{"empty currency", partition, "mno_float", "", "", ledgerchart.ErrInvalidAccount},
-		{"short currency", partition, "mno_float", "KE", "", ledgerchart.ErrInvalidAccount},
-		{"code with separator", partition, "mno.float", "KES", "", ledgerchart.ErrInvalidAccount},
-		{"empty partition", "", "mno_float", "KES", "", ledgerchart.ErrInvalidPartition},
-		{"too long", partition, strings.Repeat("x", 25), "ABCDEFGHIJ", "", ledgerchart.ErrInvalidAccount},
+		{"lower-cases currency", partition, "operator", "KES", partition + "-operator-kes", nil},
+		{"longest token currency fits", partition, "suspense", "ABCDEFGHIJ", partition + "-suspense-abcdefghij", nil},
+		{"empty currency", partition, "operator", "", "", ledgerchart.ErrInvalidAccount},
+		{"short currency", partition, "operator", "KE", "", ledgerchart.ErrInvalidAccount},
+		{"code with separator", partition, "op-float", "KES", "", ledgerchart.ErrInvalidAccount},
+		{"code too long", partition, "operators", "KES", "", ledgerchart.ErrInvalidAccount},
+		{"empty partition", "", "operator", "KES", "", ledgerchart.ErrInvalidPartition},
 		{"partition not an xid", "acme", "cash", "USD", "", ledgerchart.ErrInvalidPartition},
 	}
 	for _, tt := range tests {
@@ -119,6 +124,8 @@ func TestAccountID(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+			require.Regexp(t, apiID, got, "the ledger API must accept the id")
+			require.LessOrEqual(t, len(got), 40)
 		})
 	}
 }
@@ -131,14 +138,15 @@ func TestReservedPartition(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{partition + ".pay_assets", partition, true},
-		{partition + ".mno_float.KES", partition, true},
-		{partition + ".anything.USDC", partition, true},
-		{"acme.cash.USD", "", false},
+		{partition + "-pay_assets", partition, true},
+		{partition + "-operator-kes", partition, true},
+		{partition + "-anything-usdc", partition, true},
+		{"acme-cash-usd", "", false},
 		{"main_ledger", "", false},
-		{partition + ".main_ledger", "", false},
-		{partition + ".mno_float.kes", "", false},
-		{partition + ".a.b.KES", "", false},
+		{partition + "-main_ledger", "", false},
+		{partition + "-operator-KES", "", false},
+		{partition + "-a-b-kes", "", false},
+		{strings.ToUpper(partition) + "-pay_assets", "", false},
 	}
 	for _, tt := range tests {
 		got, ok := ledgerchart.ReservedPartition(tt.id)

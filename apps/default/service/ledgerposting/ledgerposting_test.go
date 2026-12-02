@@ -31,12 +31,15 @@ import (
 	"github.com/antinvestor/common/v3/interceptors"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/datastore"
+	fevents "github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/frame/v3/frametests"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/frame/v3/frametests/deps/testpostgres"
 	"github.com/pitabwire/frame/v3/frametests/rlstest"
 	"github.com/pitabwire/frame/v3/security"
+	connectInterceptors "github.com/pitabwire/frame/v3/security/interceptors/connect"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
@@ -46,6 +49,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
+	pmodels "github.com/antinvestor/service-payments/apps/default/service/models"
 	prepository "github.com/antinvestor/service-payments/apps/default/service/repository"
 	lconfig "github.com/antinvestor/service-payments/apps/ledger/config"
 	lbusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
@@ -187,7 +191,9 @@ func (s *postingSuite) startLedger() *ledgerEnv {
 	)
 	s.Require().NoError(svc.Run(ctx, ""))
 
-	server := connect.NewServer(asServiceAccount())
+	// Validation first, as in the ledger's own interceptor chain: ids the
+	// API refuses must fail here too.
+	server := connect.NewServer(connectInterceptors.NewValidationInterceptor(), asServiceAccount())
 	ledgerv1connect.RegisterLedgerServiceHandler(server, impl)
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
@@ -229,10 +235,9 @@ func (s *postingSuite) requireReceipt(
 	l *ledgerEnv, tenantID, partitionID, paymentID, currency string, amount decimalx.Decimal,
 ) {
 	ctx := l.inPartition(tenantID, partitionID)
-	txn, err := l.txns.GetTransaction(ctx, paymentID+"-deposit-step1")
+	txn, err := l.txns.GetTransaction(ctx, deposit(paymentID, currency, 1).TransactionID())
 	s.Require().NoError(err, "the deposit must be posted to the ledger")
 	s.Equal(currency, txn.GetCurrencyCode())
-	s.Equal(ledgerv1.TransactionStatus_PENDING, txn.GetStatus())
 	s.Equal(paymentID, txn.GetExternalRef())
 
 	operator := s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
@@ -345,8 +350,10 @@ func (s *postingSuite) TestPostDeposit_ClassifiesFailures() {
 }
 
 // An account id held by another partition (written before the ledger
-// reserved chart ids) keeps the posting for retry instead of dropping it.
-func (s *postingSuite) TestPostDeposit_RetriesWhenAnotherPartitionHoldsTheAccount() {
+// reserved chart ids) can never be posted to: the posting is dropped as
+// permanent (counted, logged for an operator), never posted into A's row
+// and never retried in a loop.
+func (s *postingSuite) TestPostDeposit_DropsWhenAnotherPartitionHoldsTheAccount() {
 	l := s.startLedger()
 	ctxA := partitionMember(l.ctx, tenantA, partitionA)
 	squatLedger := &models.Ledger{Type: models.LedgerTypeAsset}
@@ -362,11 +369,10 @@ func (s *postingSuite) TestPostDeposit_RetriesWhenAnotherPartitionHoldsTheAccoun
 		deposit(util.IDString(), "KES", 10))
 	// A caller confined by RLS cannot see the row and reports it held
 	// elsewhere; an internal caller that bypasses RLS sees it and the ledger
-	// refuses to post into it (Internal). Either way the posting is kept.
-	s.Require().Error(err, "B's money must never post into A's account")
-	s.Require().NotErrorIs(err, ledgerposting.ErrPermanent)
-	s.True(errors.Is(err, ledgerposting.ErrAccountHeldElsewhere) || connect.CodeOf(err) == connect.CodeInternal,
-		"unexpected error %v", err)
+	// refuses to post into it (FailedPrecondition).
+	s.Require().ErrorIs(err, ledgerposting.ErrPermanent, "B's money must never post into A's account")
+	s.True(errors.Is(err, ledgerposting.ErrAccountHeldElsewhere) ||
+		connect.CodeOf(err) == connect.CodeFailedPrecondition, "unexpected error %v", err)
 
 	count, countErr := l.accounts.CountByLedgerID(ctxA, squatLedger.ID)
 	s.Require().NoError(countErr)
@@ -390,12 +396,19 @@ func (s *postingSuite) TestLedgerDepositEvent_RetriesOnlyTransientFailures() {
 		"a ledger outage is handed back to the queue for redelivery")
 }
 
-// TestReceive_PostsTheDepositToTheLedger runs the whole path: a payment is
-// received, its events go through the payment service's queue, and the
-// ledger posting handler records the receipt in the real ledger.
-func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
-	l := s.startLedger()
+type paymentEnv struct {
+	ctx      context.Context
+	pb       business.PaymentBusiness
+	evtsMan  fevents.Manager
+	payments prepository.PaymentRepository
+	prompts  prepository.PromptRepository
+	statuses prepository.StatusRepository
+	accounts prepository.AccountRepository
+}
 
+// startPayment runs the payment service's events (with ledger posting, as
+// main wires them) over its own Postgres database under RLS, posting to l.
+func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 	ctx := s.T().Context()
 	dsn := s.database(ctx)
 	rlsProv := rlstest.New()
@@ -420,23 +433,62 @@ func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
 	costRepo := prepository.NewCostRepository(ctx, dbPool, workMan)
 	statusRepo := prepository.NewStatusRepository(ctx, dbPool, workMan)
 	promptRepo := prepository.NewPromptRepository(ctx, dbPool, workMan)
+	accountRepo := prepository.NewAccountRepository(ctx, dbPool, workMan)
+	poster := ledgerposting.NewPoster(l.client)
 	svc.Init(ctx, frame.WithRegisterEvents(
 		events.NewPaymentSave(paymentRepo, evtsMan),
 		events.NewCostSave(costRepo),
-		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
-		events.NewLedgerDeposit(ledgerposting.NewPoster(l.client), metrics.NewMetrics()),
+		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
+		events.NewLedgerDeposit(poster, metrics.NewMetrics()),
 	))
 	s.Require().NoError(svc.Run(ctx, ""))
 
 	pb, err := business.NewPaymentBusiness(ctx, workMan, nil, "", "", evtsMan, nil, nil, l.client,
-		paymentRepo, statusRepo, costRepo, prepository.NewAccountRepository(ctx, dbPool, workMan),
+		paymentRepo, statusRepo, costRepo, accountRepo,
 		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
+	return &paymentEnv{ctx: ctx, pb: pb, evtsMan: evtsMan, payments: paymentRepo, prompts: promptRepo,
+		statuses: statusRepo, accounts: accountRepo}
+}
+
+// requireStatus waits for the payment's receipt to reach want.
+func (s *postingSuite) requireStatus(l *ledgerEnv, paymentID string, want ledgerv1.TransactionStatus) {
+	ledgerCtx := l.inPartition(tenantA, partitionA)
+	txID := deposit(paymentID, "KES", 1).TransactionID()
+	var got ledgerv1.TransactionStatus
+	s.Require().Eventually(func() bool {
+		txn, err := l.txns.GetTransaction(ledgerCtx, txID)
+		if err != nil {
+			return false
+		}
+		got = txn.GetStatus()
+		return got == want
+	}, 30*time.Second, 100*time.Millisecond, "receipt of %s must become %s (is %s)", paymentID, want, got)
+}
+
+// emitPaymentStatus reports a terminal status for a payment, as a status
+// update from its integration does.
+func (s *postingSuite) emitPaymentStatus(env *paymentEnv, paymentID string, status commonv1.STATUS) {
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
+	st := &pmodels.Status{
+		EntityID: paymentID, EntityType: "payment",
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(status.Number()), Extra: data.JSONMap{},
+	}
+	st.GenID(caller)
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+}
+
+// TestReceive_PostsTheDepositToTheLedger runs the whole path: a payment is
+// received, its events go through the payment service's queue, and the
+// ledger posting handler records the receipt in the real ledger.
+func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
+	l := s.startLedger()
+	env := s.startPayment(l)
 
 	// The collecting integration reports a deposit into partition A.
-	caller := serviceCaller(ctx, tenantA, partitionA)
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
 	paymentID := util.IDString()
-	_, err = pb.Receive(caller, &paymentv1.Payment{
+	_, err := env.pb.Receive(caller, &paymentv1.Payment{
 		Id:          paymentID,
 		ReferenceId: "MPESA-" + paymentID,
 		Route:       "mpesa",
@@ -445,15 +497,89 @@ func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
 	})
 	s.Require().NoError(err, "a payment is accepted whatever the ledger does")
 
-	ledgerCtx := l.inPartition(tenantA, partitionA)
-	s.Require().Eventually(func() bool {
-		_, getErr := l.txns.GetTransaction(ledgerCtx, paymentID+"-deposit-step1")
-		return getErr == nil
-	}, 30*time.Second, 100*time.Millisecond, "the received payment must reach the ledger")
+	s.requireStatus(l, paymentID, ledgerv1.TransactionStatus_PENDING)
 	s.requireReceipt(l, tenantA, partitionA, paymentID, "KES", decimalx.New(12505, -1))
 
 	s.Require().Eventually(func() bool {
-		p, getErr := paymentRepo.GetByID(partitionMember(ctx, tenantA, partitionA), paymentID)
+		p, getErr := env.payments.GetByID(partitionMember(env.ctx, tenantA, partitionA), paymentID)
 		return getErr == nil && p != nil && len(p.CostIDs) == 1
 	}, 30*time.Second, 100*time.Millisecond, "the payment itself is saved with its cost")
+}
+
+// Money a prompt collects (the checkout / Fincra path, which never calls
+// Receive) is posted to the ledger cleared once the prompt succeeds.
+func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
+	l := s.startLedger()
+	env := s.startPayment(l)
+	owner := partitionMember(env.ctx, tenantA, partitionA)
+
+	account := &pmodels.Account{AccountNumber: "stawi-cv", Name: "Stawi CV"}
+	account.GenID(owner)
+	s.Require().NoError(env.accounts.Create(owner, account))
+	amount := decimalx.New(4999, -2)
+	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "fincra",
+		AccountID: account.ID, Extra: data.JSONMap{"currency": "KES", "reference_id": "CHK-1"}}
+	prompt.GenID(owner)
+	prompt.ID = prompt.GetID()
+	s.Require().NoError(env.prompts.Create(owner, prompt))
+
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
+	st := &pmodels.Status{
+		EntityID: prompt.ID, EntityType: "prompt",
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+		Extra: data.JSONMap{"provider": "fincra"},
+	}
+	st.GenID(caller)
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+
+	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
+	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "KES", amount)
+
+	// A replayed success status posts nothing more.
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+
+	// A FAILED status on the payment (no receive route, delivery failure)
+	// is not the money failing: the collected receipt stays.
+	s.emitPaymentStatus(env, prompt.ID, commonv1.STATUS_FAILED)
+	s.Require().Eventually(func() bool {
+		got, err := env.statuses.GetByEntity(partitionMember(env.ctx, tenantA, partitionA), prompt.ID, "payment")
+		return err == nil && got != nil && got.Status == int32(commonv1.STATUS_FAILED.Number())
+	}, 30*time.Second, 100*time.Millisecond, "the failure status is saved")
+	txn, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), deposit(prompt.ID, "KES", 1).TransactionID())
+	s.Require().NoError(err)
+	s.Equal(ledgerv1.TransactionStatus_POSTED, txn.GetStatus())
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+}
+
+// A deposit rebuilt with another timestamp (a replayed status) or simply
+// redelivered posts nothing more and is not reported as dropped.
+func (s *postingSuite) TestPostDeposit_ReplayIsNotAFailure() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	d := deposit(util.IDString(), "KES", 40)
+	d.TransactedAt = time.Now().Add(-time.Hour)
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, d))
+	replay := *d
+	replay.TransactedAt = time.Now()
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, &replay))
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, d))
+	s.requireReceipt(l, tenantA, partitionA, d.PaymentID, "KES", decimalx.NewFromInt64(40))
+}
+
+// Payment ids that do not fit the ledger's id rule still post, under a
+// stable derived id.
+func (s *postingSuite) TestPostDeposit_AcceptsAnyPaymentID() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	for _, id := range []string{"MPESA-QKX81Z", "a-caller-chosen-payment-id-that-is-far-too-long-for-it"} {
+		d := deposit(id, "KES", 5)
+		s.Require().NoError(poster.PostDeposit(ctx, partitionA, d), id)
+		s.Require().NoError(poster.PostDeposit(ctx, partitionA, d), "redelivery of %s", id)
+		_, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), d.TransactionID())
+		s.Require().NoError(err, id)
+	}
 }

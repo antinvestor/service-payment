@@ -1178,19 +1178,17 @@ func (pb *paymentBusiness) queueDepositPosting(
 	payment *models.Payment,
 	senderTel, groupName, memberName string,
 ) {
-	if pb.ledgerCli == nil || payment.Amount == nil {
+	if pb.ledgerCli == nil {
 		return
 	}
-	deposit := &ledgerposting.Deposit{
-		PaymentID:    payment.GetID(),
-		ReferenceID:  payment.ReferenceID,
-		Currency:     payment.Currency,
-		Amount:       *payment.Amount,
-		TransactedAt: time.Now().UTC(),
-		SenderTel:    senderTel,
-		MemberName:   memberName,
-		GroupName:    groupName,
+	deposit := ledgerposting.DepositOf(payment)
+	if deposit == nil {
+		return
 	}
+	deposit.TransactedAt = time.Now().UTC()
+	deposit.SenderTel = senderTel
+	deposit.MemberName = memberName
+	deposit.GroupName = groupName
 	if err := pb.eventMan.Emit(ctx, events.EventNameLedgerDeposit, deposit); err != nil {
 		pb.obs.RecordLedgerPosting(ctx, metrics.LedgerPostingNotQueued, "")
 		util.Log(ctx).WithError(err).WithField("payment_id", payment.GetID()).

@@ -18,12 +18,14 @@
 // Ledger and account ids are global primary keys while their rows belong
 // to one partition, so a fixed id such as "main_ledger" could exist in only
 // one partition. A system ledger's id is therefore its partition id and its
-// code ("<partition>.<code>"), and an account's id adds its own code and its
-// currency ("<partition>.<code>.<CURRENCY>").
+// code ("<partition>-<code>"), and an account's id adds its own code and its
+// currency ("<partition>-<code>-<currency>", lower case). Both fit the
+// ledger API's id rule: 3 to 40 of [0-9a-z_-].
 //
-// service-ledger creates a system ledger the first time an account is
-// opened in it from that partition, with the type this package fixes, so a
-// caller needs account_manage only, never ledger_manage.
+// These ids are reserved for their partition: service-ledger lets no other
+// partition create them, and creates a system ledger the first time an
+// account is opened in it from its own partition, with the type this
+// package fixes, so a caller needs account_manage only, never ledger_manage.
 package ledgerchart
 
 import (
@@ -45,10 +47,7 @@ const (
 	LedgerPaymentsLiabilities = "pay_liabilities"
 )
 
-// maxIDLength is the width of the ledger and account id columns.
-const maxIDLength = 50
-
-const separator = "."
+const separator = "-"
 
 var (
 	// ErrInvalidPartition reports a partition id that cannot name a system ledger.
@@ -60,15 +59,15 @@ var (
 )
 
 // partitionPattern matches a partition id (an xid). Only ids that start
-// with one are reserved, so ordinary ids such as "acme.cash.USD" stay free.
+// with one are reserved, so ordinary ids such as "acme-cash-usd" stay free.
 var partitionPattern = regexp.MustCompile(`^[0-9a-v]{20}$`)
 
 // codePattern bounds account codes to characters that cannot hold the
 // separator.
-var codePattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
+var codePattern = regexp.MustCompile(`^[a-z0-9_]{1,8}$`)
 
-// currencyPattern matches the ledger's own asset code rule.
-var currencyPattern = regexp.MustCompile(`^[A-Z0-9]{3,10}$`)
+// currencyPattern matches the ledger's asset code rule, lower-cased.
+var currencyPattern = regexp.MustCompile(`^[a-z0-9]{3,10}$`)
 
 // SystemLedgerType reports the ledger type of a system ledger code.
 func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
@@ -105,21 +104,17 @@ func ParseLedgerID(id string) (string, string, bool) {
 	return partitionID, code, true
 }
 
-// AccountID returns the id of partitionID's account code in currency.
-// The currency is upper-cased, as the ledger stores it.
+// AccountID returns the id of partitionID's account code (1 to 8 of
+// [a-z0-9_]) in currency.
 func AccountID(partitionID, code, currency string) (string, error) {
 	if !partitionPattern.MatchString(partitionID) {
 		return "", ErrInvalidPartition
 	}
-	currency = strings.ToUpper(strings.TrimSpace(currency))
+	currency = strings.ToLower(strings.TrimSpace(currency))
 	if !codePattern.MatchString(code) || !currencyPattern.MatchString(currency) {
 		return "", fmt.Errorf("%w: code %q currency %q", ErrInvalidAccount, code, currency)
 	}
-	id := strings.Join([]string{partitionID, code, currency}, separator)
-	if len(id) > maxIDLength {
-		return "", fmt.Errorf("%w: id %q is longer than %d", ErrInvalidAccount, id, maxIDLength)
-	}
-	return id, nil
+	return strings.Join([]string{partitionID, code, currency}, separator), nil
 }
 
 // ParseAccountID reports the partition, code and currency of an account id

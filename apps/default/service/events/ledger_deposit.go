@@ -19,7 +19,6 @@ import (
 	"errors"
 
 	"connectrpc.com/connect/v2"
-	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 
 	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
@@ -61,23 +60,26 @@ func (e *LedgerDeposit) Execute(ctx context.Context, payload any) error {
 	if !ok {
 		return errors.New("payload is not of type ledgerposting.Deposit")
 	}
-	logger := util.Log(ctx).WithField("payment_id", deposit.PaymentID).WithField("type", e.Name())
+	ctx, partitionID := deposit.InTenancy(ctx)
+	return outcome(ctx, e.metrics, e.Name(), deposit.PaymentID,
+		e.poster.PostDeposit(ctx, partitionID, deposit))
+}
 
-	// The partition comes from the claims the event was emitted under, the
-	// same tenancy the ledger client sends on.
-	partitionID := security.ClaimsFromContext(ctx).GetPartitionID()
-
-	err := e.poster.PostDeposit(ctx, partitionID, deposit)
+// outcome records a posting result. A transient failure is returned so the
+// queue redelivers it on the consumer's backoff; one no retry can fix is
+// counted as dropped, logged for reconciliation and acknowledged.
+func outcome(ctx context.Context, m *metrics.Metrics, event, paymentID string, err error) error {
+	logger := util.Log(ctx).WithField("payment_id", paymentID).WithField("type", event)
 	switch {
 	case err == nil:
-		e.metrics.RecordLedgerPosting(ctx, metrics.LedgerPostingPosted, "")
+		m.RecordLedgerPosting(ctx, metrics.LedgerPostingPosted, "")
 		return nil
 	case errors.Is(err, ledgerposting.ErrPermanent):
-		e.metrics.RecordLedgerPosting(ctx, metrics.LedgerPostingDropped, reasonOf(err))
+		m.RecordLedgerPosting(ctx, metrics.LedgerPostingDropped, reasonOf(err))
 		logger.WithError(err).Error("ledger rejected payment posting; reconcile manually")
 		return nil
 	default:
-		e.metrics.RecordLedgerPosting(ctx, metrics.LedgerPostingRetried, reasonOf(err))
+		m.RecordLedgerPosting(ctx, metrics.LedgerPostingRetried, reasonOf(err))
 		logger.WithError(err).Warn("ledger posting failed; will retry")
 		return err
 	}

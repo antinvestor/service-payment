@@ -188,11 +188,11 @@ func (b *accountBusiness) resolveLedger(ctx context.Context, ledgerID string) (*
 	ledger, err := b.ledgerRepo.GetByID(ctx, ledgerID)
 	if data.ErrorIsNoRows(err) {
 		// The insert found the id taken, yet the caller's partition cannot
-		// see the row: another partition holds it. Fail loudly (Internal,
-		// so callers retry and alert) rather than as a missing ledger.
+		// see the row: another partition holds it. FailedPrecondition, not
+		// a missing ledger: retrying cannot fix it, an operator must.
 		util.Log(ctx).WithField("ledger_id", ledgerID).
 			Error("system ledger id is held by another partition (row not visible)")
-		return nil, apperrors.ErrSystemFailure.Extend(
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
 			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
 	}
 	if err != nil {
@@ -203,7 +203,7 @@ func (b *accountBusiness) resolveLedger(ctx context.Context, ledgerID string) (*
 		// partition's, taken before the id was reserved.
 		util.Log(ctx).WithField("ledger_id", ledgerID).WithField("holder_partition", ledger.PartitionID).
 			Error("system ledger id is held by another partition")
-		return nil, apperrors.ErrSystemFailure.Extend(
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
 			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
 	}
 	if ledger.Type != system.Type {

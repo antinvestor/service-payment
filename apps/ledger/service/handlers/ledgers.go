@@ -76,7 +76,8 @@ func ToConnectError(err error) error {
 		apperrors.ErrorCodeTransactionIsConflicting:
 		return connect.NewError(connect.CodeAlreadyExists, appErr.Error()).WithCause(appErr)
 
-	case apperrors.ErrorCodeTransactionTypeNotReversible:
+	case apperrors.ErrorCodeTransactionTypeNotReversible,
+		apperrors.ErrorCodeReservedIDHeldElsewhere:
 		return connect.NewError(connect.CodeFailedPrecondition, appErr.Error()).WithCause(appErr)
 
 	case apperrors.ErrorCodeAccountsCurrencyUnknown:

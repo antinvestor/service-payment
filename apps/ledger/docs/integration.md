@@ -194,10 +194,14 @@ one partition. A fixed id such as `main_ledger` can therefore exist in only
 one partition. Services that post on behalf of every partition use the
 system ledgers named in `pkg/ledgerchart`:
 
-| Code              | Type      | Id                          |
-|-------------------|-----------|-----------------------------|
-| `pay_assets`      | ASSET     | `<partition>.pay_assets`      |
-| `pay_liabilities` | LIABILITY | `<partition>.pay_liabilities` |
+| Code              | Type      | Id                            |
+|-------------------|-----------|-------------------------------|
+| `pay_assets`      | ASSET     | `<partition>-pay_assets`      |
+| `pay_liabilities` | LIABILITY | `<partition>-pay_liabilities` |
+
+Account ids in them follow `<partition>-<code>-<currency>` (code up to 8
+of `[a-z0-9_]`, currency lower-cased). Every id fits the API's id rule,
+3 to 40 of `[0-9a-z_-]`.
 
 The ledger creates a system ledger the first time `CreateAccount` names it
 from that partition (the insert ignores an existing row, so concurrent
@@ -205,21 +209,36 @@ first postings are safe). Callers need `account_manage`, never
 `ledger_manage`. `CreateLedger` refuses a system ledger id with a type
 other than its own.
 
-These ids are reserved for their partition (the prefix is an xid
-partition id, so ordinary ids such as `acme.cash.USD` stay free):
+These ids are reserved for their partition (the prefix must be an xid
+partition id, so ordinary ids such as `acme-cash-usd` stay free):
 
 - `CreateLedger` and `CreateAccount` refuse a reserved id of another
   partition (`InvalidArgument`); a ledger id of another partition named
   in `CreateAccount` is an ordinary missing ledger (`NotFound`).
 - A reserved id already held by another partition (written before the
-  reservation, or directly in the database) fails as `Internal` — never
-  `NotFound` — when its owner opens an account in that ledger or posts to
-  that account, and is logged as `held by another partition`. Posters
-  retry and alert; nothing is posted into the other partition's row.
+  reservation, or directly in the database) fails as
+  `FailedPrecondition` — never `NotFound` — when its owner opens an
+  account in that ledger or posts to that account, and is logged as
+  `held by another partition`. Retrying cannot fix it; an operator must
+  remove the row. Nothing is posted into the other partition's row.
 
-Account ids in system ledgers follow `<partition>.<code>.<CURRENCY>`
-(`ledgerchart.AccountID`). service-payment looks them up with the
-structured search (`{"query":{"must":{"fields":[{"id":{"eq":"…"}}]}}}`)
-and opens them on first use, one per currency. A received payment posts a
-pending receipt — DR `mno_float`, CR `unidentified` — with transaction id
-`<payment>-deposit-step1` and `external_ref` set to the payment id.
+### service-payment receipts
+
+service-payment looks its accounts up with the structured search
+(`{"query":{"must":{"fields":[{"id":{"eq":"…"}}]}}}`) and opens them on
+first use, one per currency: `operator` (mobile operator float, in
+`pay_assets`) and `suspense` (deposits not yet matched to a member, in
+`pay_liabilities`). Money received is a receipt, DR `operator`, CR
+`suspense`, with transaction id `<payment>-deposit-step1` (a digest of
+the payment id when that does not fit the id rule) and `external_ref`
+set to the payment id:
+
+| Source                                   | Receipt        |
+|------------------------------------------|----------------|
+| `Receive` (an integration reports money) | posted pending |
+| a successful prompt (checkout, Fincra)   | posted cleared |
+
+A payment's later statuses do not settle or reverse the receipt: a
+`FAILED` payment status also means "no receive route" or "delivery
+failed", which is not the money failing, and no provider reversal signal
+reaches payment yet.

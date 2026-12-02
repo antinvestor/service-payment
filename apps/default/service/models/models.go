@@ -21,6 +21,7 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
+	"github.com/lib/pq"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
@@ -51,7 +52,7 @@ type Payment struct {
 	RouteID       string            `gorm:"type:varchar(50)"`
 	Currency      string            `gorm:"type:varchar(10)"`
 	PaymentType   string            `gorm:"type:varchar(10)"`
-	CostIDs       []string          `gorm:"type:text[]"                           json:"cost_ids"`
+	CostIDs       pq.StringArray    `gorm:"type:text[]"                           json:"cost_ids"`
 	ReleasedAt    *time.Time
 	OutBound      bool
 	Extra         data.JSONMap `gorm:"index:,type:gin;option:jsonb_path_ops" json:"extra"`

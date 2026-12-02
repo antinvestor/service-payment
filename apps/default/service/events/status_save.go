@@ -34,6 +34,16 @@ type StatusSave struct {
 	promptRepo     repository.PromptRepository
 	eventMan       events.Manager
 	paymentMetrics *metrics.PaymentMetrics
+	// postLedger queues ledger postings for received money; set only where
+	// the ledger events are registered.
+	postLedger bool
+}
+
+// WithLedgerPosting makes the handler queue the ledger receipt of money a
+// successful prompt collected. The service must register LedgerDeposit.
+func (e *StatusSave) WithLedgerPosting() *StatusSave {
+	e.postLedger = true
+	return e
 }
 
 // NewStatusSave creates a new StatusSave event handler with the required
@@ -87,17 +97,18 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 	logger.Debug("handling event")
 
 	err := e.statusRepo.Create(ctx, status)
-	if err != nil {
-		if data.ErrorIsDuplicateKey(err) {
-			logger.Debug("record already exists, skipping duplicate")
-			return nil
-		}
+	switch {
+	case data.ErrorIsDuplicateKey(err):
+		// A redelivery: the status is saved, but the work that follows it
+		// may not have been queued. That work is idempotent, so redo it.
+		logger.Debug("record already exists; re-queuing what follows it")
+	case err != nil:
 		logger.WithError(err).Warn("could not save status to db")
 		return err
+	default:
+		logger.Debug("successfully saved record to db")
+		e.recordPaymentMetrics(ctx, status)
 	}
-	logger.Debug("successfully saved record to db")
-
-	e.recordPaymentMetrics(ctx, status)
 
 	return e.receivePrompt(ctx, status)
 }

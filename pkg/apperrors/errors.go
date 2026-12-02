@@ -38,6 +38,7 @@ const (
 	ErrorCodeAccountsNotFound           = 22
 	ErrorCodeAccountsCurrencyUnknown    = 23
 	ErrorCodeAccountWithReferenceExists = 24
+	ErrorCodeReservedIDHeldElsewhere    = 25
 
 	// Transaction error codes (31-60).
 	ErrorCodeTransactionNotFound               = 31
@@ -178,6 +179,10 @@ var (
 	ErrAccountWithReferenceExists = NewApplicationError(
 		ErrorCodeAccountWithReferenceExists,
 		"An account with the given reference exists",
+	)
+	ErrReservedIDHeldElsewhere = NewApplicationError(
+		ErrorCodeReservedIDHeldElsewhere,
+		"A reserved ledger or account id is held by another partition",
 	)
 
 	ErrTransactionNotFound = NewApplicationError(

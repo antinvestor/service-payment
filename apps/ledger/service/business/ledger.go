@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"fmt"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
@@ -23,6 +24,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
 	"github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/workerpool"
 )
@@ -72,6 +74,18 @@ func (b *ledgerBusiness) CreateLedger(
 	if req.GetId() == "" {
 		err = ErrLedgerReferenceRequired
 		return nil, err
+	}
+
+	if err = checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+	// A system ledger id is reserved for the type ledgerchart gives it.
+	if _, code, isSystem := ledgerchart.ParseLedgerID(req.GetId()); isSystem {
+		if want, _ := ledgerchart.SystemLedgerType(code); req.GetType() != want {
+			err = apperrors.ErrBadDataSupplied.Extend(
+				fmt.Sprintf("ledger id %s is reserved for a %s ledger", req.GetId(), want))
+			return nil, err
+		}
 	}
 
 	// Convert API request to model.

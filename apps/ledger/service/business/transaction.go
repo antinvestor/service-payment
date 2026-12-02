@@ -28,8 +28,10 @@ import (
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
 	"github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -99,6 +101,10 @@ func (b *transactionBusiness) CreateTransaction(
 
 	if req.GetCurrency() == "" {
 		return nil, ErrTransactionCurrencyRequired
+	}
+
+	if err := checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
 	}
 
 	// Convert API request to model
@@ -534,6 +540,16 @@ func (b *transactionBusiness) Validate(
 			)
 		}
 
+		// A reserved account id held by a partition other than its owner
+		// was taken before the reservation; never post the owner's money
+		// into it. FailedPrecondition: an operator must remove the row.
+		if owner, reserved := ledgerchart.ReservedPartition(account.ID); reserved && account.PartitionID != owner {
+			util.Log(ctx).WithField("account_id", account.ID).
+				Error("reserved account id is held by another partition")
+			return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
+				fmt.Sprintf("account %s is held by another partition", account.ID))
+		}
+
 		if !strings.EqualFold(txn.Currency, account.Currency) {
 			return nil, apperrors.ErrTransactionAccountsDifferCurrency.Extend(
 				fmt.Sprintf(
@@ -720,6 +736,15 @@ func (b *transactionBusiness) resolveDuplicate(
 	}
 
 	storedTxn, verifyErr := b.transactionRepo.GetByID(ctx, transaction.GetID())
+	if owner, reserved := ledgerchart.ReservedPartition(transaction.GetID()); reserved &&
+		(data.ErrorIsNoRows(verifyErr) || (verifyErr == nil && storedTxn.PartitionID != owner)) {
+		// A reserved id another partition took (hidden by RLS, or seen by
+		// a caller that bypasses it): no retry can post the owner's money.
+		util.Log(ctx).WithField("transaction_id", transaction.GetID()).
+			Error("reserved transaction id is held by another partition")
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
+			fmt.Sprintf("transaction %s is held by another partition", transaction.GetID()))
+	}
 	if verifyErr != nil {
 		return nil, apperrors.ErrSystemFailure.Override(verifyErr)
 	}

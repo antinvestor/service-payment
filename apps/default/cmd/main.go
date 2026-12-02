@@ -38,6 +38,8 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/business"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/handlers"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
+	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3"
@@ -172,6 +174,10 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	serviceOptions = append(serviceOptions, promptPublisher, paymentLinkPublisher)
 	serviceOptions = append(serviceOptions, registerPromptRoutePublishers(ctx, cfg)...)
 
+	// Ledger postings run from these durable events (see ledgerposting).
+	ledgerPoster := ledgerposting.NewPoster(ledgerCli)
+	ledgerMetrics := metrics.NewMetrics()
+
 	// Register event handlers with proper constructors
 	serviceOptions = append(serviceOptions,
 		frame.WithRegisterEvents(
@@ -184,7 +190,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewPaymentLinkSave(paymentLinkRepo),
 			events.NewAccountSave(accountRepo),
 			events.NewCostSave(costRepo),
-			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
+			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
+			events.NewLedgerDeposit(ledgerPoster, ledgerMetrics),
 		))
 
 	// Initialize the service with all options

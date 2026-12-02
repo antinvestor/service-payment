@@ -186,3 +186,64 @@ RESERVATION`. These are single-entry transactions that contribute to
 `reserved_balance` only — they don't affect `balance` or
 `un_cleared_balance`. When the authorisation completes, post a normal
 transaction and (optionally) reverse the reservation.
+
+## 10. System ledgers per partition
+
+Ledger and account ids are global primary keys, but every row belongs to
+one partition. A fixed id such as `main_ledger` can therefore exist in only
+one partition. Services that post on behalf of every partition use the
+system ledgers named in `pkg/ledgerchart`:
+
+| Code              | Type      | Id                            |
+|-------------------|-----------|-------------------------------|
+| `pay_assets`      | ASSET     | `<partition>-pay_assets`      |
+| `pay_liabilities` | LIABILITY | `<partition>-pay_liabilities` |
+
+Account ids in them follow `<partition>-<code>-<currency>` (code up to 8
+of `[a-z0-9_]`, currency lower-cased). Every id fits the API's id rule,
+3 to 40 of `[0-9a-z_-]`.
+
+The ledger creates a system ledger the first time `CreateAccount` names it
+from that partition (the insert ignores an existing row, so concurrent
+first postings are safe). Callers need `account_manage`, never
+`ledger_manage`. `CreateLedger` refuses a system ledger id with a type
+other than its own.
+
+Derived transaction ids, `<partition>-<18 hex>`
+(`ledgerchart.TransactionID`), belong to the same scheme. These ids are
+reserved for their partition (the prefix must be an xid partition id, so
+ordinary ids such as `acme-cash-usd` stay free):
+
+- `CreateLedger`, `CreateAccount` and `CreateTransaction` refuse a reserved id of another
+  partition (`InvalidArgument`); a ledger id of another partition named
+  in `CreateAccount` is an ordinary missing ledger (`NotFound`).
+- A reserved id already held by another partition (written before the
+  reservation, or directly in the database) fails as
+  `FailedPrecondition` — never `NotFound` — when its owner opens an
+  account in that ledger, posts to that account or posts under that
+  transaction id, and is logged as
+  `held by another partition`. Retrying cannot fix it; an operator must
+  remove the row. Nothing is posted into the other partition's row.
+
+### service-payment receipts
+
+service-payment looks its accounts up with the structured search
+(`{"query":{"must":{"fields":[{"id":{"eq":"…"}}]}}}`) and opens them on
+first use, one per currency: `operator` (mobile operator float, in
+`pay_assets`) and `suspense` (deposits not yet matched to a member, in
+`pay_liabilities`). Money received is a receipt, DR `operator`, CR
+`suspense`, with transaction id `<partition>-<18 hex digest of
+"<payment>/deposit-step1">` (entry ids likewise) and `external_ref` set
+to the payment id. A replay with the same entries returns the stored
+transaction; one with other entries is `AlreadyExists`, which the poster
+counts as a conflict:
+
+| Source                                   | Receipt        |
+|------------------------------------------|----------------|
+| `Receive` (an integration reports money) | posted pending |
+| a successful prompt (checkout, Fincra)   | posted cleared |
+
+A payment's later statuses do not settle or reverse the receipt: a
+`FAILED` payment status also means "no receive route" or "delivery
+failed", which is not the money failing, and no provider reversal signal
+reaches payment yet.

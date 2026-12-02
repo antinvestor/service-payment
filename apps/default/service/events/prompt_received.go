@@ -26,6 +26,7 @@ import (
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 )
 
@@ -69,6 +70,25 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 	}
 	if err = e.eventMan.Emit(ctx, EventNamePaymentSave, payment); err != nil {
 		return fmt.Errorf("receive payment for prompt %s: %w", status.EntityID, err)
+	}
+	return e.postPromptReceipt(ctx, payment)
+}
+
+// postPromptReceipt queues the ledger receipt of money a prompt collected.
+// The provider reported the collection successful, so it posts cleared.
+func (e *StatusSave) postPromptReceipt(ctx context.Context, payment *models.Payment) error {
+	if !e.postLedger {
+		return nil
+	}
+	deposit := ledgerposting.DepositOf(payment)
+	if deposit == nil {
+		util.Log(ctx).WithField("payment_id", payment.GetID()).
+			Warn("prompt payment has no amount or currency; nothing to post to the ledger")
+		return nil
+	}
+	deposit.Cleared = true
+	if err := e.eventMan.Emit(ctx, EventNameLedgerDeposit, deposit); err != nil {
+		return fmt.Errorf("queue ledger receipt of prompt payment %s: %w", payment.GetID(), err)
 	}
 	return nil
 }

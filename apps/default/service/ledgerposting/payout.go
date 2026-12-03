@@ -42,18 +42,13 @@ type Payout struct {
 
 // PayoutOf is the payout of an outbound payment, in the payment's tenancy,
 // or nil when the payment is inbound or has no amount or currency. provider
-// is the one its success status named; empty falls back to the payment's
-// provider extra, then its route.
+// is the one its success status named.
 func PayoutOf(p *models.Payment, provider string, at time.Time) *Payout {
 	if p == nil || !p.OutBound || p.Amount == nil || strings.TrimSpace(p.Currency) == "" {
 		return nil
 	}
-	if strings.TrimSpace(provider) == "" {
-		provider = ProviderOf(p)
-	}
-	if strings.TrimSpace(provider) == "" {
-		provider = strings.TrimSpace(p.RouteID)
-	}
+	// A payment's route is a route record id, not a provider name: a
+	// payout whose status names no provider posts to operator.
 	if at.IsZero() {
 		at = time.Now()
 	}

@@ -60,6 +60,13 @@ func TestFeeOf_ReadsTheGenericFeeExtras(t *testing.T) {
 			collection.ExtraFeeOf: "payment", collection.ExtraFeeAmount: "2", collection.ExtraFeeCurrency: "KES",
 		}), "", true, "payout", "", "2", "KES"},
 		{"no fee", status("prompt", commonv1.STATUS_SUCCESSFUL, data.JSONMap{}), "", false, "", "", "", ""},
+		{"refund report fee without its own id", status("prompt", commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+			collection.ExtraRefundID: "rf-1", collection.ExtraFeeAmount: "1", collection.ExtraFeeCurrency: "KES",
+		}), "", false, "", "", "", ""},
+		{"refund report fee with its own id", status("prompt", commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+			collection.ExtraRefundID: "rf-1", collection.ExtraFeeID: "rf-1-fee", collection.ExtraFeeAmount: "1",
+			collection.ExtraFeeCurrency: "KES",
+		}), "", true, "rf-1-fee", "", "1", "KES"},
 		{"not successful", status("prompt", commonv1.STATUS_FAILED, data.JSONMap{
 			collection.ExtraFeeAmount: "1",
 		}), "", false, "", "", "", ""},

@@ -118,7 +118,13 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 	case entityTypePayment:
 		return e.postPayout(ctx, status)
 	case collection.EntityTypeFee:
-		return e.postFee(ctx, status, "")
+		// Like the receipt: the provider the report names, else the
+		// prompt's route. A payout fee without one posts to operator.
+		fallback := ""
+		if status.Extra.GetString(collection.ExtraFeeOf) == entityTypePrompt {
+			fallback = e.promptRoute(ctx, status.EntityID)
+		}
+		return e.postFee(ctx, status, fallback)
 	}
 	if refund, isRefund := RefundOf(status); isRefund {
 		// Posted before its receipt, a refund must still pick the receipt's

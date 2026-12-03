@@ -70,6 +70,11 @@ func FeeOf(status *models.Status, fallbackProvider string) (*ledgerposting.Fee, 
 		return nil, false
 	}
 	feeID := strings.TrimSpace(status.Extra.GetString(collection.ExtraFeeID))
+	if feeID == "" && strings.TrimSpace(status.Extra.GetString(collection.ExtraRefundID)) != "" {
+		// A fee on a refund report is not the payment's own fee: without
+		// its own id it would be keyed as the collection fee.
+		return nil, false
+	}
 	if feeID == "" {
 		feeID = ledgerposting.FeeIDCollection
 		if feeOf == entityTypePayment {

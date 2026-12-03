@@ -26,6 +26,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // payoutCheck is what one successful outbound payment's check needs.
@@ -70,6 +71,7 @@ func (r *Reconciler) checkPayouts(ctx context.Context, partitionID string, found
 		return
 	}
 	for _, c := range checks {
+		report.markFeesChecked(c.feeIDs)
 		id := c.payout.PaymentID
 		posted := held[c.payoutID]
 		switch {
@@ -206,4 +208,69 @@ func (r *Reconciler) checkClearing(ctx context.Context, partitionID string, repo
 			Detail: fmt.Sprintf("%s holds %s", account, balance),
 		})
 	}
+}
+
+// checkFeeReports checks the later fee reports of payments whose success
+// is outside the window (those inside were checked with their payment).
+// Their currency against the payment's is checked only with the payment.
+func (r *Reconciler) checkFeeReports(
+	ctx context.Context, partitionID string, found []*models.Status, report *Report,
+) {
+	add := func(kind, id, detail string, repaired bool) {
+		report.Discrepancies = append(report.Discrepancies, Discrepancy{
+			Kind: kind, PartitionID: partitionID, PromptID: id, Detail: detail, Repaired: repaired,
+		})
+	}
+	fees := map[string]*ledgerposting.Fee{}
+	var ids []string
+	for _, st := range found {
+		reports, err := r.statuses.ListByEntity(ctx, st.EntityID, collection.EntityTypeFee)
+		if err != nil {
+			add(KindUncheckable, st.EntityID, "fee statuses: "+err.Error(), false)
+			continue
+		}
+		fallback := ""
+		if st.Extra.GetString(collection.ExtraFeeOf) == entityTypePrompt {
+			fallback = r.receiptProvider(ctx, st.EntityID, r.paymentOrNil(ctx, st.EntityID))
+		}
+		for _, rep := range reports {
+			fee, ok := events.FeeOf(rep, fallback)
+			if !ok {
+				continue
+			}
+			if err = fee.Validate(); err != nil {
+				add(KindUnpostable, st.EntityID, err.Error(), false)
+				continue
+			}
+			id, idErr := fee.TransactionID(partitionID)
+			if idErr != nil || report.feesChecked[id] || fees[id] != nil {
+				continue
+			}
+			fees[id] = fee
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	report.markFeesChecked(ids)
+	held, err := r.ledger.FindTransactions(ctx, ids)
+	if err != nil {
+		add(KindUncheckable, "", fmt.Sprintf("ledger search for %d fees: %v", len(ids), err), false)
+		return
+	}
+	for _, id := range ids {
+		fee := fees[id]
+		r.checkFees(ctx, []*ledgerposting.Fee{fee}, []string{id}, held, fee.Currency,
+			func(kind, detail string, repaired bool) { add(kind, fee.PaymentID, detail, repaired) })
+	}
+}
+
+// paymentOrNil reads a payment, nil when it cannot be read.
+func (r *Reconciler) paymentOrNil(ctx context.Context, id string) *models.Payment {
+	payment, err := r.payments.GetByID(ctx, id)
+	if err != nil {
+		return nil
+	}
+	return payment
 }

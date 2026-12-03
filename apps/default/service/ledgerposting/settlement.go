@@ -80,7 +80,7 @@ func (p *Poster) PostSettlement(ctx context.Context, partitionID string, s *Sett
 		return err
 	}
 	clearing, err := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsAssets,
-		ClearingCode(s.Provider), s.Currency)
+		clearingCodeIn(partitionID, ClearingCode(s.Provider), s.Currency), s.Currency)
 	if err != nil {
 		return err
 	}

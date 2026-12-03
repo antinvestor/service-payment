@@ -119,7 +119,6 @@ func DepositOf(p *models.Payment) *Deposit {
 		Currency:     p.Currency,
 		Amount:       *p.Amount,
 		TransactedAt: transactedAt.UTC(),
-		Provider:     ProviderOf(p),
 		TenantID:     p.TenantID,
 		PartitionID:  p.PartitionID,
 		AccessID:     p.AccessID,
@@ -130,9 +129,10 @@ func DepositOf(p *models.Payment) *Deposit {
 // money (collection.ExtraProvider).
 const ExtraProvider = "provider"
 
-// ProviderOf is the provider a payment's money moved through, as recorded
-// on it (a prompt's payment carries the provider its success named). A
-// Receive payment carries none, so its receipt stays on operator.
+// ProviderOf is the provider a prompt's payment moved through, as recorded
+// on it from the prompt's success. Only the prompt path sets
+// Deposit.Provider from it: a Receive receipt always posts to operator,
+// whatever its extras say.
 func ProviderOf(p *models.Payment) string {
 	return strings.TrimSpace(p.Extra.GetString(ExtraProvider))
 }

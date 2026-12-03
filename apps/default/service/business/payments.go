@@ -600,7 +600,7 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
-	if err = checkLedgerOnlyEntity(ctx, entityType); err != nil {
+	if err = checkLedgerOnlyEntity(ctx, req, entityType, extras); err != nil {
 		logger.WithError(err).WithField("entity_type", entityType).Warn("status update refused")
 		return nil, err
 	}
@@ -629,6 +629,9 @@ func (pb *paymentBusiness) StatusUpdate(
 			// A fee reported after the success (a provider statement, or the
 			// webhook after the worker's answer). It is saved as a fee status
 			// so the success's own row and extras stay as they are.
+			if err = checkFeeReport(req, entityType, extras); err != nil {
+				return nil, err
+			}
 			return latest.ToAPI(), pb.recordFeeReport(ctx, req, entityType, owner, extras)
 		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
 			logger.WithField("entity_type", entityType).
@@ -722,7 +725,9 @@ func (pb *paymentBusiness) recordFeeReport(
 // for integrations: a fee status is only ever written by the core, and a
 // settlement moves money into the bank account of the partition it names,
 // so only an internal service account naming that partition may report one.
-func checkLedgerOnlyEntity(ctx context.Context, entityType string) error {
+func checkLedgerOnlyEntity(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap,
+) error {
 	switch entityType {
 	case collection.EntityTypeFee:
 		return connect.NewError(connect.CodeInvalidArgument, "fee statuses are recorded by the payment service only")
@@ -734,6 +739,31 @@ func checkLedgerOnlyEntity(ctx context.Context, entityType string) error {
 		if util.GetTenancy(ctx) == nil || claims.GetPartitionID() == "" {
 			return connect.NewError(connect.CodeInvalidArgument, "a settlement must name the partition it settles")
 		}
+		// Refused now, not dropped later: once recorded as settled, a
+		// corrected resend under the same id would be ignored.
+		report := &models.Status{
+			EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+		}
+		if settlement, ok := events.SettlementOf(report); ok {
+			if err := settlement.Validate(); err != nil {
+				return connect.NewError(connect.CodeInvalidArgument, err.Error())
+			}
+		}
+	}
+	return nil
+}
+
+// checkFeeReport refuses a later fee report the ledger could never post.
+func checkFeeReport(req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap) error {
+	report := &models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}
+	fee, ok := events.FeeOf(report, "")
+	if !ok {
+		return connect.NewError(connect.CodeInvalidArgument, "a fee report needs fee_amount and no refund_id without fee_id")
+	}
+	if err := fee.Validate(); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
 	}
 	return nil
 }

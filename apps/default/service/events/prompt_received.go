@@ -127,6 +127,7 @@ func (e *StatusSave) postPromptReceipt(ctx context.Context, payment *models.Paym
 		return nil
 	}
 	deposit.Cleared = true
+	deposit.Provider = ledgerposting.ProviderOf(payment)
 	// The money moved when the provider's success was recorded, not when
 	// this event happens to run (a redelivery can come hours later).
 	if !status.CreatedAt.IsZero() {

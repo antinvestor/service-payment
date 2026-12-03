@@ -73,11 +73,17 @@ func (p *Poster) clearingFor(
 	if code == "" {
 		code = ClearingCode(provider)
 	}
-	if _, idErr := ledgerchart.AccountID(partitionID, code, currency); idErr != nil {
-		// clr_<provider> with a long currency can exceed the id limit.
-		code = AccountMobileOperator
+	return p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsAssets,
+		clearingCodeIn(partitionID, code, currency), currency)
+}
+
+// clearingCodeIn is code, or operator when code's account id in currency
+// would exceed the ledger's id limit (clr_<provider> with a long currency).
+func clearingCodeIn(partitionID, code, currency string) string {
+	if _, err := ledgerchart.AccountID(partitionID, code, currency); err != nil {
+		return AccountMobileOperator
 	}
-	return p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsAssets, code, currency)
+	return code
 }
 
 // heldClearingCode is the clearing code of the payment's receipt or payout

@@ -115,11 +115,16 @@ type Discrepancy struct {
 
 // Report is what one run found.
 type Report struct {
-	Prompts       int
-	Payouts       int
-	Settlements   int
+	Prompts int
+	// Payouts counts payment successes checked (inbound ones are skipped).
+	Payouts     int
+	Settlements int
+	// FeeReports counts payments whose later fee reports were checked.
+	FeeReports    int
 	Partitions    int
 	Discrepancies []Discrepancy
+	// feesChecked holds the fee transaction ids this run already checked.
+	feesChecked map[string]bool
 	// Skipped is true when the run did not start because another was
 	// still running.
 	Skipped bool
@@ -207,7 +212,7 @@ func (r *Reconciler) Run(ctx context.Context) (*Report, error) {
 	}
 	defer r.running.Unlock()
 
-	report := &Report{}
+	report := &Report{feesChecked: map[string]bool{}}
 	err := r.run(ctx, report)
 	outcome := metrics.ReconcileRunOK
 	if err != nil {
@@ -249,6 +254,8 @@ func (r *Reconciler) run(ctx context.Context, report *Report) error {
 		{entityTypePrompt, &report.Prompts, r.checkPartition},
 		{entityTypePayment, &report.Payouts, r.checkPayouts},
 		{collection.EntityTypeSettlement, &report.Settlements, r.checkSettlements},
+		// Last: fee reports whose payment's success left the window.
+		{collection.EntityTypeFee, &report.FeeReports, r.checkFeeReports},
 	}
 	for _, sc := range scans {
 		err := r.scan(ctx, w, sc.entityType, sc.count, partitions,
@@ -373,6 +380,7 @@ func (r *Reconciler) checkPartition(ctx context.Context, partitionID string, fou
 		return
 	}
 	for _, c := range checks {
+		report.markFeesChecked(c.feeIDs)
 		r.checkPrompt(ctx, c, held, func(kind, detail string, repaired bool) {
 			add(kind, c.promptID, detail, repaired)
 		})
@@ -421,10 +429,10 @@ func (r *Reconciler) gather(ctx context.Context, partitionID string, found *mode
 	default:
 		c.payment = payment
 	}
-	r.fillRefundProviders(ctx, c)
 	if err = r.gatherFees(ctx, partitionID, c.promptID, entityTypePrompt, history, &c.fees, &c.feeIDs); err != nil {
 		return nil, err
 	}
+	r.fillRefundProviders(ctx, c)
 	return c, nil
 }
 
@@ -458,29 +466,44 @@ func (r *Reconciler) gatherFees(
 	return nil
 }
 
-// fillRefundProviders gives refunds that name no provider the one their
-// receipt uses (the payment's, else the prompt's route), so a re-posted
-// refund whose receipt is also missing picks the same clearing account.
+// fillRefundProviders gives refunds and fees that name no provider the one
+// their receipt uses (the payment's, else the prompt's route), so a
+// re-posted refund or fee whose receipt is also missing picks the same
+// clearing account.
 func (r *Reconciler) fillRefundProviders(ctx context.Context, c *promptCheck) {
 	provider := ""
 	resolved := false
-	for _, refund := range c.refunds {
-		if refund.Provider != "" {
-			continue
-		}
+	resolve := func() string {
 		if !resolved {
 			resolved = true
-			if c.payment != nil {
-				provider = ledgerposting.ProviderOf(c.payment)
-			}
-			if provider == "" {
-				if prompt, err := r.prompts.GetByID(ctx, c.promptID); err == nil {
-					provider = strings.TrimSpace(prompt.Route)
-				}
-			}
+			provider = r.receiptProvider(ctx, c.promptID, c.payment)
 		}
-		refund.Provider = provider
+		return provider
 	}
+	for _, refund := range c.refunds {
+		if refund.Provider == "" {
+			refund.Provider = resolve()
+		}
+	}
+	for _, fee := range c.fees {
+		if fee.Provider == "" {
+			fee.Provider = resolve()
+		}
+	}
+}
+
+// receiptProvider is the provider a prompt's receipt uses: its payment's,
+// else the prompt's route.
+func (r *Reconciler) receiptProvider(ctx context.Context, promptID string, payment *models.Payment) string {
+	if payment != nil {
+		if provider := ledgerposting.ProviderOf(payment); provider != "" {
+			return provider
+		}
+	}
+	if prompt, err := r.prompts.GetByID(ctx, promptID); err == nil {
+		return strings.TrimSpace(prompt.Route)
+	}
+	return ""
 }
 
 func (r *Reconciler) checkPrompt(
@@ -507,6 +530,16 @@ func (r *Reconciler) checkPrompt(
 	}
 	r.checkRefunds(ctx, c, held, paid, currency, add)
 	r.checkFees(ctx, c.fees, c.feeIDs, held, currency, add)
+}
+
+// markFeesChecked records fee transaction ids checked by this run.
+func (r *Report) markFeesChecked(ids []string) {
+	if r.feesChecked == nil {
+		r.feesChecked = map[string]bool{}
+	}
+	for _, id := range ids {
+		r.feesChecked[id] = true
+	}
 }
 
 // checkFees checks each reported fee's posting, in the payment's currency.
@@ -546,6 +579,7 @@ func (r *Reconciler) checkReceipt(
 		return false
 	}
 	deposit.Cleared = true
+	deposit.Provider = ledgerposting.ProviderOf(c.payment)
 	deposit.TransactedAt = c.success.CreatedAt.UTC()
 	*paid, *currency = deposit.Amount, strings.ToUpper(deposit.Currency)
 

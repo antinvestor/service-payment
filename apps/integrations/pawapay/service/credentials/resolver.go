@@ -58,8 +58,7 @@ func (r *Resolver) FromHeaders(ctx context.Context, headers map[string]string) (
 	creds := &client.Credentials{
 		APIToken:       headerOrDefault(headers, config.HeaderAPIToken, r.cfg.APIToken),
 		Environment:    headerOrDefault(headers, config.HeaderEnvironment, r.cfg.Environment),
-		Provider:       headerOrDefault(headers, config.HeaderProvider, r.cfg.Provider),
-		Country:        headerOrDefault(headers, config.HeaderCountry, r.cfg.Country),
+		BaseURL:        r.cfg.BaseURL,
 		SignatureKeyID: headerOrDefault(headers, config.HeaderSignatureKeyID, r.cfg.SignatureKeyID),
 		PrivateKeyPEM:  headerOrDefault(headers, config.HeaderPrivateKeyPEM, r.cfg.PrivateKeyPEM),
 	}
@@ -100,8 +99,7 @@ func (r *Resolver) FromConnection(ctx context.Context, connection string) (*clie
 	creds := &client.Credentials{
 		APIToken:       credMap[config.HeaderAPIToken],
 		Environment:    credMap[config.HeaderEnvironment],
-		Provider:       credMap[config.HeaderProvider],
-		Country:        credMap[config.HeaderCountry],
+		BaseURL:        r.cfg.BaseURL,
 		SignatureKeyID: credMap[config.HeaderSignatureKeyID],
 		PrivateKeyPEM:  credMap[config.HeaderPrivateKeyPEM],
 	}
@@ -122,8 +120,7 @@ func (r *Resolver) Default() (*client.Credentials, error) {
 	return &client.Credentials{
 		APIToken:       r.cfg.APIToken,
 		Environment:    r.cfg.Environment,
-		Provider:       r.cfg.Provider,
-		Country:        r.cfg.Country,
+		BaseURL:        r.cfg.BaseURL,
 		SignatureKeyID: r.cfg.SignatureKeyID,
 		PrivateKeyPEM:  r.cfg.PrivateKeyPEM,
 	}, nil

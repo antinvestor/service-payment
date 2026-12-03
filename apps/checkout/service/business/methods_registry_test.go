@@ -213,3 +213,40 @@ func TestBuildMethodRegistry_OverrideOfAnotherClassKeepsItsOwnName(t *testing.T)
 	require.True(t, ok)
 	assert.Equal(t, "Card", card.Name)
 }
+
+// TestBuildMethodRegistry_OverrideTakesTheRoutesDerivedPlace: a
+// mobile_money entry on route pawapay replaces the method pawapay derives
+// from CHECKOUT_ROUTES (key "pawapay"), in its position, so the page never
+// offers the same rail twice. Another class on a route keeps both.
+func TestBuildMethodRegistry_OverrideTakesTheRoutesDerivedPlace(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("pawapay,fincra", `[`+
+		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
+		`"currencies":["KES","GHS","UGX"],"countries":["KE","GH","UG"],"prefixes":["254","233","256"]},`+
+		`{"key":"card","name":"Card","route":"fincra","method_type":"card","currencies":["USD"],"redirect":true},`+
+		`{"key":"mobile_money_fincra","name":"Mobile Money","route":"fincra","method_type":"mobile_money",`+
+		`"currencies":["KES"],"redirect":true}]`)
+	require.NoError(t, err)
+
+	keys := make([]string, 0, len(reg.Methods))
+	for _, m := range reg.Methods {
+		keys = append(keys, m.Key)
+	}
+	assert.Equal(t, []string{"mobile_money", "card", "mobile_money_fincra"}, keys)
+	_, derived := reg.Get("pawapay")
+	assert.False(t, derived, "the derived pawapay method is replaced")
+}
+
+// TestBuildMethodRegistry_OnlyTheDerivedMethodIsReplaced: two overrides on
+// one route and class both stay; only the derived entry is ever replaced.
+func TestBuildMethodRegistry_OnlyTheDerivedMethodIsReplaced(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("pawapay", `[`+
+		`{"key":"pawapay","route":"pawapay","method_type":"mobile_money","currencies":["KES"]},`+
+		`{"key":"ghana_momo","route":"pawapay","method_type":"mobile_money","currencies":["GHS"]}]`)
+	require.NoError(t, err)
+
+	keys := make([]string, 0, len(reg.Methods))
+	for _, m := range reg.Methods {
+		keys = append(keys, m.Key)
+	}
+	assert.Equal(t, []string{"pawapay", "ghana_momo"}, keys)
+}

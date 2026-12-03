@@ -173,6 +173,23 @@ document chain, one numbering scheme per type, and one API for products.
   `overpaid` and counted, and the over-payment is for the issuer to refund
   (its refund then produces a credit note). `CollectPayment` reuses an
   open session per invoice instead of opening a new one each call.
+- *Refunding an overpayment* needs no other document type. A `refund` or
+  `chargeback` credit note on an overpaid invoice returns the overpayment
+  first: the credit note's `overpayment_amount` is the part that returns
+  money paid beyond the charge, which does **not** reduce what the invoice
+  charges (`amount_credited` grows by `amount - overpayment_amount` only).
+  Cash refunds are capped at the money received (`amount_paid` less cash
+  already refunded), which also lets an invoice paid in full and then
+  adjusted down refund what it holds beyond the new charge; adjustments and cancellations stay capped at what the
+  invoice still charges. Billing's refund watcher applies the same room.
+- *Amounts must fit the currency.* Billing never rounds a caller's amount:
+  a unit price, discount, credit note amount or recorded payment with more
+  decimals than the currency's ISO 4217 exponent allows (KES 2, UGX 0) is
+  refused with `InvalidArgument` ("send amounts in major units"); sending
+  cents for UGX is the usual cause. Amounts billing works out (quantity x
+  price, tax) are rounded half-up to the currency. A refund the payment
+  core reports in an amount the currency cannot carry is logged and not
+  credited.
 - *Atomicity*: receipt insert, number allocation, invoice paid/state update
   and the delivery event are one database transaction (the delivery event
   through a transactional outbox row), so a crash cannot leave a paid
@@ -320,9 +337,24 @@ the credit notes reach the invoice total for a subscription invoice.
   the recipient and service-notification resolves its contacts. A
   document with neither is issued normally and its delivery is recorded as
   `skipped: no recipient`; delivery never fails an issue.
-- Each product can opt out per invoice (`deliver = false`) when it wants to
-  send its own branded message, but it then links to billing's hosted URL;
-  it never renders its own receipt.
+- **Who sends.** A product's invoice (created with `CreateInvoice`) follows
+  its `deliver` flag for **every** document: the invoice, its receipts and
+  its credit notes. `deliver = false` (the default) means billing sends
+  nothing: the product sends its own branded message and links to
+  billing's hosted URL, so the buyer never gets the same document twice.
+  It never renders its own receipt. With `deliver = true`, billing sends
+  them all; a sale paid at once (§3.2) sets `data.deliver_invoice =
+  false` as well, so its customer gets the receipt (and any credit note)
+  but not the invoice. Billing's own invoices (subscriptions, renewals)
+  always have their receipts and credit notes delivered; their invoices
+  are not sent.
+- **Anonymous customers.** A walk-in or back-office sale may have no
+  profile and no contact. `CreateInvoice` then takes the customer's name
+  and/or reference in `data.customer_name` / `data.customer_reference`,
+  and only a caller holding **`payment_record`** (issuer staff, the same
+  permission as recorded payments) may create it. The name and reference
+  are frozen into the invoice's customer snapshot. Such an invoice is
+  never delivered: the issuer hands the documents over (hosted links).
 
 ## 6. API (extensions to `billing.v1.BillingService`)
 

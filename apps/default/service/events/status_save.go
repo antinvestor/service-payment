@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
@@ -122,7 +123,7 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 		// prompt's route. A payout fee without one posts to operator.
 		fallback := ""
 		if status.Extra.GetString(collection.ExtraFeeOf) == entityTypePrompt {
-			fallback = e.promptRoute(ctx, status.EntityID)
+			fallback = e.receiptProvider(ctx, status.EntityID)
 		}
 		return e.postFee(ctx, status, fallback)
 	}
@@ -130,7 +131,7 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 		// Posted before its receipt, a refund must still pick the receipt's
 		// clearing account: the prompt's route when the report names no
 		// provider, as the receipt does.
-		route := e.promptRoute(ctx, status.EntityID)
+		route := e.receiptProvider(ctx, status.EntityID)
 		if refund.Provider == "" {
 			refund.Provider = route
 		}
@@ -161,9 +162,30 @@ func (e *StatusSave) recordPaymentMetrics(ctx context.Context, status *models.St
 	e.paymentMetrics.RecordTerminal(ctx, p, status)
 }
 
-// promptRoute is the route of the prompt promptID, or "" when it cannot be
-// read (the provider rule then falls back to operator).
-func (e *StatusSave) promptRoute(ctx context.Context, promptID string) string {
+// receiptProvider is the provider the prompt's receipt uses, so a fee or
+// refund posted before it picks the same clearing account: its payment's
+// provider, else the one its first success named, else the prompt's route.
+// "" when none can be read (the posting then falls back to operator).
+func (e *StatusSave) receiptProvider(ctx context.Context, promptID string) string {
+	if e.paymentRepo != nil {
+		if payment, err := e.paymentRepo.GetByID(ctx, promptID); err == nil {
+			if provider := ledgerposting.ProviderOf(payment); provider != "" {
+				return provider
+			}
+		}
+	}
+	if e.statusRepo != nil {
+		if history, err := e.statusRepo.ListByEntity(ctx, promptID, entityTypePrompt); err == nil {
+			for _, st := range history {
+				if isSuccessful(st) && st.Extra.GetString(collection.ExtraRefundID) == "" {
+					if provider := strings.TrimSpace(st.Extra.GetString(collection.ExtraProvider)); provider != "" {
+						return provider
+					}
+					break
+				}
+			}
+		}
+	}
 	if e.promptRepo == nil {
 		return ""
 	}

@@ -238,12 +238,13 @@ func (r *Reconciler) checkFeeReports(
 			if !ok {
 				continue
 			}
-			if err = fee.Validate(); err != nil {
-				add(KindUnpostable, st.EntityID, err.Error(), false)
-				continue
-			}
 			id, idErr := fee.TransactionID(partitionID)
 			if idErr != nil || report.feesChecked[id] || fees[id] != nil {
+				continue
+			}
+			if err = fee.Validate(); err != nil {
+				report.markFeesChecked([]string{id})
+				add(KindUnpostable, st.EntityID, err.Error(), false)
 				continue
 			}
 			fees[id] = fee

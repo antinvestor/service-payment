@@ -149,6 +149,7 @@ func (s *renewalProcessor) ProcessSubscription(
 	if getErr != nil {
 		return out, getErr
 	}
+	ctx = inOwnerTenancy(ctx, &sub.BaseModel)
 	now := time.Now().UTC()
 
 	// A provider (Polar) charges this subscription and reports by

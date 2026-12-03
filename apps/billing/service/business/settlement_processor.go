@@ -128,6 +128,7 @@ func (s *settlementProcessor) ProcessInvoice(
 	if getErr != nil {
 		return out, getErr
 	}
+	ctx = inOwnerTenancy(ctx, &inv.BaseModel)
 
 	// Paid → check for a refund while watched, else drop the reminder.
 	if inv.State == models.InvoiceStatePaid {

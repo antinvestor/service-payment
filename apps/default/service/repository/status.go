@@ -107,10 +107,20 @@ func (sr *statusRepository) ListSuccessfulPrompts(
 	afterID string,
 	limit int,
 ) ([]*models.Status, error) {
+	return sr.ListSuccessful(ctx, "prompt", since, until, afterID, limit)
+}
+
+func (sr *statusRepository) ListSuccessful(
+	ctx context.Context,
+	entityType string,
+	since, until time.Time,
+	afterID string,
+	limit int,
+) ([]*models.Status, error) {
 	var statuses []*models.Status
 	err := sr.Pool().DB(ctx, true).
 		Where("entity_type = ? AND status = ? AND created_at >= ? AND created_at <= ? AND id > ?",
-			"prompt", int32(commonv1.STATUS_SUCCESSFUL.Number()), since, until, afterID).
+			entityType, int32(commonv1.STATUS_SUCCESSFUL.Number()), since, until, afterID).
 		Order("id ASC").
 		Limit(limit).
 		Find(&statuses).Error

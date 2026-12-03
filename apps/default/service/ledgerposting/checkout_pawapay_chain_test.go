@@ -15,6 +15,7 @@
 package ledgerposting_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"time"
@@ -46,9 +47,12 @@ import (
 // pawapayFirstMethods is the CHECKOUT_METHODS of a deployment with
 // CHECKOUT_ROUTES=pawapay,fincra: mobile money in KES, GHS and UGX through
 // pawaPay, card in USD, NGN and ZAR through Fincra's hosted page.
+// pawaPay's entry follows the worker's live capability (capability_url).
 const pawapayFirstMethods = `[` +
 	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
-	`"currencies":["KES","GHS","UGX"],"countries":["KE","GH","UG"],"prefixes":["254","233","256"]},` +
+	`"capability_url":"%s"},` +
+	`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",` +
+	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
 	`{"key":"card","name":"Card","route":"fincra","method_type":"card",` +
 	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
 
@@ -59,14 +63,23 @@ const pawapayCallbackBase = "https://api.stawi.example"
 // startPawapayChain starts checkout, the payment service, the pawaPay
 // worker and webhook (signed callbacks required) against the pawaPay
 // fake, and the ledger, for a payer whose profile phone is payerPhone.
+func (s *postingSuite) startPawapayChain(payerPhone string) *chainEnv {
+	return s.startPawapayChainWith(payerPhone, nil)
+}
+
+// startPawapayChainWith is startPawapayChain with the pawaPay account's
+// active configuration conf (nil: the fake's default, Kenya included).
 //
 //nolint:funlen // one wiring, service by service
-func (s *postingSuite) startPawapayChain(payerPhone string) *chainEnv {
+func (s *postingSuite) startPawapayChainWith(payerPhone string, conf *pawapayClient.ActiveConfiguration) *chainEnv {
 	l := s.startLedger()
 	profiles := chainProfiles{phone: payerPhone}
 	core := s.startPaymentCore(l, "pawapay", profiles)
 
 	fake := pawapaytest.New(s.T())
+	if conf != nil {
+		fake.Conf = conf
+	}
 	pcfg, err := config.FromEnv[pawapayConfig.PawapayConfig]()
 	s.Require().NoError(err)
 	pcfg.RunServiceSecurely = false
@@ -89,8 +102,13 @@ func (s *postingSuite) startPawapayChain(payerPhone string) *chainEnv {
 	webhook := pawapayHandlers.NewPawapayWebhookServer(pawapayPayCli, cli, creds,
 		pawapayHandlers.WithCallbackSignatures(pcfg.CallbackBaseURL, pcfg.RequireSignedCallbacks)).NewRouterV1()
 
-	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,fincra", pawapayFirstMethods)
+	// The worker's HTTP server (callbacks; /capability in-cluster).
+	workerSrv := httptest.NewServer(webhook)
+	s.T().Cleanup(workerSrv.Close)
+	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,fincra",
+		fmt.Sprintf(pawapayFirstMethods, workerSrv.URL+collection.CapabilityPath))
 	s.Require().NoError(err)
+	registry.RefreshCapabilities(s.T().Context(), checkoutBusiness.HTTPCapabilityFetcher(workerSrv.Client()))
 	sessions := &chainSessionRepo{sessions: map[string]*checkoutModels.CheckoutSession{}}
 	ccfg := &checkoutConfig.CheckoutConfig{
 		SessionTTLMinutes: 30, MaxAttempts: 3, PublicBaseURL: "https://pay.example.com",
@@ -316,4 +334,32 @@ func (s *postingSuite) TestPawapayRenewal_PushesPINToSavedNumber() {
 	s.Equal(1, env.pawapay.DepositCount(), "one PIN request for the renewal")
 	s.requireStatus(env.ledger, promptID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(env.ledger, tenantA, partitionA, promptID, "KES", decimalx.NewFromInt64(1300))
+}
+
+// TestPawapayCheckout_FollowsTheAccountsActiveCountries: with an account
+// that has Ghana but not Kenya (pawaPay's sandbox for Stawi), a Kenyan payer
+// is offered Fincra's mobile money and never pawaPay, while a Ghanaian
+// payer gets pawaPay first.
+func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
+	noKenya := pawapaytest.DefaultConfiguration()
+	noKenya.Countries = noKenya.Countries[1:]
+
+	kenyan := s.startPawapayChainWith(chainPhone, noKenya)
+	sess := s.openSession(kenyan, "1300", "KES", []string{"mobile_money"})
+	res := kenyan.checkout.Registry().Resolve(kenyan.checkout.MethodFilterFor(sess, ""))
+	s.Equal("mobile_money_fincra", res.Selected.Key)
+	for _, m := range res.Available {
+		s.NotEqual("pawapay", m.Route, "pawaPay is not offered where the account is not active")
+	}
+	_, err := kenyan.checkout.Pay(s.T().Context(), sess.Ref, checkoutBusiness.PayInput{
+		MethodKey: "mobile_money", ContactID: chainPhoneContact,
+	})
+	s.Require().Error(err, "pawaPay cannot be picked by a crafted POST either")
+	s.Zero(kenyan.pawapay.DepositCount())
+
+	ghanaian := s.startPawapayChainWith("233241234567", noKenya)
+	gh := s.openSession(ghanaian, "150", "GHS", []string{"mobile_money"})
+	res = ghanaian.checkout.Registry().Resolve(ghanaian.checkout.MethodFilterFor(gh, ""))
+	s.Equal("mobile_money", res.Selected.Key)
+	s.Equal("pawapay", res.Selected.Route)
 }

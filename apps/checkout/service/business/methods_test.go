@@ -72,8 +72,12 @@ func TestPreselect(t *testing.T) {
 	require.NoError(t, err)
 	methods := reg.Available(nil)
 
-	t.Run("clue wins", func(t *testing.T) {
+	t.Run("a rail serving the payer's number beats a clue on another rail", func(t *testing.T) {
 		m := business.Preselect(methods, "mtn_momo", "254712345678")
+		assert.Equal(t, "mpesa", m.Key)
+	})
+	t.Run("clue wins without a phone", func(t *testing.T) {
+		m := business.Preselect(methods, "mtn_momo", "")
 		assert.Equal(t, "mtn_momo", m.Key)
 	})
 	t.Run("phone prefix when no clue", func(t *testing.T) {
@@ -115,7 +119,10 @@ func TestPreselect_SkipsRedirectForPhonePrefix(t *testing.T) {
 	m := business.Preselect(methods, "", "254712345678")
 	assert.Equal(t, "mpesa", m.Key)
 
+	// A card used before does not displace mobile money on the payer's number.
 	m = business.Preselect(methods, "card", "254712345678")
+	assert.Equal(t, "mpesa", m.Key)
+	m = business.Preselect(methods, "card", "")
 	assert.Equal(t, "card", m.Key)
 }
 
@@ -137,34 +144,64 @@ func TestResolve_LocationFiltersAndKeepsCard(t *testing.T) {
 	assert.Equal(t, "location_phone", res.Reason)
 }
 
-func TestResolve_CachedProfileBeatsLocation(t *testing.T) {
+func TestResolve_PayerPhoneBeatsCachedMethodOnAnotherRail(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(testMethodsJSON)
 	require.NoError(t, err)
 
-	// User is in KE but previously paid with card — preselect card.
+	// A Kenyan number that paid by card before: mobile money on that number
+	// is the default (owner rule), card stays offered.
 	res := reg.Resolve(business.MethodFilter{
 		Currency:   "KES",
 		Phone:      "254712345678",
 		ClueMethod: "card",
 	})
-	assert.Equal(t, "card", res.Selected.Key)
-	assert.Equal(t, "cached_profile", res.Reason)
-	// Card should be ranked first.
+	assert.Equal(t, "mpesa", res.Selected.Key)
+	assert.Equal(t, "location_phone", res.Reason)
 	require.NotEmpty(t, res.Available)
-	assert.Equal(t, "card", res.Available[0].Key)
+	assert.Equal(t, "mpesa", res.Available[0].Key)
+	assert.Contains(t, methodKeys(res.Available), "card")
 }
 
-func TestResolve_GuestCookieBeatsLocation(t *testing.T) {
+func TestResolve_CachedProfileWinsWithoutPhone(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(testMethodsJSON)
 	require.NoError(t, err)
 
-	res := reg.Resolve(business.MethodFilter{
+	res := reg.Resolve(business.MethodFilter{Currency: "KES", ClueMethod: "card"})
+	assert.Equal(t, "card", res.Selected.Key)
+	assert.Equal(t, "cached_profile", res.Reason)
+	assert.Equal(t, "card", res.Available[0].Key)
+}
+
+func TestResolve_CachedMethodAmongRailsServingTheNumber(t *testing.T) {
+	reg, err := business.ParseMethodRegistry(`[` +
+		`{"key":"mobile_money","route":"pawapay","method_type":"mobile_money","prefixes":["254"],"currencies":["KES"]},` +
+		`{"key":"mpesa","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
+		`{"key":"card","route":"fincra","method_type":"card","redirect":true}]`)
+	require.NoError(t, err)
+
+	first := reg.Resolve(business.MethodFilter{Currency: "KES", Phone: "254712345678"})
+	assert.Equal(t, "mobile_money", first.Selected.Key, "the configured first rail")
+
+	again := reg.Resolve(business.MethodFilter{Currency: "KES", Phone: "254712345678", ClueMethod: "mpesa"})
+	assert.Equal(t, "mpesa", again.Selected.Key, "the rail last used for this number")
+	assert.Equal(t, "cached_profile", again.Reason)
+	assert.Equal(t, "mpesa", again.Available[0].Key)
+}
+
+func TestResolve_GuestCookie(t *testing.T) {
+	reg, err := business.ParseMethodRegistry(testMethodsJSON)
+	require.NoError(t, err)
+
+	withPhone := reg.Resolve(business.MethodFilter{
 		Currency:    "KES",
 		Phone:       "254712345678",
 		GuestMethod: "pawapay",
 	})
-	assert.Equal(t, "pawapay", res.Selected.Key)
-	assert.Equal(t, "cached_device", res.Reason)
+	assert.Equal(t, "mpesa", withPhone.Selected.Key, "the rail serving the number comes first")
+
+	noPhone := reg.Resolve(business.MethodFilter{Currency: "KES", GuestMethod: "pawapay"})
+	assert.Equal(t, "pawapay", noPhone.Selected.Key)
+	assert.Equal(t, "cached_device", noPhone.Reason)
 }
 
 func TestResolve_PartitionAllowlist(t *testing.T) {

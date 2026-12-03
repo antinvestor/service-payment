@@ -199,6 +199,9 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
 			events.NewLedgerDeposit(ledgerPoster, ledgerMetrics),
 			events.NewLedgerRefund(ledgerPoster, ledgerMetrics),
+			events.NewLedgerFee(ledgerPoster, ledgerMetrics),
+			events.NewLedgerPayout(ledgerPoster, ledgerMetrics),
+			events.NewLedgerSettlement(ledgerPoster, ledgerMetrics),
 		))
 	if cfg.InvoicePaidQueueURI != "" {
 		serviceOptions = append(serviceOptions, frame.WithRegisterSubscriber(

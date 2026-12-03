@@ -35,6 +35,9 @@ const (
 	documentBurst     = 10
 	maxTrackedClients = 10000
 	clientIdleTTL     = 10 * time.Minute
+	// sweepEvery bounds how often a full tracked set is scanned for idle
+	// clients, so a flood of new addresses costs O(1) per request.
+	sweepEvery = time.Minute
 )
 
 type trackedClient struct {
@@ -47,10 +50,11 @@ type trackedClient struct {
 // the rest share one overflow bucket, so a flood of addresses can neither
 // reset genuine clients' buckets nor escape the limit.
 type documentLimiter struct {
-	mu       sync.Mutex
-	clients  map[string]*trackedClient
-	overflow *rate.Limiter
-	now      func() time.Time
+	mu        sync.Mutex
+	clients   map[string]*trackedClient
+	overflow  *rate.Limiter
+	now       func() time.Time
+	lastSweep time.Time
 }
 
 func newDocumentLimiter() *documentLimiter {
@@ -69,7 +73,8 @@ func (l *documentLimiter) allow(addr string) bool {
 		c.lastSeen = now
 		return c.limiter.Allow()
 	}
-	if len(l.clients) >= maxTrackedClients {
+	if len(l.clients) >= maxTrackedClients && now.Sub(l.lastSweep) >= sweepEvery {
+		l.lastSweep = now
 		for k, c := range l.clients {
 			if now.Sub(c.lastSeen) > clientIdleTTL {
 				delete(l.clients, k)

@@ -275,19 +275,27 @@ the credit notes reach the invoice total for a subscription invoice.
   Once the checkout redesign has merged, its presentation resolver moves
   from `apps/checkout` to a shared `pkg/` package, so checkout and billing
   read one source. Until then billing reads the same keys itself.
-- **Hosted URL**: `GET https://pay.stawi.org/d/<document id>.<secret>`
-  serves one document. `pay.stawi.org` is the hosted checkout's host; the
-  gateway routes the `/d/` path prefix to billing, which renders the page. The document id is not secret; the secret is a
-  random 32-character capability (`util` generator) stored hashed. The
-  handler looks the document up by id under a narrow, read-only system
-  principal for document pages (documents live under partition RLS and the
-  request has no tenancy), then compares the hash in constant time, and
-  serves nothing on mismatch. Revoking rotates the secret. Responses carry
-  `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
-  `X-Robots-Tag: noindex`, and the route is rate-limited. The page shows
-  only what the paper document shows (issuer, customer name and address
-  from the snapshot, lines, totals, payment method); no listing, no other
-  document. It is the link in every notification.
+- **Hosted URL**: `GET https://pay.stawi.org/d/<kind>/<token>` serves one
+  document (`kind` is `invoice`, `receipt` or `credit-note`).
+  `pay.stawi.org` is the hosted checkout's host; the gateway routes the
+  `/d/` path prefix to billing, which renders the page.
+  - The token is `base64url(tenant/partition/id).<signature>`. The tenancy
+    and id are not secret; the signature is an HMAC-SHA256
+    (`BILLING_DOCUMENT_LINK_KEY`) over the kind, tenancy, id and the
+    document's `link_version`. Nothing secret is stored, so a link can be
+    rebuilt whenever it is needed (API responses carry `hosted_url`).
+    Bumping `link_version` revokes the document's links.
+  - The handler reads the document under a Frame `SystemPrincipal` scoped
+    to exactly the link's tenant and partition (documents live under RLS
+    and the request has no tenancy), checks the signature in constant time,
+    and answers 404 for anything wrong, a draft, or another tenancy.
+  - Responses carry `Cache-Control: no-store`, `Referrer-Policy:
+    no-referrer`, `X-Robots-Tag: noindex`, a `default-src 'none'` content
+    security policy (the page has no script), and the route is rate-limited
+    per client address.
+  - The page shows only what the paper document shows (issuer details
+    from the snapshot, lines, totals, payment method and reference). It is
+    the link in every notification.
 - **Delivery**: billing sends through **service-notification** (`Send`,
   `Notification{recipient: ContactLink{contact_id, profile_id}, template,
   payload, language: "en"}`). Templates in service-notification (named by

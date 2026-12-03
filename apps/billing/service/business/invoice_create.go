@@ -238,7 +238,11 @@ func (e *invoiceEngine) CreateInvoice(
 		return nil, false, fmt.Errorf("create invoice: %w", err)
 	}
 	created, err := e.GetInvoice(ctx, inv.GetID())
-	return created, true, err
+	if err != nil {
+		return nil, true, err
+	}
+	e.deliverInvoice(ctx, created)
+	return created, true, nil
 }
 
 func (e *invoiceEngine) findBySource(ctx context.Context, sourceType, sourceRef string) (*models.Invoice, error) {

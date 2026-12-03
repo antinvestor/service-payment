@@ -35,6 +35,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/observability"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/presentation"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
@@ -79,15 +80,7 @@ const (
 // IsSafeReturnURL returns true when rawURL is a non-empty URL with scheme http
 // or https (case-insensitive).  Empty string is NOT safe (caller decides).
 func IsSafeReturnURL(rawURL string) bool {
-	if rawURL == "" {
-		return false
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	return scheme == "http" || scheme == "https"
+	return presentation.IsSafeReturnURL(rawURL)
 }
 
 // IsExternalAuthRedirect returns true when rawURL is a safe http(s) URL that is

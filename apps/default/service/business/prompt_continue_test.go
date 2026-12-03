@@ -390,7 +390,11 @@ func TestASettledStatusIsFinal(t *testing.T) {
 	}{
 		{"failure after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, "", false},
 		{"pending after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_IN_PROCESS, "", false},
-		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, "", false},
+		// The provider completed a prompt reported failed (a timeout, an
+		// expiry): money moved, so the late success is recorded.
+		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, "", true},
+		{"a refund of a failed prompt is not a late success", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, "rf-1", false},
+		{"pending after failure", commonv1.STATUS_FAILED, commonv1.STATUS_IN_PROCESS, "", false},
 		// A late webhook repeating the worker's answer must not replace its
 		// row (and the card kept on file the row carries).
 		{"the same success again", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, "", false},

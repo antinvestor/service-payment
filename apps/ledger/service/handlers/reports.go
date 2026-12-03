@@ -16,9 +16,11 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/ledger/service/models"
 	utilmoney "github.com/pitabwire/util/moneyx"
 )
@@ -42,11 +44,11 @@ func (ledgerSrv *LedgerServer) GetTrialBalance(
 		LedgerType: req.GetLedgerType(),
 		BookIDs:    req.GetBookIds(),
 	}
-	if asOf := req.GetAsOf(); asOf != "" {
-		if parsed, err := time.Parse(time.RFC3339, asOf); err == nil {
-			params.AsOf = &parsed
-		}
+	asOf, err := reportTime("as_of", req.GetAsOf())
+	if err != nil {
+		return nil, err
 	}
+	params.AsOf = asOf
 
 	report, err := ledgerSrv.Report.TrialBalance(ctx, params)
 	if err != nil {
@@ -98,15 +100,12 @@ func (ledgerSrv *LedgerServer) GetAccountStatement(
 		Limit:     int(req.GetLimit()),
 		Offset:    int(req.GetOffset()),
 	}
-	if from := req.GetFrom(); from != "" {
-		if parsed, err := time.Parse(time.RFC3339, from); err == nil {
-			params.From = &parsed
-		}
+	var err error
+	if params.From, err = reportTime("from", req.GetFrom()); err != nil {
+		return nil, err
 	}
-	if to := req.GetTo(); to != "" {
-		if parsed, err := time.Parse(time.RFC3339, to); err == nil {
-			params.To = &parsed
-		}
+	if params.To, err = reportTime("to", req.GetTo()); err != nil {
+		return nil, err
 	}
 
 	stmt, err := ledgerSrv.Report.AccountStatement(ctx, params)
@@ -128,6 +127,21 @@ func (ledgerSrv *LedgerServer) GetAccountStatement(
 		TotalCredits:   utilmoney.ToMoney(stmt.Currency, stmt.TotalCredits),
 		Entries:        apiEntries,
 	}, nil
+}
+
+// reportTime parses an optional RFC 3339 report bound. A bound that does not
+// parse is refused: ignoring it would answer for all time instead of the
+// period asked for.
+func reportTime(field, value string) (*time.Time, error) {
+	if value == "" {
+		return nil, nil //nolint:nilnil // no bound
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Sprintf("%s must be an RFC 3339 time: %v", field, err)).WithCause(err)
+	}
+	return &parsed, nil
 }
 
 func statementEntryToAPI(

@@ -162,7 +162,7 @@ func NewPoster(ledgerCli ledgerv1connect.LedgerServiceClient) *Poster {
 
 // PostDeposit records d as a receipt in partitionID's ledgers, pending
 // unless d.Cleared. It is idempotent: posting the same deposit again leaves
-// one transaction.
+// one transaction, and posting it cleared clears one held pending.
 func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit) error {
 	if err := d.Validate(); err != nil {
 		return err
@@ -236,7 +236,7 @@ func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error
 	debitID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/dr")
 	creditID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/cr")
 
-	_, err := p.ledgerCli.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
+	resp, err := p.ledgerCli.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
 		Id:           tx.txID,
 		Currency:     currency,
 		TransactedAt: at,
@@ -256,6 +256,29 @@ func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error
 	if err != nil {
 		return classify(fmt.Errorf("create transaction %s: %w", tx.txID, err))
 	}
+	// The ledger answers a replay with the transaction it holds. One held
+	// pending (posted before the money was known collected) is cleared now
+	// that it is: the same entries, at their original time.
+	if tx.cleared && resp.GetData().GetStatus() == ledgerv1.TransactionStatus_PENDING {
+		return p.clear(ctx, tx.txID)
+	}
+	return nil
+}
+
+// clearedAtLayout is the ledger's UpdateTransaction cleared_at format (UTC).
+const clearedAtLayout = "2006-01-02T15:04:05.999999999"
+
+// clear marks a pending transaction cleared now, so it counts in balances
+// from its transacted_at.
+func (p *Poster) clear(ctx context.Context, txID string) error {
+	_, err := p.ledgerCli.UpdateTransaction(ctx, &ledgerv1.UpdateTransactionRequest{
+		Id:        txID,
+		ClearedAt: time.Now().UTC().Format(clearedAtLayout),
+	})
+	if err != nil {
+		return classify(fmt.Errorf("clear transaction %s: %w", txID, err))
+	}
+	util.Log(ctx).WithField("transaction_id", txID).Info("cleared a pending ledger transaction")
 	return nil
 }
 

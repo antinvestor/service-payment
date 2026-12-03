@@ -234,10 +234,19 @@ the credit notes reach the invoice total for a subscription invoice.
   `payment_record` permission, are printed "recorded payment", and are
   counted separately so they are never mistaken for money the platform
   saw.
-- **Revenue recognition**: the core posts cash into suspense. Per the owner
-  decision (§10.1), the payment core / ledger side moves a paid invoice's
-  money from suspense to revenue and VAT payable, driven by billing's
-  `invoice.paid` event (amount and tax summary). Billing does not post.
+- **Revenue recognition** (§10.1): the core posts cash into suspense. When
+  an invoice becomes paid, billing publishes it (durable event
+  `billing.invoice.paid`, then the `INVOICE_PAID_QUEUE_URI` queue) with
+  what it charged (total less credits issued before payment) and the tax
+  on that charge. The payment core consumes it and posts, cleared, once
+  per invoice (key `invoice/<invoice id>/revenue`): DR `suspense`, CR
+  `revenue` (charge less tax, in the `pay_income` income ledger), CR
+  `vat_pay` (tax, in `pay_liabilities`). Billing does not post.
+  **Commerce orders (`source_type = commerce.order`) are skipped**:
+  commerce's end-of-day posting already relieves suspense per shop (owner
+  decision). Refunds and credit notes do not reverse revenue yet; that is
+  the next step (DR `revenue`/`vat_pay`, CR `suspense`, keyed per credit
+  note).
 
 ## 4. Numbering
 

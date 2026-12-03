@@ -32,6 +32,7 @@ Each partition has its own system ledgers, opened on first use:
 |-----------|------|-------|
 | `<partition>-pay_assets` | asset | What the partition owns from payments. |
 | `<partition>-pay_liabilities` | liability | What the partition owes from payments. |
+| `<partition>-pay_income` | income | What the partition earned: the revenue of paid invoices. |
 
 Accounts are `<partition>-<code>-<currency, lower case>`. A code is at most
 8 characters from `[a-z0-9_]`. Each account has one currency, and the
@@ -41,7 +42,9 @@ ledger refuses an entry in another currency.
 |------|--------|---------|--------|
 | `operator` | pay_assets | Money a provider (mobile operator, card acquirer, Merchant of Record) holds for the partition. | in use |
 | `suspense` | pay_liabilities | Money received and not yet matched to a member, order or invoice. | in use |
-| `revenue`, `vat_pay`, `fees`, `bank` | to be added | Matched revenue, VAT payable, provider fees (expense), money settled to the partition's bank. | proposed (§5) |
+| `revenue` | pay_income | Revenue of paid invoices (net of tax). | in use |
+| `vat_pay` | pay_liabilities | Tax collected on paid invoices, owed to the tax authority. | in use |
+| `fees`, `bank` | to be added | Provider fees (expense), money settled to the partition's bank. | proposed |
 
 A ledger, account or transaction id that starts with a partition is
 reserved for that partition. The ledger refuses it when another partition
@@ -57,6 +60,7 @@ from it with the suffixes `/dr` and `/cr`.
 |----------|-----|---------|-----------|
 | Receipt of a payment (prompt or `Receive`) | `<payment id>/deposit-step1`. For a prompt, the payment id is the prompt id. | DR operator / CR suspense | Cleared for a prompt success; pending for `Receive`. |
 | Refund, chargeback or reversal | `<payment id>/refund/<refund id>`. Paysafe settlement failures use the refund id `settlement:<id>`. | DR suspense / CR operator | Cleared. |
+| Paid invoice (revenue recognition, not for `commerce.order`) | `invoice/<invoice id>/revenue` | DR suspense / CR revenue (charge less tax) / CR vat_pay (tax) | Cleared. Billing publishes the paid invoice on `INVOICE_PAID_QUEUE_URI`; the core posts. |
 
 **Replaying a transaction.**
 - Replaying identical entries returns the stored transaction. A pending one

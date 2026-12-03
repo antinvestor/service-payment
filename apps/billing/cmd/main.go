@@ -174,6 +174,11 @@ func main() {
 	} else {
 		log.Info("NOTIFICATION_SERVICE_URI unset — invoices and receipts are not delivered")
 	}
+	if cfg.InvoicePaidQueueURI != "" {
+		engineOpts = append(engineOpts, business.WithPaidEvents(service.EventsManager()))
+	} else {
+		log.Info("INVOICE_PAID_QUEUE_URI unset — paid invoices are not published for revenue recognition")
+	}
 	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo, engineOpts...)
 	documentSvc := business.NewDocumentService(invoiceEng, issuers, documentLinks, documentSender)
 
@@ -309,6 +314,11 @@ func main() {
 	if documentSender != nil {
 		serviceOptions = append(serviceOptions,
 			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc)))
+	}
+	if cfg.InvoicePaidQueueURI != "" {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterPublisher(business.InvoicePaidPublisherRef, cfg.InvoicePaidQueueURI),
+			frame.WithRegisterEvents(business.NewPublishInvoicePaidEvent(qMan)))
 	}
 	// Global default lifecycle queue (product services subscribe here).
 	// Partition IntegrationRoute rows register additional publishers on demand.

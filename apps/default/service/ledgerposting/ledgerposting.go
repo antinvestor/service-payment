@@ -210,7 +210,8 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 	return nil
 }
 
-// posting is one balanced two-entry ledger transaction.
+// posting is one balanced two-entry ledger transaction (debit/credit of
+// amount), or, with entries, any balanced set of entries.
 type posting struct {
 	txID     string
 	currency string
@@ -219,7 +220,28 @@ type posting struct {
 	cleared  bool
 	debit    string
 	credit   string
+	entries  []postingEntry
 	data     data.JSONMap
+}
+
+// postingEntry is one line of a multi-entry posting; key names its entry
+// id (<txID>/<key>), so a replay derives the same ids.
+type postingEntry struct {
+	key     string
+	account string
+	amount  decimalx.Decimal
+	credit  bool
+}
+
+// lines are the posting's entries: entries, else debit and credit of amount.
+func (tx posting) lines() []postingEntry {
+	if len(tx.entries) > 0 {
+		return tx.entries
+	}
+	return []postingEntry{
+		{key: "dr", account: tx.debit, amount: tx.amount},
+		{key: "cr", account: tx.credit, amount: tx.amount, credit: true},
+	}
 }
 
 // post creates the transaction. A replay with the same entries is accepted
@@ -227,14 +249,20 @@ type posting struct {
 // the id (ErrConflict).
 func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error {
 	currency := strings.ToUpper(strings.TrimSpace(tx.currency))
-	amount := utilmoney.ToMoney(currency, tx.amount)
 	transactedAt := tx.at
 	if transactedAt.IsZero() {
 		transactedAt = time.Now()
 	}
 	at := transactedAt.UTC().Format(time.RFC3339)
-	debitID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/dr")
-	creditID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/cr")
+	lines := tx.lines()
+	entries := make([]*ledgerv1.TransactionEntry, 0, len(lines))
+	for _, l := range lines {
+		entryID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/"+l.key)
+		entries = append(entries, &ledgerv1.TransactionEntry{
+			Id: entryID, AccountId: l.account, TransactionId: tx.txID,
+			TransactedAt: at, Amount: utilmoney.ToMoney(currency, l.amount), Credit: l.credit,
+		})
+	}
 
 	resp, err := p.ledgerCli.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
 		Id:           tx.txID,
@@ -243,12 +271,7 @@ func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error
 		Data:         tx.data.ToProtoStruct(),
 		Cleared:      tx.cleared,
 		Type:         ledgerv1.TransactionType_NORMAL,
-		Entries: []*ledgerv1.TransactionEntry{
-			{Id: debitID, AccountId: tx.debit, TransactionId: tx.txID,
-				TransactedAt: at, Amount: amount, Credit: false},
-			{Id: creditID, AccountId: tx.credit, TransactionId: tx.txID,
-				TransactedAt: at, Amount: amount, Credit: true},
-		},
+		Entries:      entries,
 	})
 	if connect.CodeOf(err) == connect.CodeAlreadyExists {
 		return fmt.Errorf("%w: transaction %s: %w", ErrConflict, tx.txID, err)

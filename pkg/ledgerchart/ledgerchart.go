@@ -47,6 +47,9 @@ const (
 	// LedgerPaymentsLiabilities holds what a partition owes from payments,
 	// such as deposits not yet matched to a member.
 	LedgerPaymentsLiabilities = "pay_liabilities"
+	// LedgerPaymentsIncome holds what a partition earned from payments:
+	// the revenue of its paid invoices.
+	LedgerPaymentsIncome = "pay_income"
 )
 
 const separator = "-"
@@ -78,6 +81,8 @@ func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
 		return ledgerv1.LedgerType_ASSET, true
 	case LedgerPaymentsLiabilities:
 		return ledgerv1.LedgerType_LIABILITY, true
+	case LedgerPaymentsIncome:
+		return ledgerv1.LedgerType_INCOME, true
 	default:
 		return ledgerv1.LedgerType_ASSET, false
 	}

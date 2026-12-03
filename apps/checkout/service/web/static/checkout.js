@@ -138,6 +138,30 @@
   var PAYSAFE_JS = 'https://hosted.paysafe.com/js/v1/latest/paysafe.min.js';
   var paysafeAttempt = 0;
 
+  // 3-D Secure 2 for a Paysafe.js tokenize
+  // (https://developer.paysafe.com/en/api-docs/paysafe-js/tokenize/).
+  // Paysafe.js permits only PAYMENT_TRANSACTION and INSTALMENT_TRANSACTION
+  // as authenticationPurpose (RECURRING_TRANSACTION belongs to the Payments
+  // API's own payment handle request), and billingCycle is required only
+  // for INSTALMENT_TRANSACTION, whose fixed authorization count does not fit
+  // an open-ended subscription. A card the payer agrees to keep is the
+  // cardholder-initiated first payment of a recurring series: it is
+  // authenticated with a mandated challenge (requestorChallengePreference),
+  // and the payment marks it storedCredential RECURRING / INITIAL (the
+  // Credentials-On-File guide), which the renewals then name.
+  function paysafeThreeDs(saving) {
+    var threeDs = {
+      merchantUrl: window.location.origin + window.location.pathname,
+      deviceChannel: 'BROWSER',
+      messageCategory: 'PAYMENT',
+      authenticationPurpose: 'PAYMENT_TRANSACTION',
+      transactionIntent: 'GOODS_OR_SERVICE_PURCHASE',
+      useThreeDSecureVersion2: true
+    };
+    if (saving) threeDs.requestorChallengePreference = 'CHALLENGE_MANDATED';
+    return threeDs;
+  }
+
   function openPaysafeFields(apiKey, opts) {
     var wrap = document.getElementById('provider-card');
     var form = document.getElementById('provider-card-form');
@@ -147,7 +171,9 @@
     var save = document.getElementById('pc-save');
     var holder = document.getElementById('pc-holder');
     if (holder && opts.holderName && !holder.value) holder.value = opts.holderName;
+    var consent = form.elements.recurring;
     if (save) save.classList.toggle('hidden', !opts.saveCard);
+    if (consent && !opts.saveCard) { consent.checked = false; consent.disabled = true; }
 
     function showError(message) {
       if (!errorEl) return;
@@ -180,6 +206,8 @@
             showError('');
             paysafeAttempt++;
             var name = holder ? holder.value.trim() : '';
+            // Read at submit: the payer may tick or untick it until then.
+            var saving = !!(opts.saveCard && consent && consent.checked);
             var tokenizeOpts = {
               amount: opts.amount,
               transactionType: 'PAYMENT',
@@ -188,18 +216,8 @@
               merchantRefNum: opts.merchantRefNum + '-' + paysafeAttempt + '-' + Date.now(),
               customerDetails: { holderName: name || opts.holderName || '' }
             };
-            if (opts.email) tokenizeOpts.customerDetails.profile = { email: opts.email };
             if (opts.accountId) tokenizeOpts.accountId = Number(opts.accountId);
-            if (opts.threeDs) {
-              tokenizeOpts.threeDs = {
-                merchantUrl: window.location.origin + window.location.pathname,
-                deviceChannel: 'BROWSER',
-                messageCategory: 'PAYMENT',
-                authenticationPurpose: 'PAYMENT_TRANSACTION',
-                transactionIntent: 'GOODS_OR_SERVICE_PURCHASE',
-                useThreeDSecureVersion2: true
-              };
-            }
+            if (opts.threeDs) tokenizeOpts.threeDs = paysafeThreeDs(saving);
             instance.tokenize(tokenizeOpts).then(function (result) {
               submitProviderToken(form, result.token, function (postErr) {
                 if (postErr) {

@@ -199,3 +199,48 @@ func TestHandleAuthorize_PaymentMethod(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleStatus_NoCardFieldsAfterTheCardWasSubmitted: once the token is
+// posted, a reload (or another tab) polling the same prompt is not offered
+// the card fields again, though the integration's earlier answer still
+// carries them.
+func TestHandleStatus_NoCardFieldsAfterTheCardWasSubmitted(t *testing.T) {
+	answered, err := structpb.NewStruct(map[string]any{
+		collection.ExtraProvider:      "paysafe",
+		collection.ExtraClientSecret:  "cHVibGljOmtleQ==",
+		collection.ExtraClientOptions: paysafeOptions,
+		collection.ExtraChargeID:      "prompt-1",
+	})
+	require.NoError(t, err)
+	h := newHarness(t)
+	h.payCli.statusResp = &commonv1.StatusResponse{Status: commonv1.STATUS_IN_PROCESS, Extras: answered}
+	h.addProcessingSession("sess-card", map[string]any{"_charge_id": "prompt-1", "_method": "mpesa"})
+
+	poll := func() map[string]any {
+		rec := httptest.NewRecorder()
+		h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card/status", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got map[string]any
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+		return got
+	}
+	require.Equal(t, "cHVibGljOmtleQ==", poll()["client_secret"], "offered before the card is submitted")
+
+	form := url.Values{
+		"auth_type": {"payment_method"}, "payment_method_id": {"SCtok123"}, "csrf": {validCSRF("sess-card")},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/c/sess-card/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	for range 2 {
+		got := poll()
+		require.Equal(t, "processing", got["status"])
+		require.NotContains(t, got, "client_secret", "the card fields are not mounted again")
+		require.NotContains(t, got, "client_options")
+	}
+	require.NotContains(t, h.sessionRepo.sessions["sess-card"].Metadata, "_client_secret")
+}

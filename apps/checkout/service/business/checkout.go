@@ -1055,6 +1055,7 @@ func (b *CheckoutBusiness) Pay(
 	delete(session.Metadata, "_client_secret")
 	delete(session.Metadata, "_client_options")
 	delete(session.Metadata, "_provider")
+	delete(session.Metadata, metaProviderSubmitted)
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1319,8 +1320,26 @@ func (b *CheckoutBusiness) Authorize(
 	if _, err := b.paymentCli.InitiatePrompt(sessionTenancy(ctx, session), promptReq); err != nil {
 		return nil, fmt.Errorf("authorize prompt: %w", err)
 	}
+	if strings.EqualFold(in.Type, collection.AuthorizationTypePaymentMethod) {
+		// The card is submitted: the page must not mount the provider's
+		// card fields for this prompt again (a reload, another tab).
+		if session.Metadata == nil {
+			session.Metadata = make(data.JSONMap)
+		}
+		delete(session.Metadata, "_client_secret")
+		delete(session.Metadata, "_client_options")
+		session.Metadata[metaProviderSubmitted] = true
+		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
+			util.Log(ctx).WithError(updateErr).Warn("could not record the submitted card on the session")
+		}
+	}
 	return session, nil
 }
+
+// metaProviderSubmitted marks a session whose prompt already received the
+// instrument a provider's JS collected: its card fields are not offered
+// again for that prompt.
+const metaProviderSubmitted = "_provider_submitted"
 
 // payContactResolved is the profile contact (+ companion email) used for a charge.
 type payContactResolved struct {
@@ -1871,6 +1890,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 	}
 	externalRedirect := IsExternalAuthRedirect(pairedRedirect, publicBase)
 
+	submitted, _ := session.Metadata[metaProviderSubmitted].(bool)
 	for _, k := range []struct{ from, to string }{
 		{"next_action_type", "_next_action"},
 		{"next_action", "_next_action"},
@@ -1889,6 +1909,9 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{collection.ExtraPaymentExpiresAt, "_payment_expires_at"},
 	} {
 		if f, ok := extras.GetFields()[k.from]; ok {
+			if submitted && (k.to == "_client_secret" || k.to == "_client_options") {
+				continue
+			}
 			val := f.GetStringValue()
 			// Drop redirect_url next_action when it only points at our own checkout.
 			if k.to == "_next_action" && val == "redirect_url" && !externalRedirect {

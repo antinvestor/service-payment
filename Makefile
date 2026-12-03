@@ -43,3 +43,7 @@ proto-generate: proto-generate-dart proto-generate-checkout proto-generate-billi
 
 format: ## Format Go files (used by pre-commit hook)
 	gofmt -w .
+
+.PHONY: checkout-browser-test
+checkout-browser-test: ## Browser tests + screenshots of the hosted checkout (needs Node + Playwright)
+	node apps/checkout/tests/browser/checkout.browser.mjs

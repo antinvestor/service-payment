@@ -73,6 +73,47 @@ type CheckoutConfig struct {
 	// Served to the browser for client-side encryption — raw PAN never hits
 	// our servers. Unused while card payments go to a hosted page.
 	CardEncryptionKey string `env:"CHECKOUT_CARD_ENCRYPTION_KEY"`
+
+	// TenancyServiceURI enables per-partition presentation: the page reads
+	// the session partition's properties (branding_*, support_*, locale,
+	// checkout_return_origins) from tenancy. Empty = every partition gets
+	// the house style below. The checkout service account needs
+	// partition_view on the partitions it serves.
+	TenancyServiceURI                   string `env:"TENANCY_SERVICE_URI"`
+	TenancyServiceWorkloadAPITargetPath string `env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/identity/sa/service-tenancy"`
+	// PresentationCacheSeconds is how long a partition's presentation is
+	// cached before tenancy is asked again.
+	PresentationCacheSeconds int `env:"CHECKOUT_PRESENTATION_CACHE_SECONDS" envDefault:"300"`
+
+	// House style: the theme every partition starts from.
+	BrandName         string `env:"CHECKOUT_BRAND_NAME"          envDefault:"Stawi"`
+	BrandLogoURL      string `env:"CHECKOUT_BRAND_LOGO_URL"`
+	BrandPrimary      string `env:"CHECKOUT_BRAND_PRIMARY"       envDefault:"#0f8534"`
+	BrandAccent       string `env:"CHECKOUT_BRAND_ACCENT"        envDefault:"#c9f4d6"`
+	BrandSupportEmail string `env:"CHECKOUT_BRAND_SUPPORT_EMAIL" envDefault:"business@stawi.org"`
+	BrandSupportURL   string `env:"CHECKOUT_BRAND_SUPPORT_URL"   envDefault:"https://stawi.org/contact/"`
+	BrandPrivacyURL   string `env:"CHECKOUT_BRAND_PRIVACY_URL"   envDefault:"https://stawi.org/legal/privacy/"`
+	BrandTermsURL     string `env:"CHECKOUT_BRAND_TERMS_URL"     envDefault:"https://stawi.org/legal/terms/"`
+	// LogoHosts are the hosts partition logos may be served from (besides
+	// the partition's own domain), comma separated.
+	LogoHosts string `env:"CHECKOUT_LOGO_HOSTS" envDefault:"stawi.org,stawi.dev"`
+	// CSPMode is "enforce" (default), "report-only" or "off" for the hosted
+	// page's Content-Security-Policy header.
+	CSPMode string `env:"CHECKOUT_CSP_MODE" envDefault:"enforce"`
+}
+
+// LogoHostList returns the configured partition logo hosts.
+func (c *CheckoutConfig) LogoHostList() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for _, h := range strings.Split(c.LogoHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, strings.ToLower(h))
+		}
+	}
+	return out
 }
 
 // ResolvedCardEncryptionKey returns the encryption key for client-side AES-GCM.

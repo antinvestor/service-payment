@@ -20,8 +20,11 @@ import (
 	"encoding/hex"
 	"html/template"
 	"io"
+	"sort"
+	"strings"
 	"unicode"
 
+	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/web"
 )
 
@@ -59,10 +62,19 @@ type BankTransferDetails struct {
 
 // PageData holds all values needed to render any checkout page.
 type PageData struct {
-	Lang          string
-	SessionRef    string
-	MerchantName  string
-	Description   string
+	// Page is the template being rendered (set by Render).
+	Page       string
+	Lang       string
+	SessionRef string
+	// Brand is the partition's presentation (name, logo, colours, support).
+	Brand business.Presentation
+	// ThemeCSS is the partition theme stylesheet ("" = house style).
+	ThemeCSS string
+	// ItemName is what is being paid for (the session's name).
+	ItemName    string
+	Description string
+	// Amount is the fixed amount formatted for the page language.
+	Amount        Amount
 	AmountDisplay string
 	Variable      bool
 	Currency      string
@@ -84,13 +96,18 @@ type PageData struct {
 	// CardCryptoURL is GET endpoint that returns AES key for browser encryption.
 	CardCryptoURL string
 	// AuthorizeURL for PIN/OTP steps.
-	AuthorizeURL  string
-	Contacts      []ContactChoice
-	Methods       []MethodChoice
-	CSRF          string
-	Status        string
+	AuthorizeURL string
+	Contacts     []ContactChoice
+	Methods      []MethodChoice
+	CSRF         string
+	Status       string
+	// FailureReason is the payer-facing explanation of the last failure
+	// (title), FailureHint what to do about it.
 	FailureReason string
-	ReturnURL     string
+	FailureHint   string
+	// Notice is an informational banner (e.g. the payer cancelled).
+	Notice    string
+	ReturnURL string
 	// CancelURL lets the payer leave the page back to the product.
 	CancelURL   string
 	PollURL     string
@@ -102,8 +119,45 @@ type PageData struct {
 	// BankTransfer holds account details the payer must transfer into
 	// (portable bank_* status extras from the provider adapter).
 	BankTransfer *BankTransferDetails
+	// Reference and PaidAt describe a completed payment (receipt).
+	Reference string
+	PaidAt    string
+	// GoneTitle / GoneHint explain why a page cannot be used (expired, not found).
+	GoneTitle string
+	GoneHint  string
 	// AssetVersion cache-busts /static/* URLs (see web.AssetVersion).
 	AssetVersion string
+}
+
+// ClientConfig is the JSON the page hands checkout.js (no inline script:
+// it is a non-executable application/json block).
+func (d PageData) ClientConfig() map[string]any {
+	cfg := map[string]any{
+		"ref":     d.SessionRef,
+		"poll":    d.PollURL,
+		"static":  "/static/",
+		"version": d.AssetVersion,
+		"i18n":    clientStrings(d.Lang),
+	}
+	if d.ReturnURL != "" {
+		cfg["return"] = d.ReturnURL
+	}
+	return cfg
+}
+
+// clientStrings are the strings checkout.js shows, in the page language.
+func clientStrings(lang string) map[string]string {
+	keys := []string{
+		"busy", "waiting_title", "waiting_hint", "reconnecting", "still_waiting",
+		"card_declined", "card_check", "card_encrypt_failed", "provider_unavailable",
+		"announce_completed", "announce_failed", "announce_step", "auth_title",
+		"bank_transfer_title", "copied", "copy",
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = T(lang, k)
+	}
+	return out
 }
 
 // MaskMsisdn masks a phone number for display.
@@ -151,48 +205,105 @@ func VerifyCSRF(secret []byte, ref, token string) bool {
 // minMsisdnDigits is the minimum number of digits required for masking.
 const minMsisdnDigits = 9
 
-// translations holds UI strings keyed by language then key.
+// translations holds UI strings keyed by language then key. Keys missing
+// in a language fall back to English (T).
 //
 //nolint:gochecknoglobals // package-level translation table; no mutable state.
 var translations = map[string]map[string]string{
 	"en": {
-		"pay_button":                 "Pay",
-		"paying_as":                  "Paying as",
-		"change":                     "Change",
-		"phone_label":                "Phone number",
-		"email_label":                "Email",
-		"name_label":                 "Name",
-		"card_number":                "Card number",
-		"card_expiry":                "Expiry",
-		"card_cvv":                   "CVV",
-		"card_pin":                   "Card PIN",
-		"card_otp":                   "One-time code",
-		"card_secure_hint":           "Card details are encrypted in your browser before they leave this page.",
-		"use_saved_card":             "Pay with your saved card",
-		"card_holder":                "Name on card",
-		"card_provider_hint":         "Card details go straight to our card processor over a secure connection; we never see them.",
-		"card_save_consent":          "Save this card and charge it automatically for this subscription each period until I cancel.",
-		"card_declined":              "Your card could not be verified. Check the details or try another card.",
-		"continue":                   "Continue",
-		"confirm_title":              "Confirm payment",
-		"confirm_hint":               "Complete any bank prompts. You stay on this secure page whenever possible.",
-		"bank_transfer_title":        "Transfer to this account",
-		"bank_name":                  "Bank",
-		"bank_account_number":        "Account number",
-		"bank_account_name":          "Account name",
-		"bank_reference":             "Reference",
-		"bank_expires":               "Pay before",
-		"retry":                      "Try again",
-		"done_title":                 "Payment successful",
-		"redirecting":                "Redirecting you back…",
+		// Page chrome
+		"page_title":      "Secure checkout",
+		"secure_checkout": "Secure checkout",
+		"skip_to_payment": "Skip to payment",
+		"paying_to":       "Paying",
+		"secured_by":      "Payments are encrypted and processed securely.",
+		"support":         "Help",
+		"privacy":         "Privacy",
+		"terms":           "Terms",
+		"order_summary":   "Order summary",
+		"total":           "Total",
+		// Pay page
+		"pay_button":           "Pay",
+		"busy":                 "Processing…",
+		"paying_as":            "Paying as",
+		"change":               "Change",
+		"phone_label":          "Mobile money number",
+		"phone_hint":           "Include the country code, for example 254712345678.",
+		"email_label":          "Email",
+		"email_hint":           "We send your receipt here.",
+		"name_label":           "Full name",
+		"name_optional":        "(optional)",
+		"amount_label":         "Amount",
+		"choose_method":        "How would you like to pay?",
+		"method_card":          "Card",
+		"method_mobile":        "Mobile money",
+		"method_redirect_hint": "You will finish on the provider's secure page.",
+		"card_number":          "Card number",
+		"card_expiry":          "Expiry",
+		"card_cvv":             "CVV",
+		"card_pin":             "Card PIN",
+		"card_otp":             "One-time code",
+		"card_secure_hint":     "Card details are encrypted in your browser before they leave this page.",
+		"use_saved_card":       "Pay with your saved card",
+		"card_holder":          "Name on card",
+		"card_provider_hint":   "Card details go straight to our card processor over a secure connection; we never see them.",
+		"card_save_consent":    "Save this card and charge it automatically for this subscription each period until I cancel.",
+		"card_declined":        "Your card could not be verified. Check the details or try another card.",
+		"card_check":           "Please check your card details.",
+		"card_encrypt_failed":  "We could not secure your card details. Please try again.",
+		"continue":             "Continue",
+		"contact_kind_email":   "Email",
+		"contact_kind_phone":   "Phone",
+		"select_contact":       "Pay with",
+		"no_profile_contacts":  "Add an email or phone to your profile before paying.",
+		"cancel_return":        "Cancel and go back",
+		"cancelled_title":      "Payment cancelled — you can try again",
+		// Confirm page
+		"confirm_title":        "Confirm payment",
+		"waiting_title":        "Waiting for your approval",
+		"waiting_hint":         "Approve the payment on your phone or in the secure window. Keep this page open — it updates by itself.",
+		"confirm_hint":         "Complete any bank prompts. You stay on this secure page whenever possible.",
+		"reconnecting":         "Connection lost. Reconnecting…",
+		"still_waiting":        "This is taking longer than usual. If you approved the payment, it can take a few minutes to confirm.",
+		"auth_title":           "Verify with your bank",
+		"announce_step":        "Next step ready.",
+		"refresh_status":       "Refresh status",
+		"redirect_hint":        "Securing your payment…",
+		"bank_transfer_title":  "Transfer to this account",
+		"bank_name":            "Bank",
+		"bank_account_number":  "Account number",
+		"bank_account_name":    "Account name",
+		"bank_reference":       "Reference",
+		"bank_expires":         "Pay before",
+		"copy":                 "Copy",
+		"copied":               "Copied",
+		"retry":                "Try again",
+		"try_again":            "Try again",
+		"provider_unavailable": "Payments are temporarily unavailable. You have not been charged; please try again later.",
+		// Done page
+		"done_title":         "Payment successful",
+		"done_hint":          "Thank you. Your payment has been received.",
+		"receipt":            "Receipt",
+		"paid_to":            "Paid to",
+		"item":               "Item",
+		"amount_paid":        "Amount",
+		"reference":          "Reference",
+		"date":               "Date",
+		"redirecting":        "Taking you back…",
+		"return_to":          "Return to",
+		"announce_completed": "Payment successful.",
+		// Failures
 		"failed_title":               "Payment failed",
-		"provider_unavailable":       "Payments are temporarily unavailable. You have not been charged; please try again later.",
-		"try_again":                  "Try again",
-		"gone_title":                 "This link has expired",
-		"gone_hint":                  "Checkout links expire after a short time for your security. Start payment again from the app to get a fresh link.",
-		"gone_return":                "Back to continue",
-		"gone_return_hint":           "Return to the app and choose Continue to payment for a new secure link.",
-		"amount_label":               "Amount",
+		"announce_failed":            "The payment did not go through.",
+		"fail_generic":               "The payment did not go through. You can try again.",
+		"fail_unavailable":           "This payment method is unavailable right now. You have not been charged — try another method or try again later.",
+		"fail_declined":              "Your card was declined. Check the details or use another card.",
+		"fail_insufficient":          "There was not enough balance to complete the payment. Top up or choose another method.",
+		"fail_not_approved":          "The payment was not approved. Try again and approve the prompt when it appears.",
+		"fail_timeout":               "The payment request expired before it was approved. Try again.",
+		"fail_payer":                 "We could not reach that account. Check the number and try again.",
+		"fail_limit":                 "A limit on your account stopped this payment. Try a smaller amount or another method.",
+		"fail_amount":                "The amount received did not match. Any money received is returned; please try again.",
 		"too_many_attempts":          "Too many attempts — please try later",
 		"cooldown":                   "Please wait a moment before retrying",
 		"payment_in_progress":        "A payment is already in progress. Approve it on your phone or card, or wait a few minutes and try again.",
@@ -201,21 +312,44 @@ var translations = map[string]map[string]string{
 		"contact_required":           "Select a contact from your profile",
 		"contact_not_on_profile":     "That contact is not on your profile",
 		"method_not_allowed_contact": "That payment method is not available for this contact. Email pays by card; phone can use mobile money or card.",
-		"contact_kind_email":         "Email",
-		"contact_kind_phone":         "Phone",
-		"select_contact":             "Pay with",
-		"no_profile_contacts":        "Add an email or phone to your profile before paying.",
-		"redirect_hint":              "Securing your payment…",
-		"cancel_return":              "Cancel and go back",
-		"cancelled_title":            "Payment cancelled — you can try again",
+		// Gone / errors
+		"gone_title":       "This link has expired",
+		"gone_hint":        "Checkout links expire after a short time for your security. Start payment again from the app to get a fresh link.",
+		"gone_return":      "Back to continue",
+		"gone_return_hint": "Return to the app and choose Continue to payment for a new secure link.",
+		"not_found_title":  "Payment link not found",
+		"not_found_hint":   "Check the link, or start the payment again from the app.",
+		"unusable_title":   "This payment link is no longer active",
+		"unusable_hint":    "Ask the sender for a new link.",
+		"error_title":      "Something went wrong",
+		"error_hint":       "We could not load this payment. You have not been charged. Please try again in a moment.",
 	},
 	"fr": {
+		"page_title":                 "Paiement sécurisé",
+		"secure_checkout":            "Paiement sécurisé",
+		"skip_to_payment":            "Aller au paiement",
+		"paying_to":                  "Paiement à",
+		"secured_by":                 "Les paiements sont chiffrés et traités en toute sécurité.",
+		"support":                    "Aide",
+		"privacy":                    "Confidentialité",
+		"terms":                      "Conditions",
+		"order_summary":              "Récapitulatif",
+		"total":                      "Total",
 		"pay_button":                 "Payer",
+		"busy":                       "Traitement…",
 		"paying_as":                  "Payer en tant que",
 		"change":                     "Changer",
-		"phone_label":                "Numéro de téléphone",
+		"phone_label":                "Numéro mobile money",
+		"phone_hint":                 "Avec l’indicatif du pays, par exemple 237612345678.",
 		"email_label":                "E-mail",
-		"name_label":                 "Nom",
+		"email_hint":                 "Nous y envoyons votre reçu.",
+		"name_label":                 "Nom complet",
+		"name_optional":              "(facultatif)",
+		"amount_label":               "Montant",
+		"choose_method":              "Comment souhaitez-vous payer ?",
+		"method_card":                "Carte",
+		"method_mobile":              "Mobile money",
+		"method_redirect_hint":       "Vous terminerez sur la page sécurisée du prestataire.",
 		"card_number":                "Numéro de carte",
 		"card_expiry":                "Expiration",
 		"card_cvv":                   "CVV",
@@ -227,26 +361,58 @@ var translations = map[string]map[string]string{
 		"card_provider_hint":         "Les données de carte sont envoyées directement à notre prestataire de paiement par une connexion sécurisée ; nous ne les voyons jamais.",
 		"card_save_consent":          "Enregistrer cette carte et la débiter automatiquement pour cet abonnement à chaque période jusqu’à ce que je l’annule.",
 		"card_declined":              "Votre carte n’a pas pu être vérifiée. Vérifiez les données ou essayez une autre carte.",
+		"card_check":                 "Vérifiez les données de votre carte.",
+		"card_encrypt_failed":        "Impossible de sécuriser les données de carte. Réessayez.",
 		"continue":                   "Continuer",
+		"contact_kind_email":         "E-mail",
+		"contact_kind_phone":         "Téléphone",
+		"select_contact":             "Payer avec",
+		"no_profile_contacts":        "Ajoutez un e-mail ou un téléphone à votre profil avant de payer.",
+		"cancel_return":              "Annuler et revenir",
+		"cancelled_title":            "Paiement annulé — vous pouvez réessayer",
 		"confirm_title":              "Confirmer le paiement",
+		"waiting_title":              "En attente de votre validation",
+		"waiting_hint":               "Validez le paiement sur votre téléphone ou dans la fenêtre sécurisée. Gardez cette page ouverte : elle se met à jour toute seule.",
 		"confirm_hint":               "Suivez les instructions de votre banque. Vous restez sur cette page sécurisée autant que possible.",
+		"reconnecting":               "Connexion perdue. Reconnexion…",
+		"still_waiting":              "Cela prend plus de temps que d’habitude. Si vous avez validé, la confirmation peut prendre quelques minutes.",
+		"auth_title":                 "Vérification auprès de votre banque",
+		"announce_step":              "Étape suivante prête.",
+		"refresh_status":             "Actualiser",
+		"redirect_hint":              "Sécurisation du paiement…",
 		"bank_transfer_title":        "Virement vers ce compte",
 		"bank_name":                  "Banque",
 		"bank_account_number":        "Numéro de compte",
 		"bank_account_name":          "Titulaire du compte",
 		"bank_reference":             "Référence",
 		"bank_expires":               "Payer avant",
+		"copy":                       "Copier",
+		"copied":                     "Copié",
 		"retry":                      "Réessayer",
-		"done_title":                 "Paiement réussi",
-		"redirecting":                "Vous êtes redirigé…",
-		"failed_title":               "Paiement échoué",
-		"provider_unavailable":       "Les paiements sont temporairement indisponibles. Aucun montant n’a été débité ; réessayez plus tard.",
 		"try_again":                  "Réessayer",
-		"gone_title":                 "Ce lien a expiré",
-		"gone_hint":                  "Les liens de paiement expirent rapidement pour votre sécurité. Relancez le paiement depuis l’application pour un nouveau lien.",
-		"gone_return":                "Retour pour continuer",
-		"gone_return_hint":           "Retournez dans l’application et choisissez Continuer vers le paiement pour un nouveau lien sécurisé.",
-		"amount_label":               "Montant",
+		"provider_unavailable":       "Les paiements sont temporairement indisponibles. Aucun montant n’a été débité ; réessayez plus tard.",
+		"done_title":                 "Paiement réussi",
+		"done_hint":                  "Merci. Votre paiement a bien été reçu.",
+		"receipt":                    "Reçu",
+		"paid_to":                    "Payé à",
+		"item":                       "Article",
+		"amount_paid":                "Montant",
+		"reference":                  "Référence",
+		"date":                       "Date",
+		"redirecting":                "Retour en cours…",
+		"return_to":                  "Retour à",
+		"announce_completed":         "Paiement réussi.",
+		"failed_title":               "Paiement échoué",
+		"announce_failed":            "Le paiement n’a pas abouti.",
+		"fail_generic":               "Le paiement n’a pas abouti. Vous pouvez réessayer.",
+		"fail_unavailable":           "Ce moyen de paiement est indisponible pour le moment. Aucun montant n’a été débité : essayez un autre moyen ou réessayez plus tard.",
+		"fail_declined":              "Votre carte a été refusée. Vérifiez les données ou utilisez une autre carte.",
+		"fail_insufficient":          "Le solde est insuffisant. Rechargez ou choisissez un autre moyen.",
+		"fail_not_approved":          "Le paiement n’a pas été validé. Réessayez et validez la demande quand elle apparaît.",
+		"fail_timeout":               "La demande a expiré avant validation. Réessayez.",
+		"fail_payer":                 "Ce compte est injoignable. Vérifiez le numéro et réessayez.",
+		"fail_limit":                 "Une limite de votre compte a bloqué ce paiement. Essayez un montant plus petit ou un autre moyen.",
+		"fail_amount":                "Le montant reçu ne correspond pas. Toute somme reçue est restituée ; réessayez.",
 		"too_many_attempts":          "Trop de tentatives — réessayez plus tard",
 		"cooldown":                   "Veuillez patienter avant de réessayer",
 		"payment_in_progress":        "Un paiement est déjà en cours — vérifiez votre téléphone pour l’approuver",
@@ -255,11 +421,16 @@ var translations = map[string]map[string]string{
 		"contact_required":           "Sélectionnez un contact de votre profil",
 		"contact_not_on_profile":     "Ce contact n’est pas sur votre profil",
 		"method_not_allowed_contact": "Ce moyen de paiement n’est pas disponible pour ce contact. L’e-mail paie par carte ; le téléphone accepte mobile money ou carte.",
-		"contact_kind_email":         "E-mail",
-		"contact_kind_phone":         "Téléphone",
-		"select_contact":             "Payer avec",
-		"no_profile_contacts":        "Ajoutez un e-mail ou un téléphone à votre profil avant de payer.",
-		"redirect_hint":              "Sécurisation du paiement…",
+		"gone_title":                 "Ce lien a expiré",
+		"gone_hint":                  "Les liens de paiement expirent rapidement pour votre sécurité. Relancez le paiement depuis l’application pour un nouveau lien.",
+		"gone_return":                "Retour pour continuer",
+		"gone_return_hint":           "Retournez dans l’application et choisissez Continuer vers le paiement pour un nouveau lien sécurisé.",
+		"not_found_title":            "Lien de paiement introuvable",
+		"not_found_hint":             "Vérifiez le lien ou relancez le paiement depuis l’application.",
+		"unusable_title":             "Ce lien de paiement n’est plus actif",
+		"unusable_hint":              "Demandez un nouveau lien à l’expéditeur.",
+		"error_title":                "Un problème est survenu",
+		"error_hint":                 "Impossible de charger ce paiement. Aucun montant n’a été débité. Réessayez dans un instant.",
 	},
 }
 
@@ -287,7 +458,8 @@ type Renderer struct {
 // NewRenderer creates a Renderer by parsing all embedded templates with the T func.
 func NewRenderer(secret []byte) (*Renderer, error) {
 	funcMap := template.FuncMap{
-		"t": T,
+		"t":        T,
+		"monogram": monogram,
 	}
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(web.Templates, "templates/*.html")
 	if err != nil {
@@ -304,11 +476,34 @@ func (r *Renderer) Render(w io.Writer, page string, data PageData) error {
 	if t == nil {
 		return &templateNotFoundError{name: name}
 	}
+	data.Page = page
 	return t.Execute(w, data)
+}
+
+// monogram is the brand initial shown when a partition has no logo.
+func monogram(name string) string {
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return strings.ToUpper(string(r))
+		}
+	}
+	return "•"
 }
 
 type templateNotFoundError struct{ name string }
 
 func (e *templateNotFoundError) Error() string {
 	return "template not found: " + e.name
+}
+
+// MissingTranslations lists the English keys lang does not translate.
+func MissingTranslations(lang string) []string {
+	var missing []string
+	for key := range translations["en"] {
+		if _, ok := translations[lang][key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }

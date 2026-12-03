@@ -1,326 +1,407 @@
+/*
+ * Hosted checkout — progressive enhancement for the server-rendered pages.
+ *
+ * The pages work without this script (forms post, the confirm page
+ * refreshes itself). With it:
+ *   - pay page: method/contact switching, double-submit guard, card
+ *     encryption for providers that take encrypted card fields;
+ *   - confirm page: one status poller (backoff, pause when hidden, resume
+ *     on reconnect) drives the generic session contract —
+ *       status, next_action (requires_pin | requires_otp),
+ *       redirect_url + redirect_kind (page | auth),
+ *       provider + client_secret + client_options,
+ *       payment_instruction, bank_transfer, failure_*, expires_in —
+ *     and hands provider-specific work to an adapter in
+ *     /static/providers/<provider>.js (StawiCheckout.register).
+ */
 (function () {
   'use strict';
 
-  // --- polling for confirm page ---
-  var body = document.body;
-  var pollURL = body && body.dataset.poll;
-  var returnURL = body && body.dataset.return;
+  var doc = document;
+  var body = doc.body;
+  var config = readConfig();
+  var strings = config.i18n || {};
 
-  if (pollURL) {
-    var intervalID = setInterval(function () {
-      fetch(pollURL)
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
-          // Terminal status always wins — never chase a redirect after completion.
-          if (data.status === 'completed' || data.status === 'failed') {
-            clearInterval(intervalID);
-            finish(data);
-            return;
-          }
-          showInstruction(data.payment_instruction);
-          showBankTransfer(data.bank_transfer);
-          // A provider whose JS collects the card on this page. Keep
-          // polling: the provider's answer (or signed webhook) settles it.
-          if (data.client_secret) {
-            if (openProviderCheckout(data.provider, data.client_secret, data.client_options || {})) return;
-            showProviderUnavailable();
-            return;
-          }
-          if (data.next_action === 'requires_pin') {
-            showAuthStep('auth-pin');
-            return;
-          }
-          if (data.next_action === 'requires_otp') {
-            showAuthStep('auth-otp');
-            return;
-          }
-          if (data.redirect_url && isExternalAuthRedirect(data.redirect_url)) {
-            // 3DS / external auth — try iframe first, else top-level (banks often block iframe).
-            clearInterval(intervalID);
-            if (!openAuthFrame(data.redirect_url)) {
-              window.location = data.redirect_url;
-            } else {
-              // Keep a soft poll so we leave the frame when charge completes.
-              intervalID = setInterval(function () {
-                fetch(pollURL)
-                  .then(function (r) { return r.json(); })
-                  .then(function (d) {
-                    if (d.status === 'completed' || d.status === 'failed') {
-                      clearInterval(intervalID);
-                      finish(d);
-                    }
-                  })
-                  .catch(function () {});
-              }, 2500);
-            }
-          }
-        })
-        .catch(function () { /* network error — keep polling */ });
-    }, 2000);
+  function readConfig() {
+    var el = doc.getElementById('co-config');
+    if (!el) return {};
+    try { return JSON.parse(el.textContent || '{}') || {}; } catch (e) { return {}; }
   }
 
-  function finish(data) {
-    if (data.status === 'completed') {
-      if (returnURL) {
-        location.href = returnURL;
-      } else {
-        var dest = returnURL || location.href;
-        var sep = dest.indexOf('?') >= 0 ? '&' : '?';
-        var session = body.dataset.session || '';
-        location.href = dest + sep + 'status=completed' +
-          (session ? '&session=' + encodeURIComponent(session) : '');
-      }
+  function t(key) { return strings[key] || ''; }
+  function $(id) { return doc.getElementById(id); }
+  function show(el, on) { if (el) el.classList.toggle('hidden', !on); }
+
+  var live = $('co-live');
+  function announce(text) {
+    if (!live || !text) return;
+    live.textContent = '';
+    // A fresh text node after a tick so screen readers announce repeats.
+    setTimeout(function () { live.textContent = text; }, 60);
+  }
+
+  // Buttons show a busy state and refuse a second activation.
+  function setBusy(btn, busy) {
+    if (!btn) return;
+    var label = btn.querySelector('.btn-label');
+    if (busy) {
+      if (label && !btn.dataset.label) btn.dataset.label = label.textContent;
+      if (label) label.textContent = t('busy') || label.textContent;
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      btn.classList.add('is-busy');
     } else {
-      location.reload();
+      if (label && btn.dataset.label) label.textContent = btn.dataset.label;
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      btn.classList.remove('is-busy');
     }
   }
 
-  // --- provider checkouts on this page ---
-  // Each adapter mounts its provider's card fields for the client-side key
-  // and public options the provider's integration reported, and posts the
-  // provider's token to the authorize step. Returns false when it cannot.
-  var providerCheckouts = {
-    paysafe: openPaysafeFields
-  };
-  var providerCheckoutOpened = '';
-
-  function openProviderCheckout(provider, secret, options) {
-    if (providerCheckoutOpened === secret) return true;
-    var open = providerCheckouts[provider];
-    if (!open || !open(secret, options)) return false;
-    providerCheckoutOpened = secret;
-    return true;
-  }
-
-  function loadScript(src, done) {
-    var existing = document.querySelector('script[data-provider-src="' + src + '"]');
-    if (existing && existing.dataset.loaded === 'true') { done(null); return; }
-    var s = document.createElement('script');
-    s.src = src;
-    s.async = true;
-    s.dataset.providerSrc = src;
-    s.onload = function () { s.dataset.loaded = 'true'; done(null); };
-    s.onerror = function () { done(new Error('load failed')); };
-    document.head.appendChild(s);
-  }
-
-  function showProviderUnavailable() {
-    var el = document.getElementById('provider-unavailable');
-    if (el) el.classList.remove('hidden');
-    var card = document.getElementById('provider-card');
-    if (card) card.classList.add('hidden');
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.add('hidden');
-  }
-
-  function showSpinner(on) {
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.toggle('hidden', !on);
-  }
-
-  // Posts the provider's token to the authorize step (the same route as
-  // PIN / OTP). The payment completes server side; polling picks it up.
-  function submitProviderToken(form, token, done) {
-    form.elements.payment_method_id.value = token;
-    var body = new URLSearchParams(new FormData(form));
-    fetch(form.action, {
-      method: 'POST',
-      headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      credentials: 'same-origin'
-    }).then(function (res) { done(res.ok ? null : new Error('authorize ' + res.status)); })
-      .catch(function (err) { done(err); });
-  }
-
-  // Paysafe (Paysafe.js hosted fields, https://developer.paysafe.com/en/paysafe-js/):
-  // the single-use token key is public by design; tokenize runs 3-D Secure
-  // and returns a payment handle token the integration charges.
-  var PAYSAFE_JS = 'https://hosted.paysafe.com/js/v1/latest/paysafe.min.js';
-  var paysafeAttempt = 0;
-
-  // 3-D Secure 2 for a Paysafe.js tokenize
-  // (https://developer.paysafe.com/en/api-docs/paysafe-js/tokenize/).
-  // Paysafe.js permits only PAYMENT_TRANSACTION and INSTALMENT_TRANSACTION
-  // as authenticationPurpose (RECURRING_TRANSACTION belongs to the Payments
-  // API's own payment handle request), and billingCycle is required only
-  // for INSTALMENT_TRANSACTION, whose fixed authorization count does not fit
-  // an open-ended subscription. A card the payer agrees to keep is the
-  // cardholder-initiated first payment of a recurring series: it is
-  // authenticated with a mandated challenge (requestorChallengePreference),
-  // and the payment marks it storedCredential RECURRING / INITIAL (the
-  // Credentials-On-File guide), which the renewals then name.
-  function paysafeThreeDs(saving) {
-    var threeDs = {
-      merchantUrl: window.location.origin + window.location.pathname,
-      deviceChannel: 'BROWSER',
-      messageCategory: 'PAYMENT',
-      authenticationPurpose: 'PAYMENT_TRANSACTION',
-      transactionIntent: 'GOODS_OR_SERVICE_PURCHASE',
-      useThreeDSecureVersion2: true
-    };
-    if (saving) threeDs.requestorChallengePreference = 'CHALLENGE_MANDATED';
-    return threeDs;
-  }
-
-  function openPaysafeFields(apiKey, opts) {
-    var wrap = document.getElementById('provider-card');
-    var form = document.getElementById('provider-card-form');
-    if (!wrap || !form || !opts.currencyCode || !(opts.amount > 0) || !opts.merchantRefNum) return false;
-    var submit = document.getElementById('pc-submit');
-    var errorEl = document.getElementById('pc-error');
-    var save = document.getElementById('pc-save');
-    var holder = document.getElementById('pc-holder');
-    if (holder && opts.holderName && !holder.value) holder.value = opts.holderName;
-    var consent = form.elements.recurring;
-    if (save) save.classList.toggle('hidden', !opts.saveCard);
-    if (consent && !opts.saveCard) { consent.checked = false; consent.disabled = true; }
-
-    function showError(message) {
-      if (!errorEl) return;
-      errorEl.textContent = message || errorEl.dataset.declined || '';
-      errorEl.classList.toggle('hidden', !errorEl.textContent);
-    }
-
-    loadScript(PAYSAFE_JS, function (err) {
-      if (err || !window.paysafe || !window.paysafe.fields) { showProviderUnavailable(); return; }
-      var setup = {
-        currencyCode: opts.currencyCode,
-        environment: opts.environment === 'LIVE' ? 'LIVE' : 'TEST',
-        fields: {
-          cardNumber: { selector: '#pc-card-number', placeholder: '•••• •••• •••• ••••', separator: ' ' },
-          expiryDate: { selector: '#pc-expiry', placeholder: 'MM / YY' },
-          cvv: { selector: '#pc-cvv', placeholder: 'CVV', optional: false }
-        },
-        style: { input: { 'font-size': '16px', 'font-family': 'inherit' } }
-      };
-      if (opts.accountId) setup.accounts = { default: Number(opts.accountId) };
-      window.paysafe.fields.setup(apiKey, setup).then(function (instance) {
-        return instance.show().then(function (methods) {
-          if (!methods || !methods.card || methods.card.error) throw new Error('card unavailable');
-          showSpinner(false);
-          wrap.classList.remove('hidden');
-          if (submit) submit.disabled = false;
-          form.addEventListener('submit', function (ev) {
-            ev.preventDefault();
-            if (submit) submit.disabled = true;
-            showError('');
-            paysafeAttempt++;
-            var name = holder ? holder.value.trim() : '';
-            // Read at submit: the payer may tick or untick it until then.
-            var saving = !!(opts.saveCard && consent && consent.checked);
-            var tokenizeOpts = {
-              amount: opts.amount,
-              transactionType: 'PAYMENT',
-              paymentType: 'CARD',
-              // One handle per attempt; the payment's merchantRefNum is the prompt.
-              merchantRefNum: opts.merchantRefNum + '-' + paysafeAttempt + '-' + Date.now(),
-              customerDetails: { holderName: name || opts.holderName || '' }
-            };
-            if (opts.accountId) tokenizeOpts.accountId = Number(opts.accountId);
-            if (opts.threeDs) tokenizeOpts.threeDs = paysafeThreeDs(saving);
-            instance.tokenize(tokenizeOpts).then(function (result) {
-              submitProviderToken(form, result.token, function (postErr) {
-                if (postErr) {
-                  if (submit) submit.disabled = false;
-                  showError();
-                  return;
-                }
-                wrap.classList.add('hidden');
-                showSpinner(true);
-              });
-            }).catch(function (tokErr) {
-              if (submit) submit.disabled = false;
-              showError(tokErr && tokErr.displayMessage);
-            });
-          });
-        });
-      }).catch(function () { showProviderUnavailable(); });
+  // Plain forms (PIN / OTP): one submission per page view.
+  Array.prototype.forEach.call(doc.querySelectorAll('form[data-step-form]'), function (form) {
+    form.addEventListener('submit', function (ev) {
+      if (form.dataset.sent === '1') { ev.preventDefault(); return; }
+      form.dataset.sent = '1';
+      setBusy(form.querySelector('button[type="submit"]'), true);
     });
-    return true;
+  });
+
+  // Copy buttons (bank transfer details).
+  Array.prototype.forEach.call(doc.querySelectorAll('[data-copy]'), function (btn) {
+    if (!navigator.clipboard) { btn.classList.add('hidden'); return; }
+    btn.addEventListener('click', function () {
+      var src = $(btn.getAttribute('data-copy'));
+      if (!src) return;
+      navigator.clipboard.writeText(src.textContent.trim()).then(function () {
+        var was = btn.textContent;
+        btn.textContent = t('copied') || was;
+        announce(t('copied'));
+        setTimeout(function () { btn.textContent = was; }, 1600);
+      }).catch(function () {});
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Provider adapters
+  // ---------------------------------------------------------------------
+
+  var adapters = {};
+  var mounted = '';
+  var mounting = '';
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var existing = doc.querySelector('script[data-src="' + src + '"]');
+      if (existing) {
+        if (existing.dataset.loaded === '1') { resolve(); return; }
+        existing.addEventListener('load', function () { resolve(); });
+        existing.addEventListener('error', function () { reject(new Error('load failed')); });
+        return;
+      }
+      var s = doc.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.dataset.src = src;
+      s.onload = function () { s.dataset.loaded = '1'; resolve(); };
+      s.onerror = function () { reject(new Error('load failed')); };
+      doc.head.appendChild(s);
+    });
   }
 
-  // Ignore redirects back to this checkout host (providers echo success_url).
-  function isExternalAuthRedirect(url) {
-    if (!url) return false;
-    try {
-      var u = new URL(url, window.location.href);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-      // Same origin as the confirm page = our pay.* session, not a bank ACS.
-      if (u.origin === window.location.origin) return false;
-      return true;
-    } catch (e) {
-      return false;
+  // The context an adapter works with: generic page parts only.
+  function adapterContext(secret, options) {
+    var form = $('provider-card-form');
+    var errorEl = $('pc-error');
+    var submit = $('pc-submit');
+    var styles = getComputedStyle(doc.documentElement);
+    return {
+      secret: secret,
+      options: options || {},
+      form: form,
+      submit: submit,
+      holder: $('pc-holder'),
+      consent: form ? form.elements.recurring : null,
+      saveRow: $('pc-save'),
+      strings: strings,
+      theme: {
+        font: styles.getPropertyValue('--font-body').trim(),
+        ink: styles.getPropertyValue('--ink').trim(),
+        muted: styles.getPropertyValue('--ink-3').trim(),
+        danger: styles.getPropertyValue('--danger').trim(),
+        surface: styles.getPropertyValue('--surface').trim()
+      },
+      loadScript: loadScript,
+      // Shows the card step once the provider's fields are ready.
+      ready: function () {
+        showStep('provider');
+        if (submit) submit.disabled = false;
+        var first = $('pc-holder');
+        if (first && !first.value) first.focus({ preventScroll: true });
+        announce(t('announce_step'));
+      },
+      showError: function (message) {
+        if (!errorEl) return;
+        errorEl.textContent = message || t('card_declined');
+        show(errorEl, !!message || message === undefined);
+      },
+      clearError: function () { if (errorEl) { errorEl.textContent = ''; show(errorEl, false); } },
+      setBusy: function (busy) { setBusy(submit, busy); },
+      // Posts the provider's single-use token to the authorize step; the
+      // payment completes server side and the poller picks it up.
+      submitToken: function (token) {
+        form.elements.payment_method_id.value = token;
+        return fetch(form.action, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(new FormData(form)).toString(),
+          credentials: 'same-origin'
+        }).then(function (res) {
+          if (!res.ok) throw new Error('authorize ' + res.status);
+          showStep('waiting');
+          poller.now();
+        });
+      },
+      unavailable: providerUnavailable
+    };
+  }
+
+  function openProvider(provider, secret, options) {
+    if (mounted === secret || mounting === secret) return;
+    if (!/^[a-z0-9_-]{1,32}$/.test(provider || '')) { providerUnavailable(); return; }
+    mounting = secret;
+    var run = function () {
+      var adapter = adapters[provider];
+      if (!adapter) throw new Error('no adapter');
+      return Promise.resolve(adapter(adapterContext(secret, options))).then(function (ok) {
+        if (ok === false) throw new Error('adapter refused');
+        mounted = secret;
+      });
+    };
+    var ready = adapters[provider] ? Promise.resolve() :
+      loadScript((config.static || '/static/') + 'providers/' + provider + '.js?v=' + encodeURIComponent(config.version || ''));
+    ready.then(run).catch(function () {
+      mounting = '';
+      providerUnavailable();
+    });
+  }
+
+  function providerUnavailable() {
+    showStep('none');
+    show($('provider-unavailable'), true);
+    announce(t('provider_unavailable'));
+    poller.stop();
+  }
+
+  window.StawiCheckout = {
+    register: function (name, adapter) { adapters[name] = adapter; }
+  };
+
+  // ---------------------------------------------------------------------
+  // Confirm page: steps and status polling
+  // ---------------------------------------------------------------------
+
+  var steps = {
+    waiting: 'step-waiting',
+    bank: 'bank-transfer',
+    provider: 'provider-card',
+    auth: 'auth-frame-wrap',
+    pin: 'auth-pin',
+    otp: 'auth-otp'
+  };
+  var currentStep = '';
+
+  function showStep(name) {
+    Object.keys(steps).forEach(function (key) {
+      show($(steps[key]), key === name);
+    });
+    if (name !== currentStep) {
+      currentStep = name;
+      if (name === 'pin' || name === 'otp') {
+        var input = doc.querySelector('#' + steps[name] + ' input:not([type="hidden"])');
+        if (input) input.focus({ preventScroll: false });
+        announce(t('announce_step'));
+      }
     }
   }
 
-  // Provider instructions (mobile money approval, bank transfer details)
-  // may arrive after the confirm page rendered; surface them without a reload.
-  function showInstruction(text) {
-    var el = document.getElementById('payment-instruction');
+  function initialStep() {
+    var found = 'waiting';
+    Object.keys(steps).forEach(function (key) {
+      var el = $(steps[key]);
+      if (el && !el.classList.contains('hidden')) found = key;
+    });
+    return found;
+  }
+
+  function isExternal(url) {
+    try {
+      var u = new URL(url, location.href);
+      return (u.protocol === 'https:' || u.protocol === 'http:') && u.origin !== location.origin;
+    } catch (e) { return false; }
+  }
+
+  var leaving = false;
+  function reloadPage() {
+    if (leaving) return;
+    leaving = true;
+    poller.stop();
+    location.replace(location.pathname);
+  }
+
+  function setInstruction(text) {
+    var el = $('payment-instruction');
     if (!el || !text) return;
     if (el.textContent !== text) el.textContent = text;
-    el.classList.remove('hidden');
+    show(el, true);
   }
 
-  function showBankTransfer(bt) {
-    var wrap = document.getElementById('bank-transfer');
-    if (!wrap || !bt || !bt.account_number) return;
+  function setBankTransfer(bt) {
+    if (!bt || !bt.account_number) return false;
     var fields = {
-      'bt-bank': bt.bank_name,
-      'bt-account': bt.account_number,
-      'bt-name': bt.account_name,
-      'bt-ref': bt.reference,
-      'bt-expires': bt.expires_at
+      'bt-bank': bt.bank_name, 'bt-account': bt.account_number, 'bt-name': bt.account_name,
+      'bt-ref': bt.reference, 'bt-expires': bt.expires_at
     };
     Object.keys(fields).forEach(function (id) {
-      var el = document.getElementById(id);
+      var el = $(id);
       if (!el) return;
       var value = fields[id] || '';
       if (el.textContent !== value) el.textContent = value;
-      var row = el.parentElement;
-      if (row) row.classList.toggle('hidden', value === '');
+      var row = el.closest('div');
+      if (row) show(row, value !== '');
     });
-    wrap.classList.remove('hidden');
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.add('hidden');
+    return true;
   }
 
-  function showAuthStep(id) {
-    ['auth-pin', 'auth-otp'].forEach(function (sid) {
-      var el = document.getElementById(sid);
-      if (el) el.classList.toggle('hidden', sid !== id);
-    });
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.add('hidden');
-  }
-
-  function openAuthFrame(url) {
-    var wrap = document.getElementById('auth-frame-wrap');
-    var frame = document.getElementById('auth-frame');
-    if (!wrap || !frame) return false;
-    try {
-      frame.src = url;
-      wrap.classList.remove('hidden');
-      var spin = document.querySelector('.spinner');
-      if (spin) spin.classList.add('hidden');
-      return true;
-    } catch (e) {
-      return false;
+  var authOpened = '';
+  function openAuth(url, kind) {
+    if (authOpened === url) return;
+    authOpened = url;
+    if (kind === 'page') {
+      // A provider's hosted page: the payer finishes there and returns here.
+      leaving = true;
+      poller.stop();
+      location.assign(url);
+      return;
     }
+    var frame = $('auth-frame');
+    if (!frame) { location.assign(url); return; }
+    frame.src = url;
+    showStep('auth');
+    announce(t('auth_title'));
   }
 
-  // --- contact switch: email → card only; phone → card + mobile money ---
-  var contactRadios = document.querySelectorAll('input[name="contact_id"]');
-  var chips = document.querySelectorAll('.chip');
-  var cardFields = document.getElementById('card-fields');
-  var phoneField = document.getElementById('phone-field');
-  var useSaved = document.getElementById('use-saved');
+  function apply(data) {
+    if (!data || !data.status) return;
+    if (data.status === 'completed') {
+      announce(t('announce_completed'));
+      reloadPage();
+      return;
+    }
+    if (data.status !== 'processing') {
+      if (data.status === 'failed') announce(t('announce_failed'));
+      reloadPage();
+      return;
+    }
+    if (typeof data.expires_in === 'number') poller.expiresIn(data.expires_in);
+    setInstruction(data.payment_instruction);
+    var bank = setBankTransfer(data.bank_transfer);
+    if (data.client_secret && data.provider) {
+      openProvider(data.provider, data.client_secret, data.client_options || {});
+      return;
+    }
+    if (data.next_action === 'requires_pin') { showStep('pin'); return; }
+    if (data.next_action === 'requires_otp') { showStep('otp'); return; }
+    if (data.redirect_url && isExternal(data.redirect_url)) {
+      openAuth(data.redirect_url, data.redirect_kind);
+      return;
+    }
+    if (currentStep === 'provider' || currentStep === 'auth') return;
+    showStep(bank ? 'bank' : 'waiting');
+  }
+
+  // One poller per page: exponential backoff while nothing changes, faster
+  // retries after a change, paused while the tab is hidden.
+  var poller = (function () {
+    var url = body && body.dataset.poll;
+    var MIN = 1500, MAX = 10000, ERR_MAX = 20000, SLOW_AFTER = 120000;
+    var delay = MIN, failures = 0, timer = 0, inflight = false, stopped = !url;
+    var last = '', started = Date.now(), expiryTimer = 0;
+
+    function schedule(ms) {
+      clearTimeout(timer);
+      if (stopped || doc.hidden) return;
+      timer = setTimeout(tick, ms);
+    }
+
+    function tick() {
+      if (stopped || inflight) return;
+      inflight = true;
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var abort = setTimeout(function () { if (ctrl) ctrl.abort(); }, 15000);
+      fetch(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store', credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined })
+        .then(function (res) {
+          if (res.status === 404) { reloadPage(); return null; }
+          if (!res.ok) throw new Error('status ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          clearTimeout(abort);
+          inflight = false;
+          if (!data) return;
+          failures = 0;
+          show($('net-status'), false);
+          var sig = JSON.stringify(data);
+          delay = sig === last ? Math.min(MAX, Math.round(delay * 1.4)) : MIN;
+          last = sig;
+          apply(data);
+          show($('slow-note'), currentStep === 'waiting' && Date.now() - started > SLOW_AFTER);
+          schedule(delay);
+        })
+        .catch(function () {
+          clearTimeout(abort);
+          inflight = false;
+          failures++;
+          if (failures >= 2) show($('net-status'), true);
+          schedule(Math.min(ERR_MAX, MIN * Math.pow(2, failures)));
+        });
+    }
+
+    doc.addEventListener('visibilitychange', function () {
+      if (doc.hidden) { clearTimeout(timer); } else { delay = MIN; schedule(0); }
+    });
+    window.addEventListener('online', function () { failures = 0; delay = MIN; schedule(0); });
+
+    return {
+      start: function () { if (!stopped) schedule(0); },
+      now: function () { delay = MIN; schedule(0); },
+      stop: function () { stopped = true; clearTimeout(timer); clearTimeout(expiryTimer); },
+      // Reload when the session expires so the payer sees the expired page.
+      expiresIn: function (seconds) {
+        clearTimeout(expiryTimer);
+        expiryTimer = setTimeout(reloadPage, (seconds + 2) * 1000);
+      }
+    };
+  }());
+
+  if (body && body.dataset.poll) {
+    currentStep = initialStep();
+    poller.start();
+  }
+
+  // ---------------------------------------------------------------------
+  // Pay page: contacts, methods, submit
+  // ---------------------------------------------------------------------
+
+  var contactRadios = doc.querySelectorAll('input[name="contact_id"]');
+  var chips = doc.querySelectorAll('.method');
+  var cardFields = $('card-fields');
+  var phoneField = $('phone-field');
+  var useSaved = $('use-saved');
 
   function selectedContactKind() {
     for (var i = 0; i < contactRadios.length; i++) {
-      if (contactRadios[i].checked) {
-        return (contactRadios[i].getAttribute('data-kind') || '').toLowerCase();
-      }
+      if (contactRadios[i].checked) return (contactRadios[i].getAttribute('data-kind') || '').toLowerCase();
     }
     return '';
   }
@@ -328,120 +409,125 @@
   function selectedChip() {
     for (var i = 0; i < chips.length; i++) {
       var radio = chips[i].querySelector('input[type="radio"]');
-      if (radio && radio.checked && chips[i].style.display !== 'none') return chips[i];
+      if (radio && radio.checked && !chips[i].classList.contains('hidden')) return chips[i];
     }
     return null;
   }
 
+  function isCardChip(chip) {
+    return chip.getAttribute('data-card') === '1' || chip.getAttribute('data-embed') === '1';
+  }
+
+  // Email contacts pay by card only; phone contacts can use every method.
   function filterMethodsForContact() {
     var kind = selectedContactKind();
-    var firstVisible = null;
-    var anyCheckedVisible = false;
-    chips.forEach(function (chip) {
-      var isCard = chip.getAttribute('data-card') === '1' ||
-        chip.getAttribute('data-embed') === '1' ||
-        chip.getAttribute('data-key') === 'card';
-      // Email contact: card only. Phone (or unknown): all chips.
-      var allow = kind !== 'email' || isCard;
-      chip.style.display = allow ? '' : 'none';
+    var firstVisible = null, anyChecked = false;
+    Array.prototype.forEach.call(chips, function (chip) {
+      var allow = kind !== 'email' || isCardChip(chip);
+      show(chip, allow);
       var radio = chip.querySelector('input[type="radio"]');
-      if (!allow && radio) {
-        radio.checked = false;
-      }
-      if (allow && radio) {
+      if (!radio) return;
+      radio.disabled = !allow;
+      if (!allow) radio.checked = false;
+      if (allow) {
         if (!firstVisible) firstVisible = radio;
-        if (radio.checked) anyCheckedVisible = true;
+        if (radio.checked) anyChecked = true;
       }
     });
-    if (!anyCheckedVisible && firstVisible) {
-      firstVisible.checked = true;
-    }
+    if (!anyChecked && firstVisible) firstVisible.checked = true;
     syncMethodUI();
   }
 
   function syncMethodUI() {
     var chip = selectedChip();
     var embed = chip && chip.getAttribute('data-embed') === '1';
-    var key = chip && chip.getAttribute('data-key');
-    chips.forEach(function (c) { c.classList.remove('chip-selected'); });
-    if (chip) chip.classList.add('chip-selected');
-    if (cardFields) {
-      var showCard = embed && !(useSaved && useSaved.checked);
-      cardFields.classList.toggle('hidden', !showCard);
-    }
-    if (phoneField && key) {
-      // Guest free-text phone only for MoMo-style methods (profile path has no free-text).
-      phoneField.classList.toggle('hidden', embed || key === 'card');
-    }
+    Array.prototype.forEach.call(chips, function (c) { c.classList.toggle('chip-selected', c === chip); });
+    if (cardFields) show(cardFields, !!embed && !(useSaved && useSaved.checked) && !!(form && form.getAttribute('data-crypto')));
+    if (phoneField && chip) show(phoneField, !isCardChip(chip));
+    var phone = $('phone');
+    if (phone) phone.required = !!chip && !isCardChip(chip);
   }
 
-  contactRadios.forEach(function (r) {
-    r.addEventListener('change', filterMethodsForContact);
-  });
-  chips.forEach(function (chip) {
+  Array.prototype.forEach.call(contactRadios, function (r) { r.addEventListener('change', filterMethodsForContact); });
+  Array.prototype.forEach.call(chips, function (chip) {
     var radio = chip.querySelector('input[type="radio"]');
-    if (!radio) return;
-    radio.addEventListener('change', syncMethodUI);
+    if (radio) radio.addEventListener('change', syncMethodUI);
   });
-  if (useSaved) {
-    useSaved.addEventListener('change', syncMethodUI);
-  }
-  filterMethodsForContact();
+  if (useSaved) useSaved.addEventListener('change', syncMethodUI);
 
-  // --- card encryption on submit (AES-GCM, for providers that take encrypted card fields) ---
-  var form = document.getElementById('pay-form');
+  var form = $('pay-form');
+  if (chips.length) filterMethodsForContact();
+
+  // Focus the failure banner so keyboard and screen-reader users hear it.
+  var payError = $('pay-error');
+  if (payError) payError.focus({ preventScroll: true });
+
   if (form) {
     form.addEventListener('submit', function (ev) {
+      var btn = $('pay-btn');
+      if (form.dataset.sent === '1') { ev.preventDefault(); return; }
       var chip = selectedChip();
       var embed = chip && chip.getAttribute('data-embed') === '1';
-      if (!embed) return;
-      if (useSaved && useSaved.checked) return; // token path — no PAN
-
+      if (!embed || (useSaved && useSaved.checked) || !form.getAttribute('data-crypto')) {
+        form.dataset.sent = '1';
+        setBusy(btn, true);
+        return;
+      }
       ev.preventDefault();
-      var cryptoURL = form.getAttribute('data-crypto');
-      if (!cryptoURL) {
-        alert('Card encryption is not available. Please try again later.');
-        return;
-      }
-      var pan = (document.getElementById('card-number') || {}).value || '';
-      var exp = (document.getElementById('card-exp') || {}).value || '';
-      var cvv = (document.getElementById('card-cvv') || {}).value || '';
-      pan = pan.replace(/\s+/g, '');
-      var parts = exp.split('/');
-      var mm = (parts[0] || '').trim();
-      var yy = (parts[1] || '').trim();
-      if (yy.length === 4) yy = yy.slice(2);
-      if (pan.length < 12 || mm.length !== 2 || yy.length !== 2 || cvv.length < 3) {
-        alert('Please check your card details.');
-        return;
-      }
-      var btn = document.getElementById('pay-btn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Securing…'; }
-
-      fetch(cryptoURL)
-        .then(function (r) { return r.json(); })
-        .then(function (cfg) {
-          if (!cfg.encryption_key) throw new Error('no key');
-          return encryptCard(cfg.encryption_key, pan, mm, yy, cvv);
-        })
-        .then(function (enc) {
-          document.getElementById('enc-pan').value = enc.encrypted_card_number;
-          document.getElementById('enc-mm').value = enc.encrypted_expiry_month;
-          document.getElementById('enc-yy').value = enc.encrypted_expiry_year;
-          document.getElementById('enc-cvv').value = enc.encrypted_cvv;
-          document.getElementById('enc-nonce').value = enc.nonce;
-          // Clear cleartext before submit (defense in depth).
-          document.querySelectorAll('[data-clear-card]').forEach(function (el) {
-            el.value = '';
-            el.removeAttribute('name');
-          });
-          form.submit();
-        })
-        .catch(function () {
-          if (btn) { btn.disabled = false; btn.textContent = 'Pay'; }
-          alert('Could not secure card details. Please try again.');
-        });
+      encryptAndSubmit(btn);
     });
+    // Back/forward cache: a restored page must be usable again.
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted) { form.dataset.sent = ''; setBusy($('pay-btn'), false); }
+    });
+  }
+
+  function cardError(message) {
+    var el = $('card-error');
+    if (!el) return;
+    el.textContent = message || '';
+    show(el, !!message);
+  }
+
+  function encryptAndSubmit(btn) {
+    var pan = (($('card-number') || {}).value || '').replace(/\s+/g, '');
+    var exp = ($('card-exp') || {}).value || '';
+    var cvv = ($('card-cvv') || {}).value || '';
+    var parts = exp.split('/');
+    var mm = (parts[0] || '').trim();
+    var yy = (parts[1] || '').trim();
+    if (yy.length === 4) yy = yy.slice(2);
+    if (pan.length < 12 || mm.length !== 2 || yy.length !== 2 || cvv.length < 3) {
+      cardError(t('card_check'));
+      return;
+    }
+    cardError('');
+    form.dataset.sent = '1';
+    setBusy(btn, true);
+    fetch(form.getAttribute('data-crypto'), { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error('crypto'); return r.json(); })
+      .then(function (cfg) {
+        if (!cfg.encryption_key) throw new Error('no key');
+        return encryptCard(cfg.encryption_key, pan, mm, yy, cvv);
+      })
+      .then(function (enc) {
+        $('enc-pan').value = enc.encrypted_card_number;
+        $('enc-mm').value = enc.encrypted_expiry_month;
+        $('enc-yy').value = enc.encrypted_expiry_year;
+        $('enc-cvv').value = enc.encrypted_cvv;
+        $('enc-nonce').value = enc.nonce;
+        // Clear cleartext before submit (defence in depth).
+        Array.prototype.forEach.call(doc.querySelectorAll('[data-clear-card]'), function (el) {
+          el.value = '';
+          el.removeAttribute('name');
+        });
+        form.submit();
+      })
+      .catch(function () {
+        form.dataset.sent = '';
+        setBusy(btn, false);
+        cardError(t('card_encrypt_failed'));
+      });
   }
 
   function generateNonce(len) {
@@ -468,13 +554,11 @@
   }
 
   function encryptAESGCM(plain, keyB64, nonce) {
-    var keyBytes = b64ToBytes(keyB64);
-    return crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt'])
+    return crypto.subtle.importKey('raw', b64ToBytes(keyB64), { name: 'AES-GCM' }, false, ['encrypt'])
       .then(function (key) {
-        var iv = new TextEncoder().encode(nonce);
-        return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(plain));
+        return crypto.subtle.encrypt({ name: 'AES-GCM', iv: new TextEncoder().encode(nonce) }, key, new TextEncoder().encode(plain));
       })
-      .then(function (ct) { return bytesToB64(ct); });
+      .then(bytesToB64);
   }
 
   // AES-GCM must never reuse an IV under one key: each field gets its own
@@ -492,13 +576,10 @@
       encryptAESGCM(mm, keyB64, fieldIV(nonce, 1)),
       encryptAESGCM(yy, keyB64, fieldIV(nonce, 2)),
       encryptAESGCM(cvv, keyB64, fieldIV(nonce, 3))
-    ]).then(function (parts) {
+    ]).then(function (p) {
       return {
-        encrypted_card_number: parts[0],
-        encrypted_expiry_month: parts[1],
-        encrypted_expiry_year: parts[2],
-        encrypted_cvv: parts[3],
-        nonce: nonce
+        encrypted_card_number: p[0], encrypted_expiry_month: p[1], encrypted_expiry_year: p[2],
+        encrypted_cvv: p[3], nonce: nonce
       };
     });
   }

@@ -1,86 +1,113 @@
 {{template "layout_top" .}}
+{{template "summary" .}}
 
-<h2>{{t .Lang "confirm_title"}}</h2>
-<p class="hint">{{t .Lang "confirm_hint"}}</p>
-<div id="payment-instruction" class="banner info{{if not .PaymentInstruction}} hidden{{end}}">{{.PaymentInstruction}}</div>
-<div id="bank-transfer" class="bank-transfer{{if not .BankTransfer}} hidden{{end}}">
-  <h3>{{t .Lang "bank_transfer_title"}}</h3>
-  <dl>
-    <div><dt>{{t .Lang "bank_name"}}</dt><dd id="bt-bank">{{with .BankTransfer}}{{.BankName}}{{end}}</dd></div>
-    <div><dt>{{t .Lang "bank_account_number"}}</dt><dd id="bt-account" class="mono">{{with .BankTransfer}}{{.AccountNumber}}{{end}}</dd></div>
-    <div><dt>{{t .Lang "bank_account_name"}}</dt><dd id="bt-name">{{with .BankTransfer}}{{.AccountName}}{{end}}</dd></div>
-    <div><dt>{{t .Lang "bank_reference"}}</dt><dd id="bt-ref" class="mono">{{with .BankTransfer}}{{.Reference}}{{end}}</dd></div>
-    <div><dt>{{t .Lang "bank_expires"}}</dt><dd id="bt-expires">{{with .BankTransfer}}{{.ExpiresAt}}{{end}}</dd></div>
-  </dl>
-</div>
-<div id="provider-unavailable" class="banner error hidden" role="alert">{{t .Lang "provider_unavailable"}}</div>
+    <section class="panel" aria-labelledby="confirm-title">
+      {{- $step := "waiting"}}
+      {{- if eq .NextAction "requires_pin"}}{{$step = "pin"}}{{else if eq .NextAction "requires_otp"}}{{$step = "otp"}}{{else if .BankTransfer}}{{$step = "bank"}}{{end}}
 
-{{/* Card fields a provider's JS mounts on this page (checkout.js providerCheckouts).
-     The card never touches our servers: the provider tokenizes it (with 3-D Secure)
-     and only its token is posted to the authorize step. */}}
-<div id="provider-card" class="provider-card hidden">
-  <form id="provider-card-form" method="POST" action="{{.AuthorizeURL}}" class="auth-form" novalidate>
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="auth_type" value="payment_method">
-    <input type="hidden" name="payment_method_id" value="">
-    <div class="field">
-      <label for="pc-holder">{{t .Lang "card_holder"}}</label>
-      <input id="pc-holder" name="holder_name" type="text" autocomplete="cc-name" maxlength="160" required>
-    </div>
-    <div class="field">
-      <label id="pc-card-number-label">{{t .Lang "card_number"}}</label>
-      <div id="pc-card-number" class="provider-field" aria-labelledby="pc-card-number-label"></div>
-    </div>
-    <div class="card-row">
-      <div class="field">
-        <label id="pc-expiry-label">{{t .Lang "card_expiry"}}</label>
-        <div id="pc-expiry" class="provider-field" aria-labelledby="pc-expiry-label"></div>
+      <div class="banner error hidden" id="provider-unavailable" role="alert">
+        {{template "icon_alert"}}<div><span class="banner-text">{{t .Lang "provider_unavailable"}}</span></div>
       </div>
-      <div class="field">
-        <label id="pc-cvv-label">{{t .Lang "card_cvv"}}</label>
-        <div id="pc-cvv" class="provider-field" aria-labelledby="pc-cvv-label"></div>
+      <div class="banner warn hidden" id="net-status" role="status">
+        {{template "icon_info"}}<div><span class="banner-text">{{t .Lang "reconnecting"}}</span></div>
       </div>
-    </div>
-    <label id="pc-save" class="consent hidden"><input type="checkbox" name="recurring" value="true"> {{t .Lang "card_save_consent"}}</label>
-    <p id="pc-error" class="banner error hidden" role="alert" data-declined="{{t .Lang "card_declined"}}"></p>
-    <button type="submit" class="btn-primary" id="pc-submit" disabled>{{t .Lang "pay_button"}}{{if .AmountDisplay}} {{.AmountDisplay}}{{end}}</button>
-    <p class="hint secure-hint">{{t .Lang "card_provider_hint"}}</p>
-  </form>
-</div>
-<p class="hint redirect-hint">{{t .Lang "redirect_hint"}}</p>
-<div class="spinner" aria-label="loading"></div>
 
-{{/* 3DS: prefer in-page frame when bank allows; status poll also may top-level redirect */}}
-<div id="auth-frame-wrap" class="auth-frame-wrap hidden">
-  <iframe id="auth-frame" title="Secure authentication" class="auth-frame" sandbox="allow-scripts allow-forms allow-same-origin allow-top-navigation-by-user-activation"></iframe>
-</div>
+      <p id="payment-instruction" class="instruction{{if not .PaymentInstruction}} hidden{{end}}" role="status">{{.PaymentInstruction}}</p>
 
-{{/* PIN / OTP stay on our domain */}}
-<div id="auth-pin" class="auth-step{{if ne .NextAction "requires_pin"}} hidden{{end}}">
-  <form method="POST" action="{{.AuthorizeURL}}" class="auth-form">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="auth_type" value="pin">
-    <div class="field">
-      <label for="pin">{{t .Lang "card_pin"}}</label>
-      <input id="pin" name="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" required>
-    </div>
-    <button type="submit" class="btn-primary">{{t .Lang "continue"}}</button>
-  </form>
-</div>
+      {{/* Waiting for the payer to approve (phone prompt, provider page). */}}
+      <div class="step step-waiting{{if ne $step "waiting"}} hidden{{end}}" id="step-waiting">
+        <div class="pulse" aria-hidden="true"><span></span></div>
+        <h2 id="confirm-title" class="step-title">{{t .Lang "waiting_title"}}</h2>
+        <p class="step-hint">{{t .Lang "waiting_hint"}}</p>
+        <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>
+      </div>
 
-<div id="auth-otp" class="auth-step{{if ne .NextAction "requires_otp"}} hidden{{end}}">
-  <form method="POST" action="{{.AuthorizeURL}}" class="auth-form">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="auth_type" value="otp">
-    <div class="field">
-      <label for="otp">{{t .Lang "card_otp"}}</label>
-      <input id="otp" name="otp" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required>
-    </div>
-    <button type="submit" class="btn-primary">{{t .Lang "continue"}}</button>
-  </form>
-</div>
+      {{/* Push payments: account details the payer transfers into. */}}
+      <div id="bank-transfer" class="step bank-transfer{{if not .BankTransfer}} hidden{{end}}">
+        <h2 class="step-title">{{t .Lang "bank_transfer_title"}}</h2>
+        <dl class="details">
+          <div><dt>{{t .Lang "bank_name"}}</dt><dd id="bt-bank">{{with .BankTransfer}}{{.BankName}}{{end}}</dd></div>
+          <div><dt>{{t .Lang "bank_account_number"}}</dt><dd><span id="bt-account" class="mono">{{with .BankTransfer}}{{.AccountNumber}}{{end}}</span><button type="button" class="copy-btn" data-copy="bt-account">{{t .Lang "copy"}}</button></dd></div>
+          <div><dt>{{t .Lang "bank_account_name"}}</dt><dd id="bt-name">{{with .BankTransfer}}{{.AccountName}}{{end}}</dd></div>
+          <div><dt>{{t .Lang "bank_reference"}}</dt><dd><span id="bt-ref" class="mono">{{with .BankTransfer}}{{.Reference}}{{end}}</span><button type="button" class="copy-btn" data-copy="bt-ref">{{t .Lang "copy"}}</button></dd></div>
+          <div><dt>{{t .Lang "bank_expires"}}</dt><dd id="bt-expires">{{with .BankTransfer}}{{.ExpiresAt}}{{end}}</dd></div>
+        </dl>
+      </div>
 
-<a href="/c/{{.SessionRef}}" class="retry-link">{{t .Lang "retry"}}</a>
-{{if .CancelURL}}<a href="{{.CancelURL}}" class="return-link cancel-link">{{t .Lang "cancel_return"}}</a>{{end}}
+      {{/* Card fields a provider's JS mounts on this page (static/providers/<name>.js).
+           The card never touches our servers: the provider tokenizes it (with 3-D Secure)
+           and only its token is posted to the authorize step. */}}
+      <div id="provider-card" class="step provider-card hidden">
+        <h2 class="step-title">{{t .Lang "card_number"}}</h2>
+        <form id="provider-card-form" method="POST" action="{{.AuthorizeURL}}" class="auth-form" novalidate>
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="auth_type" value="payment_method">
+          <input type="hidden" name="payment_method_id" value="">
+          <div class="field">
+            <label for="pc-holder">{{t .Lang "card_holder"}}</label>
+            <input id="pc-holder" name="holder_name" type="text" autocomplete="cc-name" maxlength="160" required>
+          </div>
+          <div class="field">
+            <label id="pc-card-number-label">{{t .Lang "card_number"}}</label>
+            <div id="pc-card-number" class="provider-field" aria-labelledby="pc-card-number-label"></div>
+          </div>
+          <div class="card-row">
+            <div class="field">
+              <label id="pc-expiry-label">{{t .Lang "card_expiry"}}</label>
+              <div id="pc-expiry" class="provider-field" aria-labelledby="pc-expiry-label"></div>
+            </div>
+            <div class="field">
+              <label id="pc-cvv-label">{{t .Lang "card_cvv"}}</label>
+              <div id="pc-cvv" class="provider-field" aria-labelledby="pc-cvv-label"></div>
+            </div>
+          </div>
+          <label id="pc-save" class="check consent hidden"><input type="checkbox" name="recurring" value="true"> <span>{{t .Lang "card_save_consent"}}</span></label>
+          <p id="pc-error" class="banner error hidden" role="alert"></p>
+          <button type="submit" class="btn btn-primary btn-block" id="pc-submit" disabled>
+            <span class="btn-label">{{t .Lang "pay_button"}}{{with .AmountDisplay}} {{.}}{{end}}</span>
+            {{template "icon_arrow"}}
+          </button>
+          <p class="field-hint secure-hint">{{template "icon_lock"}} {{t .Lang "card_provider_hint"}}</p>
+        </form>
+      </div>
+
+      {{/* 3-D Secure: in-page frame when the bank allows it; otherwise a top-level redirect. */}}
+      <div id="auth-frame-wrap" class="step auth-frame-wrap hidden">
+        <h2 class="step-title">{{t .Lang "auth_title"}}</h2>
+        <iframe id="auth-frame" title="{{t .Lang "auth_title"}}" class="auth-frame" sandbox="allow-scripts allow-forms allow-same-origin allow-top-navigation-by-user-activation"></iframe>
+      </div>
+
+      {{/* PIN / OTP stay on our domain. */}}
+      <div id="auth-pin" class="step auth-step{{if ne $step "pin"}} hidden{{end}}">
+        <form method="POST" action="{{.AuthorizeURL}}" class="auth-form" data-step-form>
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="auth_type" value="pin">
+          <div class="field">
+            <label for="pin">{{t .Lang "card_pin"}}</label>
+            <input id="pin" name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block"><span class="btn-label">{{t .Lang "continue"}}</span>{{template "icon_arrow"}}</button>
+        </form>
+      </div>
+
+      <div id="auth-otp" class="step auth-step{{if ne $step "otp"}} hidden{{end}}">
+        <form method="POST" action="{{.AuthorizeURL}}" class="auth-form" data-step-form>
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="auth_type" value="otp">
+          <div class="field">
+            <label for="otp">{{t .Lang "card_otp"}}</label>
+            <input id="otp" name="otp" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block"><span class="btn-label">{{t .Lang "continue"}}</span>{{template "icon_arrow"}}</button>
+        </form>
+      </div>
+
+      <p class="panel-foot">
+        <a href="/c/{{.SessionRef}}" class="link-quiet retry-link">{{t .Lang "refresh_status"}}</a>
+        {{- if .CancelURL}}
+        <a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a>
+        {{- end}}
+      </p>
+    </section>
 
 {{template "layout_bottom" .}}

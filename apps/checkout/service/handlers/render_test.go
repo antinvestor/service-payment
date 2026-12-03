@@ -137,9 +137,10 @@ func samplePageData(lang, page string) handlers.PageData {
 	return handlers.PageData{
 		Lang:          lang,
 		SessionRef:    "sess-001",
-		MerchantName:  "Acme Shop",
+		ItemName:      "Acme Shop",
 		Description:   "Test payment",
-		AmountDisplay: "KES 100.00",
+		AmountDisplay: "KES\u00a0100",
+		Amount:        handlers.Amount{Currency: "KES", Number: "100"},
 		Variable:      false,
 		Currency:      "KES",
 		PayerName:     "Alice",

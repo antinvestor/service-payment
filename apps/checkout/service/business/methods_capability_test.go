@@ -170,3 +170,19 @@ func TestHTTPCapabilityFetcher(t *testing.T) {
 	_, err = fetch(t.Context(), srv.URL+collection.CapabilityPath)
 	require.Error(t, err)
 }
+
+// TestResolve_TravelerFallbackKeepsCurrencyPairing: with pawaPay the only
+// rail, a Ghanaian number in UGX is offered nothing rather than a rail that
+// cannot charge it.
+func TestResolve_TravelerFallbackKeepsCurrencyPairing(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("pawapay", `[{"key":"mobile_money","route":"pawapay",`+
+		`"method_type":"mobile_money","capability_url":"http://pawapay/capability"}]`)
+	require.NoError(t, err)
+	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
+		return sandboxCapability(), nil
+	})
+
+	assert.Empty(t, reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "233241234567"}).Available)
+	assert.Equal(t, "mobile_money",
+		reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "256771234567"}).Selected.Key)
+}

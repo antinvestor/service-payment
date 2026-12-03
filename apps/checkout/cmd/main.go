@@ -162,7 +162,6 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	if registry.HasCapabilities() {
 		fetch := business.HTTPCapabilityFetcher(
 			frameclient.NewHTTPClient(ctx, frameclient.WithHTTPTimeout(capabilityHTTPTimeout)))
-		registry.RefreshCapabilities(ctx, fetch)
 		go runCapabilityRefresh(ctx, registry, fetch, workMan)
 	}
 
@@ -282,39 +281,6 @@ func setupProfileClient(
 // primitive, so the ticker loop IS the scheduler. The actual sweep work executes
 // on the managed worker pool — not in this goroutine — conforming to the repo
 // no-raw-goroutines-for-work rule. A missed tick on shutdown is harmless.
-// capabilityHTTPTimeout bounds one read of an integration's capability;
-// capabilityRefreshInterval is how often they are read.
-const (
-	capabilityHTTPTimeout     = 5 * time.Second
-	capabilityRefreshInterval = 5 * time.Minute
-)
-
-// runCapabilityRefresh re-reads the methods' capabilities periodically; like
-// runSweeper, the goroutine only schedules and the read runs as a workerpool job.
-func runCapabilityRefresh(
-	ctx context.Context,
-	registry *business.MethodRegistry,
-	fetch business.CapabilityFetcher,
-	workMan workerpool.Manager,
-) {
-	ticker := time.NewTicker(capabilityRefreshInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
-				registry.RefreshCapabilities(jobCtx, fetch)
-				return nil
-			})
-			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
-				util.Log(ctx).WithError(err).Warn("could not submit capability refresh")
-			}
-		}
-	}
-}
-
 func runSweeper(
 	ctx context.Context,
 	cfg *aconfig.CheckoutConfig,
@@ -343,6 +309,43 @@ func runSweeper(
 			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
 				util.Log(ctx).WithError(err).Warn("could not submit sweep job")
 			}
+		}
+	}
+}
+
+// capabilityHTTPTimeout bounds one read of an integration's capability;
+// capabilityRefreshInterval is how often they are read.
+const (
+	capabilityHTTPTimeout     = 5 * time.Second
+	capabilityRefreshInterval = 5 * time.Minute
+)
+
+// runCapabilityRefresh re-reads the methods' capabilities periodically; like
+// runSweeper, the goroutine only schedules and the read runs as a workerpool job.
+func runCapabilityRefresh(
+	ctx context.Context,
+	registry *business.MethodRegistry,
+	fetch business.CapabilityFetcher,
+	workMan workerpool.Manager,
+) {
+	refresh := func() {
+		job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+			registry.RefreshCapabilities(jobCtx, fetch)
+			return nil
+		})
+		if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+			util.Log(ctx).WithError(err).Warn("could not submit capability refresh")
+		}
+	}
+	refresh() // at start; the methods stay hidden until the first answer
+	ticker := time.NewTicker(capabilityRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refresh()
 		}
 	}
 }

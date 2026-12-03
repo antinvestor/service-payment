@@ -580,6 +580,11 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 			if !MethodAcceptsCurrency(m, currency) || !MethodAcceptsAmount(m, f.Amount) {
 				continue
 			}
+			// Never a rail whose locality for this payer cannot take the
+			// currency (a Ghanaian number in UGX): it would fail at the provider.
+			if !localityAccepts(m, phones, country, currency) {
+				continue
+			}
 			if m.RequiresProductID && !f.HasProductID {
 				continue
 			}

@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -231,21 +230,5 @@ func settleAttemptCount(d data.JSONMap) int {
 	if d == nil {
 		return 0
 	}
-	v, ok := d[InvoiceDataSettleAttemptCount]
-	if !ok {
-		return 0
-	}
-	switch t := v.(type) {
-	case int:
-		return t
-	case int64:
-		return int(t)
-	case float64:
-		return int(t)
-	case string:
-		n, _ := strconv.Atoi(t)
-		return n
-	default:
-		return 0
-	}
+	return dataInt(d[InvoiceDataSettleAttemptCount])
 }

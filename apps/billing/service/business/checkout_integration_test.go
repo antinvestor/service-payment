@@ -207,6 +207,15 @@ type checkoutTestHarness struct {
 
 func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 	t.Helper()
+	// M-PESA from the descriptor plus Polar so provider plans can open checkout.
+	return newCheckoutTestHarnessWithRoutes(t, "mpesa,polar",
+		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`)
+}
+
+// newCheckoutTestHarnessWithRoutes runs the checkout service with the
+// given CHECKOUT_ROUTES / CHECKOUT_METHODS.
+func newCheckoutTestHarnessWithRoutes(t *testing.T, routes, methodsJSON string) *checkoutTestHarness {
+	t.Helper()
 
 	sessionRepo := newFakeCheckoutSessionRepo()
 	linkRepo := newFakeCheckoutLinkRepo()
@@ -217,12 +226,11 @@ func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 		SessionTTLMinutes:      30,
 		MaxAttempts:            3,
 		AttemptCooldownSeconds: 20,
-		MethodsJSON:            `[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`,
+		MethodsJSON:            methodsJSON,
 		PublicBaseURL:          "http://localhost:8080",
 	}
 
-	// M-PESA from the descriptor plus Polar so provider plans can open checkout.
-	reg, err := checkoutBusiness.BuildMethodRegistry("mpesa,polar", "")
+	reg, err := checkoutBusiness.BuildMethodRegistry(routes, "")
 	require.NoError(t, err)
 
 	biz := checkoutBusiness.NewCheckoutBusiness(cfg, reg, sessionRepo, linkRepo, payCli, profCli, nil)

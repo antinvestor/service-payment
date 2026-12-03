@@ -447,17 +447,10 @@ func (b *collectionBusiness) ConfirmPayment(
 		}
 		if sub, getErr := b.subBiz.GetSubscription(ctx, invoice.SubscriptionID); getErr == nil {
 			subState = sub.State
-			// Notify product integrators that this subscription invoice was paid.
 			if invoice.State == models.InvoiceStatePaid {
-				b.bootstrapPeriodAndInstrument(ctx, sub, invoice)
-				// Reload after patch for accurate NotifyBilled data.
-				if fresh, g2 := b.subBiz.GetSubscription(ctx, invoice.SubscriptionID); g2 == nil {
-					sub = fresh
-					subState = sub.State
+				if applied := b.applyPaidInvoice(ctx, sub, invoice); applied != nil {
+					subState = applied.State
 				}
-				b.subBiz.NotifyBilled(ctx, sub, invoice.GetID())
-				// First successful pay → schedule per-sub Trustage renew reminder.
-				b.syncRenewalReminder(ctx, sub)
 			}
 		}
 	}
@@ -476,46 +469,115 @@ func (b *collectionBusiness) ConfirmPayment(
 	}, nil
 }
 
-// bootstrapPeriodAndInstrument pins currentPeriodEnd and COF instrument after
-// a successful interactive pay so silent renewals need no browser.
+// applyPaidInvoice carries a paid invoice onto its subscription. A renewal
+// invoice advances the paid-through period; any other subscription invoice
+// (signup, usage) pins the first period when none is set. Either way
+// subscription.billed goes out once per invoice and the renewal reminder is
+// re-planned, so a replayed ConfirmPayment changes nothing. Failures are
+// logged: payment capture is already the source of truth.
+func (b *collectionBusiness) applyPaidInvoice(
+	ctx context.Context,
+	sub *models.Subscription,
+	invoice *models.Invoice,
+) *models.Subscription {
+	applier := paidInvoiceApplier{subBiz: b.subBiz, invoiceRepo: b.invoiceRepo, scheduler: b.scheduler}
+	log := util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("invoice_id", invoice.GetID())
+
+	renewal, err := b.isRenewalInvoice(ctx, invoice)
+	if err != nil {
+		// Unknown invoice kind: apply nothing and keep the billed marker
+		// free, so a replayed confirm or the renewal run applies it.
+		log.WithError(err).Warn("could not classify paid invoice; subscription left for a retry")
+		return nil
+	}
+	if renewal {
+		fresh, err := applier.applyRenewalPaid(ctx, sub.GetID(), invoice, invoice.PeriodEnd)
+		if err != nil {
+			log.WithError(err).Warn("could not apply paid renewal invoice to subscription")
+			return nil
+		}
+		return fresh
+	}
+
+	fresh, pinned := b.bootstrapPeriodAndInstrument(ctx, sub, invoice)
+	if fresh == nil {
+		return nil // logged; the billed marker stays free for a retry
+	}
+	billed := applier.notifyBilledOnce(ctx, fresh, invoice.GetID())
+	if pinned || billed {
+		// First successful pay → schedule per-sub Trustage renew reminder.
+		applier.syncReminder(ctx, fresh)
+	}
+	return fresh
+}
+
+// isRenewalInvoice reports whether the invoice was raised by the renewal
+// processor for a subscription period.
+func (b *collectionBusiness) isRenewalInvoice(ctx context.Context, invoice *models.Invoice) (bool, error) {
+	if b.runRepo == nil || invoice.BillingRunID == "" {
+		return false, nil
+	}
+	run, err := b.runRepo.GetByID(ctx, invoice.BillingRunID)
+	if err != nil {
+		return false, fmt.Errorf("load billing run %s: %w", invoice.BillingRunID, err)
+	}
+	source, _ := run.Data["source"].(string)
+	return source == BillingRunSourceRenewal, nil
+}
+
+// bootstrapPeriodAndInstrument pins the first currentPeriodEnd and the COF
+// instrument after the first successful interactive pay so renewals can be
+// planned. The dunning bookkeeping is reset only with that first pin: a
+// late replay of the signup confirm must not wipe an in-flight renewal's
+// attempt count or invoice link. It returns the stored row and whether this
+// call pinned the period.
 func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 	ctx context.Context,
 	sub *models.Subscription,
 	invoice *models.Invoice,
-) {
+) (*models.Subscription, bool) {
 	if sub == nil {
-		return
-	}
-	patch := map[string]any{}
-	// First period end = now + 1 calendar month (matches product monthly plans).
-	if _, has := sub.Data[models.SubDataCurrentPeriodEnd]; !has {
-		pe := time.Now().UTC().AddDate(0, 1, 0)
-		if !sub.BillingAnchor.IsZero() {
-			pe = sub.BillingAnchor.UTC().AddDate(0, 1, 0)
-		}
-		patch[models.SubDataCurrentPeriodEnd] = pe.Format(time.RFC3339)
-	}
-	patch[models.SubDataRenewAttemptCount] = 0
-	if invoice != nil {
-		patch[models.SubDataLastRenewInvoiceID] = invoice.GetID()
+		return nil, false
 	}
 	// Pin instrument from profile checkout clues when not already on the sub.
+	var inst *SavedInstrument
 	if instrumentFromData(sub.Data) == nil && b.instruments != nil {
-		if inst, err := b.instruments.ResolveInstrument(ctx, sub); err == nil && inst != nil {
+		if resolved, err := b.instruments.ResolveInstrument(ctx, sub); err == nil {
+			inst = resolved
+		}
+	}
+	pinned := false
+	fresh, _, err := b.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		pinned = false
+		patch := map[string]any{}
+		if _, has := cur.Data[models.SubDataCurrentPeriodEnd]; !has {
+			// First period end = anchor + 1 calendar month (monthly plans).
+			pe := time.Now().UTC().AddDate(0, 1, 0)
+			if !cur.BillingAnchor.IsZero() {
+				pe = cur.BillingAnchor.UTC().AddDate(0, 1, 0)
+			}
+			patch[models.SubDataCurrentPeriodEnd] = pe.Format(time.RFC3339)
+			patch[models.SubDataRenewAttemptCount] = 0
+			if invoice != nil {
+				patch[models.SubDataLastRenewInvoiceID] = invoice.GetID()
+			}
+			pinned = true
+		}
+		if inst != nil && instrumentFromData(cur.Data) == nil {
 			patch[models.SubDataPaymentMethodID] = inst.PaymentMethodID
 			patch[models.SubDataProviderCustomerID] = inst.CustomerID
 			if inst.Provider != "" {
 				patch[models.SubDataPaymentProvider] = inst.Provider
 			}
 		}
-	}
-	if len(patch) == 0 {
-		return
-	}
-	if _, err := b.subBiz.PatchSubscriptionData(ctx, sub.GetID(), patch); err != nil {
+		return patch
+	})
+	if err != nil {
 		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
 			Warn("could not bootstrap period/instrument after payment")
+		return nil, false
 	}
+	return fresh, pinned
 }
 
 // postCashIfNeeded posts Debit Cash / Credit AR once per invoice.
@@ -569,6 +631,38 @@ func (b *collectionBusiness) validateStartSubscriptionInput(in StartSubscription
 	return nil
 }
 
+// reservedSubscriptionDataKeys are Subscription.Data keys caller metadata
+// may not set: a product could otherwise forge a paid-through date, a
+// cancel flag, dunning counters or provider-managed collection.
+var reservedSubscriptionDataKeys = map[string]struct{}{
+	models.SubDataExternalEntityID:       {},
+	models.SubDataExternalEntityType:     {},
+	models.SubDataIntegrationRouteID:     {},
+	models.SubDataSignupInvoiceID:        {},
+	models.SubDataPaymentMethodID:        {},
+	models.SubDataProviderCustomerID:     {},
+	models.SubDataPaymentProvider:        {},
+	models.SubDataCancelAtPeriodEnd:      {},
+	models.SubDataCurrentPeriodEnd:       {},
+	models.SubDataLastRenewAttemptAt:     {},
+	models.SubDataRenewAttemptCount:      {},
+	models.SubDataLastRenewInvoiceID:     {},
+	models.SubDataRenewPeriodKey:         {},
+	models.SubDataLastRenewError:         {},
+	models.SubDataNextRenewAt:            {},
+	models.SubDataTrustageRenewWorkflow:  {},
+	models.SubDataCollectionMode:         {},
+	models.SubDataExternalSubscriptionID: {},
+	models.SubDataExternalProductID:      {},
+	models.SubDataProviderStatus:         {},
+	models.SubDataProviderEventAt:        {},
+	models.SubDataLastProviderOrderID:    {},
+	models.SubDataCheckoutSessionRef:     {},
+	PolarDataKeyProductID:                {},
+	PolarDataKeySubscriptionID:           {},
+	PolarDataKeyStatus:                   {},
+}
+
 // buildSubscriptionData packs external-entity integration fields into Data.
 func buildSubscriptionData(in StartSubscriptionInput) data.JSONMap {
 	out := data.JSONMap{}
@@ -577,11 +671,9 @@ func buildSubscriptionData(in StartSubscriptionInput) data.JSONMap {
 		if k == "" || v == "" {
 			continue
 		}
-		// Reserved keys are set from first-class fields below.
-		if k == models.SubDataExternalEntityID ||
-			k == models.SubDataExternalEntityType ||
-			k == models.SubDataIntegrationRouteID ||
-			k == models.SubDataSignupInvoiceID {
+		// Reserved keys are set from first-class fields below or owned by
+		// billing (period, dunning, instrument, provider state).
+		if _, reserved := reservedSubscriptionDataKeys[k]; reserved {
 			continue
 		}
 		out[k] = v
@@ -637,7 +729,7 @@ func (b *collectionBusiness) createUpfrontInvoice(
 	components []*models.Component,
 	_ decimalx.Decimal,
 ) (*models.Invoice, error) {
-	now := time.Now()
+	now := time.Now().UTC()
 	// First period: billing anchor → +1 month (calendar).
 	periodEnd := now.AddDate(0, 1, 0)
 	idempotency := fmt.Sprintf("signup:%s:%s", sub.GetID(), now.Format("2006-01-02"))

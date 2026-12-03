@@ -718,3 +718,40 @@ func (ts *CheckoutIntegrationSuite) TestBillingWorkflow_SettleInvoiceFromCheckou
 // Ensure InvoiceRepo is exposed in ServiceResources for the test.
 // (If it's not already there, this compilation error tells us to add it.)
 var _ = (*billingTests.ServiceResources)(nil)
+
+// TestSettleFromCheckout_LegacyPaidInvoiceIsNotReceiptedAgain: an invoice
+// paid before receipts existed, replayed through the session that paid
+// it, gets no retroactive receipt.
+func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_LegacyPaidInvoiceIsNotReceiptedAgain() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		ch := newCheckoutTestHarness(t)
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+
+		inv := makeIssuedInvoice(t, ctx, resources, util.IDString(), "15.00")
+		checkout, err := integ.CreateInvoiceCheckout(ctx, inv.GetID(), business.CheckoutOptions{})
+		require.NoError(t, err)
+		session := ch.sessionRepo.sessions[checkout.SessionRef]
+		require.NotNil(t, session)
+		session.Status = checkoutModels.SessionStatusCompleted
+		session.PromptID = "prompt-" + util.IDString()
+
+		// Paid the legacy way: state and session only, no receipt.
+		stored, err := resources.InvoiceRepo.GetByID(ctx, inv.GetID())
+		require.NoError(t, err)
+		stored.State = models.InvoiceStatePaid
+		if stored.Data == nil {
+			stored.Data = data.JSONMap{}
+		}
+		stored.Data[business.InvoiceDataCheckoutSessionRef] = checkout.SessionRef
+		_, err = resources.InvoiceRepo.Update(ctx, stored)
+		require.NoError(t, err)
+
+		_, err = integ.SettleFromCheckout(ctx, checkout.SessionRef)
+		require.NoError(t, err)
+		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Empty(t, receipts, "no retroactive receipt for a legacy payment")
+	})
+}

@@ -29,6 +29,8 @@ var (
 	planSearchColumns           = modelColumns(&models.Plan{}, "")
 	discountSearchColumns       = modelColumns(&models.Discount{}, "")
 	invoiceSearchColumns        = modelColumns(&models.Invoice{}, "")
+	receiptSearchColumns        = modelColumns(&models.Receipt{}, "")
+	creditNoteSearchColumns     = modelColumns(&models.CreditNote{}, "")
 	subscriptionSearchColumns   = modelColumns(&models.Subscription{}, "")
 	usageEventSearchColumns     = modelColumns(&models.UsageEvent{}, "")
 )

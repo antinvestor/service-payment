@@ -1,0 +1,257 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package handlers
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"buf.build/gen/go/antinvestor/billing/connectrpc/go/v2/v1/billingv1connect"
+	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"connectrpc.com/connect/v2"
+	"github.com/antinvestor/service-payments/apps/billing/service/business"
+	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/util/decimalx"
+	utilmoney "github.com/pitabwire/util/moneyx"
+)
+
+// documentError maps the document engine's errors to Connect codes.
+func documentError(err error) error {
+	switch {
+	case errors.Is(err, business.ErrInvalidInvoice),
+		errors.Is(err, business.ErrInvalidCreditNote),
+		errors.Is(err, business.ErrCurrencyMismatch):
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	case errors.Is(err, business.ErrCreditExceedsInvoice),
+		errors.Is(err, business.ErrPartPaymentNotAllowed),
+		errors.Is(err, business.ErrPaymentReceiptedElsewhere),
+		errors.Is(err, business.ErrSessionNotForInvoice),
+		errors.Is(err, business.ErrCheckoutNotCompleted):
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error())
+	default:
+		return toConnectError(err)
+	}
+}
+
+func decimalFromString(s string) (decimalx.Decimal, error) {
+	if s == "" {
+		return decimalx.Zero(), nil
+	}
+	return decimalx.NewFromString(s)
+}
+
+func (s *BillingServer) CreateInvoice(
+	ctx context.Context,
+	req *billingv1.CreateInvoiceRequest,
+) (*billingv1.CreateInvoiceResponse, error) {
+	in := business.CreateInvoiceInput{
+		SourceType:       req.GetSourceType(),
+		SourceRef:        req.GetSourceRef(),
+		ProfileID:        req.GetProfileId(),
+		ContactID:        req.GetContactId(),
+		Currency:         req.GetCurrency(),
+		PaymentTermsDays: int(req.GetPaymentTermsDays()),
+		Issue:            req.GetIssue(),
+		Deliver:          req.GetDeliver(),
+		AllowPartPayment: req.GetAllowPartPayment(),
+		Data:             structToJSONMap(req.GetData()),
+	}
+	for _, l := range req.GetLines() {
+		qty, err := decimalFromString(l.GetQuantity())
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "quantity: "+err.Error())
+		}
+		rate, err := decimalFromString(l.GetTaxRate())
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "tax_rate: "+err.Error())
+		}
+		if !moneyInCurrency(l.GetUnitPrice(), req.GetCurrency()) ||
+			(l.GetDiscountAmount() != nil && !moneyInCurrency(l.GetDiscountAmount(), req.GetCurrency())) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "line amounts must be in the invoice currency")
+		}
+		discount := decimalx.Zero()
+		if l.GetDiscountAmount() != nil {
+			discount = utilmoney.FromMoney(l.GetDiscountAmount())
+		}
+		in.Lines = append(in.Lines, business.InvoiceLineInput{
+			Description:  l.GetDescription(),
+			Quantity:     qty,
+			UnitPrice:    utilmoney.FromMoney(l.GetUnitPrice()),
+			Discount:     discount,
+			ItemType:     l.GetItemType(),
+			ItemRef:      l.GetItemRef(),
+			TaxCode:      l.GetTaxCode(),
+			TaxRate:      rate,
+			TaxInclusive: l.GetTaxInclusive(),
+			Data:         structToJSONMap(l.GetData()),
+		})
+	}
+	inv, created, err := s.Invoice.CreateInvoice(ctx, in)
+	if err != nil {
+		return nil, documentError(err)
+	}
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return &billingv1.CreateInvoiceResponse{Data: out, Created: created}, nil
+}
+
+func moneyInCurrency(m *commonv1.Money, currency string) bool {
+	return m != nil && (m.GetCurrencyCode() == "" ||
+		strings.EqualFold(strings.TrimSpace(m.GetCurrencyCode()), strings.TrimSpace(currency)))
+}
+
+func (s *BillingServer) IssueCreditNote(
+	ctx context.Context,
+	req *billingv1.IssueCreditNoteRequest,
+) (*billingv1.IssueCreditNoteResponse, error) {
+	in := business.CreditNoteInput{
+		Reason:      creditNoteReasonFromProto(req.GetReason()),
+		Amount:      utilmoney.FromMoney(req.GetAmount()),
+		Currency:    req.GetAmount().GetCurrencyCode(),
+		Description: req.GetDescription(),
+		Reference:   req.GetReference(),
+		PromptID:    req.GetPromptId(),
+		RefundID:    req.GetRefundId(),
+		ReceiptID:   req.GetReceiptId(),
+	}
+	if in.ReceiptID != "" {
+		receipt, err := s.Invoice.GetReceipt(ctx, in.ReceiptID)
+		if err != nil {
+			return nil, toConnectError(err)
+		}
+		if receipt.InvoiceID != req.GetInvoiceId() {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "receipt does not belong to this invoice")
+		}
+		if in.PromptID == "" {
+			in.PromptID = receipt.PromptID
+		}
+	}
+	cn, inv, err := s.Invoice.IssueCreditNote(ctx, req.GetInvoiceId(), in)
+	if err != nil {
+		return nil, documentError(err)
+	}
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return &billingv1.IssueCreditNoteResponse{
+		Data:    creditNoteToProto(cn, inv.InvoiceNumber),
+		Invoice: out,
+	}, nil
+}
+
+func (s *BillingServer) invoiceNumber(ctx context.Context, invoiceID string) string {
+	inv, err := s.InvoiceSearch.GetByID(ctx, invoiceID)
+	if err != nil {
+		return ""
+	}
+	return inv.InvoiceNumber
+}
+
+func (s *BillingServer) GetReceipt(
+	ctx context.Context,
+	req *billingv1.GetReceiptRequest,
+) (*billingv1.GetReceiptResponse, error) {
+	r, err := s.Invoice.GetReceipt(ctx, req.GetId())
+	if err != nil {
+		return nil, notFoundOr(err)
+	}
+	return &billingv1.GetReceiptResponse{Data: receiptToProto(r, s.invoiceNumber(ctx, r.InvoiceID))}, nil
+}
+
+func (s *BillingServer) GetCreditNote(
+	ctx context.Context,
+	req *billingv1.GetCreditNoteRequest,
+) (*billingv1.GetCreditNoteResponse, error) {
+	cn, err := s.Invoice.GetCreditNote(ctx, req.GetId())
+	if err != nil {
+		return nil, notFoundOr(err)
+	}
+	return &billingv1.GetCreditNoteResponse{Data: creditNoteToProto(cn, s.invoiceNumber(ctx, cn.InvoiceID))}, nil
+}
+
+// notFoundOr answers NotFound for a missing row (or one hidden by tenancy).
+func notFoundOr(err error) error {
+	if data.ErrorIsNoRows(err) {
+		return connect.NewError(connect.CodeNotFound, "not found")
+	}
+	return toConnectError(err)
+}
+
+func (s *BillingServer) SearchReceipts(
+	ctx context.Context,
+	req *commonv1.SearchRequest,
+	stream billingv1connect.BillingServiceSearchReceiptsServerStream,
+) error {
+	if s.ReceiptSearch == nil {
+		return connect.NewError(connect.CodeUnavailable, "receipt search is not configured")
+	}
+	results, err := s.ReceiptSearch.SearchAsESQ(ctx, req.GetQuery())
+	if err != nil {
+		return toConnectError(err)
+	}
+	for {
+		res, ok := results.ReadResult(ctx)
+		if !ok {
+			return nil
+		}
+		if res.IsError() {
+			return toConnectError(res.Error())
+		}
+		batch := res.Item()
+		items := make([]*billingv1.Receipt, len(batch))
+		for i, r := range batch {
+			items[i] = receiptToProto(r, "")
+		}
+		if sendErr := stream.Send(&billingv1.SearchReceiptsResponse{Data: items}); sendErr != nil {
+			return sendErr
+		}
+	}
+}
+
+func (s *BillingServer) SearchCreditNotes(
+	ctx context.Context,
+	req *commonv1.SearchRequest,
+	stream billingv1connect.BillingServiceSearchCreditNotesServerStream,
+) error {
+	if s.CreditNoteSearch == nil {
+		return connect.NewError(connect.CodeUnavailable, "credit note search is not configured")
+	}
+	results, err := s.CreditNoteSearch.SearchAsESQ(ctx, req.GetQuery())
+	if err != nil {
+		return toConnectError(err)
+	}
+	for {
+		res, ok := results.ReadResult(ctx)
+		if !ok {
+			return nil
+		}
+		if res.IsError() {
+			return toConnectError(res.Error())
+		}
+		batch := res.Item()
+		items := make([]*billingv1.CreditNote, len(batch))
+		for i, cn := range batch {
+			items[i] = creditNoteToProto(cn, "")
+		}
+		if sendErr := stream.Send(&billingv1.SearchCreditNotesResponse{Data: items}); sendErr != nil {
+			return sendErr
+		}
+	}
+}

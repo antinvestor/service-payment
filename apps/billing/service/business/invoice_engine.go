@@ -51,6 +51,11 @@ type InvoiceEngine interface {
 	// IssueCreditNote credits part or all of an issued invoice; the same
 	// reference returns the first credit note.
 	IssueCreditNote(ctx context.Context, invoiceID string, in CreditNoteInput) (*models.CreditNote, *models.Invoice, error)
+	// CreateInvoice creates (and optionally issues) a product's invoice;
+	// idempotent on its source. created is false on a retry.
+	CreateInvoice(ctx context.Context, in CreateInvoiceInput) (inv *models.Invoice, created bool, err error)
+	GetReceipt(ctx context.Context, receiptID string) (*models.Receipt, error)
+	GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error)
 	ListReceipts(ctx context.Context, invoiceID string) ([]*models.Receipt, error)
 	ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error)
 }
@@ -372,11 +377,19 @@ func (e *invoiceEngine) RecordPayment(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
-	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
-		var txErr error
-		receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
-		return txErr
-	})
+	record := func() error {
+		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+			var txErr error
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
+			return txErr
+		})
+	}
+	// The same payment recorded at once on two invoices holds different
+	// invoice locks; the receipt's unique key stops the second, and a retry
+	// then finds the first receipt (or reports it is on another invoice).
+	if err = record(); isUniqueViolation(err) {
+		err = record()
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -430,4 +443,12 @@ func (e *invoiceEngine) ListReceipts(ctx context.Context, invoiceID string) ([]*
 
 func (e *invoiceEngine) ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error) {
 	return e.creditNoteRepo.ListByInvoiceID(ctx, invoiceID)
+}
+
+func (e *invoiceEngine) GetReceipt(ctx context.Context, receiptID string) (*models.Receipt, error) {
+	return e.receiptRepo.GetByID(ctx, receiptID)
+}
+
+func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error) {
+	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
 }

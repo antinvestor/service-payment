@@ -29,6 +29,11 @@ func TestClientAddr_UsesTheGatewayAppendedAddress(t *testing.T) {
 	assert.Equal(t, "10.0.0.9", clientAddr(r))
 	r.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.7")
 	assert.Equal(t, "203.0.113.7", clientAddr(r), "the client-supplied first entry is ignored")
+	r.Header.Add("X-Forwarded-For", "198.51.100.1")
+	assert.Equal(t, "198.51.100.1", clientAddr(r), "the last header line is the proxy's")
+	r.Header.Del("X-Forwarded-For")
+	r.Header.Set("X-Forwarded-For", "2001:db8:1:2:aaaa::1")
+	assert.Equal(t, "2001:db8:1:2::/64", clientAddr(r))
 }
 
 func TestDocumentLimiter_FloodCannotResetOrEscape(t *testing.T) {

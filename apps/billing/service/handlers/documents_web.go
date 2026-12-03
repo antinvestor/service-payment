@@ -90,20 +90,27 @@ func (l *documentLimiter) allow(addr string) bool {
 }
 
 // clientAddr is the address the gateway saw: the right-most
-// X-Forwarded-For entry (the one the trusted proxy appended; earlier
-// entries are whatever the client sent), else the peer address.
+// X-Forwarded-For entry of the last header line (the one the trusted
+// proxy appended; earlier entries are whatever the client sent), else the
+// peer address. IPv6 clients are keyed by their /64, which one host
+// controls, so it cannot mint unlimited keys.
 func clientAddr(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		parts := strings.Split(fwd, ",")
-		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-			return last
+	addr := ""
+	if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+		parts := strings.Split(lines[len(lines)-1], ",")
+		addr = strings.TrimSpace(parts[len(parts)-1])
+	}
+	if addr == "" {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
 		}
+		addr = host
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	if ip := net.ParseIP(addr); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 	}
-	return host
+	return addr
 }
 
 // MountDocumentRoutes serves hosted documents at GET /d/{kind}/{token}: a

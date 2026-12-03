@@ -298,7 +298,7 @@ func (ts *DocumentsSuite) TestRecordedPaymentsAndCreditNotes() {
 }
 
 // TestDocumentsAPI_ReviewEdges: a replay asking to issue a draft issues
-// it; sub-cent discounts are rounded to the currency; one promptless
+// it; sub-cent discounts are refused; one promptless
 // session cannot pay two invoices.
 func (ts *DocumentsSuite) TestDocumentsAPI_ReviewEdges() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
@@ -307,12 +307,15 @@ func (ts *DocumentsSuite) TestDocumentsAPI_ReviewEdges() {
 		req := orderRequest("ord-" + util.IDString())
 		req.Issue = false
 		req.Currency = "kes"
-		req.Lines[0].DiscountAmount = kes(0, 4_999_000) // 0.004999 rounds to 0.00
+		req.Lines[0].DiscountAmount = kes(0, 4_999_000) // 0.004999 does not fit KES
+		_, err := env.server.CreateInvoice(env.ctx, req)
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "a caller's amount is never rounded")
+		req.Lines[0].DiscountAmount = nil
 		first, err := env.server.CreateInvoice(env.ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, billingv1.InvoiceState_INVOICE_DRAFT, first.GetData().GetState())
 		assert.True(t, decimalx.NewFromInt64(6).Equal(decOf(t, first.GetData().GetDiscountAmount())),
-			"discounts are rounded to the minor unit, got %s", decOf(t, first.GetData().GetDiscountAmount()))
+			"discount %s", decOf(t, first.GetData().GetDiscountAmount()))
 		req.Issue = true
 		again, err := env.server.CreateInvoice(env.ctx, req)
 		require.NoError(t, err)

@@ -108,6 +108,8 @@ func TestPay_ProcessingSession_SettlesPreviousPromptFirst(t *testing.T) {
 			sessionRepo.sessions["sess-p"] = processingSession("sess-p", "prompt-old", fixedNow().Add(-tt.sentAgo), "prompt-old")
 			// The previous prompt's provider client secret.
 			sessionRepo.sessions["sess-p"].Metadata["_client_secret"] = "secret_old"
+			sessionRepo.sessions["sess-p"].Metadata["_client_options"] = `{"merchantRefNum":"prompt-old"}`
+			sessionRepo.sessions["sess-p"].Metadata["_provider"] = "paysafe"
 
 			updated, err := b.Pay(context.Background(), "sess-p", business.PayInput{MethodKey: "mpesa", PhoneNumber: "254700000001"})
 
@@ -125,6 +127,8 @@ func TestPay_ProcessingSession_SettlesPreviousPromptFirst(t *testing.T) {
 			assert.Equal(t, "prompt-123", updated.PromptID)
 			assert.Equal(t, []any{"prompt-old", "prompt-123"}, updated.Metadata["_prompt_ids"])
 			assert.NotContains(t, updated.Metadata, "_client_secret", "a new prompt never carries the old prompt's client secret")
+			assert.NotContains(t, updated.Metadata, "_client_options", "nor its provider checkout options")
+			assert.NotContains(t, updated.Metadata, "_provider")
 		})
 	}
 }

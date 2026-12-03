@@ -13,6 +13,40 @@
     <div><dt>{{t .Lang "bank_expires"}}</dt><dd id="bt-expires">{{with .BankTransfer}}{{.ExpiresAt}}{{end}}</dd></div>
   </dl>
 </div>
+<div id="provider-unavailable" class="banner error hidden" role="alert">{{t .Lang "provider_unavailable"}}</div>
+
+{{/* Card fields a provider's JS mounts on this page (checkout.js providerCheckouts).
+     The card never touches our servers: the provider tokenizes it (with 3-D Secure)
+     and only its token is posted to the authorize step. */}}
+<div id="provider-card" class="provider-card hidden">
+  <form id="provider-card-form" method="POST" action="{{.AuthorizeURL}}" class="auth-form" novalidate>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="auth_type" value="payment_method">
+    <input type="hidden" name="payment_method_id" value="">
+    <div class="field">
+      <label for="pc-holder">{{t .Lang "card_holder"}}</label>
+      <input id="pc-holder" name="holder_name" type="text" autocomplete="cc-name" maxlength="160" required>
+    </div>
+    <div class="field">
+      <label id="pc-card-number-label">{{t .Lang "card_number"}}</label>
+      <div id="pc-card-number" class="provider-field" aria-labelledby="pc-card-number-label"></div>
+    </div>
+    <div class="card-row">
+      <div class="field">
+        <label id="pc-expiry-label">{{t .Lang "card_expiry"}}</label>
+        <div id="pc-expiry" class="provider-field" aria-labelledby="pc-expiry-label"></div>
+      </div>
+      <div class="field">
+        <label id="pc-cvv-label">{{t .Lang "card_cvv"}}</label>
+        <div id="pc-cvv" class="provider-field" aria-labelledby="pc-cvv-label"></div>
+      </div>
+    </div>
+    <label id="pc-save" class="consent hidden"><input type="checkbox" name="recurring" value="true"> {{t .Lang "card_save_consent"}}</label>
+    <p id="pc-error" class="banner error hidden" role="alert" data-declined="{{t .Lang "card_declined"}}"></p>
+    <button type="submit" class="btn-primary" id="pc-submit" disabled>{{t .Lang "pay_button"}}{{if .AmountDisplay}} {{.AmountDisplay}}{{end}}</button>
+    <p class="hint secure-hint">{{t .Lang "card_provider_hint"}}</p>
+  </form>
+</div>
 <p class="hint redirect-hint">{{t .Lang "redirect_hint"}}</p>
 <div class="spinner" aria-label="loading"></div>
 

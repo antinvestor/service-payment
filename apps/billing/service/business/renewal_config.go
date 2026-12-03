@@ -35,7 +35,20 @@ type RenewalConfig struct {
 	// DefaultRoute is the payment route that charges saved cards; empty
 	// means no silent renewals (the payer pays on the hosted page).
 	DefaultRoute string
+	// ChargeWait bounds how long a run waits for a saved-card charge to
+	// end (default 45s). One still running then is found out by the next
+	// run on the invoice, before it charges again.
+	ChargeWait time.Duration
 }
+
+func (c RenewalConfig) chargeWait() time.Duration {
+	if c.ChargeWait > 0 {
+		return c.ChargeWait
+	}
+	return defaultChargeWait
+}
+
+const defaultChargeWait = 45 * time.Second
 
 // ParseRetryDelaysHoursCSV parses "0,24,72,168" into durations.
 func ParseRetryDelaysHoursCSV(csv string) []time.Duration {

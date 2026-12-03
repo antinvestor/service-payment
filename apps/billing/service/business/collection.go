@@ -662,6 +662,7 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataLastRenewInvoiceID:     {},
 	models.SubDataRenewPeriodKey:         {},
 	models.SubDataLastRenewError:         {},
+	models.SubDataLastRenewPromptID:      {},
 	models.SubDataNextRenewAt:            {},
 	models.SubDataTrustageRenewWorkflow:  {},
 	models.SubDataCollectionMode:         {},

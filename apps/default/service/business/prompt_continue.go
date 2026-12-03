@@ -42,6 +42,10 @@ var continuationExtras = []string{
 	collection.ExtraEncryptedPIN,
 	collection.ExtraNonce,
 	collection.ExtraOTP,
+	// The instrument a provider's JS tokenized on our page, and whether
+	// the payer agreed to keep it on file (AuthorizationTypePaymentMethod).
+	collection.ExtraPaymentMethodID,
+	collection.ExtraRecurring,
 	"avs_city",
 	"avs_country",
 	"avs_line1",
@@ -69,8 +73,8 @@ var transientExtras = []string{
 }
 
 // isContinuation reports whether a prompt request asks the provider to
-// complete a charge it already started (PIN / OTP / AVS) rather than
-// start one.
+// complete a charge it already started (PIN / OTP / AVS, or a tokenized
+// instrument) rather than start one.
 func isContinuation(req *paymentv1.InitiatePromptRequest) bool {
 	action := req.GetExtra().GetFields()[collection.ExtraAction].GetStringValue()
 	return strings.EqualFold(strings.TrimSpace(action), collection.ActionAuthorize)
@@ -161,6 +165,45 @@ func (pb *paymentBusiness) continuePrompt(
 	}
 	logger.WithField("authorization_type", step[collection.ExtraAuthorizationType]).
 		Debug("prompt continuation sent to provider")
+	return current, nil
+}
+
+// isSavedCardCharge reports a prompt that charges a card kept on file with
+// no payer present (billing's renewal: recurring, a payment_method_id). Its
+// integration charges it at most once per prompt id (the provider's
+// duplicate check on the prompt id), and nobody is prompted.
+func isSavedCardCharge(prompt *models.Prompt) bool {
+	return strings.EqualFold(strings.TrimSpace(prompt.Extra.GetString(collection.ExtraRecurring)), "true") &&
+		strings.TrimSpace(prompt.Extra.GetString(collection.ExtraPaymentMethodID)) != ""
+}
+
+// republishPrompt sends a saved-card charge its integration never answered
+// (still QUEUED: the first publish failed, or its message expired) to the
+// integration again. Only a saved-card charge is sent again: for it a
+// second delivery charges nothing more, while any other prompt could push
+// the payer twice.
+func (pb *paymentBusiness) republishPrompt(
+	ctx context.Context, prompt *models.Prompt, current *commonv1.StatusResponse,
+) (*commonv1.StatusResponse, error) {
+	apiPrompt := prompt.ToAPI(nil)
+	dial, err := payerNumber(ctx, pb.profileCli, apiPrompt.GetSource())
+	if err != nil {
+		return nil, err
+	}
+	if dial != "" {
+		apiPrompt.Source.ContactId = dial
+	}
+	payload, err := proto.Marshal(apiPrompt)
+	if err != nil {
+		return nil, err
+	}
+	topic := pb.resolvePromptTopic(prompt.Route)
+	if err = pb.qMan.Publish(ctx, topic, payload); err != nil {
+		util.Log(ctx).WithError(err).WithField("prompt_id", prompt.ID).WithField("prompt_topic", topic).
+			Warn("could not publish the saved-card prompt again")
+		return nil, err
+	}
+	util.Log(ctx).WithField("prompt_id", prompt.ID).Info("saved-card prompt never answered; sent to its integration again")
 	return current, nil
 }
 

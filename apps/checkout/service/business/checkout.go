@@ -196,7 +196,7 @@ type PayInput struct {
 
 // AuthorizeInput completes PIN / OTP / AVS on a processing charge.
 type AuthorizeInput struct {
-	// pin | otp | avs
+	// pin | otp | avs | payment_method
 	Type string
 	// PIN: either clear (server encrypts) or pre-encrypted.
 	PIN          string
@@ -211,6 +211,11 @@ type AuthorizeInput struct {
 	Line2      string
 	PostalCode string
 	State      string
+	// PaymentMethodID is the token a provider's JS issued on this page
+	// (payment_method); SaveForRecurring is the payer's consent to keep the
+	// card on file for this subscription's renewals.
+	PaymentMethodID  string
+	SaveForRecurring bool
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,8 +1051,11 @@ func (b *CheckoutBusiness) Pay(
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
 	delete(session.Metadata, MetaFailureCode)
-	// The previous prompt's provider client secret is not this prompt's.
+	// The previous prompt's provider checkout is not this prompt's.
 	delete(session.Metadata, "_client_secret")
+	delete(session.Metadata, "_client_options")
+	delete(session.Metadata, "_provider")
+	delete(session.Metadata, metaProviderSubmitted)
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1277,6 +1285,14 @@ func (b *CheckoutBusiness) Authorize(
 		extraMap["avs_line2"] = in.Line2
 		extraMap["avs_postal_code"] = in.PostalCode
 		extraMap["avs_state"] = in.State
+	case collection.AuthorizationTypePaymentMethod:
+		if strings.TrimSpace(in.PaymentMethodID) == "" {
+			return nil, fmt.Errorf("%w: payment method token required", ErrUnknownMethod)
+		}
+		extraMap[collection.ExtraPaymentMethodID] = strings.TrimSpace(in.PaymentMethodID)
+		if in.SaveForRecurring {
+			extraMap[collection.ExtraRecurring] = "true"
+		}
 	default:
 		return nil, fmt.Errorf("%w: authorization type", ErrUnknownMethod)
 	}
@@ -1304,8 +1320,26 @@ func (b *CheckoutBusiness) Authorize(
 	if _, err := b.paymentCli.InitiatePrompt(sessionTenancy(ctx, session), promptReq); err != nil {
 		return nil, fmt.Errorf("authorize prompt: %w", err)
 	}
+	if strings.EqualFold(in.Type, collection.AuthorizationTypePaymentMethod) {
+		// The card is submitted: the page must not mount the provider's
+		// card fields for this prompt again (a reload, another tab).
+		if session.Metadata == nil {
+			session.Metadata = make(data.JSONMap)
+		}
+		delete(session.Metadata, "_client_secret")
+		delete(session.Metadata, "_client_options")
+		session.Metadata[metaProviderSubmitted] = true
+		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
+			util.Log(ctx).WithError(updateErr).Warn("could not record the submitted card on the session")
+		}
+	}
 	return session, nil
 }
+
+// metaProviderSubmitted marks a session whose prompt already received the
+// instrument a provider's JS collected: its card fields are not offered
+// again for that prompt.
+const metaProviderSubmitted = "_provider_submitted"
 
 // payContactResolved is the profile contact (+ companion email) used for a charge.
 type payContactResolved struct {
@@ -1856,6 +1890,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 	}
 	externalRedirect := IsExternalAuthRedirect(pairedRedirect, publicBase)
 
+	submitted, _ := session.Metadata[metaProviderSubmitted].(bool)
 	for _, k := range []struct{ from, to string }{
 		{"next_action_type", "_next_action"},
 		{"next_action", "_next_action"},
@@ -1863,6 +1898,8 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{"payment_method_id", "_payment_method_id"},
 		{"customer_id", "_customer_id"},
 		{collection.ExtraClientSecret, "_client_secret"},
+		{collection.ExtraClientOptions, "_client_options"},
+		{collection.ExtraProvider, "_provider"},
 		{collection.ExtraExternalSubscriptionID, "_external_subscription_id"},
 		{"payment_instruction", "_payment_instruction"},
 		{collection.ExtraBankName, "_bank_name"},
@@ -1872,6 +1909,9 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{collection.ExtraPaymentExpiresAt, "_payment_expires_at"},
 	} {
 		if f, ok := extras.GetFields()[k.from]; ok {
+			if submitted && (k.to == "_client_secret" || k.to == "_client_options") {
+				continue
+			}
 			val := f.GetStringValue()
 			// Drop redirect_url next_action when it only points at our own checkout.
 			if k.to == "_next_action" && val == "redirect_url" && !externalRedirect {

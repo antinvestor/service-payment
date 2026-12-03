@@ -415,8 +415,15 @@ type CheckoutSession struct {
 	// Method key and payment route of the latest payment attempt (empty
 	// before the payer pays). Lets product apps verify a completed session
 	// was paid on the rail they expected.
-	PaidMethod    string `protobuf:"bytes,16,opt,name=paid_method,json=paidMethod,proto3" json:"paid_method,omitempty"`
-	PaidRoute     string `protobuf:"bytes,17,opt,name=paid_route,json=paidRoute,proto3" json:"paid_route,omitempty"`
+	PaidMethod string `protobuf:"bytes,16,opt,name=paid_method,json=paidMethod,proto3" json:"paid_method,omitempty"`
+	PaidRoute  string `protobuf:"bytes,17,opt,name=paid_route,json=paidRoute,proto3" json:"paid_route,omitempty"`
+	// Portable instrument class of the latest payment attempt (card,
+	// mobile_money, bank_transfer; empty before the payer pays).
+	PaidMethodType string `protobuf:"bytes,18,opt,name=paid_method_type,json=paidMethodType,proto3" json:"paid_method_type,omitempty"`
+	// The payer's profile contact (a phone contact id, never the number)
+	// the latest attempt was paid from; empty for card / guest payments.
+	// Billing keeps it to renew a subscription by mobile money.
+	PaidContactId string `protobuf:"bytes,19,opt,name=paid_contact_id,json=paidContactId,proto3" json:"paid_contact_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -566,6 +573,20 @@ func (x *CheckoutSession) GetPaidMethod() string {
 func (x *CheckoutSession) GetPaidRoute() string {
 	if x != nil {
 		return x.PaidRoute
+	}
+	return ""
+}
+
+func (x *CheckoutSession) GetPaidMethodType() string {
+	if x != nil {
+		return x.PaidMethodType
+	}
+	return ""
+}
+
+func (x *CheckoutSession) GetPaidContactId() string {
+	if x != nil {
+		return x.PaidContactId
 	}
 	return ""
 }
@@ -1279,7 +1300,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\rwhole_amounts\x18\b \x01(\bR\fwholeAmounts\x12$\n" +
 	"\rsubscriptions\x18\t \x01(\bR\rsubscriptions\x12.\n" +
 	"\x13requires_product_id\x18\n" +
-	" \x01(\bR\x11requiresProductId\"\xbe\x05\n" +
+	" \x01(\bR\x11requiresProductId\"\x90\x06\n" +
 	"\x0fCheckoutSession\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\tR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1304,7 +1325,9 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\vpaid_method\x18\x10 \x01(\tR\n" +
 	"paidMethod\x12\x1d\n" +
 	"\n" +
-	"paid_route\x18\x11 \x01(\tR\tpaidRoute\x1a;\n" +
+	"paid_route\x18\x11 \x01(\tR\tpaidRoute\x12(\n" +
+	"\x10paid_method_type\x18\x12 \x01(\tR\x0epaidMethodType\x12&\n" +
+	"\x0fpaid_contact_id\x18\x13 \x01(\tR\rpaidContactId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xef\x03\n" +

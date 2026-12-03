@@ -85,6 +85,11 @@ type CheckoutSessionState struct {
 	// completed payment went through (empty until a payment is made).
 	PaidMethod string
 	PaidRoute  string
+	// PaidMethodType is the instrument class the payment used (card,
+	// mobile_money, …); PaidContactID the payer's phone contact id it was
+	// paid from (mobile money on a profile contact; empty otherwise).
+	PaidMethodType string
+	PaidContactID  string
 	// PromptID is the payment prompt that paid the session (empty until
 	// paid); its payment-service status carries the refund summary.
 	PromptID string
@@ -311,15 +316,17 @@ func (c *checkoutIntegration) SessionState(ctx context.Context, sessionRef strin
 	}
 	session := resp.GetData()
 	return &CheckoutSessionState{
-		Ref:        session.GetRef(),
-		Completed:  session.GetStatus() == checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED,
-		Status:     sessionStatusName(session.GetStatus()),
-		PageURL:    session.GetPageUrl(),
-		OrderRef:   session.GetOrderRef(),
-		Metadata:   session.GetMetadata(),
-		PaidMethod: session.GetPaidMethod(),
-		PaidRoute:  session.GetPaidRoute(),
-		PromptID:   session.GetPromptId(),
+		Ref:            session.GetRef(),
+		Completed:      session.GetStatus() == checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED,
+		Status:         sessionStatusName(session.GetStatus()),
+		PageURL:        session.GetPageUrl(),
+		OrderRef:       session.GetOrderRef(),
+		Metadata:       session.GetMetadata(),
+		PaidMethod:     session.GetPaidMethod(),
+		PaidRoute:      session.GetPaidRoute(),
+		PaidMethodType: session.GetPaidMethodType(),
+		PaidContactID:  session.GetPaidContactId(),
+		PromptID:       session.GetPromptId(),
 	}, nil
 }
 

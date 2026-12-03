@@ -128,6 +128,13 @@ type BillingServer struct {
 	Checkout         business.CheckoutIntegration
 	ReceiptSearch    repository.ReceiptRepository
 	CreditNoteSearch repository.CreditNoteRepository
+	// Documents gives documents their hosted links (nil: no links).
+	Documents *business.DocumentService
+}
+
+// WithDocumentService adds hosted document links to API responses.
+func WithDocumentService(docs *business.DocumentService) BillingServerOption {
+	return func(s *BillingServer) { s.Documents = docs }
 }
 
 // BillingServerOption configures optional parts of the billing server.
@@ -625,10 +632,11 @@ func (s *BillingServer) RecordPayment(
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	return &billingv1.RecordPaymentResponse{
-		Data:    out,
-		Receipt: receiptToProto(receipt, inv.InvoiceNumber),
-	}, nil
+	pr := receiptToProto(receipt, inv.InvoiceNumber)
+	if pr != nil {
+		pr.HostedUrl = s.Documents.URL(business.DocumentKindReceipt, &receipt.BaseModel, receipt.GetID(), receipt.LinkVersion)
+	}
+	return &billingv1.RecordPaymentResponse{Data: out, Receipt: pr}, nil
 }
 
 // paymentEvidence turns a RecordPayment request into the payment its
@@ -677,19 +685,26 @@ func (s *BillingServer) paymentEvidence(
 // notes.
 func (s *BillingServer) invoiceWithDocuments(ctx context.Context, inv *models.Invoice) (*billingv1.Invoice, error) {
 	out := invoiceToProto(inv)
+	if inv.State != models.InvoiceStateDraft {
+		out.HostedUrl = s.Documents.URL(business.DocumentKindInvoice, &inv.BaseModel, inv.GetID(), inv.LinkVersion)
+	}
 	receipts, err := s.Invoice.ListReceipts(ctx, inv.GetID())
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range receipts {
-		out.Receipts = append(out.Receipts, receiptToProto(r, inv.InvoiceNumber))
+		pr := receiptToProto(r, inv.InvoiceNumber)
+		pr.HostedUrl = s.Documents.URL(business.DocumentKindReceipt, &r.BaseModel, r.GetID(), r.LinkVersion)
+		out.Receipts = append(out.Receipts, pr)
 	}
 	notes, err := s.Invoice.ListCreditNotes(ctx, inv.GetID())
 	if err != nil {
 		return nil, err
 	}
 	for _, cn := range notes {
-		out.CreditNotes = append(out.CreditNotes, creditNoteToProto(cn, inv.InvoiceNumber))
+		pc := creditNoteToProto(cn, inv.InvoiceNumber)
+		pc.HostedUrl = s.Documents.URL(business.DocumentKindCreditNote, &cn.BaseModel, cn.GetID(), cn.LinkVersion)
+		out.CreditNotes = append(out.CreditNotes, pc)
 	}
 	return out, nil
 }

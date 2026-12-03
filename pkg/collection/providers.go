@@ -69,6 +69,12 @@ type Provider struct {
 	// SavedInstrument reports card-on-file charges with
 	// ExtraPaymentMethodID + ExtraCustomerID (silent renewals).
 	SavedInstrument bool
+	// RecurringPush reports off-session mobile money charges: a prompt
+	// with ExtraRecurring "true", ExtraPaymentMethodType mobile_money and
+	// the payer's number pushes the PIN request straight to that phone (no
+	// page), and the same prompt id delivered again charges once. Billing
+	// renews a subscription first paid by mobile money on such a route.
+	RecurringPush bool
 	// Refunds reports provider refunds.
 	Refunds bool
 	// RequiresProductID marks providers that charge a catalog product
@@ -88,9 +94,13 @@ func (p Provider) IsUniversal() bool {
 // Order is the default display order on the hosted page.
 var Providers = []Provider{
 	{
+		// Fincra's hosted page takes cards and mobile money (a
+		// CHECKOUT_METHODS entry with method_type mobile_money sends the
+		// latter here). A recurring mobile money prompt is a direct charge
+		// to the payer's phone, keyed by the prompt id.
 		Route: "fincra", Name: "Card", MethodKey: "card",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		WholeAmounts: true, Collect: true, Payout: true,
+		WholeAmounts: true, Collect: true, Payout: true, RecurringPush: true,
 	},
 	{
 		Route: "mpesa", Name: "M-PESA", MethodKey: "mpesa",
@@ -171,6 +181,13 @@ func ProviderByMethodKey(key string) (Provider, bool) {
 		}
 	}
 	return Provider{}, false
+}
+
+// RouteChargesRecurringPush reports whether the route's provider charges a
+// saved mobile money number off-session (RecurringPush).
+func RouteChargesRecurringPush(route string) bool {
+	p, ok := ProviderByRoute(route)
+	return ok && p.RecurringPush
 }
 
 // RouteRequiresWholeAmount reports whether a route only charges whole units.

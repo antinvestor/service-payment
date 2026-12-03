@@ -63,6 +63,24 @@ type BillingConfig struct {
 	ProfileServiceURI                   string `envDefault:"" env:"PROFILE_SERVICE_URI"`
 	ProfileServiceWorkloadAPITargetPath string `envDefault:"/ns/identity/sa/service-profile" env:"PROFILE_SERVICE_WORKLOAD_API_TARGET_PATH"`
 
+	// Tenancy service — issuer details (branding, legal name, tax id,
+	// number prefixes) from the issuing partition's properties. Empty =
+	// documents carry plain default issuer details.
+	TenancyServiceURI                   string `envDefault:"" env:"TENANCY_SERVICE_URI"`
+	TenancyServiceWorkloadAPITargetPath string `envDefault:"/ns/identity/sa/service-tenancy" env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH"`
+
+	// Notification service — delivers invoices, receipts and credit notes to
+	// the customer's contact. Empty = documents are not delivered.
+	NotificationServiceURI                   string `envDefault:"" env:"NOTIFICATION_SERVICE_URI"`
+	NotificationServiceWorkloadAPITargetPath string `envDefault:"/ns/notification/sa/service-notification" env:"NOTIFICATION_SERVICE_WORKLOAD_API_TARGET_PATH"`
+
+	// DocumentLinkKey signs the customer links to hosted documents (a
+	// secret, at least 32 bytes). Empty = no hosted links.
+	DocumentLinkKey string `env:"BILLING_DOCUMENT_LINK_KEY"`
+	// DocumentBaseURL is where hosted documents are served (/d/... is
+	// routed to billing).
+	DocumentBaseURL string `envDefault:"https://pay.stawi.org" env:"BILLING_DOCUMENT_BASE_URL"`
+
 	// RenewalLeadHours start collecting this many hours before period end.
 	// Used when scheduling the per-subscription Trustage one-shot.
 	RenewalLeadHours int `envDefault:"24" env:"BILLING_RENEWAL_LEAD_HOURS"`
@@ -77,6 +95,13 @@ type BillingConfig struct {
 	// (card-on-file) silently. Empty turns silent renewals off: every
 	// renewal asks the payer to pay on the hosted payment page.
 	RenewalDefaultRoute string `env:"BILLING_RENEWAL_DEFAULT_ROUTE"`
+	// RenewalMobileMoneyPrompts renews a subscription last paid by mobile
+	// money through Fincra by pushing a PIN request to the payer's phone
+	// (a direct charge on the saved number, in the number's currency only).
+	// Declined, failed or not approved within the charge wait, the renewal
+	// falls back to subscription.payment_failed and the pay link. Off (the
+	// default): every such renewal goes to the pay link.
+	RenewalMobileMoneyPrompts bool `envDefault:"false" env:"BILLING_RENEWAL_MOBILE_MONEY_PROMPTS"`
 
 	// InternalAdminToken lets operators call
 	// POST /_internal/billing/subscriptions/{id}/renew and

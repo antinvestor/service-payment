@@ -16,10 +16,12 @@ package business
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/antinvestor/service-payments/apps/default/service/contacts"
 )
@@ -32,7 +34,8 @@ var ErrPayerContactUnknown = contacts.ErrUnknown
 // profile and contact id never handles the number: it is read from the
 // profile service here, as the prompt leaves for the provider. A contact
 // given as a number already is used as it is. It returns "" when the prompt
-// names no contact to resolve.
+// names no contact to resolve. A contact the profile does not hold is
+// refused as InvalidArgument, so a caller knows nothing was raised.
 func payerNumber(
 	ctx context.Context,
 	profiles profilev1connect.ProfileServiceClient,
@@ -43,6 +46,9 @@ func payerNumber(
 		return "", nil
 	}
 	contact, err := contacts.Resolve(ctx, profiles, source)
+	if errors.Is(err, contacts.ErrUnknown) {
+		return "", connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	}
 	if err != nil {
 		return "", err
 	}

@@ -35,9 +35,15 @@ type RenewalConfig struct {
 	// DefaultRoute is the payment route that charges saved cards; empty
 	// means no silent renewals (the payer pays on the hosted page).
 	DefaultRoute string
-	// ChargeWait bounds how long a run waits for a saved-card charge to
-	// end (default 45s). One still running then is found out by the next
-	// run on the invoice, before it charges again.
+	// MobileMoneyPrompts renews a subscription last paid by mobile money
+	// on a route that pushes a saved number (Fincra) with a PIN request to
+	// that phone, when the invoice is in the number's currency. Off: those
+	// renewals go to the pay link like any other.
+	MobileMoneyPrompts bool
+	// ChargeWait bounds how long a run waits for a saved-instrument
+	// charge to end (default 45s). One still running then is found out by
+	// the next run on the invoice, before it charges again; a mobile money
+	// push not approved by then also sends the pay link.
 	ChargeWait time.Duration
 }
 

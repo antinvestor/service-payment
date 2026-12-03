@@ -415,8 +415,8 @@ func (b *collectionBusiness) ConfirmPayment(
 
 	// Provider-managed subscriptions have no invoice to settle: the session
 	// completing means the provider charged, so activate the subscription.
-	if state, stateErr := b.checkout.SessionState(ctx, sessionRef); stateErr == nil &&
-		state.Metadata[models.SubDataCollectionMode] == models.CollectionModeProvider {
+	state, stateErr := b.checkout.SessionState(ctx, sessionRef)
+	if stateErr == nil && state.Metadata[models.SubDataCollectionMode] == models.CollectionModeProvider {
 		return b.confirmProviderSubscription(ctx, state)
 	}
 
@@ -454,6 +454,9 @@ func (b *collectionBusiness) ConfirmPayment(
 			if invoice.State == models.InvoiceStatePaid {
 				if applied := b.applyPaidInvoice(ctx, sub, invoice); applied != nil {
 					subState = applied.State
+				}
+				if stateErr == nil {
+					b.keepMobileMoneyInstrument(ctx, sub, invoice, state)
 				}
 			}
 		}
@@ -584,6 +587,41 @@ func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 	return fresh, pinned
 }
 
+// keepMobileMoneyInstrument records the payer's phone on the subscription
+// when its invoice was paid by mobile money on a route that pushes a saved
+// number off-session (Fincra), so renewals can push the PIN request to that
+// phone (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS). What is kept is the phone
+// contact id on the payer's profile, the route and the currency paid in;
+// the payment service reads the number from the profile when it charges.
+// A card payment keeps nothing (no card is tokenized), and a later mobile
+// money payment replaces the number. Best-effort: the payment is recorded.
+func (b *collectionBusiness) keepMobileMoneyInstrument(
+	ctx context.Context,
+	sub *models.Subscription,
+	invoice *models.Invoice,
+	state *CheckoutSessionState,
+) {
+	inst := mobileMoneyInstrumentFromSession(state, invoice)
+	if inst == nil || sub == nil || IsProviderManaged(sub) {
+		return
+	}
+	_, changed, err := b.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		if kept := mobileMoneyInstrumentFromData(cur.Data); kept != nil && *kept == *inst {
+			return nil
+		}
+		return mobileMoneyInstrumentData(inst)
+	})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
+			Warn("could not keep the mobile money renewal instrument")
+		return
+	}
+	if changed {
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("route", inst.Route).
+			WithField("currency", inst.Currency).Info("mobile money renewal instrument kept")
+	}
+}
+
 // planCurrency is SubscriptionCurrency for StartSubscription.
 func (b *collectionBusiness) planCurrency(ctx context.Context, catalogVersionID, requested string) (string, error) {
 	return SubscriptionCurrency(ctx, b.versionRepo, catalogVersionID, requested)
@@ -640,6 +678,10 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataPaymentMethodID:        {},
 	models.SubDataProviderCustomerID:     {},
 	models.SubDataPaymentProvider:        {},
+	models.SubDataRenewalMethodType:      {},
+	models.SubDataRenewalRoute:           {},
+	models.SubDataRenewalContactID:       {},
+	models.SubDataRenewalCurrency:        {},
 	models.SubDataCancelAtPeriodEnd:      {},
 	models.SubDataCurrentPeriodEnd:       {},
 	models.SubDataLastRenewAttemptAt:     {},

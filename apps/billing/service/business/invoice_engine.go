@@ -68,6 +68,7 @@ type invoiceEngine struct {
 	receiptRepo    repository.ReceiptRepository
 	creditNoteRepo repository.CreditNoteRepository
 	issuers        IssuerSource
+	events         EventEmitter
 	now            func() time.Time
 	obs            *observability.Metrics
 }
@@ -83,6 +84,12 @@ func WithIssuerSource(src IssuerSource) InvoiceEngineOption {
 			e.issuers = src
 		}
 	}
+}
+
+// WithDocumentEvents queues delivery of issued documents to customers on
+// events (frame's events manager). Without it nothing is delivered.
+func WithDocumentEvents(events EventEmitter) InvoiceEngineOption {
+	return func(e *invoiceEngine) { e.events = events }
 }
 
 // WithInvoiceClock overrides the engine's clock (tests).
@@ -306,7 +313,12 @@ func (e *invoiceEngine) IssueInvoice(ctx context.Context, invoiceID string) (res
 	if err != nil {
 		return nil, err
 	}
-	return e.invoiceRepo.GetByID(ctx, invoiceID)
+	issued, err := e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	e.deliverInvoice(ctx, issued)
+	return issued, nil
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure
@@ -397,6 +409,9 @@ func (e *invoiceEngine) RecordPayment(
 	if err != nil {
 		return nil, nil, err
 	}
+	if receipt != nil {
+		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
+	}
 	return result, receipt, nil
 }
 
@@ -434,6 +449,7 @@ func (e *invoiceEngine) IssueCreditNote(
 	if err != nil {
 		return nil, nil, err
 	}
+	RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
 	return cn, result, nil
 }
 
@@ -451,4 +467,12 @@ func (e *invoiceEngine) GetReceipt(ctx context.Context, receiptID string) (*mode
 
 func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error) {
 	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
+}
+
+// deliverInvoice queues an issued invoice for delivery when its creator
+// asked for it (product invoices created with deliver = true).
+func (e *invoiceEngine) deliverInvoice(ctx context.Context, inv *models.Invoice) {
+	if want, _ := inv.Data[InvoiceDataDeliver].(bool); want && inv.State != models.InvoiceStateDraft {
+		RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
+	}
 }

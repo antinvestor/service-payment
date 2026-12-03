@@ -20,6 +20,11 @@ import (
 	"strings"
 	"time"
 
+	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
+	"github.com/antinvestor/common/notification"
+	"github.com/antinvestor/service-payments/apps/billing/service/documents"
+	"github.com/antinvestor/service-payments/pkg/presentation"
+
 	//nolint:gosec // G108: Profiling endpoint deliberately exposed for monitoring and debugging purposes
 	_ "net/http/pprof"
 
@@ -84,6 +89,13 @@ func main() {
 		return repository.Migrate(ctx, dbManager, cfg.GetDatabaseMigrationPath())
 	})
 
+	// Setup Job also saves billing's document notification templates.
+	notificationTarget := notification.Target{
+		Endpoint:              cfg.NotificationServiceURI,
+		WorkloadAPITargetPath: cfg.NotificationServiceWorkloadAPITargetPath,
+	}
+	notification.RegisterTemplateSync(service, &cfg, notificationTarget, documents.Registry())
+
 	// Setup Job: migrate + publish service_billing permission manifest only.
 	billingSD := billingpb.File_v1_billing_proto.Services().ByName("BillingService")
 	if frame.ShouldRunSetup(&cfg) {
@@ -143,7 +155,27 @@ func main() {
 	pricingEng := business.NewPricingEngine()
 	discountEng := business.NewDiscountEngine(workMan, discountRepo, discountedLineRepo)
 	creditEng := business.NewCreditEngine(workMan, dbPool, creditGrantRepo, creditEntryRepo)
-	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo)
+	// Invoices, receipts and credit notes: issuer details from tenancy,
+	// hosted links, delivery through service-notification.
+	issuers := setupIssuerSource(ctx, cfg)
+	documentLinks, linkErr := business.NewDocumentLinks(cfg.DocumentLinkKey, cfg.DocumentBaseURL)
+	if linkErr != nil {
+		log.WithError(linkErr).Fatal("invalid BILLING_DOCUMENT_LINK_KEY")
+	}
+	var documentSender notification.Sender
+	engineOpts := []business.InvoiceEngineOption{business.WithIssuerSource(issuers)}
+	if notificationTarget.Enabled() {
+		notifyCli, notifyErr := notification.NewClient(ctx, &cfg, notificationTarget)
+		if notifyErr != nil {
+			log.WithError(notifyErr).Fatal("could not set up the notification client")
+		}
+		documentSender = notification.NewSender(notifyCli)
+		engineOpts = append(engineOpts, business.WithDocumentEvents(service.EventsManager()))
+	} else {
+		log.Info("NOTIFICATION_SERVICE_URI unset — invoices and receipts are not delivered")
+	}
+	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo, engineOpts...)
+	documentSvc := business.NewDocumentService(invoiceEng, issuers, documentLinks, documentSender)
 
 	checkoutCli, checkoutErr := setupCheckoutClient(ctx, cfg)
 	if checkoutErr != nil {
@@ -246,7 +278,8 @@ func main() {
 		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo,
 		handlers.WithDocuments(checkoutInteg,
 			repository.NewReceiptRepository(ctx, dbPool, workMan),
-			repository.NewCreditNoteRepository(ctx, dbPool, workMan)))
+			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
+		handlers.WithDocumentService(documentSvc))
 	collectionServer := handlers.NewCollectionServer(collectionBiz, providerSubs)
 
 	// Handle database migration if requested
@@ -255,6 +288,8 @@ func main() {
 	// Trustage / ops internal HTTP (renew + settle) mounted alongside Connect.
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", connectHandler)
+	// Customers' hosted invoices, receipts and credit notes (signed links).
+	handlers.MountDocumentRoutes(rootMux, documentSvc)
 	handlers.MountInternalBillingRoutes(rootMux, handlers.InternalAuthConfig{
 		AdminToken:      cfg.InternalAdminToken,
 		Authenticator:   service.SecurityManager().GetAuthenticator(ctx),
@@ -265,6 +300,10 @@ func main() {
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(rootMux),
+	}
+	if documentSender != nil {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc)))
 	}
 	// Global default lifecycle queue (product services subscribe here).
 	// Partition IntegrationRoute rows register additional publishers on demand.
@@ -395,4 +434,22 @@ func setupConnectServer(
 	connecthttp.Mount(mux, server, connecthttp.WithReadMaxBytes(billingMaxRequestMessageBytes))
 
 	return mux
+}
+
+// setupIssuerSource reads issuer details from tenancy when it is
+// configured; otherwise documents carry plain default issuer details.
+func setupIssuerSource(ctx context.Context, cfg aconfig.BillingConfig) business.IssuerSource {
+	if strings.TrimSpace(cfg.TenancyServiceURI) == "" {
+		return business.StaticIssuerSource{}
+	}
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.TenancyServiceURI,
+		WorkloadAPITargetPath: cfg.TenancyServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceTenancy,
+	}, tenancyv1connect.NewTenancyServiceClient)
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("tenancy client unavailable — documents carry default issuer details")
+		return business.StaticIssuerSource{}
+	}
+	return business.TenancyIssuerSource{Getter: presentation.TenancyPartitions{Client: cli}}
 }

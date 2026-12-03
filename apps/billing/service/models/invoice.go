@@ -79,6 +79,10 @@ type Invoice struct {
 	// Fiscalisation (e.g. KRA eTIMS) outcome; empty until a fiscaliser runs.
 	FiscalStatus string `gorm:"type:varchar(20);not null;default:''" json:"fiscal_status"`
 	FiscalRef    string `gorm:"type:varchar(100);not null;default:''" json:"fiscal_ref"`
+
+	// LinkVersion is part of the signature of the invoice's hosted links;
+	// bumping it revokes them.
+	LinkVersion int `gorm:"not null;default:1" json:"link_version"`
 }
 
 // InvoiceLine represents a line item on an invoice.

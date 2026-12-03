@@ -150,10 +150,9 @@ func (s *BillingServer) IssueCreditNote(
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-	return &billingv1.IssueCreditNoteResponse{
-		Data:    creditNoteToProto(cn, inv.InvoiceNumber),
-		Invoice: out,
-	}, nil
+	pc := creditNoteToProto(cn, inv.InvoiceNumber)
+	pc.HostedUrl = s.Documents.URL(business.DocumentKindCreditNote, &cn.BaseModel, cn.GetID(), cn.LinkVersion)
+	return &billingv1.IssueCreditNoteResponse{Data: pc, Invoice: out}, nil
 }
 
 func (s *BillingServer) invoiceNumber(ctx context.Context, invoiceID string) string {
@@ -172,7 +171,9 @@ func (s *BillingServer) GetReceipt(
 	if err != nil {
 		return nil, notFoundOr(err)
 	}
-	return &billingv1.GetReceiptResponse{Data: receiptToProto(r, s.invoiceNumber(ctx, r.InvoiceID))}, nil
+	out := receiptToProto(r, s.invoiceNumber(ctx, r.InvoiceID))
+	out.HostedUrl = s.Documents.URL(business.DocumentKindReceipt, &r.BaseModel, r.GetID(), r.LinkVersion)
+	return &billingv1.GetReceiptResponse{Data: out}, nil
 }
 
 func (s *BillingServer) GetCreditNote(
@@ -183,7 +184,9 @@ func (s *BillingServer) GetCreditNote(
 	if err != nil {
 		return nil, notFoundOr(err)
 	}
-	return &billingv1.GetCreditNoteResponse{Data: creditNoteToProto(cn, s.invoiceNumber(ctx, cn.InvoiceID))}, nil
+	out := creditNoteToProto(cn, s.invoiceNumber(ctx, cn.InvoiceID))
+	out.HostedUrl = s.Documents.URL(business.DocumentKindCreditNote, &cn.BaseModel, cn.GetID(), cn.LinkVersion)
+	return &billingv1.GetCreditNoteResponse{Data: out}, nil
 }
 
 // notFoundOr answers NotFound for a missing row (or one hidden by tenancy).

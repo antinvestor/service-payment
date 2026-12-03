@@ -166,8 +166,8 @@ func findReceipt(tx *gorm.DB, invoiceID string, ev PaymentEvidence) (*models.Rec
 		q = q.Where("invoice_id = ? AND reference = ?", invoiceID, ev.Reference)
 	case ev.CheckoutSessionRef != "":
 		// A completed session that names no prompt: the session is the
-		// payment's key on this invoice.
-		q = q.Where("invoice_id = ? AND checkout_session_ref = ? AND prompt_id = ''", invoiceID, ev.CheckoutSessionRef)
+		// payment's key (a session pays once, so on one invoice only).
+		q = q.Where("checkout_session_ref = ? AND prompt_id = ''", ev.CheckoutSessionRef)
 	default:
 		return nil, nil
 	}
@@ -179,7 +179,8 @@ func findReceipt(tx *gorm.DB, invoiceID string, ev PaymentEvidence) (*models.Rec
 		return nil, err
 	}
 	if r.InvoiceID != invoiceID {
-		return nil, fmt.Errorf("%w: payment %s paid invoice %s", ErrPaymentReceiptedElsewhere, ev.PromptID, r.InvoiceID)
+		return nil, fmt.Errorf("%w: payment %s%s paid invoice %s",
+			ErrPaymentReceiptedElsewhere, ev.PromptID, ev.CheckoutSessionRef, r.InvoiceID)
 	}
 	return &r, nil
 }

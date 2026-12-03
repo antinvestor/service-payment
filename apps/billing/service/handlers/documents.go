@@ -17,6 +17,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"buf.build/gen/go/antinvestor/billing/connectrpc/go/v2/v1/billingv1connect"
 	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
@@ -111,7 +112,8 @@ func (s *BillingServer) CreateInvoice(
 }
 
 func moneyInCurrency(m *commonv1.Money, currency string) bool {
-	return m != nil && (m.GetCurrencyCode() == "" || m.GetCurrencyCode() == currency)
+	return m != nil && (m.GetCurrencyCode() == "" ||
+		strings.EqualFold(strings.TrimSpace(m.GetCurrencyCode()), strings.TrimSpace(currency)))
 }
 
 func (s *BillingServer) IssueCreditNote(

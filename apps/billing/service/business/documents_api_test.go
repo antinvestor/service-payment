@@ -295,3 +295,37 @@ func (ts *DocumentsSuite) TestRecordedPaymentsAndCreditNotes() {
 
 	})
 }
+
+// TestDocumentsAPI_ReviewEdges: a replay asking to issue a draft issues
+// it; sub-cent discounts are rounded to the currency; one promptless
+// session cannot pay two invoices.
+func (ts *DocumentsSuite) TestDocumentsAPI_ReviewEdges() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newAPIEnv(t, dep, business.Issuer{})
+
+		req := orderRequest("ord-" + util.IDString())
+		req.Issue = false
+		req.Currency = "kes"
+		req.Lines[0].DiscountAmount = kes(0, 4_999_000) // 0.004999 rounds to 0.00
+		first, err := env.server.CreateInvoice(env.ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, billingv1.InvoiceState_INVOICE_DRAFT, first.GetData().GetState())
+		assert.True(t, decimalx.NewFromInt64(6).Equal(decOf(t, first.GetData().GetDiscountAmount())),
+			"discounts are rounded to the minor unit, got %s", decOf(t, first.GetData().GetDiscountAmount()))
+		req.Issue = true
+		again, err := env.server.CreateInvoice(env.ctx, req)
+		require.NoError(t, err)
+		assert.False(t, again.GetCreated())
+		assert.Equal(t, first.GetData().GetId(), again.GetData().GetId())
+		assert.Equal(t, billingv1.InvoiceState_INVOICE_ISSUED, again.GetData().GetState())
+
+		a := env.issued(t, "5.00")
+		b := env.issued(t, "5.00")
+		five := money(t, "5")
+		ev := business.PaymentEvidence{Kind: "PAYMENT", CheckoutSessionRef: "sess-" + util.IDString(), Amount: &five}
+		_, _, err = env.engine.RecordPayment(env.ctx, a.GetID(), ev)
+		require.NoError(t, err)
+		_, _, err = env.engine.RecordPayment(env.ctx, b.GetID(), ev)
+		require.ErrorIs(t, err, business.ErrPaymentReceiptedElsewhere)
+	})
+}

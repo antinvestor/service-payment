@@ -103,6 +103,7 @@ func priceLine(in InvoiceLineInput, currency string) (pricedLine, error) {
 		return pricedLine{}, fmt.Errorf("%w: line %q", ErrInvalidInvoice, in.Description)
 	}
 	amount := roundToCurrency(in.Quantity.Mul(in.UnitPrice), currency)
+	in.Discount = roundToCurrency(in.Discount, currency)
 	net := amount.Sub(in.Discount)
 	if net.IsNegative() {
 		return pricedLine{}, fmt.Errorf("%w: discount exceeds line %q", ErrInvalidInvoice, in.Description)
@@ -137,6 +138,10 @@ func (e *invoiceEngine) CreateInvoice(
 		return nil, false, fmt.Errorf("%w: source, currency, customer and lines are required", ErrInvalidInvoice)
 	}
 	if existing, err := e.findBySource(ctx, in.SourceType, in.SourceRef); err != nil || existing != nil {
+		if err == nil && in.Issue && existing.State == models.InvoiceStateDraft {
+			// A retry that asks to issue what an earlier call left a draft.
+			existing, err = e.IssueInvoice(ctx, existing.GetID())
+		}
 		return existing, false, err
 	}
 
@@ -149,7 +154,7 @@ func (e *invoiceEngine) CreateInvoice(
 		}
 		priced = append(priced, pl)
 		subtotal = subtotal.Add(pl.amount)
-		discount = discount.Add(l.Discount)
+		discount = discount.Add(pl.in.Discount)
 		tax = tax.Add(pl.tax)
 		added = added.Add(pl.addTax)
 	}
@@ -238,7 +243,9 @@ func (e *invoiceEngine) CreateInvoice(
 
 func (e *invoiceEngine) findBySource(ctx context.Context, sourceType, sourceRef string) (*models.Invoice, error) {
 	var inv models.Invoice
-	err := e.dbPool.DB(ctx, true).Where("source_type = ? AND source_ref = ?", sourceType, sourceRef).First(&inv).Error
+	// The primary: a replica may not have the row a concurrent create just
+	// committed.
+	err := e.dbPool.DB(ctx, false).Where("source_type = ? AND source_ref = ?", sourceType, sourceRef).First(&inv).Error
 	if err != nil {
 		if data.ErrorIsNoRows(err) {
 			return nil, nil

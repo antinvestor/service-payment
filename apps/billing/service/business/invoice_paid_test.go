@@ -79,7 +79,7 @@ func (ts *DocumentsSuite) TestRecordPayment_PublishesThePaidInvoice() {
 
 		hundred := money(t, "100")
 		_, _, err = env.engine.RecordPayment(env.ctx, created.GetID(), business.PaymentEvidence{
-			Kind: models.ReceiptKindRecorded, Reference: "part-1", Amount: &hundred, AllowPartPayment: true,
+			Kind: models.ReceiptKindPayment, PromptID: "prompt-part-" + util.IDString(), Amount: &hundred,
 		})
 		require.NoError(t, err)
 		assert.Empty(t, paidEvents.all(), "a part payment does not pay the invoice")
@@ -145,7 +145,7 @@ func (ts *DocumentsSuite) TestRecordPayment_PublishesTheChargeAfterCredits() {
 		})
 		require.NoError(t, err)
 		_, _, err = env.engine.RecordPayment(env.ctx, created.GetID(), business.PaymentEvidence{
-			Kind: models.ReceiptKindRecorded, Reference: "cash",
+			Kind: models.ReceiptKindPayment, PromptID: "prompt-" + util.IDString(),
 		})
 		require.NoError(t, err)
 
@@ -157,17 +157,69 @@ func (ts *DocumentsSuite) TestRecordPayment_PublishesTheChargeAfterCredits() {
 	})
 }
 
+// Revenue is recognised on money the platform received: an invoice paid
+// off-platform (a recorded payment) publishes nothing, and one completed
+// by a credit note publishes what the platform received.
+func (ts *DocumentsSuite) TestPaidInvoice_RecognisesOnlyMoneyThePlatformReceived() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, svc, resources := ts.CreateService(t, dep)
+		env := ts.envFor(t, ctx, svc, resources, business.Issuer{}, util.IDString())
+		paidEvents := &recordEvents{}
+		dbPool := svc.DatastoreManager().GetPool(ctx, datastore.DefaultPoolName)
+		env.engine = business.NewInvoiceEngine(svc.WorkManager(), dbPool, resources.InvoiceRepo,
+			repository.NewInvoiceLineRepository(ctx, dbPool, svc.WorkManager()),
+			business.WithPaidEvents(paidEvents))
+		sale := func() *models.Invoice {
+			// 100 + 16% = 116, tax 16.
+			inv, _, err := env.engine.CreateInvoice(env.ctx, business.CreateInvoiceInput{
+				SourceType: "stawicv.pass", SourceRef: "chk_" + util.IDString(), ProfileID: util.IDString(),
+				Currency: "KES", Issue: true,
+				Lines: []business.InvoiceLineInput{{Description: "Pass", Quantity: money(t, "1"),
+					UnitPrice: money(t, "100"), TaxCode: "VAT", TaxRate: money(t, "16")}},
+			})
+			require.NoError(t, err)
+			return inv
+		}
+
+		cash := sale()
+		_, _, err := env.engine.RecordPayment(env.ctx, cash.GetID(), business.PaymentEvidence{
+			Kind: models.ReceiptKindRecorded, Reference: "cash",
+		})
+		require.NoError(t, err)
+		assert.Empty(t, paidEvents.all(), "off-platform cash never reached suspense")
+
+		credited := sale()
+		fifty := money(t, "50")
+		_, _, err = env.engine.RecordPayment(env.ctx, credited.GetID(), business.PaymentEvidence{
+			Kind: models.ReceiptKindPayment, PromptID: "prompt-" + util.IDString(), Amount: &fifty,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, paidEvents.all(), "paid in part")
+		_, after, err := env.engine.IssueCreditNote(env.ctx, credited.GetID(), business.CreditNoteInput{
+			Reason: models.CreditNoteReasonAdjustment, Amount: money(t, "66"), Reference: "goodwill",
+		})
+		require.NoError(t, err)
+		require.Equal(t, models.InvoiceStatePaid, after.State, "the credit leaves nothing owed")
+		paid := paidEvents.all()
+		require.Len(t, paid, 1, "a credit note that completes the payment publishes it")
+		assert.True(t, money(t, "50").Equal(paid[0].Amount), "amount %s", paid[0].Amount)
+		assert.True(t, money(t, "6.90").Equal(paid[0].Tax), "tax %s", paid[0].Tax)
+	})
+}
+
 // The publisher event hands the paid invoice to the payment core's queue
 // and returns a queue failure so the event is retried.
 func TestPublishInvoicePaidEvent(t *testing.T) {
 	t.Parallel()
 	q := &recordQueue{}
 	ev := business.NewPublishInvoicePaidEvent(q)
-	p := &business.InvoicePaid{InvoiceID: "inv-1", PartitionID: "part-1", Currency: "KES",
+	p := &business.InvoicePaid{InvoiceID: "inv-1", TenantID: "ten-1", PartitionID: "part-1", Currency: "KES",
 		Amount: decimalx.NewFromInt64(10), Tax: decimalx.Zero()}
 	require.NoError(t, ev.Validate(context.Background(), p))
-	require.Error(t, ev.Validate(context.Background(), &business.InvoicePaid{InvoiceID: "inv-1"}),
+	require.Error(t, ev.Validate(context.Background(), &business.InvoicePaid{InvoiceID: "inv-1", TenantID: "t"}),
 		"a paid invoice names its partition")
+	require.Error(t, ev.Validate(context.Background(), &business.InvoicePaid{InvoiceID: "inv-1", PartitionID: "p"}),
+		"a paid invoice names its tenant")
 	require.NoError(t, ev.Execute(context.Background(), p))
 	assert.Equal(t, []string{business.InvoicePaidPublisherRef}, q.refs)
 

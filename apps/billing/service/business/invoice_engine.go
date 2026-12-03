@@ -398,10 +398,12 @@ func (e *invoiceEngine) RecordPayment(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
+	var becamePaid *InvoicePaid
 	record := func() error {
+		becamePaid = nil
 		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 			var txErr error
-			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid)
 			return txErr
 		})
 	}
@@ -421,9 +423,7 @@ func (e *invoiceEngine) RecordPayment(
 	if receipt != nil {
 		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
 	}
-	if invoice.State != models.InvoiceStatePaid && result.State == models.InvoiceStatePaid {
-		e.publishPaid(ctx, result)
-	}
+	e.publishPaid(ctx, becamePaid)
 	return result, receipt, nil
 }
 
@@ -449,9 +449,10 @@ func (e *invoiceEngine) IssueCreditNote(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
+	var becamePaid *InvoicePaid
 	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 		var txErr error
-		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now)
+		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now, &becamePaid)
 		return txErr
 	})
 	if err != nil {
@@ -462,6 +463,7 @@ func (e *invoiceEngine) IssueCreditNote(
 		return nil, nil, err
 	}
 	RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
+	e.publishPaid(ctx, becamePaid)
 	return cn, result, nil
 }
 
@@ -481,19 +483,17 @@ func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) 
 	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
 }
 
-// publishPaid queues a just-paid invoice for revenue recognition. A replay
-// is harmless: the payment core posts once per invoice.
-func (e *invoiceEngine) publishPaid(ctx context.Context, inv *models.Invoice) {
-	if e.paidEvents == nil {
-		return
-	}
-	paid := invoicePaidOf(inv)
-	if paid == nil {
+// publishPaid queues a just-paid invoice for revenue recognition. The
+// transition and its amounts were decided under the invoice lock, so it is
+// published once. An emit failure is logged; the payment core posts once
+// per invoice, so a manual re-publish is safe.
+func (e *invoiceEngine) publishPaid(ctx context.Context, paid *InvoicePaid) {
+	if e.paidEvents == nil || paid == nil {
 		return
 	}
 	if err := e.paidEvents.Emit(ctx, EventNameInvoicePaid, paid); err != nil {
-		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
-			Error("paid invoice not queued for revenue recognition")
+		util.Log(ctx).WithError(err).WithField("invoice_id", paid.InvoiceID).
+			Error("paid invoice not queued for revenue recognition; re-publish it")
 	}
 }
 

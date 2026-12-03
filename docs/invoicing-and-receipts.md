@@ -236,9 +236,12 @@ the credit notes reach the invoice total for a subscription invoice.
   saw.
 - **Revenue recognition** (§10.1): the core posts cash into suspense. When
   an invoice becomes paid, billing publishes it (durable event
-  `billing.invoice.paid`, then the `INVOICE_PAID_QUEUE_URI` queue) with
-  what it charged (total less credits issued before payment) and the tax
-  on that charge. The payment core consumes it and posts, cleared, once
+  `billing.invoice.paid`, then the `INVOICE_PAID_QUEUE_URI` queue),
+  decided under the invoice lock when a payment or a credit note makes it
+  paid. The revenue is what it charged (total less credits issued before
+  payment) up to the money the platform received for it (its `payment`
+  receipts: `recorded` off-platform cash never reached suspense, so it is
+  left out), with the invoice's tax scaled to that amount. The payment core consumes it and posts, cleared, once
   per invoice (key `invoice/<invoice id>/revenue`): DR `suspense`, CR
   `revenue` (charge less tax, in the `pay_income` income ledger), CR
   `vat_pay` (tax, in `pay_liabilities`). Billing does not post.

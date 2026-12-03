@@ -17,10 +17,12 @@ package business
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
+	"gorm.io/gorm"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 )
@@ -34,8 +36,9 @@ const EventNameInvoicePaid = "billing.invoice.paid"
 const InvoicePaidPublisherRef = "billing-invoice-paid"
 
 // InvoicePaid is a paid invoice as the payment core posts it (the JSON of
-// its ledgerposting.Revenue): what the invoice charged, tax included, and
-// its tax.
+// its ledgerposting.Revenue): the revenue recognised, tax included (what
+// the invoice charged, up to the money the platform received for it), and
+// the tax in it.
 type InvoicePaid struct {
 	InvoiceID     string           `json:"invoice_id"`
 	InvoiceNumber string           `json:"invoice_number,omitempty"`
@@ -50,22 +53,30 @@ type InvoicePaid struct {
 	AccessID      string           `json:"access_id,omitempty"`
 }
 
-// invoicePaidOf is the paid message of inv: the charge (total less what was
-// credited before payment) and the tax on it, scaled down in proportion to
-// the credit and rounded to the currency. nil when nothing was charged.
-func invoicePaidOf(inv *models.Invoice) *InvoicePaid {
+// paidMessageInTx is the paid message of inv (its locked row, before this
+// transaction's update), which now charges charged and is paid at paidAt.
+// Revenue is recognised on the money the platform received into suspense
+// (the invoice's payment receipts, this one included): recorded
+// payments (off-platform cash) never reached suspense, so they are left
+// out. The tax is the invoice's, scaled to the recognised amount and
+// rounded to the currency. nil when nothing is recognised.
+func paidMessageInTx(tx *gorm.DB, inv *models.Invoice, charged decimalx.Decimal, paidAt time.Time) (*InvoicePaid, error) {
+	var received struct{ Total *decimalx.Decimal }
+	err := tx.Model(&models.Receipt{}).
+		Select("COALESCE(SUM(amount), 0) AS total").
+		Where("invoice_id = ? AND kind = ?", inv.GetID(), models.ReceiptKindPayment).
+		Scan(&received).Error
+	if err != nil {
+		return nil, fmt.Errorf("payments received on invoice %s: %w", inv.GetID(), err)
+	}
+	amount := decimalx.Min(charged, dec(received.Total))
+	if !amount.IsPositive() {
+		return nil, nil
+	}
 	total := dec(inv.TotalAmount)
-	charged := total.Sub(dec(inv.AmountCredited))
-	if !charged.IsPositive() {
-		return nil
-	}
 	tax := dec(inv.TaxAmount)
-	if tax.IsPositive() && charged.LessThan(total) {
-		tax = roundToCurrency(tax.Mul(charged).Div(total), inv.Currency)
-	}
-	paidAt := time.Now().UTC()
-	if inv.PaidAt != nil {
-		paidAt = inv.PaidAt.UTC()
+	if tax.IsPositive() && amount.LessThan(total) {
+		tax = roundToCurrency(tax.Mul(amount).Div(total), inv.Currency)
 	}
 	return &InvoicePaid{
 		InvoiceID:     inv.GetID(),
@@ -73,13 +84,13 @@ func invoicePaidOf(inv *models.Invoice) *InvoicePaid {
 		SourceType:    inv.SourceType,
 		SourceRef:     inv.SourceRef,
 		Currency:      inv.Currency,
-		Amount:        charged,
+		Amount:        amount,
 		Tax:           tax,
-		TransactedAt:  paidAt,
+		TransactedAt:  paidAt.UTC(),
 		TenantID:      inv.TenantID,
 		PartitionID:   inv.PartitionID,
 		AccessID:      inv.AccessID,
-	}
+	}, nil
 }
 
 // QueuePublisher publishes to a registered queue (frame's queue manager).
@@ -103,7 +114,7 @@ func (e *PublishInvoicePaidEvent) PayloadType() any { return &InvoicePaid{} }
 
 func (e *PublishInvoicePaidEvent) Validate(_ context.Context, payload any) error {
 	p, ok := payload.(*InvoicePaid)
-	if !ok || p.InvoiceID == "" || p.PartitionID == "" {
+	if !ok || p.InvoiceID == "" || p.TenantID == "" || p.PartitionID == "" {
 		return errors.New("payload is not a complete InvoicePaid")
 	}
 	return nil

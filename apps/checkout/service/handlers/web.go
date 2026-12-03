@@ -129,6 +129,7 @@ type WebServer struct {
 	partitions   business.PartitionAllowlists
 	cfg          *config.CheckoutConfig
 	spawnLimiter *rateLimiter
+	presentation business.PresentationResolver
 }
 
 // NewWebServer creates a WebServer with a real clock rate limiter.
@@ -150,7 +151,26 @@ func NewWebServer(
 		partitions:   partitions,
 		cfg:          cfg,
 		spawnLimiter: newRateLimiter(cfg.LinkSpawnPerMinute, nil),
+		presentation: business.StaticPresentation{Defaults: business.PresentationDefaultsFromConfig(cfg)},
 	}
+}
+
+// WithPresentation sets how partitions are presented (default: the house
+// style for every partition).
+func (s *WebServer) WithPresentation(p business.PresentationResolver) *WebServer {
+	if p != nil {
+		s.presentation = p
+	}
+	return s
+}
+
+// presentationFor returns the presentation of the session's partition.
+func (s *WebServer) presentationFor(r *http.Request, session *models.CheckoutSession) business.Presentation {
+	partitionID := ""
+	if session != nil {
+		partitionID = session.PartitionID
+	}
+	return s.presentation.Presentation(r.Context(), partitionID)
 }
 
 // NewRouter returns a ServeMux with all checkout routes registered.
@@ -167,6 +187,7 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 		}
 		staticFS.ServeHTTP(w, r)
 	})))
+	mux.HandleFunc("GET /theme/{key}", s.HandleTheme)
 	mux.HandleFunc("GET /c/{ref}", s.HandlePage)
 	mux.HandleFunc("POST /c/{ref}/pay", s.HandlePay)
 	mux.HandleFunc("GET /c/{ref}/status", s.HandleStatus)
@@ -200,23 +221,34 @@ func (s *WebServer) signingSecret() []byte {
 }
 
 // pickLang resolves a display language from request signals.
-// Priority: ?lang query (if "en"/"fr") → prefill["language"] → Accept-Language → "en".
-func pickLang(r *http.Request, prefillLang string) string {
-	if q := r.URL.Query().Get("lang"); q == "en" || q == "fr" {
+// Priority: ?lang query → the preferred tags in order (the payer's
+// prefill language, then the partition's locale) → Accept-Language → "en".
+// Only languages with translations are chosen.
+func pickLang(r *http.Request, preferred ...string) string {
+	if q := r.URL.Query().Get("lang"); supportedLang(q) {
 		return q
 	}
-	if prefillLang == "en" || prefillLang == "fr" {
-		return prefillLang
-	}
-	if al := r.Header.Get("Accept-Language"); al != "" {
-		// First tag: strip region/quality (e.g. "fr-FR,fr;q=0.9" → "fr")
-		tag := strings.FieldsFunc(al, func(c rune) bool { return c == ',' || c == ';' })[0]
-		tag = strings.ToLower(strings.SplitN(tag, "-", splitFirst)[0])
-		if tag == "en" || tag == "fr" {
+	for _, p := range preferred {
+		if tag := strings.ToLower(strings.SplitN(strings.TrimSpace(p), "-", splitFirst)[0]); supportedLang(tag) {
 			return tag
 		}
 	}
+	if al := r.Header.Get("Accept-Language"); al != "" {
+		// First tag: strip region/quality (e.g. "fr-FR,fr;q=0.9" → "fr")
+		if tags := strings.FieldsFunc(al, func(c rune) bool { return c == ',' || c == ';' }); len(tags) > 0 {
+			tag := strings.ToLower(strings.SplitN(strings.TrimSpace(tags[0]), "-", splitFirst)[0])
+			if supportedLang(tag) {
+				return tag
+			}
+		}
+	}
 	return "en"
+}
+
+// supportedLang reports whether the page has translations for lang.
+func supportedLang(lang string) bool {
+	_, ok := translations[lang]
+	return ok
 }
 
 // firstWord returns the first whitespace-delimited word of s.
@@ -229,10 +261,10 @@ func firstWord(s string) string {
 }
 
 // buildReturnURL appends session=<ref>&status=<status> to the session's ReturnURL.
-// Returns "" if ReturnURL is empty or fails the safe-URL check (http/https only).
-// This is defense-in-depth: business validation is the primary gate.
-func buildReturnURL(returnURL, ref, status string) string {
-	if !business.IsSafeReturnURL(returnURL) {
+// Returns "" if ReturnURL is empty, not http(s), or outside the partition's
+// allowed return origins: the page never links or redirects anywhere else.
+func buildReturnURL(brand business.Presentation, returnURL, ref, status string) string {
+	if !brand.ReturnAllowed(returnURL) {
 		return ""
 	}
 	u, err := url.Parse(returnURL)
@@ -482,33 +514,38 @@ func (s *WebServer) buildMethods(
 // pageDataFor builds a PageData from a session and request (common fields).
 func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request) PageData {
 	ref := session.Ref
+	brand := s.presentationFor(r, session)
 
 	// Resolve language
 	prefillLang := ""
 	if session.Prefill != nil {
 		prefillLang, _ = session.Prefill["language"].(string)
 	}
-	lang := pickLang(r, prefillLang)
+	lang := pickLang(r, prefillLang, brand.Locale)
 
 	data := PageData{
 		Lang:         lang,
 		SessionRef:   ref,
-		MerchantName: session.Name,
+		Brand:        brand,
+		ThemeCSS:     themePath(brand),
+		ItemName:     session.Name,
 		Description:  session.Description,
 		Currency:     session.Currency,
 		Variable:     session.AmountOption == models.AmountOptionVariable,
 		CSRF:         CSRFToken(s.signingSecret(), ref),
 		Status:       session.Status,
 		AssetVersion: web.AssetVersion,
-		CancelURL:    cancelURLFor(session, ref),
+		CancelURL:    cancelURLFor(brand, session, ref),
+		Reference:    session.OrderRef,
 	}
 
-	// AmountDisplay: only for fixed, non-empty amounts
+	// Amount: only for fixed, non-empty amounts (on a parse error the page
+	// shows no amount rather than a wrong one).
 	if session.Amount != "" && session.AmountOption != models.AmountOptionVariable {
-		if money, err := business.MoneyFromAmount(session.Amount, session.Currency); err == nil {
-			data.AmountDisplay = business.FormatMoney(money)
+		if amount, ok := formatAmount(session.Amount, session.Currency, lang); ok {
+			data.Amount = amount
+			data.AmountDisplay = amount.String()
 		}
-		// on parse error leave AmountDisplay "" — defensive
 	}
 
 	// Payer block (cluePhone used internally for method preselect — never echoed to HTML)
@@ -670,6 +707,7 @@ func (s *WebServer) renderPage(w http.ResponseWriter, r *http.Request, code int,
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// HTML must not be cached long — it embeds the asset version query string.
 	w.Header().Set("Cache-Control", "no-store")
+	setPageSecurityHeaders(w.Header(), s.cfg, data.Brand.LogoURL)
 	w.WriteHeader(code)
 	if err := s.renderer.Render(w, page, data); err != nil {
 		// Template rendering failed after headers sent — log and emit a comment.
@@ -688,64 +726,117 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 	session, err := s.business.GetSessionByRef(r.Context(), ref)
 	if err != nil {
 		if isNotFoundErr(err) {
-			renderError(w, http.StatusNotFound, "not found")
+			s.renderGone(w, r, nil, http.StatusNotFound, "not_found_title", "not_found_hint")
 			return
 		}
-		renderError(w, http.StatusInternalServerError, "internal error")
+		util.Log(r.Context()).WithError(err).Error("checkout page: session lookup failed")
+		s.renderGone(w, r, nil, http.StatusInternalServerError, "error_title", "error_hint")
 		return
 	}
 
 	switch session.Status {
 	case models.SessionStatusCompleted:
 		data := s.pageDataFor(session, r)
-		data.RedirectURL = buildReturnURL(session.ReturnURL, ref, "completed")
+		data.RedirectURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
 		data.ReturnURL = data.RedirectURL
+		data.PaidAt = formatDate(session.ModifiedAt, data.Lang)
+		if data.Reference == "" {
+			data.Reference = shortRef(ref)
+		}
 		s.renderPage(w, r, http.StatusOK, "done", data)
 
 	case models.SessionStatusExpired:
 		// Safe return URL only — never echo amount/payer on an expired link.
 		// Prefer sending the user back to the product so they can start a new session.
-		data := PageData{
-			Lang:         pickLang(r, ""),
-			AssetVersion: web.AssetVersion,
-			ReturnURL:    buildReturnURL(session.ReturnURL, ref, "expired"),
-		}
-		s.renderPage(w, r, http.StatusOK, "gone", data)
+		s.renderGone(w, r, session, http.StatusOK, "gone_title", "gone_hint")
 
 	case models.SessionStatusProcessing:
 		data := s.pageDataFor(session, r)
 		data.PollURL = "/c/" + ref + "/status"
-		data.ReturnURL = buildReturnURL(session.ReturnURL, ref, "completed")
+		data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
 		data := s.pageDataFor(session, r)
-		data.FailureReason = T(data.Lang, "failed_title")
-		if business.ProviderUnavailable(session) {
-			data.FailureReason = T(data.Lang, "provider_unavailable")
-		}
+		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session)
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
 		data := s.pageDataFor(session, r)
 		if r.URL.Query().Get("cancelled") == "1" {
-			data.FailureReason = T(data.Lang, "cancelled_title")
+			data.Notice = T(data.Lang, "cancelled_title")
 		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 	}
 }
 
+// renderGone renders the page for a link that cannot be paid (expired, not
+// found, inactive, internal error). It never shows the amount or payer.
+func (s *WebServer) renderGone(
+	w http.ResponseWriter,
+	r *http.Request,
+	session *models.CheckoutSession,
+	code int,
+	titleKey, hintKey string,
+) {
+	brand := s.presentationFor(r, session)
+	data := PageData{
+		Lang:         pickLang(r, brand.Locale),
+		Brand:        brand,
+		ThemeCSS:     themePath(brand),
+		AssetVersion: web.AssetVersion,
+	}
+	if session != nil {
+		data.ReturnURL = buildReturnURL(brand, session.ReturnURL, session.Ref, "expired")
+	}
+	data.GoneTitle = T(data.Lang, titleKey)
+	data.GoneHint = T(data.Lang, hintKey)
+	s.renderPage(w, r, code, "gone", data)
+}
+
+// failureCopy returns the title and the explanation for a failed session,
+// from the portable failure kind its provider reported.
+func failureCopy(lang string, session *models.CheckoutSession) (string, string) {
+	kind := business.FailureKind(session)
+	if kind == business.FailureKindUnavailable {
+		return T(lang, "failed_title"), T(lang, "provider_unavailable")
+	}
+	return T(lang, "failed_title"), T(lang, "fail_"+kind)
+}
+
+// formatDate renders a receipt timestamp (UTC; the page has no payer zone).
+func formatDate(t time.Time, lang string) string {
+	if t.IsZero() {
+		return ""
+	}
+	t = t.UTC()
+	if lang == "fr" {
+		return t.Format("02/01/2006 15:04 UTC")
+	}
+	return t.Format("2 Jan 2006, 15:04 UTC")
+}
+
+// shortRef is the receipt reference shown when the product gave no order
+// reference: enough of the session ref to quote to support.
+func shortRef(ref string) string {
+	const shown = 10
+	if len(ref) > shown {
+		return strings.ToUpper(ref[:shown])
+	}
+	return strings.ToUpper(ref)
+}
+
 // cancelURLFor is the page's "cancel and return" target: the merchant's
 // cancel_url, else its return_url flagged cancelled, else nothing.
-func cancelURLFor(session *models.CheckoutSession, ref string) string {
+func cancelURLFor(brand business.Presentation, session *models.CheckoutSession, ref string) string {
 	if session == nil {
 		return ""
 	}
 	if session.CancelURL != "" {
-		return buildReturnURL(session.CancelURL, ref, "cancelled")
+		return buildReturnURL(brand, session.CancelURL, ref, "cancelled")
 	}
 	if session.ReturnURL != "" {
-		return buildReturnURL(session.ReturnURL, ref, "cancelled")
+		return buildReturnURL(brand, session.ReturnURL, ref, "cancelled")
 	}
 	return ""
 }
@@ -855,7 +946,10 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 		return
 
 	case errors.Is(payErr, business.ErrPaymentInProgress):
-		s.reRenderPayWithError(w, r, ref, "payment_in_progress", http.StatusConflict)
+		// A double tap (or a second tab) while the first prompt is live:
+		// show the payer that prompt instead of an error.
+		//nolint:gosec // G710: ref is retrieved from the database; not user-controlled redirect input.
+		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
 		return
 
 	case errors.Is(payErr, business.ErrUnknownMethod):
@@ -894,6 +988,7 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 	}
 	data := s.pageDataFor(session, r)
 	data.FailureReason = T(data.Lang, msgKey)
+	data.FailureHint = ""
 	s.renderPage(w, r, code, "pay", data)
 }
 
@@ -920,11 +1015,22 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		"status": session.Status,
 	}
 	if session.Status == models.SessionStatusFailed {
-		lang := pickLang(r, "")
-		payload["failure_reason"] = T(lang, "failed_title")
+		prefillLang := ""
+		if session.Prefill != nil {
+			prefillLang, _ = session.Prefill["language"].(string)
+		}
+		lang := pickLang(r, prefillLang)
+		title, hint := failureCopy(lang, session)
+		payload["failure_reason"] = hint
+		payload["failure_title"] = title
+		payload["failure_kind"] = business.FailureKind(session)
 		if business.ProviderUnavailable(session) {
-			payload["failure_reason"] = T(lang, "provider_unavailable")
 			payload["failure_code"] = "provider_unavailable"
+		}
+	}
+	if session.Status == models.SessionStatusProcessing || session.Status == models.SessionStatusPending {
+		if remaining := time.Until(session.ExpiresAt); !session.ExpiresAt.IsZero() && remaining > 0 {
+			payload["expires_in"] = int(remaining.Seconds())
 		}
 	}
 	// Surface next steps for embedded card (3DS URL, PIN/OTP) while processing.
@@ -937,6 +1043,11 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		if redirectURL, ok := session.Metadata["_redirect_url"].(string); ok && redirectURL != "" {
 			if business.IsExternalAuthRedirect(redirectURL, publicBase) {
 				payload["redirect_url"] = redirectURL
+				kind, _ := session.Metadata[business.MetaRedirectKind].(string)
+				if kind != business.RedirectKindPage {
+					kind = business.RedirectKindAuth
+				}
+				payload["redirect_kind"] = kind
 			}
 		}
 		if na, ok := session.Metadata["_next_action"].(string); ok && na != "" {
@@ -1065,15 +1176,14 @@ func (s *WebServer) HandleLink(w http.ResponseWriter, r *http.Request) {
 	session, err := s.business.SpawnSession(r.Context(), ref)
 	if err != nil {
 		if errors.Is(err, business.ErrLinkUnusable) {
-			data := PageData{Lang: pickLang(r, "")}
-			s.renderPage(w, r, http.StatusGone, "gone", data)
+			s.renderGone(w, r, nil, http.StatusGone, "unusable_title", "unusable_hint")
 			return
 		}
 		if isNotFoundErr(err) {
-			renderError(w, http.StatusNotFound, "not found")
+			s.renderGone(w, r, nil, http.StatusNotFound, "not_found_title", "not_found_hint")
 			return
 		}
-		renderError(w, http.StatusInternalServerError, "internal error")
+		s.renderGone(w, r, nil, http.StatusInternalServerError, "error_title", "error_hint")
 		return
 	}
 

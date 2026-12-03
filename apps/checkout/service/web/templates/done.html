@@ -1,8 +1,24 @@
 {{template "layout_top" .}}
 
-<div class="success-icon" aria-hidden="true">&#10003;</div>
-<h2>{{t .Lang "done_title"}}</h2>
-<p>{{t .Lang "redirecting"}}</p>
-{{if .ReturnURL}}<a href="{{.ReturnURL}}" class="return-link">{{t .Lang "gone_return"}}</a>{{end}}
+    <section class="panel panel-result" aria-labelledby="done-title">
+      <div class="result-icon result-success" aria-hidden="true">
+        <svg viewBox="0 0 52 52" width="56" height="56" focusable="false"><circle class="ring" cx="26" cy="26" r="24" fill="none" stroke-width="3"/><path class="tick" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="m15 27 7.5 7.5L38 19"/></svg>
+      </div>
+      <h1 id="done-title" class="result-title">{{t .Lang "done_title"}}</h1>
+      <p class="result-hint">{{t .Lang "done_hint"}}</p>
+
+      <dl class="details receipt" aria-label="{{t .Lang "receipt"}}">
+        <div><dt>{{t .Lang "paid_to"}}</dt><dd>{{.Brand.DisplayName}}</dd></div>
+        {{- if .ItemName}}<div><dt>{{t .Lang "item"}}</dt><dd>{{.ItemName}}</dd></div>{{end}}
+        {{- if .AmountDisplay}}<div class="receipt-total"><dt>{{t .Lang "amount_paid"}}</dt><dd>{{.AmountDisplay}}</dd></div>{{end}}
+        {{- if .Reference}}<div><dt>{{t .Lang "reference"}}</dt><dd class="mono">{{.Reference}}</dd></div>{{end}}
+        {{- if .PaidAt}}<div><dt>{{t .Lang "date"}}</dt><dd>{{.PaidAt}}</dd></div>{{end}}
+      </dl>
+
+      {{- if .ReturnURL}}
+      <a href="{{.ReturnURL}}" class="btn btn-primary btn-block return-link"><span class="btn-label">{{t .Lang "return_to"}} {{.Brand.DisplayName}}</span>{{template "icon_arrow"}}</a>
+      <p class="result-note" role="status">{{t .Lang "redirecting"}}</p>
+      {{- end}}
+    </section>
 
 {{template "layout_bottom" .}}

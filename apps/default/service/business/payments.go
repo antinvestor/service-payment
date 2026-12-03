@@ -898,8 +898,12 @@ func (pb *paymentBusiness) InitiatePrompt(
 			if isContinuation(req) {
 				return pb.continuePrompt(ctx, existing, req)
 			}
+			current := pb.promptStatus(ctx, existing)
+			if current.GetStatus() == commonv1.STATUS_QUEUED && isSavedCardCharge(existing) {
+				return pb.republishPrompt(ctx, existing, current)
+			}
 			logger.WithField("prompt_id", req.GetId()).Debug("prompt already raised; not sent again")
-			return pb.promptStatus(ctx, existing), nil
+			return current, nil
 		}
 		if getErr != nil && !data.ErrorIsNoRows(getErr) {
 			// Unsure whether it was raised: refuse rather than push twice.

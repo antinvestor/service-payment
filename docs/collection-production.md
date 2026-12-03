@@ -305,6 +305,9 @@ Deployment requirements:
   per ACTIVE subscription and ISSUED invoice with the admin token (the
   call processes the row and re-ensures its schedule with service auth).
   A first deployment of billing has no old workflows and needs nothing.
+  Each manual call does real work: a due subscription is renewed (invoice
+  issued, attempt recorded, payer asked to pay) and a settle call uses one
+  of the invoice's settle attempts.
 
 **Confused deputy.** Anyone who can create workflows in Trustage can make it
 call billing with this token. Keep Trustage `workflow_manage` limited to

@@ -1,0 +1,172 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package business_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/antinvestor/service-payments/apps/checkout/service/business"
+	"github.com/antinvestor/service-payments/pkg/collection"
+)
+
+// sandboxCapability is what pawaPay's sandbox account collects (2026-12-04):
+// no Kenya; Ghana, Uganda and Nigeria among others.
+func sandboxCapability() *collection.Capability {
+	return &collection.Capability{Route: "pawapay", MethodType: "mobile_money", Localities: []collection.Locality{
+		{Country: "GH", Prefix: "233", Currencies: []string{"GHS"}},
+		{Country: "NG", Prefix: "234", Currencies: []string{"NGN"}},
+		{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}},
+	}}
+}
+
+const capabilityMethods = `[` +
+	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
+	`"capability_url":"http://pawapay/capability"},` +
+	`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",` +
+	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
+	`{"key":"card","name":"Card","route":"fincra","method_type":"card","currencies":["USD","NGN","ZAR"],"redirect":true}]`
+
+func capabilityRegistry(t *testing.T, capability *collection.Capability) *business.MethodRegistry {
+	t.Helper()
+	reg, err := business.BuildMethodRegistry("fincra", capabilityMethods)
+	require.NoError(t, err)
+	if capability != nil {
+		reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
+			return capability, nil
+		})
+	}
+	return reg
+}
+
+// TestResolve_CapabilityDecidesWhereTheRailIsFirst: pawaPay is first and
+// preselected only for a number in a country its account collects in, in
+// that country's currency.
+func TestResolve_CapabilityDecidesWhereTheRailIsFirst(t *testing.T) {
+	tests := []struct {
+		name         string
+		currency     string
+		phone        string
+		session      []string
+		wantSelected string
+		wantOffered  []string
+	}{
+		{name: "Ghanaian number in GHS", currency: "GHS", phone: "233241234567", session: []string{"mobile_money"},
+			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_fincra"}},
+		{name: "Ugandan number in UGX", currency: "UGX", phone: "256771234567", session: []string{"mobile_money"},
+			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_fincra"}},
+		{name: "Kenyan number: not active on the account, the alternative", currency: "KES", phone: "254712345678",
+			session: []string{"mobile_money"}, wantSelected: "mobile_money_fincra",
+			wantOffered: []string{"mobile_money_fincra"}},
+		{name: "Nigerian number in NGN gets mobile money besides card", currency: "NGN", phone: "2348031234567",
+			session: []string{"card", "mobile_money"}, wantSelected: "mobile_money",
+			wantOffered: []string{"mobile_money", "card"}},
+		{name: "Ghanaian number in a currency pawaPay collects only elsewhere", currency: "UGX", phone: "233241234567",
+			session: []string{"mobile_money"}, wantSelected: "mobile_money_fincra",
+			wantOffered: []string{"mobile_money_fincra"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := capabilityRegistry(t, sandboxCapability())
+			res := reg.Resolve(business.MethodFilter{Currency: tt.currency, Phone: tt.phone, SessionRestriction: tt.session})
+			assert.Equal(t, tt.wantSelected, res.Selected.Key)
+			assert.Equal(t, tt.wantOffered, methodKeys(res.Available))
+
+			_, err := reg.MethodForPay(business.MethodFilter{
+				Currency: tt.currency, Phone: tt.phone, SessionRestriction: tt.session,
+			}, "mobile_money")
+			if containsKey(tt.wantOffered, "mobile_money") {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err, "a crafted POST cannot pick pawaPay where it is not offered")
+			}
+		})
+	}
+}
+
+func containsKey(keys []string, key string) bool {
+	for _, k := range keys {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// TestResolve_CapabilityUnknownOrEmptyOffersNothingFromIt: before the first
+// answer, or when the account collects nowhere, the capability method is
+// not offered at all (never everywhere); a failed refresh keeps the last.
+func TestResolve_CapabilityUnknownOrEmptyOffersNothingFromIt(t *testing.T) {
+	filter := business.MethodFilter{Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
+
+	unknown := capabilityRegistry(t, nil)
+	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(unknown.Resolve(filter).Available))
+
+	empty := capabilityRegistry(t, &collection.Capability{Route: "pawapay"})
+	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(empty.Resolve(filter).Available))
+
+	kept := capabilityRegistry(t, sandboxCapability())
+	kept.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
+		return nil, errors.New("worker down")
+	})
+	assert.Equal(t, "mobile_money", kept.Resolve(filter).Selected.Key, "the last known capability stays")
+}
+
+// TestResolve_ConfiguredCurrenciesNarrowTheCapability: a deployment may
+// keep a capability method to the currencies its products price in.
+func TestResolve_ConfiguredCurrenciesNarrowTheCapability(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("fincra", `[{"key":"mobile_money","route":"pawapay",`+
+		`"method_type":"mobile_money","capability_url":"http://pawapay/capability","currencies":["GHS","UGX"]}]`)
+	require.NoError(t, err)
+	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
+		return sandboxCapability(), nil
+	})
+
+	ng := reg.Resolve(business.MethodFilter{Currency: "NGN", Phone: "2348031234567"})
+	assert.NotContains(t, methodKeys(ng.Available), "mobile_money")
+	gh := reg.Resolve(business.MethodFilter{Currency: "GHS", Phone: "233241234567"})
+	assert.Equal(t, "mobile_money", gh.Selected.Key)
+}
+
+// TestHTTPCapabilityFetcher reads the integration's endpoint and refuses
+// a non-200 answer.
+func TestHTTPCapabilityFetcher(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() || r.URL.Path != collection.CapabilityPath {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(sandboxCapability())
+	}))
+	t.Cleanup(srv.Close)
+	fetch := business.HTTPCapabilityFetcher(srv.Client())
+
+	got, err := fetch(t.Context(), srv.URL+collection.CapabilityPath)
+	require.NoError(t, err)
+	assert.Equal(t, sandboxCapability(), got)
+
+	fail.Store(true)
+	_, err = fetch(t.Context(), srv.URL+collection.CapabilityPath)
+	require.Error(t, err)
+}

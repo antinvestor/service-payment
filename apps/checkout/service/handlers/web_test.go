@@ -280,12 +280,17 @@ type testHarness struct {
 
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newHarnessWith(t, testRegistry())
+}
+
+// newHarnessWith is newHarness serving the method registry reg.
+func newHarnessWith(t *testing.T, reg *business.MethodRegistry) *testHarness {
+	t.Helper()
 	sessionRepo := newFakeSessionRepo()
 	linkRepo := newFakeLinkRepo()
 	payCli := &fakePaymentClient{}
 
 	cfg := testConfig()
-	reg := testRegistry()
 
 	biz := business.NewCheckoutBusiness(
 		cfg,

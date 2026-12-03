@@ -16,20 +16,30 @@ package useragent_test
 
 import (
 	"net/http"
-	"regexp"
 	"testing"
 
+	"github.com/pitabwire/frame/v3/version"
 	"github.com/stretchr/testify/require"
 
 	"github.com/antinvestor/service-payments/pkg/useragent"
 )
 
+// Not parallel: it sets the build-info version the binary is stamped with.
 func TestString_NamesTheServiceItsVersionAndAContact(t *testing.T) {
-	t.Parallel()
-	require.Regexp(t, regexp.MustCompile(`^stawi-service-payment/\S+ \(\+https://stawi\.org\)$`), useragent.String())
+	saved := version.Version
+	t.Cleanup(func() { version.Version = saved })
 
-	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
-	require.NoError(t, err)
-	useragent.Set(req)
-	require.Equal(t, useragent.String(), req.Header.Get(useragent.Header))
+	tests := []struct{ version, want string }{
+		{"", "stawi-service-payment/dev (+https://stawi.org)"},
+		{"v1.42.0", "stawi-service-payment/v1.42.0 (+https://stawi.org)"},
+	}
+	for _, tt := range tests {
+		version.Version = tt.version
+		require.Equal(t, tt.want, useragent.String())
+
+		req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+		require.NoError(t, err)
+		useragent.Set(req)
+		require.Equal(t, tt.want, req.Header.Get("User-Agent"))
+	}
 }

@@ -164,6 +164,10 @@ func findReceipt(tx *gorm.DB, invoiceID string, ev PaymentEvidence) (*models.Rec
 		q = q.Where("prompt_id = ?", ev.PromptID)
 	case ev.Reference != "":
 		q = q.Where("invoice_id = ? AND reference = ?", invoiceID, ev.Reference)
+	case ev.CheckoutSessionRef != "":
+		// A completed session that names no prompt: the session is the
+		// payment's key on this invoice.
+		q = q.Where("invoice_id = ? AND checkout_session_ref = ? AND prompt_id = ''", invoiceID, ev.CheckoutSessionRef)
 	default:
 		return nil, nil
 	}
@@ -257,8 +261,10 @@ func (e *invoiceEngine) recordPaymentInTx(
 	if paidAt.IsZero() {
 		paidAt = now
 	}
+	// The series year is the receipt's issue year (now), so numbers follow
+	// issue order even for a backdated recorded payment.
 	number, err := repository.NextDocumentNumber(ctx, tx, &inv.BaseModel,
-		models.DocTypeReceipt, issuer.Prefix(models.DocTypeReceipt), paidAt)
+		models.DocTypeReceipt, issuer.Prefix(models.DocTypeReceipt), now)
 	if err != nil {
 		return nil, err
 	}

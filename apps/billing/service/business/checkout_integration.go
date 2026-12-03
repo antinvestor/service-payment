@@ -388,7 +388,7 @@ func (c *checkoutIntegration) SettleFromCheckout(
 	// (a second checkout session) moved money too: it is receipted below
 	// and the invoice flagged overpaid.
 	if invoice.State == models.InvoiceStatePaid {
-		receipted, recErr := c.paymentReceipted(ctx, invoiceID, promptID)
+		receipted, recErr := c.paymentReceipted(ctx, invoice, sessionRef, promptID)
 		if recErr != nil {
 			return nil, recErr
 		}
@@ -427,20 +427,31 @@ func (c *checkoutIntegration) SettleFromCheckout(
 	return invoice, nil
 }
 
-// paymentReceipted reports whether promptID's payment already has a
-// receipt on the invoice. A paid invoice with no prompt to compare is
-// treated as receipted (nothing new to record).
-func (c *checkoutIntegration) paymentReceipted(ctx context.Context, invoiceID, promptID string) (bool, error) {
+// paymentReceipted reports whether this session's payment is already on
+// the paid invoice: its prompt has a receipt, or the invoice was paid
+// before receipts existed by this same session (no receipts, and the
+// invoice names this session). A paid invoice with no prompt to compare
+// is treated as receipted.
+func (c *checkoutIntegration) paymentReceipted(
+	ctx context.Context,
+	invoice *models.Invoice,
+	sessionRef, promptID string,
+) (bool, error) {
 	if promptID == "" {
 		return true, nil
 	}
-	receipts, err := c.invoiceEng.ListReceipts(ctx, invoiceID)
+	receipts, err := c.invoiceEng.ListReceipts(ctx, invoice.GetID())
 	if err != nil {
-		return false, fmt.Errorf("list receipts of invoice %s: %w", invoiceID, err)
+		return false, fmt.Errorf("list receipts of invoice %s: %w", invoice.GetID(), err)
 	}
 	for _, r := range receipts {
 		if r.PromptID == promptID {
 			return true, nil
+		}
+	}
+	if len(receipts) == 0 {
+		if paidBy, _ := invoice.Data[InvoiceDataCheckoutSessionRef].(string); paidBy == sessionRef {
+			return true, nil // paid before receipts existed, by this session
 		}
 	}
 	return false, nil

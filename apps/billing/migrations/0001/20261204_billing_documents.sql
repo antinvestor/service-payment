@@ -38,6 +38,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uidx_document_sequences_series
 CREATE OR REPLACE FUNCTION billing_invoice_immutable() RETURNS trigger AS $$
 BEGIN
     IF OLD.state = 'DRAFT' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
         RETURN NEW;
     END IF;
     IF TG_OP = 'DELETE' THEN
@@ -153,3 +156,10 @@ DROP TRIGGER IF EXISTS trg_billing_credit_note_immutable ON credit_notes;
 CREATE TRIGGER trg_billing_credit_note_immutable
     BEFORE UPDATE OR DELETE ON credit_notes
     FOR EACH ROW EXECUTE FUNCTION billing_credit_note_immutable();
+
+-- Invoices paid before receipts existed: their paid total is the amount
+-- they were paid (data fixture, once). Without it a second payment of such
+-- an invoice would not show as an overpayment.
+UPDATE invoices
+SET amount_paid = total_amount - amount_credited
+WHERE state = 'PAID' AND amount_paid = 0 AND total_amount IS NOT NULL;

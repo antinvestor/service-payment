@@ -530,3 +530,51 @@ func (ts *DocumentsSuite) TestDocuments_TenancyIsolation() {
 		require.NoError(t, err, "the issuer still reads its receipt")
 	})
 }
+
+// TestReviewEdges covers the edges found in review: drafts can still be
+// deleted, a session without a prompt is receipted once, and a backdated
+// recorded payment is numbered in the issue year.
+func (ts *DocumentsSuite) TestReviewEdges() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep, business.Issuer{AllowPartPayments: true})
+
+		// A draft invoice is not protected: it can be deleted.
+		run := &models.BillingRun{
+			SubscriptionID: util.IDString(), ProfileID: util.IDString(), CatalogVersionID: util.IDString(),
+			State: models.BillingRunStatePending, PeriodStart: time.Now().AddDate(0, -1, 0), PeriodEnd: time.Now(),
+		}
+		run.GenID(env.ctx)
+		run.Idempotency = run.GetID()
+		require.NoError(t, env.resources.BillingRunRepo.Create(env.ctx, run))
+		rl := &models.RatedLine{BillingRunID: run.GetID(), Description: "line", Amount: money(t, "3").Ptr(), Currency: "KES"}
+		rl.GenID(env.ctx)
+		draft, err := env.engine.GenerateInvoice(env.ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
+		require.NoError(t, err)
+		require.NoError(t, env.exec("DELETE FROM invoice_lines WHERE invoice_id = ?", draft.GetID()))
+		res := env.dbPool.DB(env.ctx, false).Exec("DELETE FROM invoices WHERE id = ?", draft.GetID())
+		require.NoError(t, res.Error)
+		assert.Equal(t, int64(1), res.RowsAffected, "a draft is really deleted")
+
+		// A completed session that names no prompt is receipted once.
+		inv := env.issued(t, "7.00")
+		seven := money(t, "7")
+		ev := business.PaymentEvidence{Kind: models.ReceiptKindPayment, CheckoutSessionRef: "sess-" + util.IDString(), Amount: &seven}
+		_, first, err := env.engine.RecordPayment(env.ctx, inv.GetID(), ev)
+		require.NoError(t, err)
+		_, again, err := env.engine.RecordPayment(env.ctx, inv.GetID(), ev)
+		require.NoError(t, err)
+		assert.Equal(t, first.GetID(), again.GetID())
+		got, err := env.resources.InvoiceRepo.GetByID(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.False(t, got.Overpaid, "the replay is not a second payment")
+
+		// A recorded payment dated last year is numbered in this year's series.
+		later := env.issued(t, "4.00")
+		_, backdated, err := env.engine.RecordPayment(env.ctx, later.GetID(), business.PaymentEvidence{
+			Kind: models.ReceiptKindRecorded, Reference: "cash-old", PaidAt: time.Now().AddDate(-1, 0, 0),
+		})
+		require.NoError(t, err)
+		assert.Contains(t, backdated.ReceiptNumber, fmt.Sprintf("RCT-%d-", time.Now().UTC().Year()))
+		assert.Equal(t, time.Now().AddDate(-1, 0, 0).Year(), backdated.PaidAt.Year(), "the payment keeps its date")
+	})
+}

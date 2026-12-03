@@ -128,6 +128,7 @@ type collectionBusiness struct {
 	instruments    InstrumentSource    // optional — pins COF on first settle
 	scheduler      RenewalScheduler    // optional — per-sub Trustage renew
 	settleSched    SettlementScheduler // optional — per-invoice Trustage settle
+	refundWatch    time.Duration       // optional — refund checks on paid subscription invoices
 	providerSubs   PolarSubscriptionBusiness
 	commands       ProviderCommandPublisher
 	obs            *observability.Metrics
@@ -142,6 +143,10 @@ type CollectionOptions struct {
 	ProviderSubscriptions PolarSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
+	// RefundWatchInterval, when positive, keeps a paid subscription
+	// invoice's settle one-shot firing at this cadence for refund checks
+	// (set it only when the settlement processor has a refund watcher).
+	RefundWatchInterval time.Duration
 }
 
 // NewCollectionBusiness constructs the simplified collection orchestrator.
@@ -166,6 +171,7 @@ func NewCollectionBusiness(
 	var sched RenewalScheduler = NoopRenewalScheduler{}
 	var settleSched SettlementScheduler = NoopSettlementScheduler{}
 	var providerSubs PolarSubscriptionBusiness
+	var refundWatch time.Duration
 	commands := NoopProviderCommandPublisher()
 	for _, o := range optional {
 		switch v := o.(type) {
@@ -197,6 +203,7 @@ func NewCollectionBusiness(
 			if v.ProviderCommands != nil {
 				commands = v.ProviderCommands
 			}
+			refundWatch = v.RefundWatchInterval
 		}
 	}
 	return &collectionBusiness{
@@ -208,6 +215,7 @@ func NewCollectionBusiness(
 		instruments:    inst,
 		scheduler:      sched,
 		settleSched:    settleSched,
+		refundWatch:    refundWatch,
 		providerSubs:   providerSubs,
 		commands:       commands,
 		compRepo:       compRepo,
@@ -429,9 +437,14 @@ func (b *collectionBusiness) ConfirmPayment(
 
 	if invoice.State == models.InvoiceStatePaid {
 		b.postCashIfNeeded(ctx, invoice)
-		// Paid → no more settlement polls for this invoice.
+		// Paid → no more settlement polls; a watched subscription invoice
+		// keeps its one-shot for refund checks instead.
 		if b.settleSched != nil {
-			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+			if b.refundWatch > 0 {
+				armRefundWatch(ctx, b.settleSched, b.refundWatch, invoice)
+			} else {
+				_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+			}
 		}
 	}
 

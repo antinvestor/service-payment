@@ -16,11 +16,19 @@
 package business
 
 import (
+	"time"
+
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/pitabwire/util/decimalx"
 )
 
 // MoneyFromDecimalForTest exposes moneyFromDecimal for black-box testing.
 func MoneyFromDecimalForTest(d *decimalx.Decimal, currency string) (*commonv1.Money, error) {
 	return moneyFromDecimal(d, currency)
+}
+
+// NextRefundCheckAtForTest exposes nextRefundCheckAt for black-box testing.
+func NextRefundCheckAtForTest(now time.Time, interval time.Duration, invoice *models.Invoice) (time.Time, bool) {
+	return nextRefundCheckAt(now, interval, invoice)
 }

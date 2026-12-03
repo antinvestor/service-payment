@@ -39,6 +39,11 @@ const (
 	// SubscriptionEventBilled is emitted when an invoice linked to a
 	// subscription is paid (signup or recurring).
 	SubscriptionEventBilled = "subscription.billed"
+	// SubscriptionEventRefunded is emitted once when the payment of a paid
+	// subscription invoice is fully refunded (or charged back). Billing does
+	// not cancel the subscription: the product decides, typically by ending
+	// the refunded period's access and calling CancelSubscription.
+	SubscriptionEventRefunded = "subscription.refunded"
 )
 
 // Well-known Subscription.Data keys for external-entity integration.

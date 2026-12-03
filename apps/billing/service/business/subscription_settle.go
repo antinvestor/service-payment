@@ -21,7 +21,6 @@ import (
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
-	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
 )
 
@@ -117,27 +116,7 @@ func (a paidInvoiceApplier) notifyBilledOnce(ctx context.Context, sub *models.Su
 // claimBilled sets the billed marker on the invoice with a version-guarded
 // update, so exactly one caller wins it.
 func (a paidInvoiceApplier) claimBilled(ctx context.Context, invoiceID string) (bool, error) {
-	for range invoiceUpdateAttempts {
-		inv, err := a.invoiceRepo.GetByID(ctx, invoiceID)
-		if err != nil {
-			return false, err
-		}
-		if _, done := inv.Data[InvoiceDataSubscriptionBilledAt]; done {
-			return false, nil
-		}
-		if inv.Data == nil {
-			inv.Data = make(data.JSONMap)
-		}
-		inv.Data[InvoiceDataSubscriptionBilledAt] = time.Now().UTC().Format(time.RFC3339)
-		rows, err := a.invoiceRepo.Update(ctx, inv)
-		if err != nil {
-			return false, err
-		}
-		if rows > 0 {
-			return true, nil
-		}
-	}
-	return false, fmt.Errorf("invoice %s changed concurrently; billed marker not set", invoiceID)
+	return claimInvoiceMarker(ctx, a.invoiceRepo, invoiceID, InvoiceDataSubscriptionBilledAt, nil)
 }
 
 func (a paidInvoiceApplier) syncReminder(ctx context.Context, sub *models.Subscription) {

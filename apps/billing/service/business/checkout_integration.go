@@ -83,6 +83,9 @@ type CheckoutSessionState struct {
 	// completed payment went through (empty until a payment is made).
 	PaidMethod string
 	PaidRoute  string
+	// PromptID is the payment prompt that paid the session (empty until
+	// paid); its payment-service status carries the refund summary.
+	PromptID string
 }
 
 type CheckoutIntegration interface {
@@ -308,6 +311,7 @@ func (c *checkoutIntegration) SessionState(ctx context.Context, sessionRef strin
 		Metadata:   session.GetMetadata(),
 		PaidMethod: session.GetPaidMethod(),
 		PaidRoute:  session.GetPaidRoute(),
+		PromptID:   session.GetPromptId(),
 	}, nil
 }
 

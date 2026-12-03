@@ -33,6 +33,10 @@ type SettlementConfig struct {
 	RetryDelays []time.Duration
 	// MaxAttempts caps settle polls; after that the Trustage reminder is archived.
 	MaxAttempts int
+	// RefundWatchInterval is how often a paid subscription invoice's payment
+	// is checked for a full refund until the invoice's period ends; zero
+	// turns refund checks off.
+	RefundWatchInterval time.Duration
 }
 
 // ParseRetryDelaysMinutesCSV parses "2,5,15,30" into durations.
@@ -59,7 +63,7 @@ func ParseRetryDelaysMinutesCSV(csv string) []time.Duration {
 
 // NewSettlementConfigFromEnv builds settlement dunning from env-style fields.
 func NewSettlementConfigFromEnv(maxAttempts int, retryCSV string) SettlementConfig {
-	cfg := SettlementConfig{MaxAttempts: maxAttempts}
+	cfg := SettlementConfig{MaxAttempts: maxAttempts, RefundWatchInterval: DefaultRefundWatchInterval}
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 6
 	}

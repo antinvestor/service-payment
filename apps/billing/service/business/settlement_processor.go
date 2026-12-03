@@ -30,9 +30,11 @@ import (
 
 // InvoiceSettleResult is the outcome of processing one invoice (Trustage fire).
 type InvoiceSettleResult struct {
-	InvoiceID    string `json:"invoice_id"`
-	SessionRef   string `json:"session_ref,omitempty"`
-	Action       string `json:"action"` // settled | pending | skipped | exhausted | error
+	InvoiceID  string `json:"invoice_id"`
+	SessionRef string `json:"session_ref,omitempty"`
+	// settled | pending | skipped | exhausted | error, and for a paid
+	// subscription invoice under refund watch: watching | refunded.
+	Action       string `json:"action"`
 	Paid         bool   `json:"paid"`
 	Reason       string `json:"reason,omitempty"`
 	NextSettleAt string `json:"next_settle_at,omitempty"`
@@ -42,6 +44,12 @@ type InvoiceSettleResult struct {
 // SettlementProcessor settles a single open checkout invoice.
 // Invoked only by Trustage: POST /_internal/billing/invoices/{id}/settle.
 // No bulk scan of invoices.
+//
+// Once a subscription invoice is paid, the same per-invoice one-shot keeps
+// firing every SettlementConfig.RefundWatchInterval until the end of the
+// invoice's period, and each fire checks the payment for a full refund
+// (SubscriptionRefundWatcher), so subscription.refunded needs no other
+// trigger.
 type SettlementProcessor interface {
 	ProcessInvoice(ctx context.Context, invoiceID string) (*InvoiceSettleResult, error)
 }
@@ -53,28 +61,40 @@ type settlementProcessor struct {
 	invoiceRepo repository.InvoiceRepository
 	collection  CollectionBusiness
 	scheduler   SettlementScheduler
+	refunds     SubscriptionRefundWatcher
 	cfg         SettlementConfig
 	obs         *observability.Metrics
 }
 
 // NewSettlementProcessor constructs the single-invoice settle worker.
+// Optional trailing args: a SettlementScheduler and/or a
+// SubscriptionRefundWatcher (without one, a paid invoice ends its one-shot).
 func NewSettlementProcessor(
 	invoiceRepo repository.InvoiceRepository,
 	collection CollectionBusiness,
 	cfg SettlementConfig,
-	scheduler ...SettlementScheduler,
+	optional ...any,
 ) SettlementProcessor {
-	var sched SettlementScheduler = NoopSettlementScheduler{}
-	if len(scheduler) > 0 && scheduler[0] != nil {
-		sched = scheduler[0]
-	}
-	return &settlementProcessor{
+	p := &settlementProcessor{
 		invoiceRepo: invoiceRepo,
 		collection:  collection,
-		scheduler:   sched,
+		scheduler:   NoopSettlementScheduler{},
 		cfg:         cfg,
 		obs:         observability.NewMetrics(),
 	}
+	for _, o := range optional {
+		switch v := o.(type) {
+		case SettlementScheduler:
+			if v != nil {
+				p.scheduler = v
+			}
+		case SubscriptionRefundWatcher:
+			if v != nil {
+				p.refunds = v
+			}
+		}
+	}
+	return p
 }
 
 // NewSettlementSweeper keeps the old constructor name for call sites/tests.
@@ -83,9 +103,9 @@ func NewSettlementSweeper(
 	invoiceRepo repository.InvoiceRepository,
 	collection CollectionBusiness,
 	_ int,
-	scheduler ...SettlementScheduler,
+	optional ...any,
 ) SettlementProcessor {
-	return NewSettlementProcessor(invoiceRepo, collection, NewSettlementConfigFromEnv(0, ""), scheduler...)
+	return NewSettlementProcessor(invoiceRepo, collection, NewSettlementConfigFromEnv(0, ""), optional...)
 }
 
 // ProcessInvoice handles one invoice settlement attempt.
@@ -110,13 +130,9 @@ func (s *settlementProcessor) ProcessInvoice(
 	}
 	ctx = inOwnerTenancy(ctx, &inv.BaseModel)
 
-	// Terminal / no session → drop Trustage reminder.
+	// Paid → check for a refund while watched, else drop the reminder.
 	if inv.State == models.InvoiceStatePaid {
-		_ = s.scheduler.CancelReminder(ctx, invoiceID)
-		out.Action = "skipped"
-		out.Paid = true
-		out.Reason = "already_paid"
-		return out, nil
+		return s.checkPaidInvoice(ctx, inv, out)
 	}
 	if inv.State != models.InvoiceStateIssued {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
@@ -161,7 +177,7 @@ func (s *settlementProcessor) ProcessInvoice(
 	}
 
 	if confirmed != nil && confirmed.Paid {
-		_ = s.scheduler.CancelReminder(ctx, invoiceID)
+		s.afterSettled(ctx, invoiceID)
 		out.Action = "settled"
 		out.Paid = true
 		util.Log(ctx).WithField("invoice_id", invoiceID).
@@ -172,6 +188,88 @@ func (s *settlementProcessor) ProcessInvoice(
 
 	// Confirmed but not paid (edge) — treat as pending.
 	return s.rearmPending(ctx, invoiceID, attempts, out, "not_paid")
+}
+
+// refundWatchInterval is the refund check cadence; zero without a watcher.
+func (s *settlementProcessor) refundWatchInterval() time.Duration {
+	if s.refunds == nil {
+		return 0
+	}
+	return s.cfg.RefundWatchInterval
+}
+
+// afterSettled moves a just-paid invoice's one-shot from settle polls to
+// refund checks, or drops it when the invoice is not watched.
+func (s *settlementProcessor) afterSettled(ctx context.Context, invoiceID string) {
+	if s.refundWatchInterval() <= 0 {
+		_ = s.scheduler.CancelReminder(ctx, invoiceID)
+		return
+	}
+	paid, err := s.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		// ConfirmPayment has already armed the refund check; keep it.
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoiceID).
+			Warn("settlement: could not re-read the paid invoice to arm its refund check")
+		return
+	}
+	armRefundWatch(ctx, s.scheduler, s.refundWatchInterval(), paid)
+}
+
+// checkPaidInvoice handles a fire on a paid invoice: one refund check, then
+// the next one is armed until the invoice's period ends. A check that
+// cannot reach the payment service is retried at the next fire; a fire
+// that cannot re-arm the one-shot returns the error so Trustage retries it.
+func (s *settlementProcessor) checkPaidInvoice(
+	ctx context.Context,
+	inv *models.Invoice,
+	out *InvoiceSettleResult,
+) (*InvoiceSettleResult, error) {
+	out.Paid = true
+	interval := s.refundWatchInterval()
+	if interval <= 0 {
+		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		out.Action = "skipped"
+		out.Reason = "already_paid"
+		return out, nil
+	}
+
+	check, err := s.refunds.CheckInvoice(ctx, inv)
+	switch {
+	case errors.Is(err, errNoPaymentReference):
+		// Paid without a payment (zero total, admin record): nothing to refund.
+		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		out.Action = "skipped"
+		out.Reason = "no_payment_reference"
+		return out, nil
+	case err != nil:
+		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
+			Warn("refund check: could not read the invoice payment's refunds")
+		out.Reason = "refund_check_failed: " + err.Error()
+	case check.Refunded:
+		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		out.Action = RefundCheckRefunded
+		out.Reason = "refund_state:full"
+		return out, nil
+	case check.RefundState != "":
+		out.Reason = "refund_state:" + check.RefundState
+	}
+
+	next, watching, armErr := watchRefundOrStop(ctx, s.scheduler, interval, inv)
+	if armErr != nil {
+		out.Action = "error"
+		out.Reason = armErr.Error()
+		return out, armErr
+	}
+	if !watching {
+		out.Action = "skipped"
+		if out.Reason == "" {
+			out.Reason = "already_paid"
+		}
+		return out, nil
+	}
+	out.Action = RefundCheckWatching
+	out.NextSettleAt = next.Format(time.RFC3339)
+	return out, nil
 }
 
 func (s *settlementProcessor) rearmPending(

@@ -184,7 +184,7 @@ func (r *Reporter) runCurrency(
 		if err != nil {
 			return err
 		}
-		if len(got.Results) == 0 || (page > 1 && got.Results[0].Reference == previousFirst) {
+		if len(got.Results) == 0 || (page > 1 && previousFirst != "" && got.Results[0].Reference == previousFirst) {
 			// The end, or an API that answers a page past the end with the
 			// last page again.
 			return nil
@@ -261,16 +261,16 @@ func settlementCurrency(e *client.StatementEntry, wallet string) string {
 
 func (r *Reporter) reportSettlement(ctx context.Context, e *client.StatementEntry, currency string, report *Report) {
 	logger := util.Log(ctx).WithField("reference", e.Reference)
-	if r.cfg.SettlementTenantID == "" || r.cfg.SettlementPartitionID == "" {
-		logger.Warn("Fincra settlement found but no settlement partition is configured; not reported")
-		report.Skipped++
-		return
-	}
 	if ours, err := r.isOurPayout(ctx, e); err != nil || ours {
 		if err != nil {
 			logger.WithError(err).Warn("could not tell a Fincra withdrawal from our payout; read again next pull")
 			report.Skipped++
 		}
+		return
+	}
+	if r.cfg.SettlementTenantID == "" || r.cfg.SettlementPartitionID == "" {
+		logger.Warn("Fincra settlement found but no settlement partition is configured; not reported")
+		report.Skipped++
 		return
 	}
 	ref := strings.TrimSpace(e.Reference)

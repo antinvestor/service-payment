@@ -239,7 +239,8 @@ func (ts *SelfCollectedSubscriptionSuite) newEnv(
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
 	coll := business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,
-		resources.PlanRepo, resources.ComponentRepo, resources.BillingRunRepo, resources.PricingEngine,
+		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
+		resources.PricingEngine,
 		nil, business.CollectionLedgerAccounts{},
 		business.CollectionOptions{Scheduler: scheduler},
 	)
@@ -269,12 +270,18 @@ func (e *selfCollectedEnv) payOnHostedPage(t *testing.T, sessionRef string) *bus
 // startAndActivate runs StartSubscription → hosted checkout → ConfirmPayment.
 func (e *selfCollectedEnv) startAndActivate(t *testing.T) (*models.Subscription, string) {
 	t.Helper()
-	cvID, planID := seedFlatPlanInCurrency(t, e.ctx, e.resources, selfCollectedFee, selfCollectedCurrency)
+	return e.startAndActivateIn(t, selfCollectedFee, selfCollectedCurrency)
+}
+
+// startAndActivateIn is startAndActivate on a plan priced at fee in currency.
+func (e *selfCollectedEnv) startAndActivateIn(t *testing.T, fee, currency string) (*models.Subscription, string) {
+	t.Helper()
+	cvID, planID := seedFlatPlanInCurrency(t, e.ctx, e.resources, fee, currency)
 	started, err := e.collection.StartSubscription(e.ctx, business.StartSubscriptionInput{
 		ProfileID:          util.IDString(),
 		PlanID:             planID,
 		CatalogVersionID:   cvID,
-		Currency:           selfCollectedCurrency,
+		Currency:           currency,
 		ReturnURL:          "https://stawi.example/plans/done",
 		ExternalEntityID:   selfCollectedEntityID,
 		ExternalEntityType: selfCollectedEntityType,
@@ -287,7 +294,7 @@ func (e *selfCollectedEnv) startAndActivate(t *testing.T) (*models.Subscription,
 		},
 	})
 	require.NoError(t, err)
-	require.False(t, started.AlreadyComplete, "a USD 10 plan needs a payment")
+	require.False(t, started.AlreadyComplete, "a paid plan needs a payment")
 	require.NotEmpty(t, started.SessionRef)
 	require.Contains(t, started.PageURL, "/c/")
 
@@ -697,5 +704,52 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewalFromCallbackContext_WritesI
 			require.Equal(t, sub.TenantID, headers["tenant_id"], "%s tenant_id metadata", evt)
 			require.Equal(t, sub.PartitionID, headers["partition_id"], "%s partition_id metadata", evt)
 		}
+	})
+}
+
+// TestLocalCurrencyPlan_RenewsInSubscriptionCurrency: a subscription on a
+// KES catalog version is invoiced in KES at signup and again at renewal,
+// and the renewal's pay link opens a KES checkout session.
+func (ts *SelfCollectedSubscriptionSuite) TestLocalCurrencyPlan_RenewsInSubscriptionCurrency() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep, business.NewRenewalConfigFromEnv(24, 4, "", ""))
+		ctx := env.ctx
+		kes1300 := decimalx.NewFromInt64(1300)
+
+		sub, signupInvoiceID := env.startAndActivateIn(t, "1300.00", "KES")
+		require.Equal(t, models.SubscriptionStateActive, sub.State)
+		assert.Equal(t, "KES", sub.Currency)
+		signup, err := env.resources.InvoiceRepo.GetByID(ctx, signupInvoiceID)
+		require.NoError(t, err)
+		assert.Equal(t, "KES", signup.Currency)
+		assert.True(t, signup.TotalAmount.Equal(kes1300), "signup invoice: got %s", signup.TotalAmount)
+
+		env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
+		res, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "charge_failed", res.Reason, "no saved instrument: the product collects the renewal")
+
+		failed := env.events.waitFor(t, models.SubscriptionEventPaymentFailed, 1)
+		renewalInvoiceID := failed[0].InvoiceID
+		require.NotEmpty(t, renewalInvoiceID)
+		require.NotEqual(t, signupInvoiceID, renewalInvoiceID)
+		assert.Equal(t, "KES", failed[0].Currency)
+
+		renewal, err := env.resources.InvoiceRepo.GetByID(ctx, renewalInvoiceID)
+		require.NoError(t, err)
+		assert.Equal(t, "KES", renewal.Currency)
+		assert.True(t, renewal.TotalAmount.Equal(kes1300), "renewal invoice: got %s", renewal.TotalAmount)
+		assert.Equal(t, sub.GetID(), renewal.SubscriptionID)
+
+		link, err := env.collection.CollectPayment(ctx, business.CollectPaymentInput{InvoiceID: renewalInvoiceID})
+		require.NoError(t, err)
+		sess := env.checkout.sessionRepo.sessions[link.SessionRef]
+		require.NotNil(t, sess)
+		assert.Equal(t, "KES", sess.Currency)
+		assert.Equal(t, "1300", sess.Amount, "KES has no minor unit on the session")
+
+		confirmed := env.payOnHostedPage(t, link.SessionRef)
+		assert.Equal(t, renewalInvoiceID, confirmed.InvoiceID)
+		assert.Equal(t, models.SubscriptionStateActive, confirmed.SubscriptionState)
 	})
 }

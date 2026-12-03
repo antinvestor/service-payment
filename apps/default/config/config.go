@@ -42,4 +42,13 @@ type PaymentConfig struct {
 	PaymentRoutes        string `env:"PAYMENT_ROUTES"`
 	PaymentLinkTopicName string `envDefault:"create_payment_link"       env:"PAYMENT_LINK_TOPIC_NAME"    required:"true"`
 	PaymentLinkTopicURI  string `envDefault:"mem://create_payment_link" env:"PAYMENT_LINK_TOPIC_URI"     required:"true"`
+	// LedgerReconcileIntervalSeconds is how often the ledger reconciliation
+	// job runs (docs/ledger-money-movement.md); 0 turns it off.
+	LedgerReconcileIntervalSeconds int `envDefault:"900" env:"LEDGER_RECONCILE_INTERVAL_SECONDS"`
+	// LedgerReconcileLookbackHours is how far back each run checks
+	// successful prompts.
+	LedgerReconcileLookbackHours int `envDefault:"72" env:"LEDGER_RECONCILE_LOOKBACK_HOURS"`
+	// LedgerReconcileGraceMinutes is how old a success must be before it is
+	// checked, so the postings it queued have had time to run.
+	LedgerReconcileGraceMinutes int `envDefault:"15" env:"LEDGER_RECONCILE_GRACE_MINUTES"`
 }

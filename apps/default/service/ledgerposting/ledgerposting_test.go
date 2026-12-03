@@ -69,6 +69,10 @@ const (
 	tenantB, partitionB       = "d7gi6lkpf2t67dlsqrh0", "d7gi6lkpf2t67dlsqrhg"
 )
 
+// paymentServiceName is the payment service's SystemPrincipal, allowed to
+// read across partitions (the reconciliation job).
+const paymentServiceName = "service_payment"
+
 // postingSuite posts payments to a real service-ledger: the ledger's
 // Connect handlers over its own Postgres database with RLS enforced,
 // reached over HTTP through the same partition-propagating client the
@@ -431,7 +435,8 @@ func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 	cfg.DatabaseReplicaURL = []string{dsn}
 	useOwnEventsQueue(&cfg)
 	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithName("payment-under-test"), frame.WithConfig(&cfg),
-		frame.WithTenancyProvider(rlsProv), frametests.WithNoopDriver(), frame.WithDatastore())
+		frame.WithTenancyProvider(rlsProv), frame.WithSystemPrincipalAllowGlobal(paymentServiceName),
+		frametests.WithNoopDriver(), frame.WithDatastore())
 	s.T().Cleanup(func() { svc.Stop(ctx) })
 	s.Require().NoError(prepository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
 	s.enableRLS(ctx, dsn, rlsProv)

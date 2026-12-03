@@ -16,6 +16,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/data"
@@ -49,6 +50,13 @@ type StatusRepository interface {
 	// ListRefunds returns the entity's refund reports (statuses carrying a
 	// refund id), oldest first.
 	ListRefunds(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
+	// ListByEntity returns every status of the entity, oldest first.
+	ListByEntity(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
+	// ListSuccessfulPrompts returns successful prompt statuses saved in
+	// [since, until] with an id after afterID, by id, at most limit.
+	ListSuccessfulPrompts(
+		ctx context.Context, since, until time.Time, afterID string, limit int,
+	) ([]*models.Status, error)
 }
 
 type PromptRepository interface {

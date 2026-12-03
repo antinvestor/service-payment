@@ -39,7 +39,7 @@ func refundStatus(extra data.JSONMap) *models.Status {
 }
 
 func TestRefundOf_ReadsARefundReportedOnASettledPrompt(t *testing.T) {
-	refund, ok := refundOf(refundStatus(data.JSONMap{
+	refund, ok := RefundOf(refundStatus(data.JSONMap{
 		collection.ExtraRefundID:       "refund_1",
 		collection.ExtraRefundAmount:   "4.50",
 		collection.ExtraRefundCurrency: "usd",
@@ -81,14 +81,14 @@ func TestRefundOf_IgnoresEverythingButARefundOnASuccessfulPrompt(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, ok := refundOf(tt.status())
+			_, ok := RefundOf(tt.status())
 			assert.False(t, ok)
 		})
 	}
 }
 
 func TestRefundOf_UnreadableAmountIsLeftForValidationToDrop(t *testing.T) {
-	refund, ok := refundOf(refundStatus(data.JSONMap{
+	refund, ok := RefundOf(refundStatus(data.JSONMap{
 		collection.ExtraRefundID: "refund_1", collection.ExtraRefundAmount: "lots", collection.ExtraRefundCurrency: "USD",
 	}))
 	require.True(t, ok)
@@ -98,7 +98,7 @@ func TestRefundOf_UnreadableAmountIsLeftForValidationToDrop(t *testing.T) {
 func TestRefundOf_MissingCreatedAtStillDatesTheRefund(t *testing.T) {
 	st := refundStatus(data.JSONMap{collection.ExtraRefundID: "refund_1"})
 	st.CreatedAt = time.Time{}
-	refund, ok := refundOf(st)
+	refund, ok := RefundOf(st)
 	require.True(t, ok)
 	assert.False(t, refund.TransactedAt.IsZero())
 }

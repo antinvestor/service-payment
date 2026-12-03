@@ -16,6 +16,9 @@ package repository
 
 import (
 	"context"
+	"time"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
@@ -84,4 +87,35 @@ func (sr *statusRepository) ListRefunds(ctx context.Context, entityID, entityTyp
 		return nil, err
 	}
 	return refunds, nil
+}
+
+func (sr *statusRepository) ListByEntity(ctx context.Context, entityID, entityType string) ([]*models.Status, error) {
+	var statuses []*models.Status
+	err := sr.Pool().DB(ctx, true).
+		Where("entity_id = ? AND entity_type = ?", entityID, entityType).
+		Order("created_at ASC").Order("id ASC").
+		Find(&statuses).Error
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
+}
+
+func (sr *statusRepository) ListSuccessfulPrompts(
+	ctx context.Context,
+	since, until time.Time,
+	afterID string,
+	limit int,
+) ([]*models.Status, error) {
+	var statuses []*models.Status
+	err := sr.Pool().DB(ctx, true).
+		Where("entity_type = ? AND status = ? AND created_at >= ? AND created_at <= ? AND id > ?",
+			"prompt", int32(commonv1.STATUS_SUCCESSFUL.Number()), since, until, afterID).
+		Order("id ASC").
+		Limit(limit).
+		Find(&statuses).Error
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }

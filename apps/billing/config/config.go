@@ -51,6 +51,12 @@ type BillingConfig struct {
 	SubscriptionLifecycleTopicName string `envDefault:"subscription.lifecycle" env:"BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_NAME"`
 	SubscriptionLifecycleTopicURI  string `env:"BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI"`
 
+	// InvoicePaidQueueURI is the payment core's paid-invoice queue: each
+	// invoice that becomes paid is published there, and the core moves its
+	// money from suspense to revenue and VAT payable
+	// (docs/invoicing-and-receipts.md §10.1). Empty: nothing is published.
+	InvoicePaidQueueURI string `env:"INVOICE_PAID_QUEUE_URI"`
+
 	// ProviderCommandURIs maps a provider route to the queue its integration
 	// worker consumes commands from (cancel at the provider, …).
 	// Example: {"polar":"nats://…/polar.subscriptions.dequeue"}

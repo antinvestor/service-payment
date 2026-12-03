@@ -52,9 +52,11 @@ type StatusRepository interface {
 	ListRefunds(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
 	// ListByEntity returns every status of the entity, oldest first.
 	ListByEntity(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
-	// ListSuccessfulPromptsSince returns successful prompt statuses saved at
-	// or after since with an id after afterID, by id, at most limit.
-	ListSuccessfulPromptsSince(ctx context.Context, since time.Time, afterID string, limit int) ([]*models.Status, error)
+	// ListSuccessfulPrompts returns successful prompt statuses saved in
+	// [since, until] with an id after afterID, by id, at most limit.
+	ListSuccessfulPrompts(
+		ctx context.Context, since, until time.Time, afterID string, limit int,
+	) ([]*models.Status, error)
 }
 
 type PromptRepository interface {

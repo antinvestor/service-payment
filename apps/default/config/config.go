@@ -48,4 +48,7 @@ type PaymentConfig struct {
 	// LedgerReconcileLookbackHours is how far back each run checks
 	// successful prompts.
 	LedgerReconcileLookbackHours int `envDefault:"72" env:"LEDGER_RECONCILE_LOOKBACK_HOURS"`
+	// LedgerReconcileGraceMinutes is how old a success must be before it is
+	// checked, so the postings it queued have had time to run.
+	LedgerReconcileGraceMinutes int `envDefault:"15" env:"LEDGER_RECONCILE_GRACE_MINUTES"`
 }

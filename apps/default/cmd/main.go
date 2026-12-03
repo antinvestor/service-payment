@@ -207,7 +207,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	reconciler := reconcile.New(reconcile.Config{
 		ServiceName: cfg.Name(),
 		Lookback:    time.Duration(cfg.LedgerReconcileLookbackHours) * time.Hour,
-	}, statusRepo, paymentRepo, ledgerPoster, evtsMan, ledgerMetrics)
+		Grace:       time.Duration(cfg.LedgerReconcileGraceMinutes) * time.Minute,
+	}, statusRepo, paymentRepo, promptRepo, ledgerPoster, evtsMan, ledgerMetrics)
 	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler, workMan)
 
 	// Start the service
@@ -220,8 +221,9 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 // runLedgerReconcile ticks every interval and submits a reconciliation run
 // to the frame worker pool; it exits when ctx is cancelled. Frame has no
 // periodic-job primitive, so the ticker loop is the scheduler (as in
-// checkout's sweeper); the work itself runs on the managed pool. Each pod
-// runs it: a run only reads and re-queues idempotent postings.
+// checkout's sweeper); the work itself runs on the managed pool, and a tick
+// is skipped while the previous run is still going. Each pod runs it: a run
+// only reads and re-posts idempotent ledger postings.
 func runLedgerReconcile(
 	ctx context.Context,
 	interval time.Duration,

@@ -31,11 +31,11 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
-// refundOf reads a refund report off a status: a successful prompt's
+// RefundOf reads a refund report off a status: a successful prompt's
 // status carrying collection.ExtraRefundID. ok is false for every other
 // status. A report whose amount cannot be read is returned as is, so
 // posting drops it as permanent and counts it.
-func refundOf(status *models.Status) (*ledgerposting.Refund, bool) {
+func RefundOf(status *models.Status) (*ledgerposting.Refund, bool) {
 	if status.EntityType != entityTypePrompt ||
 		status.Status != int32(commonv1.STATUS_SUCCESSFUL.Number()) {
 		return nil, false

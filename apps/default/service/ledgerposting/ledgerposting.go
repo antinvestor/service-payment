@@ -379,6 +379,23 @@ func classify(err error) error {
 	}
 }
 
+// byIDsQuery is the ledger search query matching any of ids.
+func byIDsQuery(ids []string) (string, error) {
+	query := map[string]any{
+		"size": len(ids),
+		"query": map[string]any{
+			"must": map[string]any{
+				"fields": []map[string]any{{"id": map[string]any{"in": ids}}},
+			},
+		},
+	}
+	raw, err := json.Marshal(query)
+	if err != nil {
+		return "", fmt.Errorf("encode search: %w", err)
+	}
+	return string(raw), nil
+}
+
 // byIDQuery is the ledger search query matching one id.
 func byIDQuery(id string) (string, error) {
 	query := map[string]any{
@@ -396,31 +413,42 @@ func byIDQuery(id string) (string, error) {
 	return string(raw), nil
 }
 
-// FindTransaction returns the ledger transaction id holds in the caller's
-// partition, or nil when the ledger holds none.
-func (p *Poster) FindTransaction(ctx context.Context, id string) (*ledgerv1.Transaction, error) {
-	query, err := byIDQuery(id)
-	if err != nil {
-		return nil, err
+// FindTransactions returns the ledger transactions the caller's partition
+// holds among ids, by id; ids the ledger does not hold are absent.
+func (p *Poster) FindTransactions(ctx context.Context, ids []string) (map[string]*ledgerv1.Transaction, error) {
+	found := make(map[string]*ledgerv1.Transaction, len(ids))
+	for start := 0; start < len(ids); start += searchChunk {
+		chunk := ids[start:min(start+searchChunk, len(ids))]
+		query, err := byIDsQuery(chunk)
+		if err != nil {
+			return nil, err
+		}
+		if err = p.searchTransactions(ctx, query, found); err != nil {
+			return nil, err
+		}
 	}
+	return found, nil
+}
+
+// searchChunk bounds the ids one ledger search asks for.
+const searchChunk = 200
+
+func (p *Poster) searchTransactions(ctx context.Context, query string, found map[string]*ledgerv1.Transaction) error {
 	stream, err := p.ledgerCli.SearchTransactions(ctx, &commonv1.SearchRequest{Query: query})
 	if err != nil {
-		return nil, fmt.Errorf("search transaction %s: %w", id, err)
+		return fmt.Errorf("search transactions: %w", err)
 	}
 	defer util.CloseAndLogOnError(ctx, stream, "close transaction search stream")
-
 	for {
 		msg, recvErr := stream.Receive()
 		if errors.Is(recvErr, io.EOF) {
-			return nil, nil
+			return nil
 		}
 		if recvErr != nil {
-			return nil, fmt.Errorf("search transaction %s: %w", id, recvErr)
+			return fmt.Errorf("search transactions: %w", recvErr)
 		}
 		for _, txn := range msg.GetData() {
-			if txn.GetId() == id {
-				return txn, nil
-			}
+			found[txn.GetId()] = txn
 		}
 	}
 }

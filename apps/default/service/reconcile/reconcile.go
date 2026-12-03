@@ -24,9 +24,14 @@
 //     no receipt;
 //   - every refund reported for it has its reversal, in the payment's
 //     currency, and the refunds do not exceed the payment;
+//   - every fee reported for it (on its statuses or a later fee report) is
+//     posted as reported;
+//
+// for every outbound payment that succeeded, that its payout and fees are
+// posted; for every settlement reported, that it is posted as reported;
 //
 // and, per partition seen, that the partition's ledgers balance in every
-// currency. A missing receipt or reversal is re-posted directly (postings
+// currency and no clearing account is below zero. A missing receipt or reversal is re-posted directly (postings
 // are idempotent); a missing payment record is repaired by queueing its
 // success status again; everything else is reported for an operator.
 package reconcile
@@ -68,6 +73,17 @@ const (
 	KindRefundCurrencyMismatch = "refund_currency_mismatch"
 	KindOverRefunded           = "over_refunded"
 	KindUnbalanced             = "unbalanced"
+	KindMissingFee             = "missing_fee"
+	KindFeeMismatch            = "fee_mismatch"
+	KindFeeCurrencyMismatch    = "fee_currency_mismatch"
+	KindMissingPayout          = "missing_payout"
+	KindPayoutMismatch         = "payout_mismatch"
+	KindMissingSettlement      = "missing_settlement"
+	KindSettlementMismatch     = "settlement_mismatch"
+	// KindNegativeClearing is a provider clearing account below zero: more
+	// left the provider than was recorded arriving. Expected for the
+	// partition a shared provider account settles into, so it is a warning.
+	KindNegativeClearing = "negative_clearing"
 	// KindUnpostable is a success or refund the poster can never post (no
 	// amount, no currency): reported, never re-posted.
 	KindUnpostable = "unpostable"
@@ -81,6 +97,7 @@ const (
 	defaultGrace      = 15 * time.Minute
 	defaultMaxPrompts = 5000
 	entityTypePrompt  = "prompt"
+	entityTypePayment = "payment"
 	reasonReconcile   = "ledger reconcile"
 )
 
@@ -88,8 +105,9 @@ const (
 type Discrepancy struct {
 	Kind        string
 	PartitionID string
-	PromptID    string
-	Detail      string
+	// PromptID is the prompt, payment or settlement the discrepancy is on.
+	PromptID string
+	Detail   string
 	// Repaired is true when the missing posting was queued again (or the
 	// status that produces it).
 	Repaired bool
@@ -98,6 +116,8 @@ type Discrepancy struct {
 // Report is what one run found.
 type Report struct {
 	Prompts       int
+	Payouts       int
+	Settlements   int
 	Partitions    int
 	Discrepancies []Discrepancy
 	// Skipped is true when the run did not start because another was
@@ -200,14 +220,15 @@ func (r *Reconciler) Run(ctx context.Context) (*Report, error) {
 			"kind": d.Kind, "partition_id": d.PartitionID, "prompt_id": d.PromptID,
 			"detail": d.Detail, "repaired": d.Repaired,
 		})
-		if d.Kind == KindUnpostable || d.Kind == KindUncheckable {
+		if d.Kind == KindUnpostable || d.Kind == KindUncheckable || d.Kind == KindNegativeClearing {
 			entry.Warn("ledger reconciliation could not check or post")
 			continue
 		}
 		entry.Error("ledger reconciliation discrepancy")
 	}
 	util.Log(ctx).WithFields(map[string]any{
-		"prompts": report.Prompts, "partitions": report.Partitions, "discrepancies": len(report.Discrepancies),
+		"prompts": report.Prompts, "payouts": report.Payouts, "settlements": report.Settlements,
+		"partitions": report.Partitions, "discrepancies": len(report.Discrepancies),
 	}).Info("ledger reconciliation run finished")
 	return report, err
 }
@@ -217,43 +238,82 @@ func (r *Reconciler) run(ctx context.Context, report *Report) error {
 		ServiceName: r.cfg.ServiceName, Reason: reasonReconcile, AllowGlobal: true,
 	})
 	now := r.cfg.Clock()
-	since, until := now.Add(-r.cfg.Lookback), now.Add(-r.cfg.Grace)
-
-	seen := map[string]bool{}
+	w := window{global: global, since: now.Add(-r.cfg.Lookback), until: now.Add(-r.cfg.Grace)}
 	partitions := map[string]*data.BaseModel{}
-	afterID := ""
-	for report.Prompts < r.cfg.MaxPrompts {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		page, err := r.statuses.ListSuccessfulPrompts(global, since, until, afterID, r.cfg.Batch)
+
+	scans := []struct {
+		entityType string
+		count      *int
+		check      func(ctx context.Context, partitionID string, found []*models.Status, report *Report)
+	}{
+		{entityTypePrompt, &report.Prompts, r.checkPartition},
+		{entityTypePayment, &report.Payouts, r.checkPayouts},
+		{collection.EntityTypeSettlement, &report.Settlements, r.checkSettlements},
+	}
+	for _, sc := range scans {
+		err := r.scan(ctx, w, sc.entityType, sc.count, partitions,
+			func(partitionID string, owner *data.BaseModel, found []*models.Status) {
+				sc.check(r.inTenancy(ctx, owner), partitionID, found, report)
+			})
 		if err != nil {
-			return fmt.Errorf("list successful prompts: %w", err)
-		}
-		byPartition := map[string][]*models.Status{}
-		for _, st := range page {
-			afterID = st.GetID()
-			if seen[st.EntityID] || report.Prompts >= r.cfg.MaxPrompts {
-				continue
-			}
-			seen[st.EntityID] = true
-			report.Prompts++
-			if _, ok := partitions[st.PartitionID]; !ok {
-				partitions[st.PartitionID] = &st.BaseModel
-			}
-			byPartition[st.PartitionID] = append(byPartition[st.PartitionID], st)
-		}
-		for partitionID, found := range byPartition {
-			r.checkPartition(r.inTenancy(ctx, partitions[partitionID]), partitionID, found, report)
-		}
-		if len(page) < r.cfg.Batch {
-			break
+			return err
 		}
 	}
 
 	for partitionID, owner := range partitions {
 		report.Partitions++
-		r.checkBalance(r.inTenancy(ctx, owner), partitionID, report)
+		partitionCtx := r.inTenancy(ctx, owner)
+		r.checkBalance(partitionCtx, partitionID, report)
+		r.checkClearing(partitionCtx, partitionID, report)
+	}
+	return nil
+}
+
+// window is the span of successes a run checks.
+type window struct {
+	global       context.Context
+	since, until time.Time
+}
+
+// scan pages through successful statuses of entityType in the window, at
+// most MaxPrompts distinct entities, and hands each page's statuses to
+// check grouped by partition. count counts the entities seen; partitions
+// collects every partition seen with an owner to scope it by.
+func (r *Reconciler) scan(
+	ctx context.Context, w window, entityType string, count *int, partitions map[string]*data.BaseModel,
+	check func(partitionID string, owner *data.BaseModel, found []*models.Status),
+) error {
+	seen := map[string]bool{}
+	afterID := ""
+	for *count < r.cfg.MaxPrompts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := r.statuses.ListSuccessful(w.global, entityType, w.since, w.until, afterID, r.cfg.Batch)
+		if err != nil {
+			return fmt.Errorf("list successful %s statuses: %w", entityType, err)
+		}
+		byPartition := map[string][]*models.Status{}
+		owners := map[string]*data.BaseModel{}
+		for _, st := range page {
+			afterID = st.GetID()
+			if seen[st.EntityID] || *count >= r.cfg.MaxPrompts {
+				continue
+			}
+			seen[st.EntityID] = true
+			*count++
+			if _, ok := partitions[st.PartitionID]; !ok {
+				partitions[st.PartitionID] = &st.BaseModel
+			}
+			owners[st.PartitionID] = partitions[st.PartitionID]
+			byPartition[st.PartitionID] = append(byPartition[st.PartitionID], st)
+		}
+		for partitionID, found := range byPartition {
+			check(partitionID, owners[partitionID], found)
+		}
+		if len(page) < r.cfg.Batch {
+			return nil
+		}
 	}
 	return nil
 }
@@ -275,9 +335,11 @@ type promptCheck struct {
 	promptID  string
 	success   *models.Status
 	refunds   []*ledgerposting.Refund
+	fees      []*ledgerposting.Fee
 	payment   *models.Payment
 	receiptID string
 	refundIDs []string
+	feeIDs    []string
 }
 
 // checkPartition checks prompts of one partition, ctx scoped to it, with one
@@ -300,6 +362,7 @@ func (r *Reconciler) checkPartition(ctx context.Context, partitionID string, fou
 		checks = append(checks, c)
 		ids = append(ids, c.receiptID)
 		ids = append(ids, c.refundIDs...)
+		ids = append(ids, c.feeIDs...)
 	}
 	if len(checks) == 0 {
 		return
@@ -358,7 +421,66 @@ func (r *Reconciler) gather(ctx context.Context, partitionID string, found *mode
 	default:
 		c.payment = payment
 	}
+	r.fillRefundProviders(ctx, c)
+	if err = r.gatherFees(ctx, partitionID, c.promptID, entityTypePrompt, history, &c.fees, &c.feeIDs); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// gatherFees collects the fees reported for an entity, on its own statuses
+// and on later fee reports, once per fee id, with their transaction ids.
+func (r *Reconciler) gatherFees(
+	ctx context.Context, partitionID, entityID, entityType string, history []*models.Status,
+	fees *[]*ledgerposting.Fee, ids *[]string,
+) error {
+	later, err := r.statuses.ListByEntity(ctx, entityID, collection.EntityTypeFee)
+	if err != nil {
+		return fmt.Errorf("fee statuses: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, st := range append(append([]*models.Status{}, history...), later...) {
+		fee, ok := events.FeeOf(st, "")
+		if !ok || seen[fee.FeeID] {
+			continue
+		}
+		if st.EntityType == collection.EntityTypeFee && st.Extra.GetString(collection.ExtraFeeOf) != entityType {
+			continue
+		}
+		seen[fee.FeeID] = true
+		id, idErr := fee.TransactionID(partitionID)
+		if idErr != nil {
+			return idErr
+		}
+		*fees = append(*fees, fee)
+		*ids = append(*ids, id)
+	}
+	return nil
+}
+
+// fillRefundProviders gives refunds that name no provider the one their
+// receipt uses (the payment's, else the prompt's route), so a re-posted
+// refund whose receipt is also missing picks the same clearing account.
+func (r *Reconciler) fillRefundProviders(ctx context.Context, c *promptCheck) {
+	provider := ""
+	resolved := false
+	for _, refund := range c.refunds {
+		if refund.Provider != "" {
+			continue
+		}
+		if !resolved {
+			resolved = true
+			if c.payment != nil {
+				provider = ledgerposting.ProviderOf(c.payment)
+			}
+			if provider == "" {
+				if prompt, err := r.prompts.GetByID(ctx, c.promptID); err == nil {
+					provider = strings.TrimSpace(prompt.Route)
+				}
+			}
+		}
+		refund.Provider = provider
+	}
 }
 
 func (r *Reconciler) checkPrompt(
@@ -384,6 +506,32 @@ func (r *Reconciler) checkPrompt(
 		return
 	}
 	r.checkRefunds(ctx, c, held, paid, currency, add)
+	r.checkFees(ctx, c.fees, c.feeIDs, held, currency, add)
+}
+
+// checkFees checks each reported fee's posting, in the payment's currency.
+func (r *Reconciler) checkFees(
+	ctx context.Context, fees []*ledgerposting.Fee, ids []string, held map[string]*ledgerv1.Transaction,
+	currency string, add func(kind, detail string, repaired bool),
+) {
+	for i, fee := range fees {
+		if err := fee.Validate(); err != nil {
+			add(KindUnpostable, err.Error(), false)
+			continue
+		}
+		if !strings.EqualFold(fee.Currency, currency) {
+			add(KindFeeCurrencyMismatch, fmt.Sprintf("fee %s in %s, payment in %s", fee.FeeID, fee.Currency, currency), false)
+			continue
+		}
+		posted := held[ids[i]]
+		switch {
+		case posted == nil:
+			add(KindMissingFee, "no posting for fee "+fee.FeeID, r.repost(ctx, events.EventNameLedgerFee, fee))
+		case !strings.EqualFold(posted.GetCurrencyCode(), fee.Currency) || !transactionAmount(posted).Equal(fee.Amount):
+			add(KindFeeMismatch, fmt.Sprintf("fee %s posted %s %s, reported %s %s", fee.FeeID,
+				transactionAmount(posted), posted.GetCurrencyCode(), fee.Amount, fee.Currency), false)
+		}
+	}
 }
 
 // checkReceipt checks the payment's receipt and returns false when the

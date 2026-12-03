@@ -47,6 +47,9 @@ const (
 	// LedgerPaymentsLiabilities holds what a partition owes from payments,
 	// such as deposits not yet matched to a member.
 	LedgerPaymentsLiabilities = "pay_liabilities"
+	// LedgerPaymentsExpenses holds what payments cost a partition, such as
+	// the fees providers take.
+	LedgerPaymentsExpenses = "pay_expenses"
 )
 
 const separator = "-"
@@ -66,7 +69,10 @@ var partitionPattern = regexp.MustCompile(`^[0-9a-v]{20}$`)
 
 // codePattern bounds account codes to characters that cannot hold the
 // separator.
-var codePattern = regexp.MustCompile(`^[a-z0-9_]{1,8}$`)
+var codePattern = regexp.MustCompile(`^[a-z0-9_]{1,15}$`)
+
+// maxIDLength is the ledger API's id length limit.
+const maxIDLength = 40
 
 // currencyPattern matches the ledger's asset code rule, lower-cased.
 var currencyPattern = regexp.MustCompile(`^[a-z0-9]{3,10}$`)
@@ -78,6 +84,8 @@ func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
 		return ledgerv1.LedgerType_ASSET, true
 	case LedgerPaymentsLiabilities:
 		return ledgerv1.LedgerType_LIABILITY, true
+	case LedgerPaymentsExpenses:
+		return ledgerv1.LedgerType_EXPENSE, true
 	default:
 		return ledgerv1.LedgerType_ASSET, false
 	}
@@ -106,8 +114,9 @@ func ParseLedgerID(id string) (string, string, bool) {
 	return partitionID, code, true
 }
 
-// AccountID returns the id of partitionID's account code (1 to 8 of
-// [a-z0-9_]) in currency.
+// AccountID returns the id of partitionID's account code (1 to 15 of
+// [a-z0-9_]) in currency. The id may not exceed the ledger's 40
+// characters, so a long code needs a short currency.
 func AccountID(partitionID, code, currency string) (string, error) {
 	if !partitionPattern.MatchString(partitionID) {
 		return "", ErrInvalidPartition
@@ -116,14 +125,19 @@ func AccountID(partitionID, code, currency string) (string, error) {
 	if !codePattern.MatchString(code) || !currencyPattern.MatchString(currency) {
 		return "", fmt.Errorf("%w: code %q currency %q", ErrInvalidAccount, code, currency)
 	}
-	return strings.Join([]string{partitionID, code, currency}, separator), nil
+	id := strings.Join([]string{partitionID, code, currency}, separator)
+	if len(id) > maxIDLength {
+		return "", fmt.Errorf("%w: code %q with currency %q is longer than %d characters",
+			ErrInvalidAccount, code, currency, maxIDLength)
+	}
+	return id, nil
 }
 
 // ParseAccountID reports the partition, code and currency of an account id
 // in the chart's form.
 func ParseAccountID(id string) (string, string, string, bool) {
 	parts := strings.Split(id, separator)
-	if len(parts) != 3 || !partitionPattern.MatchString(parts[0]) ||
+	if len(id) > maxIDLength || len(parts) != 3 || !partitionPattern.MatchString(parts[0]) ||
 		!codePattern.MatchString(parts[1]) || !currencyPattern.MatchString(parts[2]) {
 		return "", "", "", false
 	}

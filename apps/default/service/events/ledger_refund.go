@@ -49,6 +49,7 @@ func RefundOf(status *models.Status) (*ledgerposting.Refund, bool) {
 		RefundID:     refundID,
 		Reason:       status.Extra.GetString(collection.ExtraRefundReason),
 		Currency:     strings.ToUpper(strings.TrimSpace(status.Extra.GetString(collection.ExtraRefundCurrency))),
+		Provider:     strings.TrimSpace(status.Extra.GetString(collection.ExtraProvider)),
 		TransactedAt: status.CreatedAt,
 		TenantID:     status.TenantID,
 		PartitionID:  status.PartitionID,

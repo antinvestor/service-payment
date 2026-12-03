@@ -57,6 +57,11 @@ type StatusRepository interface {
 	ListSuccessfulPrompts(
 		ctx context.Context, since, until time.Time, afterID string, limit int,
 	) ([]*models.Status, error)
+	// ListSuccessful returns successful statuses of entityType saved in
+	// [since, until] with an id after afterID, by id, at most limit.
+	ListSuccessful(
+		ctx context.Context, entityType string, since, until time.Time, afterID string, limit int,
+	) ([]*models.Status, error)
 }
 
 type PromptRepository interface {

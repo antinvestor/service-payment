@@ -69,6 +69,9 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 			Error("prompt collected a different amount or currency than it asked for; payment flagged for review")
 		flagMismatch(payment, prompt, status, mismatch)
 	}
+	if provider := promptProvider(prompt, status); provider != "" {
+		payment.Extra[collection.ExtraProvider] = provider
+	}
 	collected := FundsCollected(status)
 	if !collected {
 		payment.Extra[collection.ExtraFundsCollected] = "false"
@@ -78,12 +81,24 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 	}
 	if !collected {
 		// The prompt succeeded without moving money (a trial started, a card
-		// saved): nothing reaches the ledger.
+		// saved): no receipt reaches the ledger.
 		util.Log(ctx).WithField("prompt_id", status.EntityID).
-			Info("prompt succeeded without collecting funds; nothing posted to the ledger")
-		return nil
+			Info("prompt succeeded without collecting funds; no receipt posted to the ledger")
+		return e.postFee(ctx, status, prompt.Route)
 	}
-	return e.postPromptReceipt(ctx, payment, status)
+	if err = e.postPromptReceipt(ctx, payment, status); err != nil {
+		return err
+	}
+	return e.postFee(ctx, status, prompt.Route)
+}
+
+// promptProvider is the provider that collected a prompt's money: the one
+// its success names, else the prompt's route.
+func promptProvider(prompt *models.Prompt, status *models.Status) string {
+	if provider := strings.TrimSpace(status.Extra.GetString(collection.ExtraProvider)); provider != "" {
+		return provider
+	}
+	return strings.TrimSpace(prompt.Route)
 }
 
 // FundsCollected reports whether a successful prompt status moved money:

@@ -247,7 +247,10 @@ func (s *postingSuite) requireReceipt(
 	s.Equal(currency, txn.GetCurrencyCode())
 	s.Equal(paymentID, txn.GetExternalRef())
 
-	operator := s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
+	// The receipt debits the clearing account of the provider it names
+	// (operator when it names none).
+	clearingCode := ledgerposting.ClearingCode(txn.GetData().GetFields()["provider"].GetStringValue())
+	clearing := s.accountID(partitionID, clearingCode, currency)
 	unidentified := s.accountID(partitionID, ledgerposting.AccountUnidentifiedDeposits, currency)
 	entries := map[string]bool{}
 	for _, e := range txn.GetEntries() {
@@ -256,10 +259,10 @@ func (s *postingSuite) requireReceipt(
 		s.Equal(currency, got.GetCurrencyCode())
 		s.True(utilmoney.FromMoney(got).Equal(amount), "entry %s amount", e.GetAccountId())
 	}
-	s.Equal(map[string]bool{operator: false, unidentified: true}, entries)
+	s.Equal(map[string]bool{clearing: false, unidentified: true}, entries)
 
 	for code, want := range map[string]string{
-		ledgerposting.AccountMobileOperator:       models.AccountTypeAsset,
+		clearingCode: models.AccountTypeAsset,
 		ledgerposting.AccountUnidentifiedDeposits: models.AccountTypeLiability,
 	} {
 		account, accErr := l.accounts.GetByID(ctx, s.accountID(partitionID, code, currency))
@@ -456,6 +459,9 @@ func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
 		events.NewLedgerDeposit(poster, metrics.NewMetrics()),
 		events.NewLedgerRefund(poster, metrics.NewMetrics()),
+		events.NewLedgerFee(poster, metrics.NewMetrics()),
+		events.NewLedgerPayout(poster, metrics.NewMetrics()),
+		events.NewLedgerSettlement(poster, metrics.NewMetrics()),
 	))
 	s.Require().NoError(svc.Run(ctx, ""))
 
@@ -665,7 +671,7 @@ func (s *postingSuite) requireRefund(
 	s.Equal(currency, txn.GetCurrencyCode())
 	s.Equal(paymentID, txn.GetExternalRef())
 
-	operator := s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
+	clearing := s.receiptClearing(l, partitionID, paymentID, currency)
 	unidentified := s.accountID(partitionID, ledgerposting.AccountUnidentifiedDeposits, currency)
 	entries := map[string]bool{}
 	for _, e := range txn.GetEntries() {
@@ -674,7 +680,24 @@ func (s *postingSuite) requireRefund(
 		got := utilmoney.FromMoney(e.GetAmount())
 		s.True(got.Neg().Equal(amount), "entry %s amount %s, want -%s", e.GetAccountId(), got, amount)
 	}
-	s.Equal(map[string]bool{unidentified: false, operator: true}, entries, "the receipt's entries, reversed")
+	s.Equal(map[string]bool{unidentified: false, clearing: true}, entries, "the receipt's entries, reversed")
+}
+
+// receiptClearing is the clearing account paymentID's receipt debited, or
+// operator when no receipt is posted (a refund posted first).
+func (s *postingSuite) receiptClearing(l *ledgerEnv, partitionID, paymentID, currency string) string {
+	ctx := l.inPartition(tenantA, partitionID)
+	receipt, err := l.txns.GetTransaction(ctx, s.txID(partitionID, paymentID))
+	if err != nil {
+		return s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
+	}
+	for _, e := range receipt.GetEntries() {
+		if !e.GetCredit() {
+			return e.GetAccountId()
+		}
+	}
+	s.FailNow("receipt has no debit entry")
+	return ""
 }
 
 func refund(paymentID, refundID, currency string, units int64) *ledgerposting.Refund {

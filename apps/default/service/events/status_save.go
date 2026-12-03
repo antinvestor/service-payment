@@ -17,10 +17,12 @@ package events
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/util"
@@ -110,8 +112,26 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 		e.recordPaymentMetrics(ctx, status)
 	}
 
+	switch status.EntityType {
+	case collection.EntityTypeSettlement:
+		return e.postSettlement(ctx, status)
+	case entityTypePayment:
+		return e.postPayout(ctx, status)
+	case collection.EntityTypeFee:
+		return e.postFee(ctx, status, "")
+	}
 	if refund, isRefund := RefundOf(status); isRefund {
-		return e.postRefund(ctx, refund)
+		// Posted before its receipt, a refund must still pick the receipt's
+		// clearing account: the prompt's route when the report names no
+		// provider, as the receipt does.
+		route := e.promptRoute(ctx, status.EntityID)
+		if refund.Provider == "" {
+			refund.Provider = route
+		}
+		if err = e.postRefund(ctx, refund); err != nil {
+			return err
+		}
+		return e.postFee(ctx, status, route)
 	}
 	return e.receivePrompt(ctx, status)
 }
@@ -133,4 +153,18 @@ func (e *StatusSave) recordPaymentMetrics(ctx context.Context, status *models.St
 	}
 
 	e.paymentMetrics.RecordTerminal(ctx, p, status)
+}
+
+// promptRoute is the route of the prompt promptID, or "" when it cannot be
+// read (the provider rule then falls back to operator).
+func (e *StatusSave) promptRoute(ctx context.Context, promptID string) string {
+	if e.promptRepo == nil {
+		return ""
+	}
+	prompt, err := e.promptRepo.GetByID(ctx, promptID)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("prompt_id", promptID).Debug("prompt route unavailable")
+		return ""
+	}
+	return strings.TrimSpace(prompt.Route)
 }

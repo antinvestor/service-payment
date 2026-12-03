@@ -15,9 +15,12 @@
 package client
 
 import (
+	"strconv"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // FailureAmountMismatch marks a collection Fincra reports as paid for less
@@ -75,4 +78,21 @@ func StateFor(status commonv1.STATUS) commonv1.STATE {
 		return commonv1.STATE_INACTIVE
 	}
 	return commonv1.STATE_ACTIVE
+}
+
+// FeeExtras are the generic fee extras of a successful payout: Fincra takes
+// its payout fee from the wallet on top of the amount sent, so the
+// partition bears it. Nil when Fincra states no fee.
+func (p *Payout) FeeExtras() map[string]any {
+	if p.Fee.Float() <= 0 {
+		return nil
+	}
+	currency := p.SourceCurrency
+	if currency == "" {
+		currency = p.DestinationCurrency
+	}
+	return map[string]any{
+		collection.ExtraFeeAmount:   strconv.FormatFloat(p.Fee.Float(), 'f', -1, 64),
+		collection.ExtraFeeCurrency: strings.ToUpper(currency),
+	}
 }

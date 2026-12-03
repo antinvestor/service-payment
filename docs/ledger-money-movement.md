@@ -32,6 +32,7 @@ Each partition has its own system ledgers, opened on first use:
 |-----------|------|-------|
 | `<partition>-pay_assets` | asset | What the partition owns from payments. |
 | `<partition>-pay_liabilities` | liability | What the partition owes from payments. |
+| `<partition>-pay_income` | income | What the partition earned: the revenue of paid invoices. |
 
 Accounts are `<partition>-<code>-<currency, lower case>`. A code is at most
 8 characters from `[a-z0-9_]`. Each account has one currency, and the
@@ -41,7 +42,9 @@ ledger refuses an entry in another currency.
 |------|--------|---------|--------|
 | `operator` | pay_assets | Money a provider (mobile operator, card acquirer, Merchant of Record) holds for the partition. | in use |
 | `suspense` | pay_liabilities | Money received and not yet matched to a member, order or invoice. | in use |
-| `revenue`, `vat_pay`, `fees`, `bank` | to be added | Matched revenue, VAT payable, provider fees (expense), money settled to the partition's bank. | proposed (§5) |
+| `revenue` | pay_income | Revenue of paid invoices (net of tax). | in use |
+| `vat_pay` | pay_liabilities | Tax collected on paid invoices, owed to the tax authority. | in use |
+| `fees`, `bank` | to be added | Provider fees (expense), money settled to the partition's bank. | proposed |
 
 A ledger, account or transaction id that starts with a partition is
 reserved for that partition. The ledger refuses it when another partition
@@ -57,6 +60,7 @@ from it with the suffixes `/dr` and `/cr`.
 |----------|-----|---------|-----------|
 | Receipt of a payment (prompt or `Receive`) | `<payment id>/deposit-step1`. For a prompt, the payment id is the prompt id. | DR operator / CR suspense | Cleared for a prompt success; pending for `Receive`. |
 | Refund, chargeback or reversal | `<payment id>/refund/<refund id>`. Paysafe settlement failures use the refund id `settlement:<id>`. | DR suspense / CR operator | Cleared. |
+| Paid invoice (revenue recognition, not for `commerce.order`) | `invoice/<invoice id>/revenue` | DR suspense / CR revenue (charge less tax) / CR vat_pay (tax) | Cleared. Billing publishes the paid invoice on `INVOICE_PAID_QUEUE_URI`; the core posts. |
 
 **Replaying a transaction.**
 - Replaying identical entries returns the stored transaction. A pending one
@@ -107,14 +111,16 @@ Status values:
 | a2 | Polar charged amount | — | — | FIXED #376 | Polar sent `Amount`/`Currency`, which the core never read, so it posted billing's fee without tax or discounts. |
 | a3 | A Polar trial or a zero-total checkout | — | — | FIXED #370 + #376 | Posted a receipt for money that never moved. Now `funds_collected=false`: the prompt settles and nothing is posted. |
 | a4 | `Receive` RPC (external callers only; nothing in this repo calls it) | Pending receipt | as a1 | PARTIAL | Nothing clears or voids it. Clearing on a later cleared posting is fixed (#370). No status path clears it yet. |
-| a5 | Mobile money "success, but a different amount" (M-Pesa STK, Airtel, MTN, pawaPay) | Nothing | — | GAP | The integration reports `FAILED`, so money that was collected is never posted. The core already records a success with another amount and flags it. Left as is: for M-Pesa STK and Airtel the amount comes from the callback, which is unauthenticated where no provider query confirms it, so a mismatch may be forged. Needs a per-provider decision on which amount source to trust. |
+| a5 | Mobile money "success, but a different amount" (M-Pesa STK, Airtel, MTN) | Nothing | — | GAP | The integration reports `FAILED`, so money that was collected is never posted. The core already records a success with another amount and flags it. Left as is: for M-Pesa STK and Airtel the amount comes from the callback, which is unauthenticated where no provider query confirms it, so a mismatch may be forged. Needs a per-provider decision on which amount source to trust. |
+| a5' | pawaPay "success, but a different amount" | Cleared receipt of the amount pawaPay's API reports, flagged `amount_mismatch` | as a1 | FIXED (pawaPay-first PR) | The amount source is pawaPay's deposit status API, re-read on every callback (signed callbacks verified first), never the callback body. `COMPLETED` is `SUCCESSFUL` for that amount; only `COMPLETED` with zero (`NOTHING_COLLECTED`) or `FAILED` fails the prompt. Checkout fails the session for review. |
 | a6 | A success after `FAILED` (worker timeout, expiry) | Receipt | as a1 | FIXED #370 | The settled-status guard dropped it. A refund report on a failed prompt is still refused. |
 | a7 | Polar renewal orders (`subscription_cycle`) | Nothing | — | GAP | Goes only to billing (`SyncProviderSubscription`). No prompt exists, so the core never posts. Needs a core path for provider-initiated charges: a prompt created for the order, settled `SUCCESSFUL` with its amount. |
 | a8 | Billing saved-card renewal (Paysafe) | Cleared receipt via the renewal prompt | as a1 | OK | One prompt id per charge attempt. |
 | b | Failure, cancel, expiry | None | — | OK | Nothing is posted before success. |
 | b2 | Paysafe `SETTLEMENT_FAILED`/`_CANCELLED` after approval | Reversal `settlement:<id>`, reason `reversal` | DR suspense / CR operator | FIXED #376 | Was only logged. |
 | c | Refund, full or partial (Paysafe; any integration sending `refund_*`) | Cleared reversal per refund id | DR suspense / CR operator | OK | Once per refund id. The same id with another amount is a counted conflict. The reconciler flags over-refunds and refunds in another currency. |
-| c2 | Refunds via Polar, pawaPay, Yellow Card | Nothing | — | GAP | Polar ignores `refund.*`. pawaPay acknowledges its refund callback without reporting it. Yellow Card maps `refunded` to `FAILED`, which is ignored after success. Each integration must report the generic `refund_*` extras. Polar's order webhooks carry a cumulative refunded amount, not refund ids. |
+| c2 | Refunds via Polar, Yellow Card | Nothing | — | GAP | Polar ignores `refund.*`. Yellow Card maps `refunded` to `FAILED`, which is ignored after success. Each integration must report the generic `refund_*` extras. Polar's order webhooks carry a cumulative refunded amount, not refund ids. |
+| c2' | pawaPay refunds | Cleared reversal per refund id | DR suspense / CR operator | FIXED (pawaPay-first PR) | A `COMPLETED` refund, re-read from the API, is reported with the generic `refund_*` extras on the prompt found from the refund's metadata (`paymentId`, or `depositId` → the deposit's metadata). A dashboard refund naming no deposit of ours is acknowledged and logged `unmatched` for manual reconciliation. |
 | d | Chargeback / dispute, lost | Reversal (`refund_reason=chargeback`) | DR suspense / CR operator | OPEN | Supported by the core. No integration receives dispute events yet. |
 | d2 | Dispute won (reinstatement) | Nothing | — | OPEN | Needs a reinstatement posting (DR operator / CR suspense, key `<payment>/reinstate/<id>`). |
 | e | Provider fees | Nothing | — | OPEN | Gross is posted. Fees are never recorded: Jenga `charge`, Yellow Card fees, Fincra fees, Polar MoR fees and tax. Needs a `fees` expense account and a generic `fee_amount` extra. |

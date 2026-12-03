@@ -50,6 +50,9 @@ const (
 	// LedgerPaymentsExpenses holds what payments cost a partition, such as
 	// the fees providers take.
 	LedgerPaymentsExpenses = "pay_expenses"
+	// LedgerPaymentsIncome holds what a partition earned from payments:
+	// the revenue of its paid invoices.
+	LedgerPaymentsIncome = "pay_income"
 )
 
 const separator = "-"
@@ -86,6 +89,8 @@ func SystemLedgerType(code string) (ledgerv1.LedgerType, bool) {
 		return ledgerv1.LedgerType_LIABILITY, true
 	case LedgerPaymentsExpenses:
 		return ledgerv1.LedgerType_EXPENSE, true
+	case LedgerPaymentsIncome:
+		return ledgerv1.LedgerType_INCOME, true
 	default:
 		return ledgerv1.LedgerType_ASSET, false
 	}

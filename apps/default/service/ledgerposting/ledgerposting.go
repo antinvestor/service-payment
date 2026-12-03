@@ -237,8 +237,8 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 	return nil
 }
 
-// posting is one balanced ledger transaction: either one debit and one
-// credit of amount (debit, credit), or the entries listed in legs.
+// posting is one balanced two-entry ledger transaction (debit/credit of
+// amount), or, with entries, any balanced set of entries.
 type posting struct {
 	txID     string
 	currency string
@@ -247,27 +247,27 @@ type posting struct {
 	cleared  bool
 	debit    string
 	credit   string
-	legs     []leg
+	entries  []postingEntry
 	data     data.JSONMap
 }
 
-// leg is one entry of a posting; its id is derived from the transaction id
-// and suffix, so a replay sends the same entry ids.
-type leg struct {
-	suffix  string
+// postingEntry is one line of a multi-entry posting; key names its entry
+// id (<txID>/<key>), so a replay derives the same ids.
+type postingEntry struct {
+	key     string
 	account string
 	amount  decimalx.Decimal
 	credit  bool
 }
 
-// entries are the posting's legs: debit then credit for a two-entry posting.
-func (tx posting) entries() []leg {
-	if len(tx.legs) > 0 {
-		return tx.legs
+// lines are the posting's entries: entries, else debit and credit of amount.
+func (tx posting) lines() []postingEntry {
+	if len(tx.entries) > 0 {
+		return tx.entries
 	}
-	return []leg{
-		{suffix: "/dr", account: tx.debit, amount: tx.amount},
-		{suffix: "/cr", account: tx.credit, amount: tx.amount, credit: true},
+	return []postingEntry{
+		{key: "dr", account: tx.debit, amount: tx.amount},
+		{key: "cr", account: tx.credit, amount: tx.amount, credit: true},
 	}
 }
 
@@ -281,10 +281,10 @@ func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error
 		transactedAt = time.Now()
 	}
 	at := transactedAt.UTC().Format(time.RFC3339)
-	legs := tx.entries()
-	entries := make([]*ledgerv1.TransactionEntry, 0, len(legs))
-	for _, l := range legs {
-		entryID, _ := ledgerchart.TransactionID(partitionID, tx.txID+l.suffix)
+	lines := tx.lines()
+	entries := make([]*ledgerv1.TransactionEntry, 0, len(lines))
+	for _, l := range lines {
+		entryID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/"+l.key)
 		entries = append(entries, &ledgerv1.TransactionEntry{
 			Id: entryID, AccountId: l.account, TransactionId: tx.txID,
 			TransactedAt: at, Amount: utilmoney.ToMoney(currency, l.amount), Credit: l.credit,

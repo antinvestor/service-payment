@@ -14,6 +14,15 @@
 
 package client
 
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"github.com/pitabwire/util/decimalx"
+)
+
 // Initiation statuses returned by pawaPay when creating deposits, payouts and refunds.
 const (
 	InitiationStatusAccepted         = "ACCEPTED"
@@ -46,12 +55,6 @@ type Credentials struct {
 	Environment string
 	// BaseURL overrides the environment-derived API host when set (used in tests).
 	BaseURL string
-	// Provider is an optional default provider code (e.g. MTN_MOMO_ZMB) used
-	// when a payment does not specify one. When empty, the provider is
-	// predicted from the phone number.
-	Provider string
-	// Country is an optional default ISO 3166-1 alpha-3 country code.
-	Country string
 	// SignatureKeyID is the key identifier used in RFC-9421 request signing.
 	// When both SignatureKeyID and PrivateKeyPEM are set, financial POST
 	// requests are signed with the ECDSA-P256 key before sending.
@@ -445,4 +448,63 @@ type ProviderAvailability struct {
 type CountryAvailability struct {
 	Country   string                 `json:"country"`
 	Providers []ProviderAvailability `json:"providers"`
+}
+
+// PublicKey is one key pawaPay signs callbacks with: id is the keyid in a
+// callback's Signature-Input, key a PEM SubjectPublicKeyInfo.
+type PublicKey struct {
+	ID  string `json:"id"`
+	Key string `json:"key"`
+}
+
+// FailureNothingCollected is reported for a COMPLETED record that moved no money.
+const FailureNothingCollected = "NOTHING_COLLECTED"
+
+// Settled maps what pawaPay's API reports for a deposit, payout or refund
+// to the platform status, by one rule for the worker and the webhook:
+//
+//   - COMPLETED is SUCCESSFUL, for the amount pawaPay reports (the caller
+//     reports that amount; the payment service posts it and flags it when it
+//     is not the amount asked). Money pawaPay says it collected is never
+//     turned into a failure, so it always reaches the ledger.
+//   - COMPLETED with an amount that is zero or negative moved nothing: FAILED.
+//   - FAILED is FAILED; anything else is still in process.
+//
+// An unparsable or absent amount on a COMPLETED record stays SUCCESSFUL:
+// the payment service then posts the amount the prompt asked for.
+func Settled(status, amount string) commonv1.STATUS {
+	switch status {
+	case PaymentStatusCompleted:
+		if v, err := decimalx.NewFromString(strings.TrimSpace(amount)); err == nil && !v.IsPositive() {
+			return commonv1.STATUS_FAILED
+		}
+		return commonv1.STATUS_SUCCESSFUL
+	case PaymentStatusFailed:
+		return commonv1.STATUS_FAILED
+	default:
+		return commonv1.STATUS_IN_PROCESS
+	}
+}
+
+// APIError is a non-2xx answer from the pawaPay API.
+type APIError struct {
+	Operation string
+	Status    int
+	Body      string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s failed with status %d: %s", e.Operation, e.Status, e.Body)
+}
+
+// Transient reports an answer that may succeed on retry: a 5xx (the outcome
+// is unknown), a request timeout or a rate limit.
+func (e *APIError) Transient() bool {
+	return e.Status >= http.StatusInternalServerError || e.Status == http.StatusRequestTimeout ||
+		e.Status == http.StatusTooEarly || e.Status == http.StatusTooManyRequests
+}
+
+// Unauthorized reports an answer refusing our credentials.
+func (e *APIError) Unauthorized() bool {
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
 }

@@ -91,6 +91,10 @@ func TestSystemLedgerType(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, ledgerv1.LedgerType_LIABILITY, got)
 
+	got, ok = ledgerchart.SystemLedgerType(ledgerchart.LedgerPaymentsIncome)
+	require.True(t, ok)
+	require.Equal(t, ledgerv1.LedgerType_INCOME, got)
+
 	_, ok = ledgerchart.SystemLedgerType("unknown")
 	require.False(t, ok)
 }

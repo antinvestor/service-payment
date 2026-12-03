@@ -1013,10 +1013,25 @@ func (b *CheckoutBusiness) Pay(
 	b.obs.RecordPayAttempt(ctx, in.MethodKey, session.AmountOption == models.AmountOptionVariable)
 
 	// Record attempt BEFORE calling provider so that even a rejected prompt counts
-	// toward cooldown and max-attempts throttling.
+	// toward cooldown and max-attempts throttling. The claim is atomic: of
+	// two concurrent attempts (a double tap, two tabs) only one sends.
 	now := b.now()
-	session.Attempts++
+	readAttempts := session.Attempts
+	claimed, claimErr := b.sessionRepo.ClaimAttempt(ctx, session.Ref, readAttempts, now)
+	if claimErr != nil {
+		err = fmt.Errorf("claim attempt: %w", claimErr)
+		return nil, err
+	}
+	if !claimed {
+		b.obs.RecordPayFailure(ctx, "payment_in_progress")
+		err = ErrPaymentInProgress
+		return nil, err
+	}
+	session.Attempts = readAttempts + 1
 	session.LastAttemptAt = &now
+	// What the waiting page shows describes the prompt actually sent: if the
+	// send fails, the previous prompt's view stays.
+	previous := promptMetadata(session.Metadata)
 
 	// Store internal keys for clue write-back (preferred payment contacts).
 	if session.Metadata == nil {
@@ -1084,6 +1099,10 @@ func (b *CheckoutBusiness) Pay(
 	promptID, promptErr := b.sendPrompt(ctx, session, method, msisdn, in)
 	if promptErr != nil {
 		b.obs.RecordPayFailure(ctx, "prompt_error")
+		restorePromptMetadata(session, previous)
+		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
+			util.Log(ctx).WithError(updateErr).Warn("could not restore the previous prompt's view")
+		}
 		err = promptErr
 		return nil, err
 	}

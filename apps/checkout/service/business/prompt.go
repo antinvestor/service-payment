@@ -211,12 +211,16 @@ func (b *CheckoutBusiness) ResendPrompt(
 	}
 	method, _ := session.Metadata["_method"].(string)
 	in := PayInput{MethodKey: method}
+	if session.AmountOption == models.AmountOptionVariable {
+		// The amount the payer chose for the first prompt.
+		in.Amount = session.Amount
+	}
 	switch view.Resend {
 	case ResendContact:
 		in.ContactID, _ = session.Metadata["_contact_id"].(string)
 	case ResendGuest:
 		// The device's number must be the one the prompt went to.
-		if guestPhone == "" || MaskPhone(guestPhone) != view.To {
+		if guestPhone == "" || view.To == "" || MaskPhone(guestPhone) != view.To || MaskPhone(guestPhone) == MaskPhone("") {
 			return nil, ErrResendUnavailable
 		}
 		in.PhoneNumber = guestPhone
@@ -224,6 +228,36 @@ func (b *CheckoutBusiness) ResendPrompt(
 		return nil, ErrResendUnavailable
 	}
 	return b.Pay(ctx, ref, in)
+}
+
+// promptMetadataKeys describe the latest prompt on the waiting page.
+//
+//nolint:gochecknoglobals // immutable key list.
+var promptMetadataKeys = []string{"_method", "_route", metaPromptTo, MetaPaidMethodType}
+
+// promptMetadata snapshots the latest prompt's description.
+func promptMetadata(meta map[string]any) map[string]any {
+	out := make(map[string]any, len(promptMetadataKeys))
+	for _, k := range promptMetadataKeys {
+		if v, ok := meta[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// restorePromptMetadata puts back the description of the prompt that is
+// still the session's latest after a new one failed to send. The attempt
+// itself stays counted.
+func restorePromptMetadata(session *models.CheckoutSession, previous map[string]any) {
+	session.Metadata = ensureMetadata(session.Metadata)
+	for _, k := range promptMetadataKeys {
+		if v, ok := previous[k]; ok {
+			session.Metadata[k] = v
+		} else {
+			delete(session.Metadata, k)
+		}
+	}
 }
 
 // phonePromptMethod returns the method of the latest attempt when that

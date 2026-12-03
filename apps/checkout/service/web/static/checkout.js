@@ -487,7 +487,9 @@
       resendAt = now + (p.resend_in || 0) * 1000;
       helpAt = now + (p.help_in || 0) * 1000;
       if (p.operator) text('approve-op', p.operator);
-      setStage(p.stage, initial);
+      // A poll rounded a second behind the clock must not reopen a closed window.
+      var back = stage === 'confirming' && (p.stage === 'sent' || p.stage === 'waiting') && now >= deadline;
+      if (!back) setStage(p.stage, initial);
       tick();
     }
 

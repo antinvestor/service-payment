@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -419,4 +420,57 @@ func TestMaskPhone(t *testing.T) {
 	for in, want := range tests {
 		assert.Equal(t, want, business.MaskPhone(in), in)
 	}
+}
+
+func TestPay_ConcurrentAttemptSendsNothing(t *testing.T) {
+	repo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{statusByID: map[string]*commonv1.StatusResponse{}}
+	cfg := defaultConfig()
+	cfg.AttemptCooldownSeconds = 0
+	b := newBusiness(cfg, defaultRegistry(), repo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+	s := phonePromptSession("sess-cc", 2*time.Minute)
+	repo.sessions["sess-cc"] = s
+	// Another request claims an attempt between this one's read and its claim.
+	repo.beforeClaim = func(stored *models.CheckoutSession) { stored.Attempts++ }
+
+	_, err := b.ResendPrompt(context.Background(), "sess-cc", "")
+
+	require.ErrorIs(t, err, business.ErrPaymentInProgress)
+	assert.Nil(t, payCli.lastPrompt, "the other request sends the prompt, not this one")
+}
+
+func TestResendPrompt_VariableAmountKeepsTheChosenAmount(t *testing.T) {
+	repo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{statusByID: map[string]*commonv1.StatusResponse{}}
+	cfg := defaultConfig()
+	cfg.AttemptCooldownSeconds = 0
+	b := newBusiness(cfg, defaultRegistry(), repo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+	s := phonePromptSession("sess-va", 2*time.Minute)
+	s.AmountOption = models.AmountOptionVariable
+	s.Amount = "250"
+	repo.sessions["sess-va"] = s
+
+	_, err := b.ResendPrompt(context.Background(), "sess-va", "")
+
+	require.NoError(t, err)
+	require.NotNil(t, payCli.lastPrompt)
+	assert.Equal(t, int64(250), payCli.lastPrompt.GetAmount().GetUnits())
+}
+
+func TestPay_FailedSendKeepsThePreviousPromptView(t *testing.T) {
+	repo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{statusByID: map[string]*commonv1.StatusResponse{}, promptErr: errors.New("payment service down")}
+	cfg := defaultConfig()
+	cfg.AttemptCooldownSeconds = 0
+	b := newBusiness(cfg, defaultRegistry(), repo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+	s := phonePromptSession("sess-fs", 4*time.Minute)
+	repo.sessions["sess-fs"] = s
+
+	_, err := b.Pay(context.Background(), "sess-fs", business.PayInput{MethodKey: "mpesa", ContactID: "c-phone-2"})
+
+	require.Error(t, err)
+	stored := repo.sessions["sess-fs"]
+	assert.Equal(t, "+254 7•• ••678", stored.Metadata["_prompt_to"], "the number of the prompt actually sent")
+	assert.Equal(t, 2, stored.Attempts, "the failed attempt still counts")
+	assert.Equal(t, "prompt-old", stored.PromptID)
 }

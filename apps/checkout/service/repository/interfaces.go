@@ -39,6 +39,11 @@ type SessionRepository interface {
 	ListExpiredBefore(
 		ctx context.Context, statuses []string, now time.Time, limit int,
 	) ([]*models.CheckoutSession, error)
+	// ClaimAttempt records a new payment attempt on the session at time at,
+	// only while it still has the attempt count the caller read. It reports
+	// false when another request claimed an attempt first, so two
+	// concurrent attempts never both send a prompt.
+	ClaimAttempt(ctx context.Context, ref string, readAttempts int, at time.Time) (bool, error)
 }
 
 // LinkRepository manages CheckoutLink persistence.

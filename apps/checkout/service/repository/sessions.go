@@ -114,3 +114,17 @@ func (r *sessionRepository) ListExpiredBefore(
 	}
 	return sessions, nil
 }
+
+// ClaimAttempt increments the session's attempt count (compare-and-set on
+// the count the caller read) and stamps the attempt time.
+func (r *sessionRepository) ClaimAttempt(ctx context.Context, ref string, readAttempts int, at time.Time) (bool, error) {
+	// By table, not model: the model's save hooks would assign a new id.
+	res := r.Pool().DB(ctx, false).
+		Table((&models.CheckoutSession{}).TableName()).
+		Where("ref = ? AND attempts = ? AND deleted_at IS NULL", ref, readAttempts).
+		Updates(map[string]any{"attempts": readAttempts + 1, "last_attempt_at": at, "modified_at": time.Now()})
+	if res.Error != nil {
+		return false, fmt.Errorf("claim checkout attempt: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}

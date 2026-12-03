@@ -162,3 +162,29 @@ func (rs *RepositorySuite) TestLinkSaveAndGetByRef() {
 		assert.True(t, fetched.IsUsable(time.Now()), "link should be usable")
 	})
 }
+
+func (rs *RepositorySuite) TestClaimAttempt_OnlyOneOfTwoConcurrentClaimsWins() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		sessionRepo := resources.SessionRepository
+		ref := util.RandomAlphaNumericString(32)
+		require.NoError(t, sessionRepo.Create(ctx, &models.CheckoutSession{
+			Ref: ref, Name: "order", Amount: "10", Currency: "KES",
+			Status: models.SessionStatusProcessing, Attempts: 1, ExpiresAt: time.Now().Add(time.Hour),
+		}))
+		at := time.Now().UTC().Truncate(time.Millisecond)
+
+		first, err := sessionRepo.ClaimAttempt(ctx, ref, 1, at)
+		require.NoError(t, err)
+		second, err := sessionRepo.ClaimAttempt(ctx, ref, 1, at)
+		require.NoError(t, err)
+
+		assert.True(t, first, "the first claim wins")
+		assert.False(t, second, "a claim on a stale count loses")
+		stored, err := sessionRepo.GetByRef(ctx, ref)
+		require.NoError(t, err)
+		assert.Equal(t, 2, stored.Attempts)
+		require.NotNil(t, stored.LastAttemptAt)
+		assert.WithinDuration(t, at, *stored.LastAttemptAt, time.Second)
+	})
+}

@@ -588,15 +588,26 @@ func (pb *paymentBusiness) StatusUpdate(
 	// answer, a redelivery) is a no-op too: a second row would replace the
 	// first one's extras, such as the card kept on file. Only a refund
 	// report adds to a settled receipt.
+	//
+	// One exception: a prompt that failed and is then reported successful
+	// (the provider completed it after a timeout, an expiry or a lost
+	// answer). The money moved, so the success is recorded and the money
+	// received; it is never the other way round.
 	if latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil && latest != nil &&
-		isTerminal(commonv1.STATUS(latest.Status)) &&
-		(latest.Status != int32(req.GetStatus()) || extras.GetString(collection.ExtraRefundID) == "") {
-		logger.WithFields(map[string]any{
-			"entity_type": entityType,
-			"settled":     commonv1.STATUS(latest.Status).String(),
-			"update":      req.GetStatus().String(),
-		}).Debug("status update after settlement ignored")
-		return latest.ToAPI(), nil
+		isTerminal(commonv1.STATUS(latest.Status)) {
+		switch {
+		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus()):
+			logger.WithField("entity_type", entityType).
+				Warn("prompt reported successful after it failed; recording the late success")
+			pb.obs.RecordLateSuccess(ctx)
+		case latest.Status != int32(req.GetStatus()) || extras.GetString(collection.ExtraRefundID) == "":
+			logger.WithFields(map[string]any{
+				"entity_type": entityType,
+				"settled":     commonv1.STATUS(latest.Status).String(),
+				"update":      req.GetStatus().String(),
+			}).Debug("status update after settlement ignored")
+			return latest.ToAPI(), nil
+		}
 	}
 
 	status := &models.Status{
@@ -619,6 +630,13 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// lateSuccess reports a prompt reported successful after it had failed:
+// the one settled outcome a later report may change, because money moved.
+func lateSuccess(entityType string, settled, update commonv1.STATUS) bool {
+	return entityType == entityTypePrompt &&
+		settled == commonv1.STATUS_FAILED && update == commonv1.STATUS_SUCCESSFUL
 }
 
 // Status entity types whose record a status update must find.

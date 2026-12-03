@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"testing"
@@ -63,9 +64,11 @@ func TestSelfCollectedSubscriptionSuite(t *testing.T) {
 type lifecycleCapture struct {
 	mu     sync.Mutex
 	events []business.SubscriptionLifecycleEvent
+	// headers[i] is the queue metadata events[i] was delivered with.
+	headers []map[string]string
 }
 
-func (c *lifecycleCapture) Handle(_ context.Context, _ map[string]string, message []byte) error {
+func (c *lifecycleCapture) Handle(_ context.Context, headers map[string]string, message []byte) error {
 	var evt business.SubscriptionLifecycleEvent
 	if err := json.Unmarshal(message, &evt); err != nil {
 		return err
@@ -73,6 +76,20 @@ func (c *lifecycleCapture) Handle(_ context.Context, _ map[string]string, messag
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, evt)
+	c.headers = append(c.headers, maps.Clone(headers))
+	return nil
+}
+
+// headersFor returns the queue metadata of the first eventType event for
+// invoiceID, or nil when none arrived.
+func (c *lifecycleCapture) headersFor(eventType, invoiceID string) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, e := range c.events {
+		if e.Event == eventType && e.InvoiceID == invoiceID {
+			return c.headers[i]
+		}
+	}
 	return nil
 }
 
@@ -668,5 +685,17 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewalFromCallbackContext_WritesI
 		require.NoError(t, err)
 		require.Equal(t, models.InvoiceStatePaid, paid.State)
 		require.Equal(t, sub.TenantID, paid.TenantID)
+
+		// Both callbacks publish under the owner's tenancy, so consumers
+		// bind to the subscription's tenant, as for a tenant's own request.
+		for _, evt := range []string{models.SubscriptionEventPaymentFailed, models.SubscriptionEventBilled} {
+			var headers map[string]string
+			require.Eventuallyf(t, func() bool {
+				headers = env.events.headersFor(evt, renewalInvoiceID)
+				return headers != nil
+			}, eventWait, eventPoll, "want a %s event for the renewal invoice", evt)
+			require.Equal(t, sub.TenantID, headers["tenant_id"], "%s tenant_id metadata", evt)
+			require.Equal(t, sub.PartitionID, headers["partition_id"], "%s partition_id metadata", evt)
+		}
 	})
 }

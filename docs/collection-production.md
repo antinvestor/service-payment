@@ -298,7 +298,13 @@ Deployment requirements:
 - Roll out the Trustage settings first. Workflows created before this change
   (literal `X-Admin-Token: ${BILLING_INTERNAL_ADMIN_TOKEN}`, which Trustage
   never expands) are archived and recreated with service auth the next time
-  billing syncs that subscription's or invoice's schedule.
+  billing syncs that subscription's or invoice's schedule. Such an old
+  workflow's own callback is refused (401), so nothing syncs an idle
+  subscription or open invoice by itself. A deployment that ran billing
+  with Trustage before this change must call the renew/settle route once
+  per ACTIVE subscription and ISSUED invoice with the admin token (the
+  call processes the row and re-ensures its schedule with service auth).
+  A first deployment of billing has no old workflows and needs nothing.
 
 **Confused deputy.** Anyone who can create workflows in Trustage can make it
 call billing with this token. Keep Trustage `workflow_manage` limited to

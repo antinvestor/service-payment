@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	//nolint:gosec // G108: Profiling endpoint deliberately exposed for monitoring and debugging purposes
@@ -24,6 +25,7 @@ import (
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
+	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	apis "github.com/antinvestor/common/v3"
@@ -64,7 +66,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		cfg.ServiceName = "service_payment_checkout"
 	}
 
-	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithConfig(&cfg), frame.WithDatastore())
+	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithConfig(&cfg), frame.WithDatastore(),
+		frame.WithInMemoryCache(business.PresentationCacheName()))
 
 	svc.Setup().RegisterFunc(setup.NameMigrate, func(ctx context.Context) error {
 		return repository.Migrate(ctx, svc.DatastoreManager(), cfg.GetDatabaseMigrationPath())
@@ -132,7 +135,14 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		return
 	}
 
-	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg, partitionAllowlists)
+	presentation, err := setupPresentation(ctx, svc, cfg)
+	if err != nil {
+		log.WithError(err).Error("invalid checkout presentation configuration")
+		return
+	}
+
+	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg, partitionAllowlists).
+		WithPresentation(presentation)
 	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg)
 	rpcHandler := setupConnectServer(ctx, svc.SecurityManager(), rpcServer)
 
@@ -204,6 +214,34 @@ func setupConnectServer(
 	connecthttp.Mount(mux, server)
 
 	return mux
+}
+
+// setupPresentation returns how partitions are presented on the hosted page:
+// from their tenancy properties when TENANCY_SERVICE_URI is set, else the
+// house style for every partition.
+func setupPresentation(
+	ctx context.Context,
+	svc *frame.Service,
+	cfg aconfig.CheckoutConfig,
+) (business.PresentationResolver, error) {
+	defaults := business.PresentationDefaultsFromConfig(&cfg)
+	if err := business.ValidatePresentationDefaults(defaults); err != nil {
+		return nil, err
+	}
+	if cfg.TenancyServiceURI == "" {
+		return business.StaticPresentation{Defaults: defaults}, nil
+	}
+	tenancyCli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.TenancyServiceURI,
+		WorkloadAPITargetPath: cfg.TenancyServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceTenancy,
+	}, tenancyv1connect.NewTenancyServiceClient)
+	if err != nil {
+		return nil, fmt.Errorf("tenancy client: %w", err)
+	}
+	raw, _ := svc.GetRawCache(business.PresentationCacheName())
+	ttl := time.Duration(cfg.PresentationCacheSeconds) * time.Second
+	return business.NewTenancyPresentation(defaults, business.TenancyPartitions{Client: tenancyCli}, raw, ttl), nil
 }
 
 func setupPaymentClient(

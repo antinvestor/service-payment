@@ -56,9 +56,6 @@ Product / Admin UI  (or opportunities SPA)
 | `OAUTH2_RESOURCE_AUDIENCE` | Billing's own audience; Trustage's token must carry it | `https://api.stawi.org/billing` |
 | `BILLING_SETTLEMENT_MAX_ATTEMPTS` / `BILLING_SETTLEMENT_RETRY_DELAYS_MINUTES` | Per-invoice settle retries | `6` / `2,5,15,30,60,120` |
 | `BILLING_REFUND_WATCH_INTERVAL_MINUTES` | Refund check cadence for paid subscription invoices until period end (`subscription.refunded`); minimum 60 (lower values are raised, with a startup warning) | `1440` (0 disables) |
-| `BILLING_LEDGER_AR_ACCOUNT_ID` | AR account for cash post | ledger account id |
-| `BILLING_LEDGER_CASH_ACCOUNT_ID` | Cash account for capture | ledger account id |
-| `BILLING_LEDGER_REVENUE_ACCOUNT_ID` | Revenue on invoice issue | ledger account id |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_NAME` | Default lifecycle queue ref | `subscription.lifecycle` |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI` | Queue URI product apps subscribe to | `nats://…` / `mem://…` |
 | `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Polar) | `{"polar":"nats://…/polar.subscriptions.dequeue"}` |

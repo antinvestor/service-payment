@@ -249,10 +249,8 @@ func (s *WebhookServer) verify(ctx context.Context, creds *client.Credentials, e
 		s.metrics.WebhookReceived(ctx, kindSettlement)
 		if name == "SETTLEMENT_FAILED" || name == "SETTLEMENT_CANCELLED" {
 			// The payment was approved and recorded, but the capture never
-			// happened: the ledger shows money that will not arrive.
-			util.Log(ctx).WithField("settlement_id", event.ResourceID).WithField("event_name", name).
-				Error("Paysafe settlement did not complete after the payment was recorded; reconcile manually")
-			s.metrics.WebhookRejected(ctx, kindSettlement, "settlement_unposted")
+			// happened: the money it reported will not arrive.
+			return s.verifySettlementFailure(ctx, creds, event)
 		}
 		return nil, http.StatusOK
 	case client.EventTypeRefund:
@@ -318,7 +316,7 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 		s.metrics.WebhookRejected(ctx, kindRefund, "unknown_payment")
 		return nil, http.StatusUnprocessableEntity
 	}
-	payment, code := s.paymentOfSettlement(ctx, creds, settlementID)
+	payment, code := s.paymentOfSettlement(ctx, creds, kindRefund, settlementID)
 	if payment == nil {
 		return nil, code
 	}
@@ -347,19 +345,72 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 	}, http.StatusOK
 }
 
+// verifySettlementFailure turns a settlement that failed or was cancelled
+// after its payment was recorded into a reversal of that payment's receipt,
+// reported like a refund keyed by the settlement, so it is posted once.
+func (s *WebhookServer) verifySettlementFailure(
+	ctx context.Context, creds *client.Credentials, event *client.Event,
+) (*outcome, int) {
+	logger := util.Log(ctx).WithField("type", "paysafe.webhook.settlement").WithField("settlement_id", event.ResourceID)
+	defer logger.Release()
+
+	settlement, err := s.cli.GetSettlement(ctx, creds, event.ResourceID)
+	if err != nil {
+		return nil, s.readFailed(ctx, kindSettlement, "settlement", event.ResourceID, err)
+	}
+	status := strings.ToUpper(strings.TrimSpace(settlement.Status))
+	if status != client.TxnStatusFailed && status != client.TxnStatusCancelled {
+		logger.WithField("status", settlement.Status).Warn("settlement not failed at Paysafe; asking for redelivery")
+		s.metrics.WebhookRejected(ctx, kindSettlement, "not_final")
+		return nil, http.StatusServiceUnavailable
+	}
+	payment, code := s.paymentOfSettlement(ctx, creds, kindSettlement, settlement.ID)
+	if payment == nil {
+		return nil, code
+	}
+	if !isXID(payment.MerchantRefNum) {
+		logger.Debug("settlement of a payment not made by this service; acknowledged")
+		return nil, http.StatusOK
+	}
+	amount := settlement.Amount
+	if amount <= 0 {
+		amount = payment.Amount
+	}
+	if amount <= 0 || payment.CurrencyCode == "" {
+		logger.Error("failed settlement has no readable amount, rejecting")
+		s.metrics.WebhookRejected(ctx, kindSettlement, "decode_error")
+		return nil, http.StatusUnprocessableEntity
+	}
+	currency := strings.ToUpper(payment.CurrencyCode)
+	logger.Warn("Paysafe settlement did not complete after the payment was recorded; reversing its receipt")
+	return &outcome{
+		kind: kindSettlement, entityID: payment.MerchantRefNum, externalID: payment.ID,
+		status: commonv1.STATUS_SUCCESSFUL, refund: true,
+		extras: data.JSONMap{
+			events.ExtraEntityType:         events.EntityTypePrompt,
+			collection.ExtraProvider:       queue.ProviderName,
+			queue.ExtraPaymentID:           payment.ID,
+			collection.ExtraRefundID:       "settlement:" + settlement.ID,
+			collection.ExtraRefundAmount:   collection.DecimalString(collection.FromMinorUnits(amount, currency)),
+			collection.ExtraRefundCurrency: currency,
+			collection.ExtraRefundReason:   collection.RefundReasonReversal,
+		},
+	}, http.StatusOK
+}
+
 // paymentOfSettlement finds the payment a settlement captured: the
 // settlement names its merchantRefNum (the prompt), under which the payment
 // is listed. A settlement without one is read as the payment of the same id
 // (settleWithAuth creates both under one id).
 func (s *WebhookServer) paymentOfSettlement(
-	ctx context.Context, creds *client.Credentials, settlementID string,
+	ctx context.Context, creds *client.Credentials, kind, settlementID string,
 ) (*client.Payment, int) {
 	settlement, err := s.cli.GetSettlement(ctx, creds, settlementID)
 	if err != nil {
-		return nil, s.readFailed(ctx, kindRefund, "settlement", settlementID, err)
+		return nil, s.readFailed(ctx, kind, "settlement", settlementID, err)
 	}
 	if settlement.MerchantRefNum == "" {
-		return s.readPayment(ctx, creds, kindRefund, settlementID)
+		return s.readPayment(ctx, creds, kind, settlementID)
 	}
 	if !isXID(settlement.MerchantRefNum) {
 		util.Log(ctx).WithField("settlement_id", settlementID).Debug("refund of a payment not made by this service; acknowledged")
@@ -367,11 +418,11 @@ func (s *WebhookServer) paymentOfSettlement(
 	}
 	payment, err := s.cli.FindPayment(ctx, creds, settlement.MerchantRefNum)
 	if err != nil {
-		return nil, s.readFailed(ctx, kindRefund, "payment", settlement.MerchantRefNum, err)
+		return nil, s.readFailed(ctx, kind, "payment", settlement.MerchantRefNum, err)
 	}
 	if payment == nil {
 		util.Log(ctx).WithField("settlement_id", settlementID).Error("settlement's payment unknown to the account, rejecting")
-		s.metrics.WebhookRejected(ctx, kindRefund, "unknown_payment")
+		s.metrics.WebhookRejected(ctx, kind, "unknown_payment")
 		return nil, http.StatusNotFound
 	}
 	return payment, http.StatusOK

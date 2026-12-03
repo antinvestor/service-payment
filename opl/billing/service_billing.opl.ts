@@ -46,6 +46,7 @@ class service_billing implements Namespace {
     granted_invoice_view: (profile_user | service_billing)[]
     granted_invoice_manage: (profile_user | service_billing)[]
     granted_payment_record: (profile_user | service_billing)[]
+    granted_credit_note_issue: (profile_user | service_billing)[]
     granted_payment_collect: (profile_user | service_billing)[]
     granted_provider_subscription_sync: (profile_user | service_billing)[]
     granted_credit_view: (profile_user | service_billing)[]
@@ -152,6 +153,12 @@ class service_billing implements Namespace {
       this.related.owner.includes(ctx.subject) ||
       this.related.service.includes(ctx.subject) ||
       this.related.granted_payment_record.includes(ctx.subject),
+
+    credit_note_issue: (ctx: Context): boolean =>
+      this.related.admin.includes(ctx.subject) ||
+      this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
+      this.related.granted_credit_note_issue.includes(ctx.subject),
 
     payment_collect: (ctx: Context): boolean =>
       this.related.admin.includes(ctx.subject) ||

@@ -16,10 +16,12 @@ package handlers_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
+	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
@@ -52,24 +55,43 @@ func TestBrowserPreview(t *testing.T) {
 	payments := &scriptedPayments{flows: map[string]*scriptedFlow{}}
 	cfg := testConfig()
 	cfg.MethodsJSON = `[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-		`{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true}]`
+		`{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true},` +
+		`{"key":"pawapay","name":"Mobile Money","route":"pawapay","prefixes":["256"],"currencies":["UGX"]}]`
 	cfg.AttemptCooldownSeconds = 0
 	reg, err := business.ParseMethodRegistry(cfg.MethodsJSON)
 	require.NoError(t, err)
-	biz := business.NewCheckoutBusiness(cfg, reg, sessions, newFakeLinkRepo(), payments, &fakeProfileClient{}, nil).
+	biz := business.NewCheckoutBusiness(cfg, reg, sessions, newFakeLinkRepo(), payments, &previewProfiles{}, nil).
 		WithClock(time.Now)
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithPresentation(previewPresentations())
 
-	seedPreviewSessions(sessions, payments)
+	seed := seedPreviewSessions(sessions, payments)
+	for _, fn := range seed {
+		fn()
+	}
 
 	// The fakes are not safe for concurrent use: serialise requests.
+	// /c/{ref}?reset seeds that session again (its clock starts now) and
+	// redirects to the page, so timed states do not drift with test order.
 	var mu sync.Mutex
 	router := srv.NewRouter()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Query().Has("reset") {
+			if fn, ok := seed[strings.TrimPrefix(r.URL.Path, "/c/")]; ok {
+				fn()
+			}
+			q := r.URL.Query()
+			q.Del("reset")
+			target := r.URL.Path
+			if len(q) > 0 {
+				target += "?" + q.Encode()
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
+			return
+		}
 		router.ServeHTTP(w, r)
 	})
 
@@ -83,6 +105,20 @@ func TestBrowserPreview(t *testing.T) {
 	defer cancel()
 	<-ctx.Done()
 	_ = server.Close()
+}
+
+// previewProfiles accepts the clue write-back of a completed payment and
+// knows no contacts.
+type previewProfiles struct{ fakeProfileClient }
+
+func (*previewProfiles) Update(context.Context, *profilev1.UpdateRequest) (*profilev1.UpdateResponse, error) {
+	return &profilev1.UpdateResponse{}, nil
+}
+
+func (*previewProfiles) CreateContact(
+	context.Context, *profilev1.CreateContactRequest,
+) (*profilev1.CreateContactResponse, error) {
+	return nil, errors.New("preview: no contacts")
 }
 
 func previewPresentations() partitionPresentations {
@@ -140,8 +176,9 @@ func (s *scriptedPayments) Status(_ context.Context, req *commonv1.StatusRequest
 	return &commonv1.StatusResponse{Id: req.GetId(), Status: commonv1.STATUS_IN_PROCESS, Extras: x}, nil
 }
 
-func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) {
-	expires := time.Now().Add(25 * time.Minute)
+// seedPreviewSessions returns a seeder per preview session ref.
+func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[string]func() {
+	seeds := map[string]func(){}
 	base := func(ref, status string) *models.CheckoutSession {
 		s := &models.CheckoutSession{
 			Ref:          ref,
@@ -153,54 +190,120 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) {
 			Status:       status,
 			ReturnURL:    "https://stawi.org/thanks",
 			OrderRef:     "INV-2041",
-			ExpiresAt:    expires,
+			ExpiresAt:    time.Now().Add(25 * time.Minute),
 		}
 		s.ModifiedAt = time.Now()
 		repo.sessions[ref] = s
 		return s
 	}
-	processing := func(ref string, extras map[string]any) *models.CheckoutSession {
-		s := base(ref, models.SessionStatusProcessing)
-		s.PromptID = "prompt-" + ref
-		now := time.Now()
-		s.LastAttemptAt = &now
-		s.Attempts = 1
-		payments.flows[s.PromptID] = &scriptedFlow{extras: extras}
-		return s
+	add := func(ref string, fn func()) { seeds[ref] = fn }
+	pending := func(ref string, edit func(*models.CheckoutSession)) {
+		add(ref, func() {
+			s := base(ref, models.SessionStatusPending)
+			if edit != nil {
+				edit(s)
+			}
+		})
+	}
+	processing := func(ref string, sentAgo time.Duration, extras map[string]any, meta map[string]any) {
+		add(ref, func() {
+			s := base(ref, models.SessionStatusProcessing)
+			s.PromptID = "prompt-" + ref
+			sent := time.Now().Add(-sentAgo)
+			s.LastAttemptAt = &sent
+			s.Attempts = 1
+			s.Metadata = map[string]any{}
+			for k, v := range meta {
+				s.Metadata[k] = v
+			}
+			payments.flows[s.PromptID] = &scriptedFlow{extras: extras}
+		})
+	}
+	// A signed-in payer whose prompt went to a profile phone contact.
+	profile := func(s *models.CheckoutSession) {
+		s.PayerProfileID = "profile-1"
+		s.Prefill = map[string]any{
+			"displayName": "Amina Wanjiru",
+			"contacts": []any{
+				map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone"},
+				map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email"},
+			},
+		}
+	}
+	mpesa := map[string]any{
+		"_method": "mpesa", "_route": "mpesa", "_prompt_to": "+254 7•• ••678",
+		"_contact_id": "c-phone", "_phone_contact_id": "c-phone",
+	}
+	phonePrompt := func(ref string, sentAgo time.Duration, extras map[string]any) {
+		processing(ref, sentAgo, extras, mpesa)
+		inner := seeds[ref]
+		add(ref, func() {
+			inner()
+			profile(repo.sessions[ref])
+		})
+	}
+	failedPrompt := func(ref, code string) {
+		add(ref, func() {
+			s := base(ref, models.SessionStatusFailed)
+			profile(s)
+			s.PromptID = "prompt-" + ref
+			sent := time.Now().Add(-40 * time.Second)
+			s.LastAttemptAt = &sent
+			s.Attempts = 1
+			s.Metadata = map[string]any{business.MetaFailureCode: code}
+			for k, v := range mpesa {
+				s.Metadata[k] = v
+			}
+			payments.flows[s.PromptID] = &scriptedFlow{doneAfter: 1, final: commonv1.STATUS_FAILED,
+				finalX: map[string]any{"failure_code": code}}
+		})
 	}
 
-	base("pv-pay", models.SessionStatusPending)
-	profile := base("pv-profile", models.SessionStatusPending)
-	profile.PayerProfileID = "profile-1"
-	profile.Prefill = map[string]any{
-		"displayName": "Amina Wanjiru",
-		"contacts": []any{
-			map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone"},
-			map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email"},
-		},
-	}
-	base("pv-flow", models.SessionStatusPending)
-	base("pv-cancelled", models.SessionStatusPending)
-	cv := base("pv-cv", models.SessionStatusPending)
-	cv.PartitionID = partitionCV
-	cv.Name = "CV review"
-	cv.Amount = "250000"
-	cv.Currency = "UGX"
-	cv.Description = ""
+	pending("pv-pay", nil)
+	pending("pv-profile", profile)
+	pending("pv-flow", nil)
+	pending("pv-cancelled", nil)
+	pending("pv-cv", func(cv *models.CheckoutSession) {
+		cv.PartitionID = partitionCV
+		cv.Name = "CV review"
+		cv.Amount = "250000"
+		cv.Currency = "UGX"
+		cv.Description = ""
+	})
 
-	processing("pv-confirm", map[string]any{"payment_instruction": "Check your phone and enter your M-PESA PIN to pay KES 1,500."})
-	processing("pv-otp", map[string]any{"next_action": "requires_otp"})
-	processing("pv-bank", map[string]any{
+	// Approve on your phone, at each point of its life.
+	instruction := map[string]any{"payment_instruction": "Check your phone and enter your M-PESA PIN to pay KES 1,500."}
+	phonePrompt("pv-confirm", 2*time.Second, nil)
+	phonePrompt("pv-waiting", 12*time.Second, nil)
+	phonePrompt("pv-help", 18*time.Second, nil)
+	phonePrompt("pv-help-open", 32*time.Second, map[string]any{"payment_fallback": "Or pay by M-PESA Paybill 522533, account STW-88421."})
+	phonePrompt("pv-closing", 87*time.Second, nil)
+	phonePrompt("pv-confirming", 95*time.Second, nil)
+	phonePrompt("pv-prompt-expired", 3*time.Minute, nil)
+	phonePrompt("pv-instruction", 8*time.Second, instruction)
+	// pawaPay names the operator by code only: the page names it.
+	processing("pv-network", 10*time.Second, map[string]any{"network": "MTN_MOMO_UGA"},
+		map[string]any{"_method": "pawapay", "_route": "pawapay", "_prompt_to": "+256 7•• ••321"})
+	failedPrompt("pv-declined", "DECLINED")
+	failedPrompt("pv-not-approved", "CANCELLED")
+
+	processing("pv-otp", 0, map[string]any{"next_action": "requires_otp"}, nil)
+	processing("pv-bank", 0, map[string]any{
 		"bank_name": "Paga", "bank_account_number": "0123456789", "bank_account_name": "Stawi Ltd",
 		"payment_reference": "STW-88421", "payment_expires_at": "18:30 today",
-	})
-	processing("pv-provider", map[string]any{"provider": "unknownpay", "client_secret": "pk_test_1", "client_options": "{}"})
-	processing("pv-offline", map[string]any{"payment_instruction": "Approve the payment on your phone."})
+	}, nil)
+	processing("pv-provider", 0, map[string]any{"provider": "unknownpay", "client_secret": "pk_test_1", "client_options": "{}"}, nil)
+	phonePrompt("pv-offline", 6*time.Second, nil)
 
-	failed := base("pv-failed", models.SessionStatusFailed)
-	failed.Metadata = map[string]any{business.MetaFailureCode: "INSUFFICIENT_BALANCE"}
-	unavailable := base("pv-unavailable", models.SessionStatusFailed)
-	unavailable.Metadata = map[string]any{business.MetaFailureCode: business.FailureCodeProviderUnavailable}
-	base("pv-done", models.SessionStatusCompleted).ReturnURL = ""
-	base("pv-expired", models.SessionStatusExpired)
+	seeds["pv-failed"] = func() {
+		base("pv-failed", models.SessionStatusFailed).Metadata = map[string]any{business.MetaFailureCode: "INSUFFICIENT_BALANCE"}
+	}
+	seeds["pv-unavailable"] = func() {
+		base("pv-unavailable", models.SessionStatusFailed).Metadata = map[string]any{
+			business.MetaFailureCode: business.FailureCodeProviderUnavailable,
+		}
+	}
+	seeds["pv-done"] = func() { base("pv-done", models.SessionStatusCompleted).ReturnURL = "" }
+	seeds["pv-expired"] = func() { base("pv-expired", models.SessionStatusExpired) }
+	return seeds
 }

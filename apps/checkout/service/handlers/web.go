@@ -193,6 +193,7 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 	mux.HandleFunc("GET /c/{ref}/status", s.HandleStatus)
 	mux.HandleFunc("GET /c/{ref}/crypto", s.HandleCardCrypto)
 	mux.HandleFunc("POST /c/{ref}/authorize", s.HandleAuthorize)
+	mux.HandleFunc("POST /c/{ref}/resend", s.HandleResend)
 	mux.HandleFunc("GET /l/{ref}", s.HandleLink)
 	// Cluster product services create sessions here (token auth), then redirect
 	// the browser to pay.*/c/{ref} — never a provider-built payment link.
@@ -756,15 +757,27 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		s.renderGone(w, r, session, http.StatusOK, "gone_title", "gone_hint")
 
 	case models.SessionStatusProcessing:
+		// Once the prompt is over the payer may change the number or the
+		// method (?another=); until then the waiting page stays.
+		if another := anotherParam(r); another != "" && !s.business.PromptLive(session) {
+			s.renderPayAnother(w, r, session, another)
+			return
+		}
 		data := s.pageDataFor(session, r)
 		data.PollURL = "/c/" + ref + "/status"
 		data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
+		data.Prompt = s.promptPageFor(r, session)
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
+		if another := anotherParam(r); another != "" {
+			s.renderPayAnother(w, r, session, another)
+			return
+		}
 		session = s.business.RefreshPayerProfile(r.Context(), session)
 		data := s.pageDataFor(session, r)
-		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session)
+		data.Prompt = s.promptPageFor(r, session)
+		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session, data.Prompt != nil)
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
@@ -775,6 +788,19 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 	}
+}
+
+// renderPayAnother renders the pay page to change the number or the method
+// of a payment whose prompt is over.
+func (s *WebServer) renderPayAnother(w http.ResponseWriter, r *http.Request, session *models.CheckoutSession, another string) {
+	session = s.business.RefreshPayerProfile(r.Context(), session)
+	data := s.pageDataFor(session, r)
+	lastContactID := ""
+	if session.Metadata != nil {
+		lastContactID, _ = session.Metadata["_contact_id"].(string)
+	}
+	applyAnother(&data, another, lastContactID)
+	s.renderPage(w, r, http.StatusOK, "pay", data)
 }
 
 // renderGone renders the page for a link that cannot be paid (expired, not
@@ -802,13 +828,28 @@ func (s *WebServer) renderGone(
 }
 
 // failureCopy returns the title and the explanation for a failed session,
-// from the portable failure kind its provider reported.
-func failureCopy(lang string, session *models.CheckoutSession) (string, string) {
+// from the portable failure kind its provider reported. phone says the
+// attempt was a phone approval prompt, whose copy talks of the phone and
+// the PIN rather than a card where the two differ.
+func failureCopy(lang string, session *models.CheckoutSession, phone bool) (string, string) {
 	kind := business.FailureKind(session)
 	if kind == business.FailureKindUnavailable {
 		return T(lang, "failed_title"), T(lang, "provider_unavailable")
 	}
-	return T(lang, "failed_title"), T(lang, "fail_"+kind)
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if v := T(lang, k); v != k {
+				return v
+			}
+		}
+		return ""
+	}
+	title, hint := pick("fail_title_"+kind, "failed_title"), pick("fail_"+kind, "fail_generic")
+	if phone {
+		title = pick("fail_title_"+kind+"_phone", "fail_title_"+kind, "failed_title")
+		hint = pick("fail_"+kind+"_phone", "fail_"+kind, "fail_generic")
+	}
+	return title, hint
 }
 
 // formatDate renders a receipt timestamp (UTC; the page has no payer zone).
@@ -1037,7 +1078,8 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 			prefillLang, _ = session.Prefill["language"].(string)
 		}
 		lang := pickLang(r, prefillLang)
-		title, hint := failureCopy(lang, session)
+		_, phone := s.business.PromptView(session)
+		title, hint := failureCopy(lang, session, phone)
 		payload["failure_reason"] = hint
 		payload["failure_title"] = title
 		payload["failure_kind"] = business.FailureKind(session)
@@ -1048,6 +1090,12 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if session.Status == models.SessionStatusProcessing || session.Status == models.SessionStatusPending {
 		if remaining := time.Until(session.ExpiresAt); !session.ExpiresAt.IsZero() && remaining > 0 {
 			payload["expires_in"] = int(remaining.Seconds())
+		}
+	}
+	// A phone approval prompt: operator, number, countdown, resend.
+	if session.Status == models.SessionStatusProcessing {
+		if prompt := s.promptPageFor(r, session); prompt != nil {
+			payload["prompt"] = promptPayload(prompt)
 		}
 	}
 	// Surface next steps for embedded card (3DS URL, PIN/OTP) while processing.

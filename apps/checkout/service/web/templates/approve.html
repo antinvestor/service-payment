@@ -1,0 +1,119 @@
+{{/* Approve on your phone: the waiting view of a phone approval prompt
+     (STK / USSD push, requestToPay), driven by the status contract's
+     prompt object. Called with (dict "P" .Prompt "D" $ "Hidden" bool). */}}
+{{define "approve"}}{{$p := .P}}{{$d := .D}}{{$lang := $d.Lang}}
+      <div class="step approve{{if .Hidden}} hidden{{end}}" id="step-approve" data-stage="{{$p.Stage}}">
+        {{template "handset" (dict "P" $p "D" $d)}}
+
+        <p class="approve-chip">{{template "icon_phone_sm"}}<span id="approve-op">{{if $p.Operator}}{{$p.Operator}}{{else}}{{t $lang "method_mobile"}}{{end}}</span>{{with $p.To}}<span class="approve-dot" aria-hidden="true">·</span><span class="approve-to">{{.}}</span>{{end}}</p>
+        <h2 id="confirm-title" class="approve-title" tabindex="-1">{{if eq $p.Stage "confirming"}}{{t $lang "prompt_title_confirming"}}{{else if eq $p.Stage "expired"}}{{t $lang "prompt_title_expired"}}{{else}}{{t $lang "approve_title"}}{{end}}</h2>
+        {{- if $d.AmountDisplay}}
+        <p class="approve-amount"><strong>{{$d.AmountDisplay}}</strong> {{t $lang "approve_to"}} {{$d.Brand.DisplayName}}</p>
+        {{- end}}
+
+        <ol class="approve-steps" aria-label="{{t $lang "steps_label"}}">
+          {{- $n := $p.Step}}
+          <li class="{{if gt $n 1}}is-done{{else}}is-current{{end}}"{{if eq $n 1}} aria-current="step"{{end}}><span class="step-dot" aria-hidden="true"><span>1</span></span><span class="step-label">{{t $lang "step_check"}}</span></li>
+          <li class="{{if gt $n 2}}is-done{{else if eq $n 2}}is-current{{end}}"{{if eq $n 2}} aria-current="step"{{end}}><span class="step-dot" aria-hidden="true"><span>2</span></span><span class="step-label">{{t $lang "step_pin"}}</span></li>
+          <li class="{{if eq $n 3}}is-current{{end}}"{{if eq $n 3}} aria-current="step"{{end}}><span class="step-dot" aria-hidden="true"><span>3</span></span><span class="step-label">{{t $lang "step_done"}}</span></li>
+        </ol>
+
+        <div class="approve-status">
+          <div class="timer" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="56" height="56" focusable="false"><circle class="ring-track" cx="24" cy="24" r="21" pathLength="100"/><circle class="ring-fill" id="ring-fill" cx="24" cy="24" r="21" pathLength="100" stroke-dasharray="100" stroke-dashoffset="{{$p.Ring}}"/></svg>
+            <span class="timer-num" id="timer-num">{{if gt $p.ExpiresIn 0}}{{$p.Clock $p.ExpiresIn}}{{end}}</span>
+          </div>
+          <div class="status-text">
+            <p class="status-line" id="approve-status">{{if eq $p.Stage "sent"}}{{t $lang "prompt_status_sent"}}{{else if eq $p.Stage "waiting"}}{{t $lang "prompt_status_waiting"}}{{else if eq $p.Stage "confirming"}}{{if $p.Operator}}{{fill (t $lang "prompt_status_confirming") "op" $p.Operator}}{{else}}{{t $lang "prompt_status_confirming_any"}}{{end}}{{else}}{{t $lang "prompt_status_expired"}}{{end}}</p>
+            <p class="status-sub{{if eq $p.Stage "expired"}} hidden{{end}}" id="timer-label">{{if gt $p.ExpiresIn 0}}<span class="timer-inline">{{$p.Clock $p.ExpiresIn}}</span> {{t $lang "timer_left"}}{{else}}{{t $lang "timer_closed"}}{{end}}</p>
+          </div>
+        </div>
+
+        <p class="approve-hint" id="approve-hint">{{if eq $p.Stage "confirming"}}{{t $lang "prompt_hint_confirming"}}{{else if eq $p.Stage "expired"}}{{t $lang "prompt_hint_expired"}}{{else if $p.Operator}}{{fill (t $lang "prompt_hint_waiting") "op" $p.Operator}}{{else}}{{t $lang "prompt_hint_waiting_any"}}{{end}}</p>
+        <p id="payment-instruction" class="approve-note{{if not $d.PaymentInstruction}} hidden{{end}}">{{$d.PaymentInstruction}}</p>
+
+        {{template "approve_help" (dict "P" $p "D" $d "Show" (or (eq $p.HelpIn 0) (eq $p.Stage "expired")))}}
+      </div>
+{{end}}
+
+{{/* Help with a prompt that did not arrive, and the ways forward. */}}
+{{define "approve_help"}}{{$p := .P}}{{$d := .D}}{{$lang := $d.Lang}}
+        <section class="approve-help{{if not .Show}} hidden{{end}}" id="approve-help" aria-labelledby="help-title">
+          <h3 id="help-title" class="help-title">{{t $lang "help_title"}}</h3>
+          <ul class="help-list">
+            <li>{{template "icon_signal"}}<span>{{t $lang "help_network"}}</span></li>
+            <li>{{template "icon_lock"}}<span>{{t $lang "help_unlock"}}</span></li>
+            {{- with $p.To}}
+            <li>{{template "icon_phone_sm"}}<span>{{fill (t $lang "help_number") "to" .}}</span></li>
+            {{- end}}
+          </ul>
+          {{- with $p.Fallback}}
+          <div class="help-fallback"><p>{{t $lang "help_fallback"}}</p><p class="help-fallback-text">{{.}}</p></div>
+          {{- end}}
+          {{template "prompt_actions" (dict "P" $p "D" $d)}}
+        </section>
+{{end}}
+
+{{/* Send the request again / another number / another way. */}}
+{{define "prompt_actions"}}{{$p := .P}}{{$d := .D}}{{$lang := $d.Lang}}
+          <div class="prompt-actions">
+            {{- if $p.AttemptsLeft}}
+            {{- if $p.ResendAvailable}}
+            <form method="POST" action="{{$p.ResendURL}}" class="resend-form{{if and (gt $p.ResendIn 0) (ne $p.Stage "failed")}} hidden{{end}}" id="resend-form" data-step-form>
+              <input type="hidden" name="csrf" value="{{$d.CSRF}}">
+              <button type="submit" class="btn btn-primary btn-block" id="resend-btn"{{if not $p.CanResend}} disabled{{end}}><span class="btn-label">{{t $lang "resend"}}</span>{{template "icon_arrow"}}</button>
+            </form>
+            {{- end}}
+            <p class="resend-wait{{if eq $p.ResendIn 0}} hidden{{end}}" id="resend-wait">{{fill (t $lang (print "resend_" (or (and (eq $p.Stage "failed") "soon") "wait"))) "time" ($p.Clock $p.ResendIn)}}</p>
+            <div class="alt-actions">
+              <a class="btn btn-quiet" id="other-number" href="{{$p.OtherNumberURL}}"{{if gt $p.ResendIn 0}}{{if eq $p.Stage "failed"}}{{else}} aria-disabled="true"{{end}}{{end}}>{{template "icon_phone_sm"}}<span>{{t $lang "other_number"}}</span></a>
+              <a class="btn btn-quiet" id="other-method" href="{{$p.OtherMethodURL}}"{{if gt $p.ResendIn 0}}{{if eq $p.Stage "failed"}}{{else}} aria-disabled="true"{{end}}{{end}}>{{template "icon_card_sm"}}<span>{{t $lang "other_method"}}</span></a>
+            </div>
+            {{- else}}
+            <p class="resend-wait">{{t $lang "too_many_attempts"}}</p>
+            {{- end}}
+          </div>
+{{end}}
+
+{{/* The phone: a prompt arrives, the PIN is entered, the screen settles on
+     the outcome. Decorative: everything it says is also in the text. */}}
+{{define "handset"}}{{$p := .P}}{{$d := .D}}
+        <div class="handset-stage" aria-hidden="true">
+          <span class="wave"></span><span class="wave wave-2"></span>
+          <div class="handset">
+            <span class="handset-notch"></span>
+            <div class="handset-screen">
+              <div class="sheet">
+                <span class="sheet-op">{{if $p.Operator}}{{$p.Operator}}{{else}}{{t $d.Lang "method_mobile"}}{{end}}</span>
+                {{- with $d.AmountDisplay}}<span class="sheet-amt">{{.}}</span>{{end}}
+                <span class="sheet-to">{{$d.Brand.DisplayName}}</span>
+                <span class="sheet-pin"><i></i><i></i><i></i><i></i></span>
+                <span class="sheet-keys"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              </div>
+              <span class="screen-badge badge-ok"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path class="badge-tick" d="m6 12.5 4 4L18 8"/></svg></span>
+              <span class="screen-badge badge-fail"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" focusable="false"><path d="M7 7l10 10M17 7 7 17"/></svg></span>
+              <span class="screen-badge badge-clock"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>
+            </div>
+          </div>
+        </div>
+{{end}}
+
+{{/* A failed phone prompt on the pay page: what happened and the quickest
+     ways forward. The pay form below stays for any other choice. */}}
+{{define "attempt_failed"}}{{$p := .Prompt}}
+      <div class="attempt" data-stage="failed">
+        <div class="attempt-msg" id="pay-error" role="alert" tabindex="-1">
+          <div class="attempt-visual" aria-hidden="true">{{template "handset" (dict "P" $p "D" .)}}</div>
+          <div class="attempt-text">
+            <strong class="attempt-title">{{.FailureReason}}</strong>
+            {{- with .FailureHint}}<span class="attempt-hint">{{.}}</span>{{end}}
+            <span class="attempt-to">{{if $p.Operator}}{{$p.Operator}}{{else}}{{t .Lang "method_mobile"}}{{end}}{{with $p.To}} · {{.}}{{end}}</span>
+          </div>
+        </div>
+        {{template "prompt_actions" (dict "P" $p "D" .)}}
+      </div>
+{{end}}
+
+{{define "icon_signal"}}<svg class="ico" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 15v1M8 12v4M12 8.5V16M16 5v11"/></svg>{{end}}
+{{define "icon_phone_sm"}}<svg class="ico" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5.5" y="2.5" width="9" height="15" rx="2"/><path d="M9 14.5h2"/></svg>{{end}}
+{{define "icon_card_sm"}}<svg class="ico" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M2.5 8.5h15M6 12.5h2.5"/></svg>{{end}}

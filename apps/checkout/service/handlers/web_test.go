@@ -280,12 +280,25 @@ type testHarness struct {
 
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newHarnessWithMethods(t, "")
+}
+
+// newHarnessWithMethods is newHarness with its own method catalog
+// (CHECKOUT_METHODS JSON; "" = the test registry).
+func newHarnessWithMethods(t *testing.T, methodsJSON string) *testHarness {
+	t.Helper()
 	sessionRepo := newFakeSessionRepo()
 	linkRepo := newFakeLinkRepo()
 	payCli := &fakePaymentClient{}
 
 	cfg := testConfig()
 	reg := testRegistry()
+	if methodsJSON != "" {
+		cfg.MethodsJSON = methodsJSON
+		var err error
+		reg, err = business.ParseMethodRegistry(methodsJSON)
+		require.NoError(t, err)
+	}
 
 	biz := business.NewCheckoutBusiness(
 		cfg,

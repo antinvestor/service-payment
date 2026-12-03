@@ -20,7 +20,7 @@
   <noscript><meta http-equiv="refresh" content="6"></noscript>
   {{- end}}
 </head>
-<body class="page-{{.Page}}"{{if .PollURL}} data-poll="{{.PollURL}}" data-return="{{.ReturnURL}}" data-session="{{.SessionRef}}"{{end}}>
+<body class="page-{{.Page}}{{if .Prompt}} has-prompt{{end}}"{{if .PollURL}} data-poll="{{.PollURL}}" data-return="{{.ReturnURL}}" data-session="{{.SessionRef}}"{{end}}>
 <a class="skip-link" href="#main">{{t .Lang "skip_to_payment"}}</a>
 <div class="shell">
   <header class="topbar">

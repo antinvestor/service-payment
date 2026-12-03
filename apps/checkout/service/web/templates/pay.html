@@ -4,7 +4,9 @@
     <section class="panel" aria-labelledby="pay-title">
       <h2 id="pay-title" class="visually-hidden">{{t .Lang "confirm_title"}}</h2>
 
-      {{- if .FailureReason}}
+      {{- if and .FailureReason .Prompt}}
+      {{template "attempt_failed" .}}
+      {{- else if .FailureReason}}
       <div class="banner error" role="alert" tabindex="-1" id="pay-error">
         {{template "icon_alert"}}
         <div><strong class="banner-title">{{.FailureReason}}</strong>{{with .FailureHint}}<span class="banner-text">{{.}}</span>{{end}}</div>
@@ -41,14 +43,14 @@
             <legend class="field-label">{{t .Lang "select_contact"}}</legend>
             {{- range $i, $c := .Contacts}}
             <label class="contact-option">
-              <input type="radio" name="contact_id" value="{{$c.ContactID}}" data-kind="{{$c.Kind}}"{{if $c.Preferred}} checked{{else if eq $i 0}} checked{{end}}>
+              <input type="radio" name="contact_id" value="{{$c.ContactID}}" data-kind="{{$c.Kind}}"{{if $c.Preferred}} checked{{else if and (eq $i 0) (not $.OneOffSelected) (not $.HasPreferredContact)}} checked{{end}}>
               <span class="contact-kind">{{if eq $c.Kind "email"}}{{t $.Lang "contact_kind_email"}}{{else}}{{t $.Lang "contact_kind_phone"}}{{end}}</span>
               <span class="contact-value">{{$c.Masked}}</span>
               {{- if $c.Verified}}<span class="contact-verified">{{t $.Lang "contact_verified"}}</span>{{end}}
             </label>
             {{- end}}
             <label class="contact-option">
-              <input type="radio" name="contact_id" value="one_off" data-kind="phone" data-one-off="1"{{if not .Contacts}} checked{{end}}>
+              <input type="radio" name="contact_id" value="one_off" data-kind="phone" data-one-off="1"{{if or (not .Contacts) .OneOffSelected}} checked{{end}}>
               <span class="contact-kind">{{t .Lang "contact_kind_phone"}}</span>
               <span class="contact-value">{{t .Lang "one_off_option"}}</span>
             </label>

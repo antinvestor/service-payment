@@ -49,6 +49,17 @@ const server = spawn('go', ['test', './apps/checkout/service/handlers', '-run', 
   stdio: ['ignore', 'inherit', 'inherit'],
 });
 
+// Polls a page predicate from here: Playwright's own polling re-evaluates
+// the predicate from a string, which the page's CSP (no unsafe-eval) refuses.
+async function until(page, fn, ms = 10000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await page.evaluate(fn)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('timed out waiting for ' + fn);
+}
+
 const results = [];
 async function check(name, fn) {
   try { await fn(); results.push(['ok', name]); console.log('ok   ', name); }
@@ -100,10 +111,118 @@ try {
     await page.click('#pay-btn', { force: true, timeout: 500 }).catch(() => {});
     await page.waitForURL(base + '/c/pv-flow');
     await page.waitForSelector('body.page-confirm');
+    // Approve on your phone: operator, masked number, the PIN step.
+    assert.equal(await page.isVisible('#step-approve'), true);
+    assert.equal(await page.isVisible('#step-waiting'), false);
+    assert.match(await page.textContent('.approve-chip'), /M-PESA.*\+254 7•• ••678/);
     assert.match(await page.textContent('#payment-instruction'), /M-PESA PIN/);
+    // Success only on the server's word: the phone settles, then the receipt.
+    await page.waitForSelector('#step-approve[data-stage="success"]', { timeout: 20000 });
+    assert.match(await page.textContent('#confirm-title'), /Payment approved/);
+    assert.equal(await page.getAttribute('.approve-steps li:last-child', 'class'), 'is-done');
+    await page.screenshot({ path: path.join(shots, 'approved-phone-light.png') });
     await page.waitForSelector('body.page-done', { timeout: 20000 });
     assert.equal(posts, 1, 'exactly one payment submitted');
     assert.match(await page.textContent('h1'), /Payment successful/);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  await check('approve on phone: help appears after 20 s and is announced once', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-help?reset');
+    assert.equal(await page.isVisible('#approve-help'), false, 'no help before 20 s');
+    assert.equal(await page.isVisible('#resend-form'), false, 'no new prompt while this one may be approved');
+    await page.evaluate(() => {
+      window.__said = [];
+      new MutationObserver(() => { const t = document.getElementById('co-live').textContent; if (t) window.__said.push(t); })
+        .observe(document.getElementById('co-live'), { childList: true, characterData: true, subtree: true });
+    });
+    await page.waitForSelector('#approve-help:not(.hidden)', { timeout: 6000 });
+    assert.match(await page.textContent('#approve-help'), /phone is on and has network/);
+    assert.equal(await page.getAttribute('#other-number', 'aria-disabled'), 'true');
+    assert.match(await page.textContent('#resend-wait'), /paying twice.*\d:\d\d/);
+    await page.waitForTimeout(4000);
+    const said = await page.evaluate(() => window.__said);
+    assert.deepEqual(said, ['Didn’t get the prompt? Help is below.'], 'one announcement, not a running commentary');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  await check('approve on phone: the countdown runs out, then the server confirms', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-closing?reset');
+    assert.equal(await page.getAttribute('#step-approve', 'data-stage'), 'waiting');
+    await page.waitForSelector('#step-approve[data-stage="confirming"]', { timeout: 8000 });
+    assert.match(await page.textContent('#approve-status'), /Checking with M-PESA/);
+    assert.match(await page.textContent('#timer-label'), /Prompt closed/);
+    assert.equal(await page.isVisible('#step-approve'), true, 'still waiting: no success without the server');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  await check('approve on phone: expired prompt offers a fresh one, which goes through', async () => {
+    const page = await newPage();
+    let posts = 0;
+    page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/resend')) posts++; });
+    await page.goto(base + '/c/pv-prompt-expired?reset');
+    assert.equal(await page.getAttribute('#step-approve', 'data-stage'), 'expired');
+    assert.match(await page.textContent('#confirm-title'), /The prompt expired/);
+    assert.equal(await page.isVisible('#approve-help'), true);
+    assert.equal(await page.isEnabled('#resend-btn'), true);
+    assert.equal(await page.getAttribute('#other-method', 'aria-disabled'), null);
+    await page.dblclick('#resend-btn');
+    await page.waitForURL(base + '/c/pv-prompt-expired');
+    await page.waitForSelector('#step-approve[data-stage="sent"], #step-approve[data-stage="waiting"]');
+    await page.waitForSelector('body.page-done', { timeout: 20000 });
+    assert.equal(posts, 1, 'one new prompt for a double tap');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  await check('declined prompt: mapped copy, focus, and the ways forward', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-declined?reset');
+    assert.match(await page.textContent('#pay-error'), /Payment declined/);
+    assert.match(await page.textContent('#pay-error'), /mobile money provider declined/);
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'pay-error');
+    assert.equal(await page.isEnabled('#resend-btn'), true);
+    await page.click('#other-number');
+    await page.waitForURL(/another=number/);
+    assert.equal(await page.isChecked('input[name=contact_id][value=one_off]'), true);
+    assert.equal(await page.isVisible('#one-off-phone'), true);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
+  await check('reload resumes the prompt where it was', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-waiting?reset');
+    await page.waitForTimeout(3000);
+    const before = await page.textContent('#timer-num');
+    await page.reload();
+    assert.equal(await page.getAttribute('#step-approve', 'data-stage'), 'waiting');
+    const after = await page.textContent('#timer-num');
+    const secs = (s) => { const [m, x] = s.trim().split(':'); return +m * 60 + +x; };
+    assert.ok(Math.abs(secs(before) - secs(after)) <= 2, `countdown resumed (${before} → ${after})`);
+    assert.ok(secs(after) < 80, 'not restarted from the full window');
+    await page.context().close();
+  });
+
+  await check('operator named from a network code', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-network?reset');
+    assert.match(await page.textContent('.approve-chip'), /MTN MoMo.*\+256 7•• ••321/);
+    assert.match(await page.textContent('#approve-hint'), /MTN MoMo PIN/);
+    await page.context().close();
+  });
+
+  await check('reduced motion: a still phone', async () => {
+    const page = await newPage({ reducedMotion: 'reduce' });
+    await page.goto(base + '/c/pv-waiting?reset');
+    const anim = await page.evaluate(() => ['.sheet', '.sheet-pin i', '.handset-stage .wave']
+      .map((sel) => getComputedStyle(document.querySelector(sel)).animationName));
+    assert.deepEqual(anim, ['none', 'none', 'none']);
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
@@ -113,7 +232,7 @@ try {
     await page.goto(base + '/c/pv-provider');
     await page.waitForSelector('#provider-unavailable:not(.hidden)', { timeout: 10000 });
     assert.equal(await page.isVisible('#step-waiting'), false);
-    await page.waitForFunction(() => /temporarily unavailable/.test(document.getElementById('co-live').textContent));
+    await until(page, () => /temporarily unavailable/.test(document.getElementById('co-live').textContent));
     await page.context().close();
   });
 
@@ -122,6 +241,9 @@ try {
     await page.route('**/status', (route) => route.abort('internetdisconnected'));
     await page.goto(base + '/c/pv-offline');
     await page.waitForSelector('#net-status:not(.hidden)', { timeout: 15000 });
+    await page.context().setOffline(true);
+    await until(page, () => /offline/.test(document.querySelector('#net-status .banner-text').textContent));
+    await page.context().setOffline(false);
     await page.unroute('**/status');
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await page.waitForSelector('#net-status.hidden', { state: 'attached', timeout: 10000 });
@@ -158,11 +280,18 @@ try {
   // --- screenshots ---------------------------------------------------------
 
   const states = [
+    ['approve-waiting', '/c/pv-waiting?reset'],
+    ['approve-help', '/c/pv-help-open?reset'],
+    ['approve-confirming', '/c/pv-confirming?reset'],
+    ['approve-expired', '/c/pv-prompt-expired?reset'],
+    ['approve-operator', '/c/pv-network?reset'],
+    ['declined', '/c/pv-declined?reset'],
+    ['not-approved', '/c/pv-not-approved?reset'],
     ['pay', '/c/pv-pay'],
     ['pay-profile', '/c/pv-profile'],
     ['pay-tenant-stawicv', '/c/pv-cv'],
     ['cancelled', '/c/pv-cancelled?cancelled=1'],
-    ['processing', '/c/pv-confirm'],
+    ['processing', '/c/pv-confirm?reset'],
     ['otp', '/c/pv-otp'],
     ['bank-transfer', '/c/pv-bank'],
     ['provider-unavailable', '/c/pv-unavailable'],

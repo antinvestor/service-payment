@@ -21,7 +21,9 @@ import (
 	"html/template"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
@@ -131,6 +133,88 @@ type PageData struct {
 	GoneHint  string
 	// AssetVersion cache-busts /static/* URLs (see web.AssetVersion).
 	AssetVersion string
+	// Prompt is the phone approval prompt of the latest attempt (waiting
+	// page, and the failure page of a prompt that failed); nil otherwise.
+	Prompt *PromptPage
+	// OneOffSelected preselects the one-off number on the pay page.
+	OneOffSelected bool
+}
+
+// HasPreferredContact reports whether a contact is preselected.
+func (d PageData) HasPreferredContact() bool {
+	for _, c := range d.Contacts {
+		if c.Preferred {
+			return true
+		}
+	}
+	return false
+}
+
+// PromptPage is the phone approval prompt as the pages show it: the
+// generic status contract's prompt object (promptPayload) plus the links
+// the payer can act on.
+type PromptPage struct {
+	Operator string
+	To       string
+	Stage    string
+	// Seconds: the handset window, time left in it, before help is offered
+	// and before a new prompt may be sent.
+	Window    int
+	ExpiresIn int
+	HelpIn    int
+	ResendIn  int
+	// ExpiresAt is when the handset window closes.
+	ExpiresAt time.Time
+	// ResendAvailable: a new prompt can reach the same number (once
+	// ResendIn has passed); CanResend: it may be sent now.
+	ResendAvailable bool
+	CanResend       bool
+	// AttemptsLeft: the session takes another attempt at all.
+	AttemptsLeft bool
+	Fallback     string
+	ResendURL    string
+	// OtherNumberURL / OtherMethodURL open the pay page to change the
+	// number or the method once the prompt is over.
+	OtherNumberURL string
+	OtherMethodURL string
+}
+
+// Ring is the stroke offset of the countdown ring (circumference 100):
+// 0 when the window is full, 100 when it has run out.
+func (p *PromptPage) Ring() int {
+	if p == nil || p.Window <= 0 {
+		return ringFull
+	}
+	return ringFull - p.ExpiresIn*ringFull/p.Window
+}
+
+// Clock formats seconds as m:ss.
+func (p *PromptPage) Clock(seconds int) string {
+	return clock(seconds)
+}
+
+// Step is the 1-based guide step the stage emphasises.
+func (p *PromptPage) Step() int {
+	if p == nil {
+		return 1
+	}
+	switch p.Stage {
+	case business.PromptStageSent:
+		return 1
+	case business.PromptStageWaiting, business.PromptStageExpired, business.PromptStageFailed:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// ringFull is the countdown ring's circumference (pathLength).
+const ringFull = 100
+
+func clock(seconds int) string {
+	seconds = max(seconds, 0)
+	m, sec := seconds/secondsPerMinute, seconds%secondsPerMinute
+	return strconv.Itoa(m) + ":" + string(rune('0'+sec/10)) + string(rune('0'+sec%10))
 }
 
 // ClientConfig is the JSON the page hands checkout.js (no inline script:
@@ -146,6 +230,9 @@ func (d PageData) ClientConfig() map[string]any {
 	if d.ReturnURL != "" {
 		cfg["return"] = d.ReturnURL
 	}
+	if d.Prompt != nil && d.PollURL != "" {
+		cfg["prompt"] = promptPayload(d.Prompt)
+	}
 	return cfg
 }
 
@@ -156,6 +243,11 @@ func clientStrings(lang string) map[string]string {
 		"card_declined", "card_check", "card_encrypt_failed", "provider_unavailable",
 		"announce_completed", "announce_failed", "announce_step", "auth_title",
 		"bank_transfer_title", "copied", "copy",
+		"approve_title", "prompt_title_confirming", "prompt_title_expired", "prompt_title_success",
+		"prompt_status_sent", "prompt_status_waiting", "prompt_status_confirming", "prompt_status_confirming_any",
+		"prompt_status_expired", "prompt_status_success", "prompt_hint_waiting", "prompt_hint_waiting_any",
+		"prompt_hint_confirming", "prompt_hint_expired", "timer_left", "timer_closed", "resend_wait", "resend_soon",
+		"announce_help", "offline",
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
@@ -164,25 +256,10 @@ func clientStrings(lang string) map[string]string {
 	return out
 }
 
-// MaskMsisdn masks a phone number for display.
-// Strip leading + and whitespace; count only digits.
-// Fewer than 9 digits → "••••".
-// Otherwise "+{first3} {digit4}•• ••{last3}".
+// MaskMsisdn masks a phone number for display: "+254 7•• ••678"
+// (business.MaskPhone).
 func MaskMsisdn(msisdn string) string {
-	// strip non-digit characters to count, but preserve original digits
-	var digits []rune
-	for _, r := range msisdn {
-		if unicode.IsDigit(r) {
-			digits = append(digits, r)
-		}
-	}
-	if len(digits) < minMsisdnDigits {
-		return "••••"
-	}
-	last3 := string(digits[len(digits)-3:])
-	first3 := string(digits[:3])
-	digit4 := string(digits[3:4])
-	return "+" + first3 + " " + digit4 + "•• ••" + last3
+	return business.MaskPhone(msisdn)
 }
 
 // CSRFToken returns a hex-encoded HMAC-SHA256 of "csrf:"+ref using secret.
@@ -205,9 +282,6 @@ func VerifyCSRF(secret []byte, ref, token string) bool {
 	}
 	return hmac.Equal(expectedBytes, tokenBytes)
 }
-
-// minMsisdnDigits is the minimum number of digits required for masking.
-const minMsisdnDigits = 9
 
 // translations holds UI strings keyed by language then key. Keys missing
 // in a language fall back to English (T).
@@ -320,6 +394,51 @@ var translations = map[string]map[string]string{
 		"contact_required":           "Select a contact from your profile",
 		"contact_not_on_profile":     "That contact is not on your profile",
 		"method_not_allowed_contact": "That payment method is not available for this contact. Email pays by card; phone can use mobile money or card.",
+		// Approve on your phone (a phone approval prompt)
+		"approve_title":                "Approve on your phone",
+		"approve_to":                   "to",
+		"approve_paying":               "Approving",
+		"prompt_title_confirming":      "Confirming your payment",
+		"prompt_title_expired":         "The prompt expired",
+		"prompt_title_success":         "Payment approved",
+		"prompt_status_sent":           "Sending the prompt to your phone…",
+		"prompt_status_waiting":        "Waiting for you to enter your PIN",
+		"prompt_status_confirming":     "Checking with {op}…",
+		"prompt_status_confirming_any": "Checking with your mobile money provider…",
+		"prompt_status_expired":        "The prompt closed before it was approved.",
+		"prompt_status_success":        "Payment received. Taking you to your receipt…",
+		"prompt_hint_waiting":          "Unlock your phone and enter your {op} PIN in the prompt. Keep this page open.",
+		"prompt_hint_waiting_any":      "Unlock your phone and enter your mobile money PIN in the prompt. Keep this page open.",
+		"prompt_hint_confirming":       "If you entered your PIN, the confirmation can take a moment. Keep this page open.",
+		"prompt_hint_expired":          "If you did not enter your PIN, you have not paid. Send a new prompt to try again.",
+		"step_check":                   "Check your phone",
+		"step_pin":                     "Enter your PIN",
+		"step_done":                    "Done",
+		"steps_label":                  "Steps",
+		"timer_left":                   "left to approve",
+		"timer_closed":                 "Prompt closed",
+		"help_title":                   "Didn’t get the prompt?",
+		"help_network":                 "Make sure your phone is on and has network.",
+		"help_unlock":                  "Unlock your phone — the prompt can hide behind the lock screen.",
+		"help_number":                  "Check that {to} is the right number.",
+		"help_fallback":                "You can also pay this way:",
+		"resend":                       "Send the prompt again",
+		"resend_soon":                  "You can send it again in {time}.",
+		"resend_wait":                  "To keep you from paying twice, you can send a new prompt or change how you pay once this one closes, in {time}.",
+		"other_number":                 "Use another number",
+		"other_method":                 "Pay another way",
+		"announce_help":                "Didn’t get the prompt? Help is below.",
+		"offline":                      "You are offline. We will keep checking once you are back online.",
+		"fail_title_declined":          "Payment declined",
+		"fail_title_insufficient":      "Not enough balance",
+		"fail_title_not_approved":      "Payment not approved",
+		"fail_title_timeout":           "The prompt expired",
+		"fail_title_payer":             "We could not reach that number",
+		"fail_title_limit":             "Account limit reached",
+		"fail_title_amount":            "The amount did not match",
+		"fail_declined_phone":          "Your mobile money provider declined the payment. You have not been charged — try again or pay another way.",
+		"fail_not_approved_phone":      "The prompt on your phone was cancelled. Send it again and enter your PIN to pay.",
+		"fail_timeout_phone":           "The prompt on your phone closed before your PIN was entered. Send it again to try once more.",
 		// Gone / errors
 		"gone_title":       "This link has expired",
 		"gone_hint":        "Checkout links expire after a short time for your security. Start payment again from the app to get a fresh link.",
@@ -333,116 +452,160 @@ var translations = map[string]map[string]string{
 		"error_hint":       "We could not load this payment. You have not been charged. Please try again in a moment.",
 	},
 	"fr": {
-		"page_title":                 "Paiement sécurisé",
-		"secure_checkout":            "Paiement sécurisé",
-		"skip_to_payment":            "Aller au paiement",
-		"paying_to":                  "Paiement à",
-		"secured_by":                 "Les paiements sont chiffrés et traités en toute sécurité.",
-		"support":                    "Aide",
-		"privacy":                    "Confidentialité",
-		"terms":                      "Conditions",
-		"order_summary":              "Récapitulatif",
-		"total":                      "Total",
-		"pay_button":                 "Payer",
-		"busy":                       "Traitement…",
-		"paying_as":                  "Payer en tant que",
-		"change":                     "Changer",
-		"phone_label":                "Numéro mobile money",
-		"phone_hint":                 "Avec l’indicatif du pays, par exemple 237612345678.",
-		"email_label":                "E-mail",
-		"email_hint":                 "Nous y envoyons votre reçu.",
-		"name_label":                 "Nom complet",
-		"name_optional":              "(facultatif)",
-		"amount_label":               "Montant",
-		"choose_method":              "Comment souhaitez-vous payer ?",
-		"method_card":                "Carte",
-		"method_mobile":              "Mobile money",
-		"method_redirect_hint":       "Vous terminerez sur la page sécurisée du prestataire.",
-		"card_number":                "Numéro de carte",
-		"card_expiry":                "Expiration",
-		"card_cvv":                   "CVV",
-		"card_pin":                   "Code PIN",
-		"card_otp":                   "Code à usage unique",
-		"card_secure_hint":           "Les données de carte sont chiffrées dans votre navigateur avant l’envoi.",
-		"use_saved_card":             "Payer avec la carte enregistrée",
-		"card_holder":                "Nom sur la carte",
-		"card_provider_hint":         "Les données de carte sont envoyées directement à notre prestataire de paiement par une connexion sécurisée ; nous ne les voyons jamais.",
-		"card_save_consent":          "Enregistrer cette carte et la débiter automatiquement pour cet abonnement à chaque période jusqu’à ce que je l’annule.",
-		"card_declined":              "Votre carte n’a pas pu être vérifiée. Vérifiez les données ou essayez une autre carte.",
-		"card_check":                 "Vérifiez les données de votre carte.",
-		"card_encrypt_failed":        "Impossible de sécuriser les données de carte. Réessayez.",
-		"continue":                   "Continuer",
-		"contact_kind_email":         "E-mail",
-		"contact_kind_phone":         "Téléphone",
-		"select_contact":             "Payer avec",
-		"no_profile_contacts":        "Votre profil n’a pas encore de téléphone ni d’e-mail. Vous pouvez payer par carte, ou avec un numéro mobile money ci-dessous.",
-		"profile_unavailable":        "Impossible de charger vos contacts pour le moment. Rechargez la page, ou payez avec un numéro ci-dessous.",
-		"one_off_option":             "Utiliser un autre numéro",
-		"one_off_hint":               "Utilisé pour ce paiement uniquement. Il n’est pas enregistré dans votre profil ; ajoutez-le dans les paramètres de votre compte pour le garder.",
-		"contact_verified":           "Vérifié",
-		"cancel_return":              "Annuler et revenir",
-		"cancelled_title":            "Paiement annulé — vous pouvez réessayer",
-		"confirm_title":              "Confirmer le paiement",
-		"waiting_title":              "En attente de votre validation",
-		"waiting_hint":               "Validez le paiement sur votre téléphone ou dans la fenêtre sécurisée. Gardez cette page ouverte : elle se met à jour toute seule.",
-		"confirm_hint":               "Suivez les instructions de votre banque. Vous restez sur cette page sécurisée autant que possible.",
-		"reconnecting":               "Connexion perdue. Reconnexion…",
-		"still_waiting":              "Cela prend plus de temps que d’habitude. Si vous avez validé, la confirmation peut prendre quelques minutes.",
-		"auth_title":                 "Vérification auprès de votre banque",
-		"announce_step":              "Étape suivante prête.",
-		"refresh_status":             "Actualiser",
-		"redirect_hint":              "Sécurisation du paiement…",
-		"bank_transfer_title":        "Virement vers ce compte",
-		"bank_name":                  "Banque",
-		"bank_account_number":        "Numéro de compte",
-		"bank_account_name":          "Titulaire du compte",
-		"bank_reference":             "Référence",
-		"bank_expires":               "Payer avant",
-		"copy":                       "Copier",
-		"copied":                     "Copié",
-		"retry":                      "Réessayer",
-		"try_again":                  "Réessayer",
-		"provider_unavailable":       "Les paiements sont temporairement indisponibles. Aucun montant n’a été débité ; réessayez plus tard.",
-		"done_title":                 "Paiement réussi",
-		"done_hint":                  "Merci. Votre paiement a bien été reçu.",
-		"receipt":                    "Reçu",
-		"paid_to":                    "Payé à",
-		"item":                       "Article",
-		"amount_paid":                "Montant",
-		"reference":                  "Référence",
-		"date":                       "Date",
-		"redirecting":                "Retour en cours…",
-		"return_to":                  "Retour à",
-		"announce_completed":         "Paiement réussi.",
-		"failed_title":               "Paiement échoué",
-		"announce_failed":            "Le paiement n’a pas abouti.",
-		"fail_generic":               "Le paiement n’a pas abouti. Vous pouvez réessayer.",
-		"fail_unavailable":           "Ce moyen de paiement est indisponible pour le moment. Aucun montant n’a été débité : essayez un autre moyen ou réessayez plus tard.",
-		"fail_declined":              "Votre carte a été refusée. Vérifiez les données ou utilisez une autre carte.",
-		"fail_insufficient":          "Le solde est insuffisant. Rechargez ou choisissez un autre moyen.",
-		"fail_not_approved":          "Le paiement n’a pas été validé. Réessayez et validez la demande quand elle apparaît.",
-		"fail_timeout":               "La demande a expiré avant validation. Réessayez.",
-		"fail_payer":                 "Ce compte est injoignable. Vérifiez le numéro et réessayez.",
-		"fail_limit":                 "Une limite de votre compte a bloqué ce paiement. Essayez un montant plus petit ou un autre moyen.",
-		"fail_amount":                "Le montant reçu ne correspond pas. Toute somme reçue est restituée ; réessayez.",
-		"too_many_attempts":          "Trop de tentatives — réessayez plus tard",
-		"cooldown":                   "Veuillez patienter avant de réessayer",
-		"payment_in_progress":        "Un paiement est déjà en cours — vérifiez votre téléphone pour l’approuver",
-		"bad_method":                 "Choisissez un moyen de paiement",
-		"amount_required":            "Saisissez un montant valide",
-		"contact_required":           "Sélectionnez un contact de votre profil",
-		"contact_not_on_profile":     "Ce contact n’est pas sur votre profil",
-		"method_not_allowed_contact": "Ce moyen de paiement n’est pas disponible pour ce contact. L’e-mail paie par carte ; le téléphone accepte mobile money ou carte.",
-		"gone_title":                 "Ce lien a expiré",
-		"gone_hint":                  "Les liens de paiement expirent rapidement pour votre sécurité. Relancez le paiement depuis l’application pour un nouveau lien.",
-		"gone_return":                "Retour pour continuer",
-		"gone_return_hint":           "Retournez dans l’application et choisissez Continuer vers le paiement pour un nouveau lien sécurisé.",
-		"not_found_title":            "Lien de paiement introuvable",
-		"not_found_hint":             "Vérifiez le lien ou relancez le paiement depuis l’application.",
-		"unusable_title":             "Ce lien de paiement n’est plus actif",
-		"unusable_hint":              "Demandez un nouveau lien à l’expéditeur.",
-		"error_title":                "Un problème est survenu",
-		"error_hint":                 "Impossible de charger ce paiement. Aucun montant n’a été débité. Réessayez dans un instant.",
+		"page_title":                   "Paiement sécurisé",
+		"secure_checkout":              "Paiement sécurisé",
+		"skip_to_payment":              "Aller au paiement",
+		"paying_to":                    "Paiement à",
+		"secured_by":                   "Les paiements sont chiffrés et traités en toute sécurité.",
+		"support":                      "Aide",
+		"privacy":                      "Confidentialité",
+		"terms":                        "Conditions",
+		"order_summary":                "Récapitulatif",
+		"total":                        "Total",
+		"pay_button":                   "Payer",
+		"busy":                         "Traitement…",
+		"paying_as":                    "Payer en tant que",
+		"change":                       "Changer",
+		"phone_label":                  "Numéro mobile money",
+		"phone_hint":                   "Avec l’indicatif du pays, par exemple 237612345678.",
+		"email_label":                  "E-mail",
+		"email_hint":                   "Nous y envoyons votre reçu.",
+		"name_label":                   "Nom complet",
+		"name_optional":                "(facultatif)",
+		"amount_label":                 "Montant",
+		"choose_method":                "Comment souhaitez-vous payer ?",
+		"method_card":                  "Carte",
+		"method_mobile":                "Mobile money",
+		"method_redirect_hint":         "Vous terminerez sur la page sécurisée du prestataire.",
+		"card_number":                  "Numéro de carte",
+		"card_expiry":                  "Expiration",
+		"card_cvv":                     "CVV",
+		"card_pin":                     "Code PIN",
+		"card_otp":                     "Code à usage unique",
+		"card_secure_hint":             "Les données de carte sont chiffrées dans votre navigateur avant l’envoi.",
+		"use_saved_card":               "Payer avec la carte enregistrée",
+		"card_holder":                  "Nom sur la carte",
+		"card_provider_hint":           "Les données de carte sont envoyées directement à notre prestataire de paiement par une connexion sécurisée ; nous ne les voyons jamais.",
+		"card_save_consent":            "Enregistrer cette carte et la débiter automatiquement pour cet abonnement à chaque période jusqu’à ce que je l’annule.",
+		"card_declined":                "Votre carte n’a pas pu être vérifiée. Vérifiez les données ou essayez une autre carte.",
+		"card_check":                   "Vérifiez les données de votre carte.",
+		"card_encrypt_failed":          "Impossible de sécuriser les données de carte. Réessayez.",
+		"continue":                     "Continuer",
+		"contact_kind_email":           "E-mail",
+		"contact_kind_phone":           "Téléphone",
+		"select_contact":               "Payer avec",
+		"no_profile_contacts":          "Votre profil n’a pas encore de téléphone ni d’e-mail. Vous pouvez payer par carte, ou avec un numéro mobile money ci-dessous.",
+		"profile_unavailable":          "Impossible de charger vos contacts pour le moment. Rechargez la page, ou payez avec un numéro ci-dessous.",
+		"one_off_option":               "Utiliser un autre numéro",
+		"one_off_hint":                 "Utilisé pour ce paiement uniquement. Il n’est pas enregistré dans votre profil ; ajoutez-le dans les paramètres de votre compte pour le garder.",
+		"contact_verified":             "Vérifié",
+		"cancel_return":                "Annuler et revenir",
+		"cancelled_title":              "Paiement annulé — vous pouvez réessayer",
+		"confirm_title":                "Confirmer le paiement",
+		"waiting_title":                "En attente de votre validation",
+		"waiting_hint":                 "Validez le paiement sur votre téléphone ou dans la fenêtre sécurisée. Gardez cette page ouverte : elle se met à jour toute seule.",
+		"confirm_hint":                 "Suivez les instructions de votre banque. Vous restez sur cette page sécurisée autant que possible.",
+		"reconnecting":                 "Connexion perdue. Reconnexion…",
+		"still_waiting":                "Cela prend plus de temps que d’habitude. Si vous avez validé, la confirmation peut prendre quelques minutes.",
+		"auth_title":                   "Vérification auprès de votre banque",
+		"announce_step":                "Étape suivante prête.",
+		"refresh_status":               "Actualiser",
+		"redirect_hint":                "Sécurisation du paiement…",
+		"bank_transfer_title":          "Virement vers ce compte",
+		"bank_name":                    "Banque",
+		"bank_account_number":          "Numéro de compte",
+		"bank_account_name":            "Titulaire du compte",
+		"bank_reference":               "Référence",
+		"bank_expires":                 "Payer avant",
+		"copy":                         "Copier",
+		"copied":                       "Copié",
+		"retry":                        "Réessayer",
+		"try_again":                    "Réessayer",
+		"provider_unavailable":         "Les paiements sont temporairement indisponibles. Aucun montant n’a été débité ; réessayez plus tard.",
+		"done_title":                   "Paiement réussi",
+		"done_hint":                    "Merci. Votre paiement a bien été reçu.",
+		"receipt":                      "Reçu",
+		"paid_to":                      "Payé à",
+		"item":                         "Article",
+		"amount_paid":                  "Montant",
+		"reference":                    "Référence",
+		"date":                         "Date",
+		"redirecting":                  "Retour en cours…",
+		"return_to":                    "Retour à",
+		"announce_completed":           "Paiement réussi.",
+		"failed_title":                 "Paiement échoué",
+		"announce_failed":              "Le paiement n’a pas abouti.",
+		"fail_generic":                 "Le paiement n’a pas abouti. Vous pouvez réessayer.",
+		"fail_unavailable":             "Ce moyen de paiement est indisponible pour le moment. Aucun montant n’a été débité : essayez un autre moyen ou réessayez plus tard.",
+		"fail_declined":                "Votre carte a été refusée. Vérifiez les données ou utilisez une autre carte.",
+		"fail_insufficient":            "Le solde est insuffisant. Rechargez ou choisissez un autre moyen.",
+		"fail_not_approved":            "Le paiement n’a pas été validé. Réessayez et validez la demande quand elle apparaît.",
+		"fail_timeout":                 "La demande a expiré avant validation. Réessayez.",
+		"fail_payer":                   "Ce compte est injoignable. Vérifiez le numéro et réessayez.",
+		"fail_limit":                   "Une limite de votre compte a bloqué ce paiement. Essayez un montant plus petit ou un autre moyen.",
+		"fail_amount":                  "Le montant reçu ne correspond pas. Toute somme reçue est restituée ; réessayez.",
+		"too_many_attempts":            "Trop de tentatives — réessayez plus tard",
+		"cooldown":                     "Veuillez patienter avant de réessayer",
+		"payment_in_progress":          "Un paiement est déjà en cours — vérifiez votre téléphone pour l’approuver",
+		"bad_method":                   "Choisissez un moyen de paiement",
+		"amount_required":              "Saisissez un montant valide",
+		"contact_required":             "Sélectionnez un contact de votre profil",
+		"contact_not_on_profile":       "Ce contact n’est pas sur votre profil",
+		"method_not_allowed_contact":   "Ce moyen de paiement n’est pas disponible pour ce contact. L’e-mail paie par carte ; le téléphone accepte mobile money ou carte.",
+		"approve_title":                "Validez sur votre téléphone",
+		"approve_to":                   "à",
+		"approve_paying":               "Validation de",
+		"prompt_title_confirming":      "Confirmation du paiement",
+		"prompt_title_expired":         "La demande a expiré",
+		"prompt_title_success":         "Paiement validé",
+		"prompt_status_sent":           "Envoi de la demande sur votre téléphone…",
+		"prompt_status_waiting":        "En attente de votre code PIN",
+		"prompt_status_confirming":     "Vérification auprès de {op}…",
+		"prompt_status_confirming_any": "Vérification auprès de votre opérateur mobile money…",
+		"prompt_status_expired":        "La demande s’est fermée avant d’être validée.",
+		"prompt_status_success":        "Paiement reçu. Affichage de votre reçu…",
+		"prompt_hint_waiting":          "Déverrouillez votre téléphone et saisissez votre code PIN {op} dans la demande. Gardez cette page ouverte.",
+		"prompt_hint_waiting_any":      "Déverrouillez votre téléphone et saisissez votre code PIN mobile money dans la demande. Gardez cette page ouverte.",
+		"prompt_hint_confirming":       "Si vous avez saisi votre code PIN, la confirmation peut prendre un instant. Gardez cette page ouverte.",
+		"prompt_hint_expired":          "Si vous n’avez pas saisi votre code PIN, vous n’avez pas payé. Envoyez une nouvelle demande pour réessayer.",
+		"step_check":                   "Regardez votre téléphone",
+		"step_pin":                     "Saisissez votre PIN",
+		"step_done":                    "Terminé",
+		"steps_label":                  "Étapes",
+		"timer_left":                   "pour valider",
+		"timer_closed":                 "Demande fermée",
+		"help_title":                   "Vous n’avez pas reçu la demande ?",
+		"help_network":                 "Vérifiez que votre téléphone est allumé et capte le réseau.",
+		"help_unlock":                  "Déverrouillez votre téléphone : la demande peut se cacher derrière l’écran de verrouillage.",
+		"help_number":                  "Vérifiez que {to} est le bon numéro.",
+		"help_fallback":                "Vous pouvez aussi payer ainsi :",
+		"resend":                       "Renvoyer la demande",
+		"resend_soon":                  "Vous pourrez la renvoyer dans {time}.",
+		"resend_wait":                  "Pour éviter un double paiement, vous pourrez renvoyer une demande ou changer de moyen de paiement quand celle-ci sera fermée, dans {time}.",
+		"other_number":                 "Utiliser un autre numéro",
+		"other_method":                 "Payer autrement",
+		"announce_help":                "Vous n’avez pas reçu la demande ? L’aide est ci-dessous.",
+		"offline":                      "Vous êtes hors ligne. Nous continuerons dès que la connexion reviendra.",
+		"fail_title_declined":          "Paiement refusé",
+		"fail_title_insufficient":      "Solde insuffisant",
+		"fail_title_not_approved":      "Paiement non validé",
+		"fail_title_timeout":           "La demande a expiré",
+		"fail_title_payer":             "Numéro injoignable",
+		"fail_title_limit":             "Limite du compte atteinte",
+		"fail_title_amount":            "Le montant ne correspond pas",
+		"fail_declined_phone":          "Votre opérateur mobile money a refusé le paiement. Aucun montant n’a été débité : réessayez ou payez autrement.",
+		"fail_not_approved_phone":      "La demande sur votre téléphone a été annulée. Renvoyez-la et saisissez votre code PIN pour payer.",
+		"fail_timeout_phone":           "La demande sur votre téléphone s’est fermée avant la saisie du code PIN. Renvoyez-la pour réessayer.",
+		"gone_title":                   "Ce lien a expiré",
+		"gone_hint":                    "Les liens de paiement expirent rapidement pour votre sécurité. Relancez le paiement depuis l’application pour un nouveau lien.",
+		"gone_return":                  "Retour pour continuer",
+		"gone_return_hint":             "Retournez dans l’application et choisissez Continuer vers le paiement pour un nouveau lien sécurisé.",
+		"not_found_title":              "Lien de paiement introuvable",
+		"not_found_hint":               "Vérifiez le lien ou relancez le paiement depuis l’application.",
+		"unusable_title":               "Ce lien de paiement n’est plus actif",
+		"unusable_hint":                "Demandez un nouveau lien à l’expéditeur.",
+		"error_title":                  "Un problème est survenu",
+		"error_hint":                   "Impossible de charger ce paiement. Aucun montant n’a été débité. Réessayez dans un instant.",
 	},
 }
 
@@ -472,6 +635,8 @@ func NewRenderer(secret []byte) (*Renderer, error) {
 	funcMap := template.FuncMap{
 		"t":        T,
 		"monogram": monogram,
+		"fill":     fill,
+		"dict":     dict,
 	}
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(web.Templates, "templates/*.html")
 	if err != nil {
@@ -490,6 +655,27 @@ func (r *Renderer) Render(w io.Writer, page string, data PageData) error {
 	}
 	data.Page = page
 	return t.Execute(w, data)
+}
+
+// fill replaces {name} placeholders in a translated string: fill(text,
+// "op", "M-PESA", "to", "+254 7•• ••678").
+func fill(text string, pairs ...string) string {
+	for i := 0; i+1 < len(pairs); i += 2 {
+		text = strings.ReplaceAll(text, "{"+pairs[i]+"}", pairs[i+1])
+	}
+	return text
+}
+
+// dict builds a map for passing several values to a template:
+// dict "P" .Prompt "D" $.
+func dict(pairs ...any) map[string]any {
+	m := make(map[string]any, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if k, ok := pairs[i].(string); ok {
+			m[k] = pairs[i+1]
+		}
+	}
+	return m
 }
 
 // monogram is the brand initial shown when a partition has no logo.

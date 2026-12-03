@@ -12,12 +12,18 @@
         {{template "icon_info"}}<div><span class="banner-text">{{t .Lang "reconnecting"}}</span></div>
       </div>
 
+      {{- if not .Prompt}}
       <p id="payment-instruction" class="instruction{{if not .PaymentInstruction}} hidden{{end}}" role="status">{{.PaymentInstruction}}</p>
+      {{- end}}
 
-      {{/* Waiting for the payer to approve (phone prompt, provider page). */}}
-      <div class="step step-waiting{{if ne $step "waiting"}} hidden{{end}}" id="step-waiting">
+      {{- with .Prompt}}
+      {{template "approve" (dict "P" . "D" $ "Hidden" (ne $step "waiting"))}}
+      {{- end}}
+
+      {{/* Waiting for the payer to approve (provider page, card). */}}
+      <div class="step step-waiting{{if or (ne $step "waiting") .Prompt}} hidden{{end}}" id="step-waiting">
         <div class="pulse" aria-hidden="true"><span></span></div>
-        <h2 id="confirm-title" class="step-title">{{t .Lang "waiting_title"}}</h2>
+        <h2 id="{{if .Prompt}}waiting-title{{else}}confirm-title{{end}}" class="step-title">{{t .Lang "waiting_title"}}</h2>
         <p class="step-hint">{{t .Lang "waiting_hint"}}</p>
         <a class="btn btn-primary btn-block hidden" id="continue-link" href="#"><span class="btn-label">{{t .Lang "continue"}}</span>{{template "icon_arrow"}}</a>
         <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>

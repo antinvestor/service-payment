@@ -86,6 +86,8 @@ type Receipt struct {
 	ProfileID     string       `gorm:"type:varchar(100);not null;default:''"                                                                   json:"profile_id"`
 	ContactID     string       `gorm:"type:varchar(100);not null;default:''"                                                                   json:"contact_id"`
 	Data          data.JSONMap `gorm:"type:jsonb"                                                                                              json:"data"`
+	// LinkVersion is part of the signature of the hosted links; bumping it revokes them.
+	LinkVersion int `gorm:"not null;default:1" json:"link_version"`
 }
 
 // TableName pins the table name.
@@ -112,6 +114,8 @@ type CreditNote struct {
 	LedgerTxnID string       `gorm:"type:varchar(100);not null;default:''"                                        json:"ledger_transaction_id"`
 	IssuedAt    time.Time    `gorm:"type:timestamp;not null"                                                      json:"issued_at"`
 	Data        data.JSONMap `gorm:"type:jsonb"                                                                   json:"data"`
+	// LinkVersion is part of the signature of the hosted links; bumping it revokes them.
+	LinkVersion int `gorm:"not null;default:1" json:"link_version"`
 }
 
 // TableName pins the table name.

@@ -16,27 +16,19 @@ package business
 
 import (
 	"context"
-	"net/mail"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
-	tenancyv1 "buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go/tenancy/v1"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/pkg/presentation"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
 )
 
-// Partition (tenancy) property keys an issuer's documents read. The
-// branding_* and support_* keys are the ones the hosted checkout page and
-// the sign-in pages read, so a partition is branded once everywhere.
+// Partition (tenancy) property keys billing reads for issuer details on top
+// of the shared branding keys (pkg/presentation).
 const (
-	PropBrandName         = "branding_name"
-	PropBrandLogoURL      = "branding_logo_url"
-	PropBrandPrimary      = "branding_primary_colour"
-	PropSupportEmail      = "support_email"
-	PropSupportURL        = "support_url"
 	PropLegalName         = "legal_name"
 	PropLegalAddress      = "legal_address"
 	PropTaxID             = "tax_id"
@@ -51,13 +43,11 @@ const (
 	maxIssuerText    = 200
 	maxIssuerAddress = 500
 	maxIssuerFooter  = 1000
-	maxIssuerURL     = 500
 )
 
 //nolint:gochecknoglobals // compiled once; immutable.
 var (
-	hexColourRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	prefixRe    = regexp.MustCompile(`^[A-Z0-9]{1,10}$`)
+	prefixRe = regexp.MustCompile(`^[A-Z0-9]{1,10}$`)
 )
 
 // Issuer is how an issuing partition appears on its documents. Every field
@@ -125,10 +115,8 @@ func (s StaticIssuerSource) Issuer(_ context.Context, partitionID string) Issuer
 	return out
 }
 
-// PartitionGetter reads a partition from tenancy.
-type PartitionGetter interface {
-	GetPartition(ctx context.Context, partitionID string) (*tenancyv1.PartitionObject, error)
-}
+// PartitionGetter reads a partition from tenancy (pkg/presentation's).
+type PartitionGetter = presentation.PartitionGetter
 
 // TenancyIssuerSource reads issuer details from the partition's tenancy
 // properties. A failed lookup falls back to the defaults (documents are
@@ -155,23 +143,36 @@ func (s TenancyIssuerSource) Issuer(ctx context.Context, partitionID string) Iss
 	if partition.GetProperties() != nil {
 		props = partition.GetProperties().AsMap()
 	}
-	return IssuerFromProperties(partitionID, partition.GetName(), props, s.Defaults)
+	return IssuerFromProperties(partitionID, partition.GetName(), partition.GetDomain(), props, s.Defaults)
 }
 
-// IssuerFromProperties builds issuer details from partition properties,
-// dropping any value that fails validation.
-func IssuerFromProperties(partitionID, name string, props map[string]any, defaults Issuer) Issuer {
+// IssuerFromProperties builds issuer details from partition properties.
+// Branding (name, logo, colour, support contacts) is read by
+// pkg/presentation, the same rules as the hosted checkout page; the legal
+// details and number prefixes are billing's own keys. Values that fail
+// validation are dropped.
+func IssuerFromProperties(partitionID, name, domain string, props map[string]any, defaults Issuer) Issuer {
 	out := defaults
 	out.PartitionID = partitionID
 	str := func(key string) string {
 		v, _ := props[key].(string)
 		return strings.TrimSpace(v)
 	}
-	if v := cleanText(str(PropBrandName), maxIssuerText); v != "" {
-		out.DisplayName = v
-	} else if v := cleanText(name, maxIssuerText); v != "" {
-		out.DisplayName = v
-	}
+	brand := presentation.FromPartition(name, domain, props, presentation.Defaults{
+		Presentation: presentation.Presentation{
+			DisplayName:  defaults.DisplayName,
+			LogoURL:      defaults.LogoURL,
+			Primary:      defaults.PrimaryColour,
+			SupportEmail: defaults.SupportEmail,
+			SupportURL:   defaults.SupportURL,
+		},
+	})
+	out.DisplayName = brand.DisplayName
+	out.LogoURL = brand.LogoURL
+	out.PrimaryColour = brand.Primary
+	out.SupportEmail = brand.SupportEmail
+	out.SupportURL = brand.SupportURL
+
 	if v := cleanText(str(PropLegalName), maxIssuerText); v != "" {
 		out.LegalName = v
 	}
@@ -180,20 +181,6 @@ func IssuerFromProperties(partitionID, name string, props map[string]any, defaul
 	}
 	if v := cleanText(str(PropTaxID), 50); v != "" {
 		out.TaxID = v
-	}
-	if v := str(PropBrandLogoURL); isHTTPSURL(v) {
-		out.LogoURL = v
-	}
-	if v := str(PropBrandPrimary); hexColourRe.MatchString(v) {
-		out.PrimaryColour = strings.ToLower(v)
-	}
-	if v := str(PropSupportEmail); v != "" {
-		if addr, err := mail.ParseAddress(v); err == nil && addr.Name == "" && len(addr.Address) <= maxIssuerURL {
-			out.SupportEmail = addr.Address
-		}
-	}
-	if v := str(PropSupportURL); isHTTPSURL(v) {
-		out.SupportURL = v
 	}
 	if v := cleanMultiline(str(PropDocumentFooter), maxIssuerFooter); v != "" {
 		out.Footer = v
@@ -253,12 +240,4 @@ func truncateRunes(s string, maxLen int) string {
 		return s
 	}
 	return string([]rune(s)[:maxLen])
-}
-
-func isHTTPSURL(raw string) bool {
-	if raw == "" || len(raw) > maxIssuerURL {
-		return false
-	}
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }

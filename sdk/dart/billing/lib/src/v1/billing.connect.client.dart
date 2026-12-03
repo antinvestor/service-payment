@@ -371,6 +371,115 @@ extension type BillingServiceClient (connect.Transport _transport) {
     );
   }
 
+  /// CreateInvoice creates an invoice for a product's sale (an order, a
+  /// one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  Future<v1billing.CreateInvoiceResponse> createInvoice(
+    v1billing.CreateInvoiceRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.createInvoice,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// IssueCreditNote credits part or all of an issued invoice.
+  Future<v1billing.IssueCreditNoteResponse> issueCreditNote(
+    v1billing.IssueCreditNoteRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.issueCreditNote,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// GetReceipt retrieves a receipt by ID.
+  Future<v1billing.GetReceiptResponse> getReceipt(
+    v1billing.GetReceiptRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.getReceipt,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// SearchReceipts searches for receipts.
+  Stream<v1billing.SearchReceiptsResponse> searchReceipts(
+    commonv1common.SearchRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).server(
+      specs.BillingService.searchReceipts,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// GetCreditNote retrieves a credit note by ID.
+  Future<v1billing.GetCreditNoteResponse> getCreditNote(
+    v1billing.GetCreditNoteRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.getCreditNote,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// SearchCreditNotes searches for credit notes.
+  Stream<v1billing.SearchCreditNotesResponse> searchCreditNotes(
+    commonv1common.SearchRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).server(
+      specs.BillingService.searchCreditNotes,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
   /// GrantCredit creates a prepaid credit grant for a customer.
   Future<v1billing.GrantCreditResponse> grantCredit(
     v1billing.GrantCreditRequest input, {

@@ -186,7 +186,8 @@ func (ts *SubscriptionRefundSuite) newEnvWith(
 	}
 	coll := business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,
-		resources.PlanRepo, resources.ComponentRepo, resources.BillingRunRepo, resources.PricingEngine,
+		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
+		resources.PricingEngine,
 		nil, business.CollectionLedgerAccounts{},
 		business.CollectionOptions{SettlementScheduler: settleSched, RefundWatchInterval: settleCfg.RefundWatchInterval},
 	)

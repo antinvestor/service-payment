@@ -34,6 +34,7 @@ type promptHandler struct {
 	reporter
 	credsResolver *credentials.Resolver
 	pawapayCli    client.PawapayClient
+	networks      *networks
 }
 
 // NewPromptHandler creates the queue worker for deposit (collection)
@@ -55,6 +56,7 @@ func NewPromptHandler(
 		},
 		credsResolver: credsResolver,
 		pawapayCli:    pawapayCli,
+		networks:      newNetworks(pawapayCli),
 	}
 }
 
@@ -76,7 +78,10 @@ func (h *promptHandler) lookup(
 	if d.Payer != nil {
 		provider = d.Payer.AccountDetails.Provider
 	}
-	return true, h.record(ctx, promptID, d.DepositID, d.Status, provider, d.Created, d.FailureReason)
+	return true, h.record(ctx, promptID, held{
+		providerID: d.DepositID, status: d.Status, provider: provider, created: d.Created,
+		amount: d.Amount, currency: d.Currency, failure: d.FailureReason,
+	})
 }
 
 func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
@@ -108,25 +113,30 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		return nil
 	}
 
-	phoneNumber := prompt.GetRecipient().GetContactId()
-	if phoneNumber == "" {
-		phoneNumber = prompt.GetSource().GetContactId()
+	// The payment service puts the payer's number, read from the payer's
+	// profile contact, on the source as the prompt leaves; the recipient
+	// may still carry the contact id.
+	phoneNumber := prompt.GetSource().GetContactId()
+	if digitsOnly(phoneNumber) == "" {
+		phoneNumber = prompt.GetRecipient().GetContactId()
 	}
-	extraProvider := extraString(prompt.GetExtra(), "provider")
-	provider, phoneNumber, err := resolveProvider(ctx, h.pawapayCli, creds, extraProvider, phoneNumber)
+	mmo, err := h.networks.route(ctx, creds, operationDeposit, phoneNumber,
+		extraString(prompt.GetExtra(), "provider"), prompt.GetAmount())
 	if err != nil {
 		if collection.IsUncertain(err) {
-			return fmt.Errorf("deposit %s provider prediction: %w", promptID, err)
+			return fmt.Errorf("deposit %s route: %w", promptID, err)
 		}
-		logger.WithError(err).Error("failed to resolve provider")
-		return h.fail(ctx, promptID, "", "provider_error", map[string]any{"error": err.Error()})
+		reason, extras := routeFailure(err)
+		logger.WithError(err).Warn("pawaPay cannot collect from this payer")
+		return h.fail(ctx, promptID, "", reason, extras)
 	}
+	provider := mmo.Provider
 
 	depositReq := &client.DepositRequest{
 		DepositID:            depositID,
-		Amount:               formatMoneyAmount(prompt.GetAmount()),
+		Amount:               mmo.Amount,
 		Currency:             prompt.GetAmount().GetCurrencyCode(),
-		PhoneNumber:          phoneNumber,
+		PhoneNumber:          mmo.MSISDN,
 		Provider:             provider,
 		PreAuthorisationCode: extraString(prompt.GetExtra(), "pre_authorisation_code"),
 		ClientReferenceID:    promptID,
@@ -160,5 +170,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	logger.WithField("status", resp.Status).Debug("deposit initiated")
-	return h.record(ctx, promptID, depositID, resp.Status, provider, resp.Created, nil)
+	return h.record(ctx, promptID, held{
+		providerID: depositID, status: resp.Status, provider: provider, created: resp.Created,
+	})
 }

@@ -277,7 +277,8 @@ func TestHandleDepositCallbackExtrasFromVerifiedRecord(t *testing.T) {
 	assert.Equal(t, "INSUFFICIENT_BALANCE", extras["failure_code"])
 	assert.Equal(t, "Not enough funds", extras["failure_message"])
 	assert.Equal(t, "ABC123", extras["provider_transaction_id"])
-	assert.Equal(t, "MTN_MOMO_ZMB", extras["provider"])
+	assert.Equal(t, "pawapay", extras["provider"])
+	assert.Equal(t, "MTN_MOMO_ZMB", extras["network"])
 	assert.Equal(t, "260763456789", extras["phone_number"])
 	assert.Equal(t, "prompt", extras["entity_type"])
 	assert.Equal(t, "123.45", extras["amount"], "amount must come from the verified record")
@@ -390,28 +391,90 @@ func TestHandlePayoutCallback(t *testing.T) {
 	}
 }
 
-func TestHandleRefundCallback(t *testing.T) {
-	paymentCli := &fakePaymentClient{}
-	pawapayCli := &fakePawapayClient{refund: &client.RefundStatusResult{
+func completedRefund(metadata map[string]any) *client.RefundStatusResult {
+	return &client.RefundStatusResult{
 		Status: client.SearchStatusFound,
 		Data: &client.Refund{
 			RefundID:  "11111111-1568-4140-bf2d-eb77d2b2b639",
 			Status:    client.PaymentStatusCompleted,
 			Amount:    "50",
-			Currency:  "ZMW",
+			Currency:  "zmw",
 			Country:   "ZMB",
 			Recipient: client.NewMMOParty("260763456789", "MTN_MOMO_ZMB"),
-			Metadata:  map[string]any{"paymentId": "prompt-001"},
+			Metadata:  metadata,
 		},
-	}}
-	server := newServer(paymentCli, pawapayCli)
+	}
+}
 
-	rr := postCallback(t, server, "/webhook/pawapay/refunds",
-		`{"refundId":"11111111-1568-4140-bf2d-eb77d2b2b639","status":"COMPLETED"}`)
+func TestHandleRefundCallback(t *testing.T) {
+	tests := []struct {
+		name        string
+		refund      *client.RefundStatusResult
+		deposit     *client.DepositStatusResult
+		wantPrompt  string
+		wantDeposit string
+	}{
+		{
+			name: "refund carrying our metadata is reported on its prompt",
+			refund: completedRefund(map[string]any{
+				"paymentId": "prompt-001", "entityType": "prompt", "depositId": "dep-9", "tenantId": "t1",
+			}),
+			wantPrompt:  "prompt-001",
+			wantDeposit: "dep-9",
+		},
+		{
+			name:        "refund naming only its deposit is matched through the deposit",
+			refund:      completedRefund(map[string]any{"depositId": "8917c345-4791-4285-a416-62f24b6982db"}),
+			deposit:     verifiedDeposit(client.PaymentStatusCompleted),
+			wantPrompt:  "prompt-001",
+			wantDeposit: "8917c345-4791-4285-a416-62f24b6982db",
+		},
+		{
+			name:   "refund naming nothing of ours is acknowledged unmatched",
+			refund: completedRefund(nil),
+		},
+		{
+			name: "refund of a payout is not reported on a prompt",
+			refund: completedRefund(map[string]any{
+				"paymentId": "payment-1", "entityType": "payment",
+			}),
+		},
+		{
+			name: "failed refund returns nothing",
+			refund: func() *client.RefundStatusResult {
+				r := completedRefund(map[string]any{"paymentId": "prompt-001"})
+				r.Data.Status = client.PaymentStatusFailed
+				return r
+			}(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paymentCli := &fakePaymentClient{}
+			pawapayCli := &fakePawapayClient{refund: tt.refund, deposit: tt.deposit}
+			server := newServer(paymentCli, pawapayCli)
 
-	require.Equal(t, http.StatusOK, rr.Code)
-	assert.Equal(t, "11111111-1568-4140-bf2d-eb77d2b2b639", pawapayCli.gotID, "refund is still verified")
-	assert.Nil(t, paymentCli.statusReq, "a refund must not change the original payment's status")
+			rr := postCallback(t, server, "/webhook/pawapay/refunds",
+				`{"refundId":"11111111-1568-4140-bf2d-eb77d2b2b639","status":"COMPLETED","amount":"9999"}`)
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			if tt.wantPrompt == "" {
+				assert.Nil(t, paymentCli.statusReq, "nothing is reported")
+				return
+			}
+			require.NotNil(t, paymentCli.statusReq)
+			req := paymentCli.statusReq
+			assert.Equal(t, tt.wantPrompt, req.GetId())
+			assert.Equal(t, commonv1.STATUS_SUCCESSFUL, req.GetStatus())
+			assert.Equal(t, tt.wantDeposit, req.GetExternalId())
+			extras := req.GetExtras().AsMap()
+			assert.Equal(t, "11111111-1568-4140-bf2d-eb77d2b2b639", extras["refund_id"])
+			assert.Equal(t, "50", extras["refund_amount"], "the API amount, not the callback's")
+			assert.Equal(t, "ZMW", extras["refund_currency"])
+			assert.Equal(t, "refund", extras["refund_reason"])
+			assert.Equal(t, "prompt", extras["entity_type"])
+		})
+	}
 }
 
 func TestHandleRefundCallbackRejectsUnknown(t *testing.T) {
@@ -429,6 +492,7 @@ func TestHandleDepositCallbackAmountMismatch(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     string
+		amount     string
 		metadata   map[string]any
 		wantStatus commonv1.STATUS
 		wantState  commonv1.STATE
@@ -442,25 +506,34 @@ func TestHandleDepositCallbackAmountMismatch(t *testing.T) {
 			wantState:  commonv1.STATE_ACTIVE,
 		},
 		{
-			name:       "completed with a different amount fails",
+			name:       "completed with a different amount settles for what was collected",
 			status:     client.PaymentStatusCompleted,
 			metadata:   map[string]any{"paymentId": "prompt-1", "amount": "500", "currency": "ZMW"},
-			wantStatus: commonv1.STATUS_FAILED,
-			wantState:  commonv1.STATE_INACTIVE,
+			wantStatus: commonv1.STATUS_SUCCESSFUL,
+			wantState:  commonv1.STATE_ACTIVE,
 			wantFlag:   true,
 		},
 		{
-			name:       "completed in a different currency fails",
+			name:       "completed in a different currency settles for what was collected",
 			status:     client.PaymentStatusCompleted,
 			metadata:   map[string]any{"paymentId": "prompt-1", "amount": "50", "currency": "UGX"},
-			wantStatus: commonv1.STATUS_FAILED,
-			wantState:  commonv1.STATE_INACTIVE,
+			wantStatus: commonv1.STATUS_SUCCESSFUL,
+			wantState:  commonv1.STATE_ACTIVE,
 			wantFlag:   true,
 		},
 		{
 			name:       "failed record only carries the flag",
 			status:     client.PaymentStatusFailed,
 			metadata:   map[string]any{"paymentId": "prompt-1", "amount": "500", "currency": "ZMW"},
+			wantStatus: commonv1.STATUS_FAILED,
+			wantState:  commonv1.STATE_INACTIVE,
+			wantFlag:   true,
+		},
+		{
+			name:       "completed record that moved nothing fails",
+			status:     client.PaymentStatusCompleted,
+			amount:     "0",
+			metadata:   map[string]any{"paymentId": "prompt-1", "amount": "50", "currency": "ZMW"},
 			wantStatus: commonv1.STATUS_FAILED,
 			wantState:  commonv1.STATE_INACTIVE,
 			wantFlag:   true,
@@ -476,11 +549,15 @@ func TestHandleDepositCallbackAmountMismatch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			amount := tt.amount
+			if amount == "" {
+				amount = "50"
+			}
 			paymentCli := &fakePaymentClient{}
 			pawapayCli := &fakePawapayClient{deposit: &client.DepositStatusResult{
 				Status: client.SearchStatusFound,
 				Data: &client.Deposit{
-					DepositID: "dep-1", Status: tt.status, Amount: "50", Currency: "ZMW",
+					DepositID: "dep-1", Status: tt.status, Amount: amount, Currency: "ZMW",
 					Metadata: tt.metadata,
 				},
 			}}
@@ -492,8 +569,12 @@ func TestHandleDepositCallbackAmountMismatch(t *testing.T) {
 			require.NotNil(t, paymentCli.statusReq)
 			assert.Equal(t, tt.wantStatus, paymentCli.statusReq.GetStatus())
 			assert.Equal(t, tt.wantState, paymentCli.statusReq.GetState())
-			_, flagged := paymentCli.statusReq.GetExtras().AsMap()["verification"]
+			extras := paymentCli.statusReq.GetExtras().AsMap()
+			_, flagged := extras["verification"]
 			assert.Equal(t, tt.wantFlag, flagged)
+			// The amount reported is pawaPay's API amount, never the request's.
+			assert.Equal(t, amount, extras["amount"])
+			assert.Equal(t, "ZMW", extras["currency"])
 		})
 	}
 }

@@ -462,3 +462,11 @@ func (c *client) WalletBalances(
 	}
 	return &resp, nil
 }
+
+func (c *client) PublicKeys(ctx context.Context, creds *Credentials) ([]PublicKey, error) {
+	var resp []PublicKey
+	if err := c.doRequest(ctx, creds, http.MethodGet, "/v2/public-key/http", nil, &resp, "public keys"); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}

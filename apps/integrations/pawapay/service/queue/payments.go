@@ -34,6 +34,7 @@ type paymentHandler struct {
 	reporter
 	credsResolver *credentials.Resolver
 	pawapayCli    client.PawapayClient
+	networks      *networks
 }
 
 // NewPaymentHandler creates the queue worker for payout disbursements. The
@@ -53,6 +54,7 @@ func NewPaymentHandler(
 		},
 		credsResolver: credsResolver,
 		pawapayCli:    pawapayCli,
+		networks:      newNetworks(pawapayCli),
 	}
 }
 
@@ -74,7 +76,10 @@ func (h *paymentHandler) lookup(
 	if p.Recipient != nil {
 		provider = p.Recipient.AccountDetails.Provider
 	}
-	return true, h.record(ctx, paymentID, p.PayoutID, p.Status, provider, p.Created, p.FailureReason)
+	return true, h.record(ctx, paymentID, held{
+		providerID: p.PayoutID, status: p.Status, provider: provider, created: p.Created,
+		amount: p.Amount, currency: p.Currency, failure: p.FailureReason,
+	})
 }
 
 func (h *paymentHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
@@ -106,22 +111,23 @@ func (h *paymentHandler) Handle(ctx context.Context, headers map[string]string, 
 		return nil
 	}
 
-	phoneNumber := payment.GetRecipient().GetContactId()
-	extraProvider := extraString(payment.GetExtra(), "provider")
-	provider, phoneNumber, err := resolveProvider(ctx, h.pawapayCli, creds, extraProvider, phoneNumber)
+	mmo, err := h.networks.route(ctx, creds, operationPayout, payment.GetRecipient().GetContactId(),
+		extraString(payment.GetExtra(), "provider"), payment.GetAmount())
 	if err != nil {
 		if collection.IsUncertain(err) {
-			return fmt.Errorf("payout %s provider prediction: %w", paymentID, err)
+			return fmt.Errorf("payout %s route: %w", paymentID, err)
 		}
-		logger.WithError(err).Error("failed to resolve provider")
-		return h.fail(ctx, paymentID, "", "provider_error", map[string]any{"error": err.Error()})
+		reason, extras := routeFailure(err)
+		logger.WithError(err).Warn("pawaPay cannot pay out to this recipient")
+		return h.fail(ctx, paymentID, "", reason, extras)
 	}
+	provider := mmo.Provider
 
 	payoutReq := &client.PayoutRequest{
 		PayoutID:          payoutID,
-		Amount:            formatMoneyAmount(payment.GetAmount()),
+		Amount:            mmo.Amount,
 		Currency:          payment.GetAmount().GetCurrencyCode(),
-		PhoneNumber:       phoneNumber,
+		PhoneNumber:       mmo.MSISDN,
 		Provider:          provider,
 		ClientReferenceID: paymentID,
 		CustomerMessage:   sanitizeCustomerMessage(extraString(payment.GetExtra(), "customer_message")),
@@ -154,5 +160,7 @@ func (h *paymentHandler) Handle(ctx context.Context, headers map[string]string, 
 	}
 
 	logger.WithField("status", resp.Status).Debug("payout initiated")
-	return h.record(ctx, paymentID, payoutID, resp.Status, provider, resp.Created, nil)
+	return h.record(ctx, paymentID, held{
+		providerID: payoutID, status: resp.Status, provider: provider, created: resp.Created,
+	})
 }

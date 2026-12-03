@@ -167,6 +167,16 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 				methods[idx] = o
 				continue
 			}
+			// An entry for a listed route in the instrument class of that
+			// route's derived method takes the derived method's place, so a
+			// deployment naming the method its products ask for (e.g.
+			// mobile_money on pawapay) does not also offer it as the route's key.
+			if idx, ok := derivedFor(methods, seen, o); ok {
+				delete(seen, methods[idx].Key)
+				seen[o.Key] = idx
+				methods[idx] = o
+				continue
+			}
 			seen[o.Key] = len(methods)
 			methods = append(methods, o)
 		}
@@ -180,6 +190,20 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 		return nil, errors.New("method registry is empty: set CHECKOUT_ROUTES or CHECKOUT_METHODS")
 	}
 	return &MethodRegistry{Methods: methods}, nil
+}
+
+// derivedFor finds the method CHECKOUT_ROUTES derived for override o's
+// route and instrument class, when it is still the derived entry.
+func derivedFor(methods []Method, seen map[string]int, o Method) (int, bool) {
+	p, ok := collection.ProviderByRoute(o.Route)
+	if !ok || !strings.EqualFold(o.MethodType, p.MethodType) {
+		return 0, false
+	}
+	idx, ok := seen[p.MethodKey]
+	if !ok || methods[idx].Route != p.Route {
+		return 0, false
+	}
+	return idx, true
 }
 
 // defaultMethodName labels a method configured without a name by its

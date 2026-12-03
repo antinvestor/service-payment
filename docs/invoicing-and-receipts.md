@@ -179,7 +179,8 @@ document chain, one numbering scheme per type, and one API for products.
   money paid beyond the charge, which does **not** reduce what the invoice
   charges (`amount_credited` grows by `amount - overpayment_amount` only).
   Cash refunds are capped at the money received (`amount_paid` less cash
-  already refunded); adjustments and cancellations stay capped at what the
+  already refunded), which also lets an invoice paid in full and then
+  adjusted down refund what it holds beyond the new charge; adjustments and cancellations stay capped at what the
   invoice still charges. Billing's refund watcher applies the same room.
 - *Amounts must fit the currency.* Billing never rounds a caller's amount:
   a unit price, discount, credit note amount or recorded payment with more
@@ -342,10 +343,11 @@ the credit notes reach the invoice total for a subscription invoice.
   nothing: the product sends its own branded message and links to
   billing's hosted URL, so the buyer never gets the same document twice.
   It never renders its own receipt. With `deliver = true`, billing sends
-  them all, except the invoice of a **cash sale** (`payment_terms_days =
-  0`, issued and paid in one flow, §3.2), whose customer gets the receipt
-  only. Billing's own invoices (subscriptions, renewals) always have their
-  receipts and credit notes delivered; their invoices are not sent.
+  them all; a sale paid at once (§3.2) sets `data.deliver_invoice =
+  false` as well, so its customer gets the receipt (and any credit note)
+  but not the invoice. Billing's own invoices (subscriptions, renewals)
+  always have their receipts and credit notes delivered; their invoices
+  are not sent.
 - **Anonymous customers.** A walk-in or back-office sale may have no
   profile and no contact. `CreateInvoice` then takes the customer's name
   and/or reference in `data.customer_name` / `data.customer_reference`,

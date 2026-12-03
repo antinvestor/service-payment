@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -472,11 +473,12 @@ func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) 
 }
 
 // deliverInvoice queues an issued invoice for delivery when its creator
-// asked for it (product invoices created with deliver = true). A cash sale
-// (payment terms of 0 days: issued and paid in one flow) is not sent: its
-// customer receives the receipt, and the invoice stays on its hosted page.
+// asked for it (product invoices created with deliver = true), unless the
+// creator asked for its receipts and credit notes only
+// (data.deliver_invoice = false: a sale paid at once, whose customer gets
+// the receipt; the invoice stays on its hosted page).
 func (e *invoiceEngine) deliverInvoice(ctx context.Context, inv *models.Invoice) {
-	if want, _ := inv.Data[InvoiceDataDeliver].(bool); !want || inv.State == models.InvoiceStateDraft || isCashSale(inv) {
+	if want, _ := inv.Data[InvoiceDataDeliver].(bool); !want || inv.State == models.InvoiceStateDraft || !deliversInvoice(inv) {
 		return
 	}
 	RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
@@ -499,8 +501,20 @@ func deliversDocuments(inv *models.Invoice) bool {
 	return want
 }
 
-// isCashSale reports a product's invoice issued with payment terms of 0
-// days: issued and paid in one flow.
-func isCashSale(inv *models.Invoice) bool {
-	return inv.SourceType != "" && inv.PaymentTermsDays != nil && *inv.PaymentTermsDays == 0
+// InvoiceDataDeliverInvoice, set false in a product's CreateInvoice data,
+// keeps billing from sending the invoice itself while its receipts and
+// credit notes are still delivered (deliver = true).
+const InvoiceDataDeliverInvoice = "deliver_invoice"
+
+// deliversInvoice reports whether the invoice document itself is sent
+// (data.deliver_invoice is not false; a bool or the string "false").
+func deliversInvoice(inv *models.Invoice) bool {
+	switch v := inv.Data[InvoiceDataDeliverInvoice].(type) {
+	case bool:
+		return v
+	case string:
+		return !strings.EqualFold(strings.TrimSpace(v), "false")
+	default:
+		return true
+	}
 }

@@ -241,7 +241,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 	}
 	// A recorded payment is the caller's figure and is never rounded; money
 	// the platform saw is receipted as it moved.
-	if !platform {
+	if !platform && ev.Amount != nil {
 		if err = requireRepresentable("payment amount", amount, inv.Currency); err != nil {
 			return nil, err
 		}
@@ -346,7 +346,7 @@ func creditRoom(tx *gorm.DB, inv *models.Invoice, cashRefund bool) (charge, over
 		charge = decimalx.Zero()
 	}
 	overpaid = decimalx.Zero()
-	if !cashRefund || !inv.Overpaid {
+	if !cashRefund {
 		return charge, overpaid, nil
 	}
 	var refunded struct{ Total *decimalx.Decimal }

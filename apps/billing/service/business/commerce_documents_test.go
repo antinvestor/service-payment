@@ -65,9 +65,9 @@ func sentTemplates(env *deliveryEnv) []string {
 
 // A product's invoice decides whether billing sends its documents: created
 // without deliver, neither the invoice nor its receipts and credit notes
-// are sent (the product tells its customer itself); a cash sale with
-// deliver gets the receipt, not the invoice; billing's own invoices keep
-// sending receipts.
+// are sent (the product tells its customer itself); a sale with
+// deliver and data.deliver_invoice = false gets the receipt, not the
+// invoice; billing's own invoices keep sending receipts.
 func (ts *DocumentsSuite) TestDelivery_FollowsTheInvoiceDeliverFlag() {
 	cases := []struct {
 		name string
@@ -89,11 +89,32 @@ func (ts *DocumentsSuite) TestDelivery_FollowsTheInvoiceDeliverFlag() {
 			want: []string{documents.InvoiceIssued, documents.ReceiptIssued, documents.CreditNoteIssued},
 		},
 		{
-			name: "deliver on a cash sale: the receipt and credit note, not the invoice",
+			name: "deliver without the invoice: the receipt and credit note only",
 			req: func() *billingv1.CreateInvoiceRequest {
 				r := orderRequest("sale-" + util.IDString())
 				r.Deliver = true
 				r.PaymentTermsDays = 0
+				r.Data, _ = structpb.NewStruct(map[string]any{"deliver_invoice": "false"})
+				return r
+			},
+			want: []string{documents.ReceiptIssued, documents.CreditNoteIssued},
+		},
+		{
+			name: "deliver with payment terms of 0 days still sends the invoice",
+			req: func() *billingv1.CreateInvoiceRequest {
+				r := orderRequest("sale-" + util.IDString())
+				r.Deliver = true
+				r.PaymentTermsDays = 0
+				return r
+			},
+			want: []string{documents.InvoiceIssued, documents.ReceiptIssued, documents.CreditNoteIssued},
+		},
+		{
+			name: "deliver_invoice as a bool",
+			req: func() *billingv1.CreateInvoiceRequest {
+				r := orderRequest("sale-" + util.IDString())
+				r.Deliver = true
+				r.Data, _ = structpb.NewStruct(map[string]any{"deliver_invoice": false})
 				return r
 			},
 			want: []string{documents.ReceiptIssued, documents.CreditNoteIssued},
@@ -228,6 +249,8 @@ func (ts *DocumentsSuite) TestCreditNote_RefundsAnOverpayment() {
 		cn, after, err := refund(prompts[1], "10", "re-dup")
 		require.NoError(t, err)
 		assert.True(t, ten.Equal(decimalx.DerefOr(cn.OverpaymentAmount, decimalx.Zero())), "the duplicate payment goes back")
+		require.Error(t, env.exec("UPDATE credit_notes SET overpayment_amount = 0 WHERE id = ?", cn.GetID()),
+			"the overpayment part is written once")
 		assert.True(t, decimalx.DerefOr(after.AmountCredited, decimalx.Zero()).IsZero(), "the charge stands")
 		assert.Equal(t, models.InvoiceStatePaid, after.State)
 
@@ -241,6 +264,32 @@ func (ts *DocumentsSuite) TestCreditNote_RefundsAnOverpayment() {
 		_, after, err = refund(prompts[0], "6", "re-rest")
 		require.NoError(t, err)
 		assert.True(t, ten.Equal(decimalx.DerefOr(after.AmountCredited, decimalx.Zero())))
+	})
+}
+
+// An invoice paid in full and then adjusted down holds money beyond its
+// charge without being flagged overpaid: that money can still be refunded.
+func (ts *DocumentsSuite) TestCreditNote_RefundAfterAnAdjustment() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep, business.Issuer{})
+		inv := env.issued(t, "10.00")
+		promptID := "prompt-" + util.IDString()
+		_, _, err := env.engine.RecordPayment(env.ctx, inv.GetID(), business.PaymentEvidence{
+			Kind: models.ReceiptKindPayment, PromptID: promptID,
+		})
+		require.NoError(t, err)
+		_, _, err = env.engine.IssueCreditNote(env.ctx, inv.GetID(), business.CreditNoteInput{
+			Reason: models.CreditNoteReasonAdjustment, Amount: money(t, "4"), Reference: "discount",
+		})
+		require.NoError(t, err)
+
+		cn, after, err := env.engine.IssueCreditNote(env.ctx, inv.GetID(), business.CreditNoteInput{
+			Reason: models.CreditNoteReasonRefund, Amount: money(t, "10"), Reference: "re-all",
+			PromptID: promptID, RefundID: "re-all",
+		})
+		require.NoError(t, err, "the whole payment can go back: 4 held beyond the charge, 6 of charge")
+		assert.True(t, money(t, "4").Equal(decimalx.DerefOr(cn.OverpaymentAmount, decimalx.Zero())))
+		assert.True(t, money(t, "10").Equal(decimalx.DerefOr(after.AmountCredited, decimalx.Zero())))
 	})
 }
 

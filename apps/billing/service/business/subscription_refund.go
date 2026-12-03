@@ -555,16 +555,12 @@ func (w *subscriptionRefundWatcher) creditRefund(
 }
 
 // refundRoom is how much refunds may still credit on invoice: what it
-// still charges, plus, on an overpaid invoice, the money received beyond
-// that and not yet refunded (issueCreditNoteInTx re-checks it under the
+// still charges, plus the money received beyond that and not yet refunded (issueCreditNoteInTx re-checks it under the
 // invoice lock).
 func refundRoom(invoice *models.Invoice, notes []*models.CreditNote) decimalx.Decimal {
 	charge := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
 	if charge.IsNegative() {
 		charge = decimalx.Zero()
-	}
-	if !invoice.Overpaid {
-		return charge
 	}
 	refunded := decimalx.Zero()
 	for _, cn := range notes {

@@ -144,14 +144,14 @@ func (c *client) doRequest(
 		"response": string(respBody),
 	}).Debug(logType + " response")
 
-	if resp.StatusCode >= http.StatusInternalServerError {
-		// A 5xx says nothing about whether pawaPay applied the request.
-		return collection.Uncertain(
-			fmt.Errorf("%s failed with status %d: %s", logType, resp.StatusCode, string(respBody)),
-		)
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("%s failed with status %d: %s", logType, resp.StatusCode, string(respBody))
+		apiErr := &APIError{Operation: logType, Status: resp.StatusCode, Body: string(respBody)}
+		if apiErr.Transient() {
+			// A 5xx says nothing about whether pawaPay applied the request;
+			// a timeout or rate limit is worth retrying.
+			return collection.Uncertain(apiErr)
+		}
+		return apiErr
 	}
 
 	if err = json.Unmarshal(respBody, result); err != nil {

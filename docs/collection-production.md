@@ -209,12 +209,29 @@ the number's (M-Pesa Kenya: KES).
 | `PAWAPAY_ENVIRONMENT` | `sandbox` (`api.sandbox.pawapay.io`) or `production` (`api.pawapay.io`) |
 | `PAWAPAY_CALLBACK_BASE_URL` | Public origin the callbacks are registered on, e.g. `https://api.stawi.org` (plus any path prefix the gateway strips); signatures cover its host and path |
 | `PAWAPAY_REQUIRE_SIGNED_CALLBACKS` | `true` once "signed callbacks" is on in the dashboard |
-| `PAWAPAY_SIGNATURE_KEY_ID` / `PAWAPAY_PRIVATE_KEY_PEM` | Optional: sign our financial requests (ECDSA P-256) when the account enforces signed requests |
+| `PAWAPAY_SIGNATURE_KEY_ID` / `PAWAPAY_PRIVATE_KEY_PEM` | Sign our financial requests (RFC-9421, `ecdsa-p256-sha256`, PKCS#8 or SEC1 P-256 key; the key id pawaPay assigns when the public key is uploaded to the dashboard). Both set: every POST is signed; required once the account accepts only signed requests |
 | `QUEUE_PAWAPAY_PROMPT_URI` | Must be the `pawapay` entry in `INITIATE_PROMPT_ROUTE_URIS` |
 | `QUEUE_PAWAPAY_PAYMENT_URI` | Payout queue (route `pawapay` in `PAYMENT_ROUTES`, when payouts are enabled) |
 
 `PAWAPAY_PROVIDER` and `PAWAPAY_COUNTRY` are gone: the operator comes from
 each payer's number.
+
+**Capability.** `GET /capability` on the worker (not routed publicly)
+answers what the account collects now, derived from the cached active
+configuration (deposits not `CLOSED`): `{"route":"pawapay",
+"method_type":"mobile_money","localities":[{"country":"GH","prefix":"233",
+"currencies":["GHS"]},…]}`. Checkout reads it so pawaPay is offered, first,
+exactly where the account is active.
+
+**Errors.** A timeout, rate limit (408, 425, 429) or 5xx from pawaPay is an
+unknown outcome: the prompt is redelivered. A refused token (401, 403)
+fails the prompt with `credentials_error`; a number pawaPay cannot read
+(400, 422 on predict-provider) with `invalid_number`. Amounts with more
+than two decimals fail `amount_precision` (never rounded).
+
+**Signature freshness.** A callback signature past its `expires` (or, with
+none, `created` older than 5 minutes) is refused. An unknown key id
+refetches pawaPay's keys at most once every 5 minutes.
 
 **Dashboard setup** (sandbox first, then production):
 
@@ -222,10 +239,15 @@ each payer's number.
   `https://<public host>/webhook/pawapay/deposits`,
   `/webhook/pawapay/refunds`, `/webhook/pawapay/payouts`.
 - Enable signed callbacks, then set `PAWAPAY_REQUIRE_SIGNED_CALLBACKS=true`.
-- Countries and operators to activate: Kenya `MPESA_KEN` (KES), Ghana
-  `MTN_MOMO_GHA`, `VODAFONE_GHA`, `AIRTELTIGO_GHA` (GHS), Uganda
-  `MTN_MOMO_UGA`, `AIRTEL_OAPI_UGA` (UGX), for deposits and refunds
-  (payouts when used). Prices must sit inside each operator's limits.
+- Countries and operators: whatever pawaPay activates for deposits and
+  refunds is served (the capability follows it). The Stawi sandbox account
+  (2026-12-04) has Ghana, Uganda, Nigeria (NGN), Tanzania, Rwanda, Zambia,
+  Francophone West/Central Africa, DRC, Ethiopia, Malawi, Mozambique,
+  Sierra Leone and Zimbabwe, but **not Kenya**: ask pawaPay to activate
+  `MPESA_KEN` (KES); until then Kenyan payers pay mobile money through
+  Fincra. Prices must sit inside each operator's limits.
+- Upload the request-signing public key; set the key id pawaPay assigns as
+  `PAWAPAY_SIGNATURE_KEY_ID`.
 - Allow the production callback source IPs at the gateway if it filters
   (pawaPay publishes them).
 
@@ -816,30 +838,21 @@ Fincra settings:
 
 #### pawaPay first: mobile money, card on Fincra
 
-The production configuration makes pawaPay the mobile money rail and keeps
-Fincra for card. `CHECKOUT_ROUTES=pawapay,fincra` and `CHECKOUT_METHODS`
-(on one line):
-
-```json
-[
-  {"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",
-   "currencies":["KES","GHS","UGX"],"countries":["KE","GH","UG"],"prefixes":["254","233","256"]},
-  {"key":"card","name":"Card","route":"fincra","method_type":"card",
-   "currencies":["USD","NGN","ZAR"],"redirect":true}
-]
-```
-
-- `mobile_money` on `pawapay` takes the place of the method `pawapay` would
-  derive from `CHECKOUT_ROUTES`, so the rail is offered once, under the key
-  products ask for. Add a currency (and its country and prefix) here when a
-  product prices in it and pawaPay has it active.
-- Payment service: `INITIATE_PROMPT_ROUTE_URIS` has `pawapay` and `fincra`.
-- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` renews on pawaPay.
+The production configuration makes pawaPay the mobile money rail where it
+serves the payer's number, keeps Fincra's hosted mobile money as the
+alternative everywhere else (Kenya until pawaPay activates M-Pesa Kenya on
+the account), and Fincra for card. Where pawaPay is offered follows the
+account's live active configuration: the worker serves it at
+`GET /capability` (in-cluster; `collection.Capability`: country, prefix and
+currencies per active deposit country). The checkout `CHECKOUT_METHODS`
+that reads it is in the checkout method-ordering change; until then a
+`mobile_money` entry on route `pawapay` with explicit `currencies`,
+`countries` and `prefixes` works as below.
 
 `TestLocalityCheckout_*ThroughPawapay` and `TestPawapay*` in
 `apps/default/service/ledgerposting` run it end to end (checkout, payment
 service, pawaPay worker and signed webhook against the pawaPay fake, ledger)
-for KES M-Pesa and GHS MTN, another collected amount, a declined PIN, a
+for KES M-Pesa (as on an account with Kenya active) and GHS MTN, another collected amount, a declined PIN, a
 redelivered callback, a dashboard refund and a renewal PIN request.
 
 `apps/default/service/ledgerposting` `TestLocalityCheckout_*ThroughFincra*`

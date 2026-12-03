@@ -16,6 +16,7 @@ package handlers_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,4 +182,32 @@ func TestDepositCallbackForgedBodyCannotSettle(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.NotNil(t, e.payments.statusReq)
 	assert.Equal(t, commonv1.STATUS_IN_PROCESS, e.payments.statusReq.GetStatus(), "the API says it is not complete")
+}
+
+// TestUnknownKeyIDsCannotDriveKeyFetches: callbacks naming made-up key ids
+// fetch pawaPay's keys at most once per refetch window.
+func TestUnknownKeyIDsCannotDriveKeyFetches(t *testing.T) {
+	e := newSignedEnv(t)
+	server := e.server(callbackBase, false)
+	publicURL := callbackBase + "/webhook/pawapay/deposits"
+
+	for i := range 5 {
+		req := e.fake.SignedCallback(publicURL, e.fake.DepositCallback(e.depositID), e.now)
+		req.Header.Set("Signature-Input", strings.Replace(req.Header.Get("Signature-Input"),
+			pawapaytest.KeyID, fmt.Sprintf("HTTP_EC_P256_KEY:%d", 10+i), 1))
+		rr := serve(server, req)
+		require.Equal(t, http.StatusUnauthorized, rr.Code)
+	}
+
+	fetches := 0
+	for _, call := range e.fake.Calls {
+		if call == "GET /v2/public-key/http" {
+			fetches++
+		}
+	}
+	assert.Equal(t, 1, fetches, "one key fetch for five unknown key ids")
+
+	// The real key is still accepted (it was cached by that one fetch).
+	rr := serve(server, e.fake.SignedCallback(publicURL, e.fake.DepositCallback(e.depositID), e.now))
+	assert.Equal(t, http.StatusOK, rr.Code)
 }

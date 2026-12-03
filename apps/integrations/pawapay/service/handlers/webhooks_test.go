@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/handlers"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,14 +39,18 @@ type fakePaymentClient struct {
 	paymentv1connect.PaymentServiceClient
 
 	statusReq *commonv1.StatusUpdateRequest
+	tenantID  string
 	err       error
 }
 
 func (f *fakePaymentClient) StatusUpdate(
-	_ context.Context,
+	ctx context.Context,
 	req *commonv1.StatusUpdateRequest,
 ) (*commonv1.StatusUpdateResponse, error) {
 	f.statusReq = req
+	if claims := security.ClaimsFromContext(ctx); claims != nil {
+		f.tenantID = claims.GetTenantID()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -588,4 +593,25 @@ func TestHandleDepositCallbackBodyLimit(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Nil(t, paymentCli.statusReq)
+}
+
+// TestRefundTenancyComesOnlyFromVerifiedRecords: the callback URL's query
+// is unsigned, so a refund never takes its tenancy from it.
+func TestRefundTenancyComesOnlyFromVerifiedRecords(t *testing.T) {
+	paymentCli := &fakePaymentClient{}
+	pawapayCli := &fakePawapayClient{
+		refund: completedRefund(map[string]any{
+			"paymentId": "prompt-001", "depositId": "8917c345-4791-4285-a416-62f24b6982db",
+		}),
+		deposit: verifiedDeposit(client.PaymentStatusCompleted),
+	}
+	server := newServer(paymentCli, pawapayCli)
+
+	rr := postCallback(t, server, "/webhook/pawapay/refunds?tenant_id=evil&partition_id=evil",
+		`{"refundId":"11111111-1568-4140-bf2d-eb77d2b2b639"}`)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.NotNil(t, paymentCli.statusReq)
+	assert.Equal(t, "prompt-001", paymentCli.statusReq.GetId())
+	assert.Equal(t, "t1", paymentCli.tenantID, "tenancy of the refunded deposit, not the query")
 }

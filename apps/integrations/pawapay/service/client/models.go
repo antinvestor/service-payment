@@ -15,6 +15,8 @@
 package client
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -482,4 +484,27 @@ func Settled(status, amount string) commonv1.STATUS {
 	default:
 		return commonv1.STATUS_IN_PROCESS
 	}
+}
+
+// APIError is a non-2xx answer from the pawaPay API.
+type APIError struct {
+	Operation string
+	Status    int
+	Body      string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s failed with status %d: %s", e.Operation, e.Status, e.Body)
+}
+
+// Transient reports an answer that may succeed on retry: a 5xx (the outcome
+// is unknown), a request timeout or a rate limit.
+func (e *APIError) Transient() bool {
+	return e.Status >= http.StatusInternalServerError || e.Status == http.StatusRequestTimeout ||
+		e.Status == http.StatusTooEarly || e.Status == http.StatusTooManyRequests
+}
+
+// Unauthorized reports an answer refusing our credentials.
+func (e *APIError) Unauthorized() bool {
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
 }

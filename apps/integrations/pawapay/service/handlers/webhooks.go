@@ -44,8 +44,12 @@ import (
 // maxWebhookBody bounds a callback body; pawaPay callbacks are small JSON.
 const maxWebhookBody = 1 << 20
 
-// publicKeyTTL is how long pawaPay's callback-signing keys are reused.
-const publicKeyTTL = time.Hour
+// publicKeyTTL is how long pawaPay's callback-signing keys are reused;
+// publicKeyRefetch is the least time between two key fetches.
+const (
+	publicKeyTTL     = time.Hour
+	publicKeyRefetch = 5 * time.Minute
+)
 
 // PawapayWebhookServer handles pawaPay callback webhooks.
 //
@@ -68,6 +72,7 @@ type PawapayWebhookServer struct {
 	callbackBase  *url.URL
 	requireSigned bool
 	publicKeys    cache.Cache[string, string]
+	confCache     *client.ConfigurationCache
 	now           func() time.Time
 }
 
@@ -103,6 +108,7 @@ func NewPawapayWebhookServer(
 		credsResolver: credsResolver,
 		metrics:       integrationobs.NewMetrics("pawapay"),
 		publicKeys:    cache.NewGenericCache[string, string](cache.NewInMemoryCache(), nil),
+		confCache:     client.NewConfigurationCache(pawapayCli),
 		now:           time.Now,
 	}
 	for _, opt := range opts {
@@ -117,6 +123,7 @@ func (s *PawapayWebhookServer) NewRouterV1() *http.ServeMux {
 	mux.HandleFunc("/webhook/pawapay/deposits", s.HandleDepositCallback)
 	mux.HandleFunc("/webhook/pawapay/payouts", s.HandlePayoutCallback)
 	mux.HandleFunc("/webhook/pawapay/refunds", s.HandleRefundCallback)
+	mux.HandleFunc(collection.CapabilityPath, s.HandleCapability)
 	return mux
 }
 
@@ -269,11 +276,14 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 		return
 	}
 
-	ctx, tenancyOK := injectTenant(r, metadata)
-	if !tenancyOK {
-		logger.Error("callback query tenant conflicts with verified payment tenant, rejecting")
-		http.Error(w, "tenant mismatch", http.StatusForbidden)
-		return
+	// Tenancy only from the verified records, never from the callback URL's
+	// query (unsigned); the payment service takes the prompt owner's anyway.
+	ctx := r.Context()
+	if tenantID := metadataString(metadata, "tenantId", ""); tenantID != "" {
+		claims := &security.AuthenticationClaims{
+			TenantID: tenantID, PartitionID: metadataString(metadata, "partitionId", ""),
+		}
+		ctx = claims.ClaimsToContext(ctx)
 	}
 	extras := data.JSONMap{
 		events.ExtraEntityType:         events.EntityTypePrompt,
@@ -307,7 +317,8 @@ func (s *PawapayWebhookServer) refundedPrompt(
 ) (string, string, map[string]any, error) {
 	depositID := metadataString(refund.Metadata, "depositId", "")
 	if id := metadataString(refund.Metadata, "paymentId", ""); id != "" &&
-		metadataString(refund.Metadata, "entityType", events.EntityTypePrompt) == events.EntityTypePrompt {
+		metadataString(refund.Metadata, "entityType", events.EntityTypePrompt) == events.EntityTypePrompt &&
+		(metadataString(refund.Metadata, "tenantId", "") != "" || depositID == "") {
 		return id, depositID, refund.Metadata, nil
 	}
 	if depositID == "" {
@@ -472,15 +483,23 @@ func (s *PawapayWebhookServer) checkSignature(
 func (s *PawapayWebhookServer) publicKey(
 	ctx context.Context, creds *client.Credentials, keyID string,
 ) (*ecdsa.PublicKey, error) {
-	cacheKey := creds.ResolveBaseURL() + "|" + keyID
-	pemKey, found, err := s.publicKeys.Get(ctx, cacheKey)
+	base := creds.ResolveBaseURL()
+	pemKey, found, err := s.publicKeys.Get(ctx, base+"|"+keyID)
 	if err != nil || !found {
+		// An unknown key id refetches the keys (pawaPay rotated them) at
+		// most once per publicKeyRefetch, so unauthenticated callers with
+		// made-up key ids cannot drive calls to pawaPay with our token.
+		if recent, _, _ := s.publicKeys.Get(ctx, base+"|fetched"); recent != "" {
+			return nil, fmt.Errorf("%w: unknown key id %q", client.ErrInvalidCallbackSignature, keyID)
+		}
+		_ = s.publicKeys.Set(ctx, base+"|fetched", "1", publicKeyRefetch)
 		keys, fetchErr := s.pawapayCli.PublicKeys(ctx, creds)
 		if fetchErr != nil {
+			_ = s.publicKeys.Delete(ctx, base+"|fetched")
 			return nil, fetchErr
 		}
 		for _, k := range keys {
-			_ = s.publicKeys.Set(ctx, creds.ResolveBaseURL()+"|"+k.ID, k.Key, publicKeyTTL)
+			_ = s.publicKeys.Set(ctx, base+"|"+k.ID, k.Key, publicKeyTTL)
 			if k.ID == keyID {
 				pemKey, found = k.Key, true
 			}

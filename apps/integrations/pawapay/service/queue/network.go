@@ -16,17 +16,14 @@ package queue
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
-	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
-	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/util/decimalx"
 )
 
@@ -35,10 +32,6 @@ const (
 	operationDeposit = "DEPOSIT"
 	operationPayout  = "PAYOUT"
 )
-
-// activeConfTTL is how long the account's active configuration is reused.
-// pawaPay changes it only when a provider is activated, limited or closed.
-const activeConfTTL = 10 * time.Minute
 
 // Reasons a payment cannot go through pawaPay for its payer; each is a
 // permanent outcome (the prompt fails, the product falls back).
@@ -72,14 +65,11 @@ type mmoRoute struct {
 // countries and operators pawaPay has activated are served.
 type networks struct {
 	cli  client.PawapayClient
-	conf cache.Cache[string, *client.ActiveConfiguration]
+	conf *client.ConfigurationCache
 }
 
 func newNetworks(cli client.PawapayClient) *networks {
-	return &networks{
-		cli:  cli,
-		conf: cache.NewGenericCache[string, *client.ActiveConfiguration](cache.NewInMemoryCache(), nil),
-	}
+	return &networks{cli: cli, conf: client.NewConfigurationCache(cli)}
 }
 
 // route resolves the operator for phone and validates the money against it.
@@ -101,13 +91,15 @@ func (n *networks) route(
 
 	prediction, err := n.cli.PredictProvider(ctx, creds, number)
 	if err != nil {
-		if collection.IsUncertain(err) {
-			return nil, fmt.Errorf("predict provider: %w", err)
+		var apiErr *client.APIError
+		if !collection.IsUncertain(err) && errors.As(err, &apiErr) &&
+			(apiErr.Status == http.StatusBadRequest || apiErr.Status == http.StatusUnprocessableEntity) {
+			return nil, &routeError{reason: reasonInvalidNumber, msg: err.Error()}
 		}
-		return nil, &routeError{reason: reasonInvalidNumber, msg: err.Error()}
+		return nil, fmt.Errorf("predict provider: %w", err)
 	}
 
-	conf, err := n.activeConfiguration(ctx, creds, operation)
+	conf, err := n.conf.Get(ctx, creds, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -149,24 +141,6 @@ func (n *networks) route(
 	}, nil
 }
 
-// activeConfiguration reads the account's configuration for one operation,
-// cached per credentials.
-func (n *networks) activeConfiguration(
-	ctx context.Context, creds *client.Credentials, operation string,
-) (*client.ActiveConfiguration, error) {
-	sum := sha256.Sum256([]byte(creds.ResolveBaseURL() + "|" + creds.APIToken))
-	key := hex.EncodeToString(sum[:8]) + "|" + operation
-	if conf, found, err := n.conf.Get(ctx, key); err == nil && found && conf != nil {
-		return conf, nil
-	}
-	conf, err := n.cli.ActiveConfiguration(ctx, creds, "", operation)
-	if err != nil {
-		return nil, fmt.Errorf("active configuration: %w", err)
-	}
-	_ = n.conf.Set(ctx, key, conf, activeConfTTL) // a cache miss only costs a lookup
-	return conf, nil
-}
-
 func findCountry(conf *client.ActiveConfiguration, country string) *client.CountryConfig {
 	for i := range conf.Countries {
 		if strings.EqualFold(conf.Countries[i].Country, country) {
@@ -204,9 +178,13 @@ func operationFor(provider *client.ProviderConfig, currency, operation string) (
 // operator's decimals and limits. A fractional amount is never rounded on
 // an operator that takes whole units: the payer would pay another amount.
 func providerAmount(money *commonv1.Money, op client.OperationConfig) (string, error) {
+	if money.GetNanos()%nanosPerCent != 0 {
+		return "", &routeError{reason: reasonAmountPrecision,
+			msg: fmt.Sprintf("amount %d.%09d has more than two decimals", money.GetUnits(), money.GetNanos())}
+	}
 	amount := formatMoneyAmount(money)
 	value, err := decimalx.NewFromString(amount)
-	if err != nil {
+	if err != nil || !value.IsPositive() {
 		return "", &routeError{reason: reasonAmountOutOfRange, msg: fmt.Sprintf("amount %q", amount)}
 	}
 	if strings.EqualFold(op.DecimalsInAmount, "NONE") && strings.Contains(amount, ".") {
@@ -229,6 +207,10 @@ func routeFailure(err error) (string, map[string]any) {
 	var re *routeError
 	if errors.As(err, &re) {
 		return re.reason, map[string]any{"failure_code": re.reason, "failure_message": re.msg}
+	}
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) && apiErr.Unauthorized() {
+		return "credentials_error", map[string]any{"failure_code": "credentials_error", "error": err.Error()}
 	}
 	return "provider_error", map[string]any{"error": err.Error()}
 }

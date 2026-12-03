@@ -43,6 +43,9 @@ var (
 // accepted, for clock drift between pawaPay and us.
 const signatureClockSkew = 30 * time.Second
 
+// signatureMaxAge bounds a signature that names no expiry.
+const signatureMaxAge = 5 * time.Minute
+
 // componentsBound are the components a callback signature must cover for
 // it to bind the request we act on: who called, where, and the body.
 var componentsBound = []string{"@method", "@authority", "@path", "content-digest"}
@@ -96,10 +99,8 @@ func VerifyCallback(req CallbackRequest, keys KeyLookup, now time.Time) error {
 			return fmt.Errorf("%w: %s not covered", ErrInvalidCallbackSignature, want)
 		}
 	}
-	if expires, parseErr := strconv.ParseInt(attrs["expires"], 10, 64); parseErr == nil {
-		if now.After(time.Unix(expires, 0).Add(signatureClockSkew)) {
-			return fmt.Errorf("%w: expired", ErrInvalidCallbackSignature)
-		}
+	if err := checkFreshness(attrs, now); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidCallbackSignature, err)
 	}
 	if err = checkContentDigest(req.Header.Get("Content-Digest"), req.Body); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCallbackSignature, err)
@@ -120,6 +121,26 @@ func VerifyCallback(req CallbackRequest, keys KeyLookup, now time.Time) error {
 	digest := sha256.Sum256([]byte(base))
 	if !ecdsa.VerifyASN1(key, digest[:], der) {
 		return fmt.Errorf("%w: signature does not match", ErrInvalidCallbackSignature)
+	}
+	return nil
+}
+
+// checkFreshness refuses a signature past its expiry, or, without one,
+// created longer than signatureMaxAge ago, so a captured callback cannot be
+// replayed indefinitely.
+func checkFreshness(attrs map[string]string, now time.Time) error {
+	if expires, err := strconv.ParseInt(attrs["expires"], 10, 64); err == nil {
+		if now.After(time.Unix(expires, 0).Add(signatureClockSkew)) {
+			return errors.New("expired")
+		}
+		return nil
+	}
+	created, err := strconv.ParseInt(attrs["created"], 10, 64)
+	if err != nil {
+		return errors.New("no expires or created")
+	}
+	if now.After(time.Unix(created, 0).Add(signatureMaxAge + signatureClockSkew)) {
+		return errors.New("expired")
 	}
 	return nil
 }

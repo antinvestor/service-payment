@@ -136,6 +136,11 @@ func TestPromptWorkerRoutesEachPayerToTheirOperator(t *testing.T) {
 			wantFailCode: "amount_out_of_range",
 		},
 		{
+			name:         "sub-cent amounts are never rounded",
+			prompt:       promptSpec{source: "233241234567", currency: "GHS", units: 150, nanos: 4_000_000},
+			wantFailCode: "amount_precision",
+		},
+		{
 			name:         "a number pawaPay cannot read fails",
 			prompt:       promptSpec{source: "999", currency: "KES", units: 1300},
 			wantFailCode: "invalid_number",
@@ -250,6 +255,44 @@ func TestPromptWorkerReportsTheCollectedAmount(t *testing.T) {
 			} else {
 				assert.Equal(t, client.FailureNothingCollected, extras["failure_code"])
 			}
+		})
+	}
+}
+
+// TestPromptWorkerTransientAnswersAreRetried: a rate limit or timeout from
+// pawaPay redelivers the prompt; refused credentials fail it as such.
+func TestPromptWorkerTransientAnswersAreRetried(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		wantRetry    bool
+		wantFailCode string
+	}{
+		{name: "rate limited", status: http.StatusTooManyRequests, wantRetry: true},
+		{name: "request timeout", status: http.StatusRequestTimeout, wantRetry: true},
+		{name: "token refused", status: http.StatusUnauthorized, wantFailCode: "credentials_error"},
+		{name: "forbidden", status: http.StatusForbidden, wantFailCode: "credentials_error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := pawapaytest.New(t)
+			fake.FailNext["POST /v2/predict-provider"] = []int{tt.status}
+			ev := &fakeEvents{}
+			h := queue.NewPromptHandler(ev, client.NewClient(), fakeResolver(fake))
+
+			err := h.Handle(t.Context(), nil,
+				promptSpec{source: "233241234567", currency: "GHS", units: 150}.payload(t, "p"))
+
+			assert.Zero(t, fake.DepositCount())
+			if tt.wantRetry {
+				require.Error(t, err)
+				assert.Empty(t, ev.emitted)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, ev.emitted, 1)
+			assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
+			assert.Equal(t, tt.wantFailCode, ev.emitted[0].GetExtras().AsMap()["failure_code"])
 		})
 	}
 }

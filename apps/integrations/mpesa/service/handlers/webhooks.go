@@ -29,6 +29,7 @@ import (
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/mpesa/service/client"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
 	"github.com/pitabwire/frame/v3/data"
@@ -474,6 +475,8 @@ func (s *MpesaWebhookServer) HandleC2BConfirmation(w http.ResponseWriter, r *htt
 		"org_account_balance":  req.OrgAccountBalance,
 		events.ExtraEntityType: events.EntityTypePrompt,
 	}
+	// Safaricom reports the paying subscriber's registered name.
+	collection.SetPayerName(extras, req.FirstName, req.MiddleName, req.LastName)
 	carryBinding(extras, stored)
 
 	// A terminal prompt is never rewritten by a confirmation.

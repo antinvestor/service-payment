@@ -17,6 +17,7 @@ package handlers_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -326,6 +327,77 @@ func TestGeneralCallbackOnlySettlesRaisedPrompts(t *testing.T) {
 			assert.Equal(t, "p1", cli.updates[0].GetId())
 		})
 	}
+}
+
+func generalBodyFor(t *testing.T, customerName, status string) string {
+	t.Helper()
+	customer, err := json.Marshal(map[string]string{"name": customerName, "mobileNumber": "254712345678", "reference": "C1"})
+	require.NoError(t, err)
+	return `{"callbackType":"PAYMENT","customer":` + string(customer) + `,` +
+		`"transaction":{"date":"2026-01-01","reference":"REF-1","paymentMode":"MPESA","amount":100` +
+		`,"currency":"KES","billNumber":"B1","status":"` + status + `","remarks":"ok"},` +
+		`"bank":{"reference":"BNK1","transactionType":"C","account":"0011"}}`
+}
+
+func TestGeneralCallbackReportsJengaPayerName(t *testing.T) {
+	tests := []struct {
+		name       string
+		customer   string
+		status     string
+		stored     data.JSONMap
+		wantStatus commonv1.STATUS
+		want       string
+		wantSet    bool
+	}{
+		{
+			name: "success carries the reported name", customer: "  Jane   Wanjiru Doe ", status: "SUCCESS",
+			wantStatus: commonv1.STATUS_SUCCESSFUL, want: "Jane Wanjiru Doe", wantSet: true,
+		},
+		{
+			name: "failure carries the reported name", customer: "Jane Doe", status: "FAILED",
+			wantStatus: commonv1.STATUS_FAILED, want: "Jane Doe", wantSet: true,
+		},
+		{name: "empty name omitted", customer: "  ", status: "SUCCESS", wantStatus: commonv1.STATUS_SUCCESSFUL},
+		{name: "masked name omitted", customer: "*****", status: "SUCCESS", wantStatus: commonv1.STATUS_SUCCESSFUL},
+		{
+			name: "the name we hold for the customer is never reported", customer: "", status: "SUCCESS",
+			stored:     data.JSONMap{"customer_name": "Our Customer", "display_name": "Our Display"},
+			wantStatus: commonv1.STATUS_SUCCESSFUL,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prompt := pendingPrompt("REF-1", "100")
+			for k, v := range tt.stored {
+				prompt[k] = v
+			}
+			cli := &stubPaymentClient{stored: map[string]data.JSONMap{"p1": prompt}}
+
+			rr := post(cli, withSecret("/webhook/jenga/callback?prompt_id=p1"), generalBodyFor(t, tt.customer, tt.status))
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			require.Len(t, cli.updates, 1)
+			require.Equal(t, tt.wantStatus, cli.updates[0].GetStatus())
+			got, ok := cli.updates[0].GetExtras().GetFields()["payer_name"]
+			require.Equal(t, tt.wantSet, ok, "payer_name presence")
+			if tt.wantSet {
+				assert.Equal(t, tt.want, got.GetStringValue())
+			}
+		})
+	}
+}
+
+func TestStkCallbackReportsNoPayerName(t *testing.T) {
+	prompt := pendingPrompt("REF-1", "100")
+	prompt["customer_name"] = "Our Customer"
+	cli := &stubPaymentClient{stored: map[string]data.JSONMap{"p1": prompt}}
+
+	rr := post(cli, withSecret("/receivepayments?prompt_id=p1"), stkBody("REF-1", true, "100"))
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Len(t, cli.updates, 1)
+	assert.NotContains(t, cli.updates[0].GetExtras().GetFields(), "payer_name",
+		"the STK callback reports no name, so none may be reported")
 }
 
 func TestCallbackBodyLimit(t *testing.T) {

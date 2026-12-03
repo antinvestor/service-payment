@@ -109,6 +109,11 @@ type CreditNote struct {
 	Description      string            `gorm:"type:text"                        json:"description"`
 	PromptID         string            `gorm:"type:varchar(100);not null;default:''" json:"prompt_id"`
 	RefundID         string            `gorm:"type:varchar(100);not null;default:''" json:"refund_id"`
+	// OverpaymentAmount is the part of a refund that returns money paid
+	// beyond what the invoice charges (an overpaid invoice). It does not
+	// reduce the invoice's charge, so it is not counted in the invoice's
+	// amount_credited; Amount - OverpaymentAmount is.
+	OverpaymentAmount *decimalx.Decimal `gorm:"type:numeric(29,9);not null;default:0" json:"overpayment_amount"`
 	// Reference is the idempotency key: unique per invoice. Credit notes
 	// raised from the payment service's refund reports use
 	// "refund:<prompt id>:<cumulative refunded amount>".

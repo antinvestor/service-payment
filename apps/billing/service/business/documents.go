@@ -144,6 +144,13 @@ func (e *invoiceEngine) issueInTx(
 	}
 	dueAt := now.AddDate(0, 0, terms)
 	customer := data.JSONMap{"profile_id": inv.ProfileID, "contact_id": inv.ContactID}
+	for key, snap := range map[string]string{
+		InvoiceDataCustomerName: "name", InvoiceDataCustomerReference: "reference",
+	} {
+		if v, ok := inv.Data[key].(string); ok && v != "" {
+			customer[snap] = v
+		}
+	}
 	return tx.Model(inv).UpdateColumns(map[string]any{
 		"state":             models.InvoiceStateIssued,
 		"invoice_number":    number,
@@ -232,6 +239,13 @@ func (e *invoiceEngine) recordPaymentInTx(
 	if amount.IsNegative() {
 		return nil, fmt.Errorf("payment amount must not be negative")
 	}
+	// A recorded payment is the caller's figure and is never rounded; money
+	// the platform saw is receipted as it moved.
+	if !platform {
+		if err = requireRepresentable("payment amount", amount, inv.Currency); err != nil {
+			return nil, err
+		}
+	}
 
 	if amount.IsZero() {
 		if !outstanding.IsZero() || inv.State == models.InvoiceStatePaid {
@@ -315,6 +329,44 @@ func (e *invoiceEngine) recordPaymentInTx(
 	return receipt, nil
 }
 
+// isCashRefund reports whether a credit note returns money to the customer.
+func isCashRefund(reason string) bool {
+	return reason == models.CreditNoteReasonRefund || reason == models.CreditNoteReasonChargeback
+}
+
+// creditRoom is what credit notes may still credit on inv, read under its
+// lock: charge is what the invoice still charges (total - credited);
+// overpaid, for a cash refund only, is the money received beyond that and
+// not yet refunded (paid - cash already refunded - charge). An overpayment
+// refund needs no other document type: it is a refund credit note whose
+// overpayment part does not reduce the invoice's charge.
+func creditRoom(tx *gorm.DB, inv *models.Invoice, cashRefund bool) (charge, overpaid decimalx.Decimal, err error) {
+	charge = dec(inv.TotalAmount).Sub(dec(inv.AmountCredited))
+	if charge.IsNegative() {
+		charge = decimalx.Zero()
+	}
+	overpaid = decimalx.Zero()
+	if !cashRefund || !inv.Overpaid {
+		return charge, overpaid, nil
+	}
+	var refunded struct{ Total *decimalx.Decimal }
+	err = tx.Model(&models.CreditNote{}).
+		Select("COALESCE(SUM(amount), 0) AS total").
+		Where("invoice_id = ? AND reason IN ?", inv.GetID(),
+			[]string{models.CreditNoteReasonRefund, models.CreditNoteReasonChargeback}).
+		Scan(&refunded).Error
+	if err != nil {
+		return charge, overpaid, fmt.Errorf("refunds of invoice %s: %w", inv.GetID(), err)
+	}
+	// Money still held beyond the charge: received, less every cash refund
+	// (of the charge or of an overpayment), less what is still charged.
+	overpaid = dec(inv.AmountPaid).Sub(dec(refunded.Total)).Sub(charge)
+	if overpaid.IsNegative() {
+		overpaid = decimalx.Zero()
+	}
+	return charge, overpaid, nil
+}
+
 // findCreditNote returns the credit note already issued under reference.
 func findCreditNote(tx *gorm.DB, invoiceID, reference string) (*models.CreditNote, error) {
 	var cn models.CreditNote
@@ -351,9 +403,19 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	if in.Currency != "" && !strings.EqualFold(in.Currency, inv.Currency) {
 		return nil, ErrCurrencyMismatch
 	}
-	total := dec(inv.TotalAmount)
+	if err = requireRepresentable("credit note amount", in.Amount, inv.Currency); err != nil {
+		return nil, err
+	}
 	credited := dec(inv.AmountCredited)
-	if in.Amount.GreaterThan(total.Sub(credited)) {
+	charge, overpaid, err := creditRoom(tx, inv, isCashRefund(in.Reason))
+	if err != nil {
+		return nil, err
+	}
+	// A refund of an overpaid invoice returns the overpayment first; only
+	// the rest reduces what the invoice charges.
+	overpayment := decimalx.Min(in.Amount, overpaid)
+	chargePart := in.Amount.Sub(overpayment)
+	if chargePart.GreaterThan(charge) {
 		return nil, ErrCreditExceedsInvoice
 	}
 
@@ -367,19 +429,20 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 		return nil, err
 	}
 	cn := &models.CreditNote{
-		CreditNoteNumber: number,
-		InvoiceID:        inv.GetID(),
-		ReceiptID:        in.ReceiptID,
-		Reason:           in.Reason,
-		Amount:           in.Amount.Ptr(),
-		TaxAmount:        in.TaxAmount,
-		Currency:         inv.Currency,
-		Description:      in.Description,
-		PromptID:         in.PromptID,
-		RefundID:         in.RefundID,
-		Reference:        in.Reference,
-		LedgerTxnID:      ledgerTxn,
-		IssuedAt:         now.UTC(),
+		CreditNoteNumber:  number,
+		InvoiceID:         inv.GetID(),
+		ReceiptID:         in.ReceiptID,
+		Reason:            in.Reason,
+		Amount:            in.Amount.Ptr(),
+		TaxAmount:         in.TaxAmount,
+		Currency:          inv.Currency,
+		Description:       in.Description,
+		PromptID:          in.PromptID,
+		RefundID:          in.RefundID,
+		OverpaymentAmount: overpayment.Ptr(),
+		Reference:         in.Reference,
+		LedgerTxnID:       ledgerTxn,
+		IssuedAt:          now.UTC(),
 	}
 	cn.GenID(ctx)
 	cn.CopyPartitionInfo(&inv.BaseModel)
@@ -387,9 +450,10 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 		return nil, fmt.Errorf("write credit note: %w", err)
 	}
 
-	newCredited := credited.Add(in.Amount)
+	total := dec(inv.TotalAmount)
+	newCredited := credited.Add(chargePart)
 	updates := map[string]any{
-		"amount_credited": gorm.Expr("amount_credited + ?", in.Amount),
+		"amount_credited": gorm.Expr("amount_credited + ?", chargePart),
 		"modified_at":     now,
 		"version":         gorm.Expr("version + 1"),
 	}

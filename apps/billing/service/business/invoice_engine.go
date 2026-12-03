@@ -409,7 +409,7 @@ func (e *invoiceEngine) RecordPayment(
 	if err != nil {
 		return nil, nil, err
 	}
-	if receipt != nil {
+	if receipt != nil && deliversDocuments(result) {
 		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
 	}
 	return result, receipt, nil
@@ -449,7 +449,9 @@ func (e *invoiceEngine) IssueCreditNote(
 	if err != nil {
 		return nil, nil, err
 	}
-	RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
+	if deliversDocuments(result) {
+		RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
+	}
 	return cn, result, nil
 }
 
@@ -470,9 +472,35 @@ func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) 
 }
 
 // deliverInvoice queues an issued invoice for delivery when its creator
-// asked for it (product invoices created with deliver = true).
+// asked for it (product invoices created with deliver = true). A cash sale
+// (payment terms of 0 days: issued and paid in one flow) is not sent: its
+// customer receives the receipt, and the invoice stays on its hosted page.
 func (e *invoiceEngine) deliverInvoice(ctx context.Context, inv *models.Invoice) {
-	if want, _ := inv.Data[InvoiceDataDeliver].(bool); want && inv.State != models.InvoiceStateDraft {
-		RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
+	if want, _ := inv.Data[InvoiceDataDeliver].(bool); !want || inv.State == models.InvoiceStateDraft || isCashSale(inv) {
+		return
 	}
+	RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
+}
+
+// deliversDocuments reports whether billing sends an invoice's receipts
+// and credit notes to the customer. A
+// product's invoice follows the deliver flag it was created with, false
+// by default: the product then tells its customer itself, and billing
+// sending too would duplicate every message. Receipts and credit notes of
+// billing's own invoices (subscriptions, renewals) are always delivered.
+func deliversDocuments(inv *models.Invoice) bool {
+	if inv == nil {
+		return false
+	}
+	if inv.SourceType == "" {
+		return true
+	}
+	want, _ := inv.Data[InvoiceDataDeliver].(bool)
+	return want
+}
+
+// isCashSale reports a product's invoice issued with payment terms of 0
+// days: issued and paid in one flow.
+func isCashSale(inv *models.Invoice) bool {
+	return inv.SourceType != "" && inv.PaymentTermsDays != nil && *inv.PaymentTermsDays == 0
 }

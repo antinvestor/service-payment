@@ -27,12 +27,14 @@ import (
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // documentError maps the document engine's errors to Connect codes.
 func documentError(err error) error {
 	switch {
 	case errors.Is(err, business.ErrInvalidInvoice),
+		errors.Is(err, business.ErrAmountNotRepresentable),
 		errors.Is(err, business.ErrInvalidCreditNote),
 		errors.Is(err, business.ErrCurrencyMismatch):
 		return connect.NewError(connect.CodeInvalidArgument, err.Error())
@@ -45,6 +47,40 @@ func documentError(err error) error {
 	default:
 		return toConnectError(err)
 	}
+}
+
+// Data keys naming the anonymous customer of a CreateInvoice request with
+// no profile or contact.
+const (
+	dataCustomerName      = "customer_name"
+	dataCustomerReference = "customer_reference"
+)
+
+// permissionPaymentRecord is the issuer-staff permission that admits an
+// anonymous customer (walk-in and back-office sales, like recorded payments).
+const permissionPaymentRecord = "payment_record"
+
+// anonymousCustomer admits an invoice for a customer billing cannot reach
+// (no profile, no contact): only issuer staff holding payment_record may
+// create one, named by data.customer_name and/or data.customer_reference.
+func (s *BillingServer) anonymousCustomer(ctx context.Context, d *structpb.Struct) (*business.AnonymousCustomer, error) {
+	fields := d.GetFields()
+	anon := &business.AnonymousCustomer{
+		Name:      strings.TrimSpace(fields[dataCustomerName].GetStringValue()),
+		Reference: strings.TrimSpace(fields[dataCustomerReference].GetStringValue()),
+	}
+	if anon.Name == "" && anon.Reference == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			"a profile_id, a contact_id, or data.customer_name / data.customer_reference for an anonymous customer is required")
+	}
+	if s.Functions == nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, "anonymous customers are not enabled")
+	}
+	if err := s.Functions.Check(ctx, permissionPaymentRecord); err != nil {
+		return nil, connect.NewError(connect.CodePermissionDenied,
+			"an invoice for an anonymous customer needs the payment_record permission")
+	}
+	return anon, nil
 }
 
 func decimalFromString(s string) (decimalx.Decimal, error) {
@@ -99,6 +135,13 @@ func (s *BillingServer) CreateInvoice(
 			TaxInclusive: l.GetTaxInclusive(),
 			Data:         structToJSONMap(l.GetData()),
 		})
+	}
+	if strings.TrimSpace(in.ProfileID) == "" && strings.TrimSpace(in.ContactID) == "" {
+		anon, err := s.anonymousCustomer(ctx, req.GetData())
+		if err != nil {
+			return nil, err
+		}
+		in.Anonymous = anon
 	}
 	inv, created, err := s.Invoice.CreateInvoice(ctx, in)
 	if err != nil {

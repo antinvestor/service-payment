@@ -428,9 +428,8 @@ func (c *checkoutIntegration) SettleFromCheckout(
 }
 
 // paymentReceipted reports whether this session's payment is already on
-// the paid invoice: its prompt has a receipt, or the invoice was paid
-// before receipts existed by this same session (no receipts, and the
-// invoice names this session). A paid invoice with no prompt to compare
+// the paid invoice: its prompt has a receipt, or the invoice was issued
+// before receipts existed and names this session as the one that paid. A paid invoice with no prompt to compare
 // is treated as receipted.
 func (c *checkoutIntegration) paymentReceipted(
 	ctx context.Context,
@@ -449,9 +448,11 @@ func (c *checkoutIntegration) paymentReceipted(
 			return true, nil
 		}
 	}
-	if len(receipts) == 0 {
+	// Issued before receipts existed (no issuer snapshot): the session that
+	// paid it is the one it names.
+	if len(invoice.IssuerSnapshot) == 0 {
 		if paidBy, _ := invoice.Data[InvoiceDataCheckoutSessionRef].(string); paidBy == sessionRef {
-			return true, nil // paid before receipts existed, by this session
+			return true, nil
 		}
 	}
 	return false, nil

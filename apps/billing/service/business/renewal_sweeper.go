@@ -336,6 +336,7 @@ func (s *renewalProcessor) processOne(
 		if payErr != nil {
 			return payErr
 		}
+		s.watchCOFRefund(ctx, paidInv, promptID)
 		if markErr := s.markPeriodPaid(ctx, sub, paidInv, nextEnd); markErr != nil {
 			return markErr
 		}

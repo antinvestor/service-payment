@@ -38,10 +38,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-const (
-	refundWatchInterval = 6 * time.Hour
-	cofPromptID         = "prompt-cof-renewal"
-)
+const refundWatchInterval = 6 * time.Hour
 
 type SubscriptionRefundSuite struct {
 	billingTests.BaseTestSuite
@@ -58,6 +55,7 @@ type fakeRefundPayments struct {
 
 	mu      sync.Mutex
 	refunds map[string]business.PaymentRefund
+	charged []string
 	calls   int
 }
 
@@ -67,16 +65,23 @@ func (f *fakeRefundPayments) setRefund(promptID string, r business.PaymentRefund
 	f.refunds[promptID] = r
 }
 
-// InitiatePrompt accepts a saved-card charge as prompt cofPromptID, which
-// then reports SUCCESSFUL with no refund.
+// InitiatePrompt accepts a saved-card charge under the caller's prompt id,
+// which then reports SUCCESSFUL with no refund.
 func (f *fakeRefundPayments) InitiatePrompt(
 	_ context.Context,
-	_ *paymentv1.InitiatePromptRequest,
+	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.refunds[cofPromptID] = business.PaymentRefund{}
-	return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: cofPromptID}}, nil
+	f.refunds[req.GetId()] = business.PaymentRefund{}
+	f.charged = append(f.charged, req.GetId())
+	return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: req.GetId()}}, nil
+}
+
+func (f *fakeRefundPayments) chargedPrompts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.charged...)
 }
 
 func (f *fakeRefundPayments) Status(
@@ -390,10 +395,12 @@ func (ts *SubscriptionRefundSuite) TestSavedCardRenewal_FullRefundSendsRefunded(
 		require.NoError(t, err)
 		env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
 
+		renewalCfg := business.NewRenewalConfigFromEnv(24, 4, "0,0,0,0", "fincra")
+		renewalCfg.ChargeWait = time.Second
 		renewals := business.NewRenewalSweeper(
 			env.subBiz, env.resources.PlanRepo, env.resources.ComponentRepo, env.resources.BillingRunRepo,
 			env.resources.InvoiceRepo, env.resources.InvoiceEngine, business.NewInstrumentSource(nil),
-			business.NewPaymentCollector(env.payments), business.NewRenewalConfigFromEnv(24, 4, "0,0,0,0", "fincra"),
+			business.NewPaymentCollector(env.payments), renewalCfg,
 			business.RenewalRefundWatch{Scheduler: env.settleSched, Interval: refundWatchInterval},
 		)
 		renewed, err := renewals.ProcessSubscription(env.ctx, sub.GetID())
@@ -406,6 +413,9 @@ func (ts *SubscriptionRefundSuite) TestSavedCardRenewal_FullRefundSendsRefunded(
 		require.NotEmpty(t, renewalID)
 		inv, err := env.resources.InvoiceRepo.GetByID(env.ctx, renewalID)
 		require.NoError(t, err)
+		charged := env.payments.chargedPrompts()
+		require.Len(t, charged, 1, "one saved-card charge")
+		cofPromptID := charged[0]
 		assert.Equal(t, cofPromptID, inv.Data[business.InvoiceDataPaymentPromptID])
 		require.NotNil(t, env.activeSettleWorkflow(renewalID), "the paid renewal is watched for refunds")
 

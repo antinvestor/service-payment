@@ -146,6 +146,38 @@ func (s *Server) SetCheckout(ref, status, variance string, received float64) {
 	cp.Status, cp.VarianceType, cp.AmountReceived = status, variance, client.FlexFloat(received)
 }
 
+// LastCheckoutRequest is the last checkout request, safe to call while
+// workers are calling the server.
+func (s *Server) LastCheckoutRequest() *client.CheckoutRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastCheckout
+}
+
+// LastChargeRequest is the last direct charge request (see LastCheckoutRequest).
+func (s *Server) LastChargeRequest() *client.ChargeRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastCharge
+}
+
+// LastAuthorizeRequest is the last charge authorization (see LastCheckoutRequest).
+func (s *Server) LastAuthorizeRequest() *client.AuthorizeRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastAuthorize
+}
+
+// SetCharge changes a stored direct charge's status, as when the payer
+// approves (or declines) the prompt on their phone.
+func (s *Server) SetCharge(ref, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch, ok := s.charges[ref]; ok {
+		ch.Status = status
+	}
+}
+
 // SetPayoutStatus changes a stored payout's status.
 func (s *Server) SetPayoutStatus(ref, status, reason string) {
 	s.mu.Lock()

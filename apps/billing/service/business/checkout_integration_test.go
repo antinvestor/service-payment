@@ -150,12 +150,14 @@ type fakeCheckoutPaymentClient struct {
 	paymentv1connect.PaymentServiceClient
 	promptResp *paymentv1.InitiatePromptResponse
 	statusResp *commonv1.StatusResponse
+	lastPrompt *paymentv1.InitiatePromptRequest
 }
 
 func (f *fakeCheckoutPaymentClient) InitiatePrompt(
 	_ context.Context,
-	_ *paymentv1.InitiatePromptRequest,
+	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
+	f.lastPrompt = req
 	if f.promptResp != nil {
 		return f.promptResp, nil
 	}
@@ -178,6 +180,8 @@ func (f *fakeCheckoutPaymentClient) Status(
 
 type fakeCheckoutProfileClient struct {
 	profilev1connect.ProfileServiceClient
+	// profile, when set, is every payer's profile.
+	profile *profilev1.ProfileObject
 }
 
 //nolint:revive,staticcheck // GetById matches generated interface name.
@@ -185,7 +189,7 @@ func (f *fakeCheckoutProfileClient) GetById(
 	_ context.Context,
 	_ *profilev1.GetByIdRequest,
 ) (*profilev1.GetByIdResponse, error) {
-	return &profilev1.GetByIdResponse{}, nil
+	return &profilev1.GetByIdResponse{Data: f.profile}, nil
 }
 
 func (f *fakeCheckoutProfileClient) Update(
@@ -203,6 +207,11 @@ type checkoutTestHarness struct {
 	sessionRepo *fakeCheckoutSessionRepo
 	server      *httptest.Server
 	client      checkoutv1connect.CheckoutServiceClient
+	// biz is the checkout service behind client; payments and profiles
+	// are its payment and profile service peers.
+	biz      *checkoutBusiness.CheckoutBusiness
+	payments *fakeCheckoutPaymentClient
+	profiles *fakeCheckoutProfileClient
 }
 
 func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
@@ -230,7 +239,7 @@ func newCheckoutTestHarnessWithRoutes(t *testing.T, routes, methodsJSON string) 
 		PublicBaseURL:          "http://localhost:8080",
 	}
 
-	reg, err := checkoutBusiness.BuildMethodRegistry(routes, "")
+	reg, err := checkoutBusiness.BuildMethodRegistry(routes, methodsJSON)
 	require.NoError(t, err)
 
 	biz := checkoutBusiness.NewCheckoutBusiness(cfg, reg, sessionRepo, linkRepo, payCli, profCli, nil)
@@ -249,6 +258,9 @@ func newCheckoutTestHarnessWithRoutes(t *testing.T, routes, methodsJSON string) 
 		sessionRepo: sessionRepo,
 		server:      srv,
 		client:      cli,
+		biz:         biz,
+		payments:    payCli,
+		profiles:    profCli,
 	}
 }
 

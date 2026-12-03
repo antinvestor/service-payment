@@ -216,10 +216,9 @@ Emitted: `checkout_url` + `next_action=redirect_url` (hosted checkout);
 or `payment_reference` (pool accounts); `failure_code`, `failure_message`.
 
 > The OTP step relies on checkout's `Authorize`, which re-sends the prompt
-> with the same id. Since #311 the payment service answers a repeated prompt
-> id from its store without publishing it, so the OTP does not reach any
-> provider until that is fixed in the payment service. Hosted checkout is
-> unaffected.
+> with the same id and `action=authorize`; the payment service forwards such
+> a continuation to the provider (#322). The GHS mobile money chain test in
+> `apps/default/service/ledgerposting` covers it end to end.
 
 ## Quick start
 

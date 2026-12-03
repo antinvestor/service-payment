@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 )
 
@@ -33,6 +34,11 @@ func TestToConnectError_SearchQueryErrorsAreInvalidArgument(t *testing.T) {
 	} {
 		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(toConnectError(err)), name)
 	}
+}
+
+func TestToConnectError_CurrencyMismatchIsInvalidArgument(t *testing.T) {
+	err := fmt.Errorf("%w: requested KES, catalog version cv1 is priced in USD", business.ErrSubscriptionCurrencyMismatch)
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(toConnectError(err)))
 }
 
 func TestToConnectError_Codes(t *testing.T) {

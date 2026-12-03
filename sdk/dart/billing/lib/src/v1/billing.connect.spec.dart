@@ -181,6 +181,61 @@ abstract final class BillingService {
     idempotency: connect.Idempotency.noSideEffects,
   );
 
+  /// CreateInvoice creates an invoice for a product's sale (an order, a
+  /// one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  static const createInvoice = connect.Spec(
+    '/$name/CreateInvoice',
+    connect.StreamType.unary,
+    v1billing.CreateInvoiceRequest.new,
+    v1billing.CreateInvoiceResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// IssueCreditNote credits part or all of an issued invoice.
+  static const issueCreditNote = connect.Spec(
+    '/$name/IssueCreditNote',
+    connect.StreamType.unary,
+    v1billing.IssueCreditNoteRequest.new,
+    v1billing.IssueCreditNoteResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// GetReceipt retrieves a receipt by ID.
+  static const getReceipt = connect.Spec(
+    '/$name/GetReceipt',
+    connect.StreamType.unary,
+    v1billing.GetReceiptRequest.new,
+    v1billing.GetReceiptResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// SearchReceipts searches for receipts.
+  static const searchReceipts = connect.Spec(
+    '/$name/SearchReceipts',
+    connect.StreamType.server,
+    commonv1common.SearchRequest.new,
+    v1billing.SearchReceiptsResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// GetCreditNote retrieves a credit note by ID.
+  static const getCreditNote = connect.Spec(
+    '/$name/GetCreditNote',
+    connect.StreamType.unary,
+    v1billing.GetCreditNoteRequest.new,
+    v1billing.GetCreditNoteResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// SearchCreditNotes searches for credit notes.
+  static const searchCreditNotes = connect.Spec(
+    '/$name/SearchCreditNotes',
+    connect.StreamType.server,
+    commonv1common.SearchRequest.new,
+    v1billing.SearchCreditNotesResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
   /// GrantCredit creates a prepaid credit grant for a customer.
   static const grantCredit = connect.Spec(
     '/$name/GrantCredit',

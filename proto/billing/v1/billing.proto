@@ -117,6 +117,24 @@ enum InvoiceState {
   INVOICE_PAID = 2; // Payment received
   INVOICE_VOIDED = 3; // Voided/cancelled
   INVOICE_OVERDUE = 4; // Past due date, unpaid
+  INVOICE_PARTIALLY_PAID = 5; // Part of the total received (issuer allows part payments)
+  INVOICE_CREDITED = 6; // Credit notes cover the whole total
+}
+
+// ReceiptKind says how the money on a receipt was received.
+enum ReceiptKind {
+  RECEIPT_KIND_UNSPECIFIED = 0;
+  RECEIPT_KIND_PAYMENT = 1; // Collected through the platform (checkout, saved card); has a ledger transaction
+  RECEIPT_KIND_RECORDED = 2; // Recorded by staff, received off-platform (cash, bank transfer)
+}
+
+// CreditNoteReason says why a credit note was issued.
+enum CreditNoteReason {
+  CREDIT_NOTE_REASON_UNSPECIFIED = 0;
+  CREDIT_NOTE_REASON_REFUND = 1; // Money returned to the customer
+  CREDIT_NOTE_REASON_CHARGEBACK = 2; // Payment reversed by the customer's bank or provider
+  CREDIT_NOTE_REASON_ADJUSTMENT = 3; // Correction of an issued invoice, no money moved
+  CREDIT_NOTE_REASON_CANCELLATION = 4; // Sale cancelled after the invoice was issued
 }
 
 // BillingRunState defines the state machine for billing run execution.
@@ -277,6 +295,19 @@ message Invoice {
   string ledger_txn_id = 17; // Associated ledger transaction
   google.protobuf.Struct data = 18; // Additional metadata
   repeated InvoiceLine lines = 19; // Invoice line items
+  string contact_id = 20; // Customer contact (profile service) documents are delivered to
+  string source_type = 21; // Calling product's kind of reference, e.g. "commerce.order"
+  string source_ref = 22; // Calling product's reference (order id, purchase id)
+  common.v1.Money tax_amount = 23; // Sum of tax lines
+  common.v1.Money amount_paid = 24; // Received so far (sum of receipts)
+  common.v1.Money amount_credited = 25; // Credited so far (sum of credit notes)
+  int32 payment_terms_days = 26; // Days from issue to due date
+  string hosted_url = 27; // Customer-facing document page (capability link)
+  repeated Receipt receipts = 28; // Receipts for payments against this invoice
+  repeated CreditNote credit_notes = 29; // Credit notes against this invoice
+  string fiscal_status = 30; // Fiscalisation (e.g. KRA eTIMS): "", pending, signed, failed, not_required
+  string fiscal_ref = 31; // Fiscal authority's reference for the signed invoice
+  bool overpaid = 32; // More was received than the total (to be refunded by the issuer)
 }
 
 // InvoiceLine represents a line item on an invoice.
@@ -294,6 +325,51 @@ message InvoiceLine {
   string currency = 11; // Line currency
   InvoiceLineType line_type = 12; // Type of line item
   google.protobuf.Struct data = 13; // Additional metadata
+  string item_type = 14; // Product's catalog item kind, e.g. "sku", "cv_report", "job_post"
+  string item_ref = 15; // Product's catalog item id
+  string tax_code = 16; // Tax code, e.g. "VAT"
+  string tax_rate = 17; // Tax rate in percent as a decimal string, e.g. "16"
+  common.v1.Money tax_amount = 18; // Tax on this line
+}
+
+// Receipt is proof that money was received against an invoice.
+message Receipt {
+  string id = 1;
+  string receipt_number = 2; // Per-issuer sequence, e.g. RCT-2026-000045
+  string invoice_id = 3;
+  string invoice_number = 4;
+  ReceiptKind kind = 5;
+  common.v1.Money amount = 6; // Amount this payment paid
+  google.protobuf.Timestamp paid_at = 7; // When the money moved
+  string prompt_id = 8; // Payment (prompt) that paid it; empty for recorded receipts
+  string checkout_session_ref = 9;
+  string reference = 10; // Caller's reference for a recorded payment
+  string payment_method = 11; // e.g. "mpesa", "card"
+  string payment_route = 12;
+  string ledger_transaction_id = 13; // Payment core's ledger transaction for this money
+  string profile_id = 14;
+  string contact_id = 15;
+  string hosted_url = 16;
+  google.protobuf.Timestamp created_at = 17;
+}
+
+// CreditNote reduces what an invoice charged: a refund, chargeback,
+// adjustment or cancellation.
+message CreditNote {
+  string id = 1;
+  string credit_note_number = 2; // Per-issuer sequence, e.g. CRN-2026-000007
+  string invoice_id = 3;
+  string invoice_number = 4;
+  string receipt_id = 5; // Receipt whose money was returned, when there is one
+  CreditNoteReason reason = 6;
+  common.v1.Money amount = 7; // Amount credited, tax included
+  common.v1.Money tax_amount = 8; // Tax part of the amount
+  string description = 9;
+  string prompt_id = 10; // Payment that was refunded
+  string refund_id = 11; // Refund reported by the payment service
+  string ledger_transaction_id = 12; // Payment core's reversal transaction
+  string hosted_url = 13;
+  google.protobuf.Timestamp issued_at = 14;
 }
 
 // CreditGrant represents a prepaid credit grant to a customer.
@@ -621,8 +697,162 @@ message VoidInvoiceResponse {
   Invoice data = 1;
 }
 
-// RecordPaymentRequest records payment on an invoice.
+// RecordPaymentRequest records payment on an invoice and issues its
+// receipt. With checkout_session_ref or prompt_id the payment is verified
+// with the payment service before the receipt is written (idempotent per
+// payment). kind RECEIPT_KIND_RECORDED records money received off-platform,
+// keyed by reference. With kind unspecified and no payment fields, the old
+// behaviour is kept: the full outstanding amount, recorded.
 message RecordPaymentRequest {
+  option (buf.validate.message).cel = {
+    id: "record_payment.kind_fields"
+    message: "a platform payment names exactly one of checkout_session_ref or prompt_id and no reference; a recorded payment needs a reference and no platform refs; an unspecified kind takes no payment fields"
+    expression: "this.kind == 1 ? ((this.checkout_session_ref != '') != (this.prompt_id != '') && this.reference == '') : this.kind == 2 ? (this.reference != '' && this.checkout_session_ref == '' && this.prompt_id == '') : (this.checkout_session_ref == '' && this.prompt_id == '' && this.reference == '' && !has(this.amount))"
+  };
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  ReceiptKind kind = 2 [(buf.validate.field).enum.defined_only = true];
+  // Amount received; defaults to the outstanding amount.
+  common.v1.Money amount = 3 [(buf.validate.field).cel = {
+    id: "record_payment.amount_positive"
+    message: "amount must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  string checkout_session_ref = 4 [(buf.validate.field).string.max_len = 100];
+  string prompt_id = 5 [(buf.validate.field).string.max_len = 100];
+  string reference = 6 [(buf.validate.field).string.max_len = 100]; // Recorded payment's reference (idempotency key)
+  google.protobuf.Timestamp paid_at = 7; // Recorded payment's date; defaults to now
+  string payment_method = 8 [(buf.validate.field).string.max_len = 50]; // Recorded payment's method, e.g. "cash"
+}
+
+// RecordPaymentResponse returns the invoice and the receipt issued.
+message RecordPaymentResponse {
+  Invoice data = 1;
+  Receipt receipt = 2;
+}
+
+// CreateInvoiceLine is one line of a product invoice.
+message CreateInvoiceLine {
+  string description = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 500
+  ];
+  // Decimal string, e.g. "2" or "1.5"; must be above zero. (InvoiceLine
+  // reports it as a double, as it always has.)
+  string quantity = 2 [
+    (buf.validate.field).string.pattern = "^[0-9]{1,15}(\\.[0-9]{1,9})?$",
+    (buf.validate.field).cel = {
+      id: "invoice_line.quantity_positive"
+      message: "quantity must be above zero"
+      expression: "!this.matches('^0+(\\\\.0+)?$')"
+    }
+  ];
+  common.v1.Money unit_price = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "invoice_line.unit_price_non_negative"
+      message: "unit_price must not be negative"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+    }
+  ];
+  common.v1.Money discount_amount = 4 [(buf.validate.field).cel = {
+    id: "invoice_line.discount_non_negative"
+    message: "discount_amount must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+  }];
+  string item_type = 5 [(buf.validate.field).string.max_len = 50];
+  string item_ref = 6 [(buf.validate.field).string.max_len = 100];
+  string tax_code = 7 [(buf.validate.field).string.max_len = 30];
+  string tax_rate = 8 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^(100(\\.0{1,4})?|[0-9]{1,2}(\\.[0-9]{1,4})?)$"
+  ]; // Percent, 0 to 100, e.g. "16"
+  bool tax_inclusive = 9; // unit_price already includes the tax
+  google.protobuf.Struct data = 10;
+}
+
+// CreateInvoiceRequest creates an invoice for a product's sale.
+message CreateInvoiceRequest {
+  string source_type = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 50
+  ];
+  string source_ref = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ];
+  string profile_id = 3 [(buf.validate.field).string.max_len = 100];
+  string contact_id = 4 [(buf.validate.field).string.max_len = 100];
+  string currency = 5 [(buf.validate.field).string.len = 3];
+  repeated CreateInvoiceLine lines = 6 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  int32 payment_terms_days = 7 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 365
+  }];
+  bool issue = 8; // Issue at once (number, snapshot, delivery)
+  bool deliver = 9; // Send the issued invoice to the customer
+  bool allow_part_payment = 10; // Only honoured when the issuer opts in to part payments
+  google.protobuf.Struct data = 11;
+}
+
+// CreateInvoiceResponse returns the invoice (the existing one on a retry
+// with the same source_type and source_ref).
+message CreateInvoiceResponse {
+  Invoice data = 1;
+  bool created = 2; // false when an invoice for this source already existed
+}
+
+// IssueCreditNoteRequest credits part or all of an issued invoice. A refund
+// or chargeback names the payment it returns (prompt_id or receipt_id).
+message IssueCreditNoteRequest {
+  option (buf.validate.message).cel = {
+    id: "credit_note.refund_payment"
+    message: "a refund or chargeback credit note needs prompt_id or receipt_id"
+    expression: "(this.reason == 1 || this.reason == 2) ? (this.prompt_id != '' || this.receipt_id != '') : true"
+  };
+  string invoice_id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  CreditNoteReason reason = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Amount credited, tax included.
+  common.v1.Money amount = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "credit_note.amount_positive"
+      message: "amount must be positive"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    }
+  ];
+  string description = 4 [(buf.validate.field).string.max_len = 500];
+  string receipt_id = 5 [(buf.validate.field).string.max_len = 40];
+  string reference = 6 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ]; // Idempotency key
+  bool deliver = 7;
+  string prompt_id = 8 [(buf.validate.field).string.max_len = 100]; // Refunded payment (refund and chargeback)
+  string refund_id = 9 [(buf.validate.field).string.max_len = 100]; // Payment service's refund id, when known
+}
+
+// IssueCreditNoteResponse returns the credit note and the updated invoice.
+message IssueCreditNoteResponse {
+  CreditNote data = 1;
+  Invoice invoice = 2;
+}
+
+// GetReceiptRequest retrieves a receipt by ID.
+message GetReceiptRequest {
   string id = 1 [
     (buf.validate.field).string.min_len = 3,
     (buf.validate.field).string.max_len = 40,
@@ -630,9 +860,33 @@ message RecordPaymentRequest {
   ];
 }
 
-// RecordPaymentResponse returns the paid invoice.
-message RecordPaymentResponse {
-  Invoice data = 1;
+// GetReceiptResponse returns the receipt.
+message GetReceiptResponse {
+  Receipt data = 1;
+}
+
+// SearchReceiptsResponse returns receipts matching search criteria.
+message SearchReceiptsResponse {
+  repeated Receipt data = 1;
+}
+
+// GetCreditNoteRequest retrieves a credit note by ID.
+message GetCreditNoteRequest {
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+}
+
+// GetCreditNoteResponse returns the credit note.
+message GetCreditNoteResponse {
+  CreditNote data = 1;
+}
+
+// SearchCreditNotesResponse returns credit notes matching search criteria.
+message SearchCreditNotesResponse {
+  repeated CreditNote data = 1;
 }
 
 // SearchInvoicesResponse returns invoices matching search criteria.
@@ -730,6 +984,7 @@ service BillingService {
       "invoice_view",
       "invoice_manage",
       "payment_record",
+      "credit_note_issue",
       "credit_view",
       "credit_manage",
       "discount_view",
@@ -755,6 +1010,7 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -778,6 +1034,7 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -834,6 +1091,7 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -1102,7 +1360,7 @@ service BillingService {
     option (gnostic.openapi.v3.operation) = {
       operation_id: "recordPayment"
       summary: "Record invoice payment"
-      description: "Records payment against an issued invoice. Updates the invoice state to paid and posts to the ledger."
+      description: "Records a payment against an issued invoice and issues its receipt. Platform payments are verified with the payment service; the ledger posting is the payment core's."
       tags: "Invoices"
     };
   }
@@ -1116,7 +1374,92 @@ service BillingService {
     option (gnostic.openapi.v3.operation) = {
       operation_id: "searchInvoices"
       summary: "Search invoices"
-      description: "Searches for invoices matching specified criteria. Supports filtering by customer, subscription, state, date range, and amount."
+      description: "Searches for invoices matching specified criteria. Supports filtering by customer (profile_id, contact_id), subscription, product source (source_type, source_ref), state, date range, and amount."
+      tags: "Invoices"
+    };
+  }
+
+  // CreateInvoice creates an invoice for a product's sale (an order, a
+  // one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  rpc CreateInvoice(CreateInvoiceRequest) returns (CreateInvoiceResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "createInvoice"
+      summary: "Create an invoice"
+      description: "Creates an invoice for a product's sale with its lines and tax, optionally issuing and delivering it. A retry with the same source returns the existing invoice."
+      tags: "Invoices"
+    };
+  }
+
+  // IssueCreditNote credits part or all of an issued invoice.
+  rpc IssueCreditNote(IssueCreditNoteRequest) returns (IssueCreditNoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["credit_note_issue"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "issueCreditNote"
+      summary: "Issue a credit note"
+      description: "Issues a numbered credit note against an issued invoice for a refund, chargeback, adjustment or cancellation. Refunds reported by the payment service produce credit notes automatically."
+      tags: "Invoices"
+    };
+  }
+
+  // GetReceipt retrieves a receipt by ID.
+  rpc GetReceipt(GetReceiptRequest) returns (GetReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getReceipt"
+      summary: "Get a receipt"
+      description: "Retrieves a receipt: the payment it records, its invoice and its ledger transaction."
+      tags: "Invoices"
+    };
+  }
+
+  // SearchReceipts searches for receipts.
+  rpc SearchReceipts(common.v1.SearchRequest) returns (stream SearchReceiptsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "searchReceipts"
+      summary: "Search receipts"
+      description: "Searches for receipts. Filters (SearchRequest properties): invoice_id, profile_id, contact_id, kind; the date range applies to paid_at."
+      tags: "Invoices"
+    };
+  }
+
+  // GetCreditNote retrieves a credit note by ID.
+  rpc GetCreditNote(GetCreditNoteRequest) returns (GetCreditNoteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getCreditNote"
+      summary: "Get a credit note"
+      description: "Retrieves a credit note with the invoice it credits."
+      tags: "Invoices"
+    };
+  }
+
+  // SearchCreditNotes searches for credit notes.
+  rpc SearchCreditNotes(common.v1.SearchRequest) returns (stream SearchCreditNotesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "searchCreditNotes"
+      summary: "Search credit notes"
+      description: "Searches for credit notes. Filters (SearchRequest properties): invoice_id, profile_id, contact_id, reason; the date range applies to issued_at."
       tags: "Invoices"
     };
   }

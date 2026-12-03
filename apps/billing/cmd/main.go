@@ -219,7 +219,7 @@ func main() {
 
 	collectionBiz := business.NewCollectionBusiness(
 		checkoutInteg, invoiceEng, invoiceRepo, subscriptionBus,
-		planRepo, componentRepo, billingRunRepo, pricingEng,
+		planRepo, catalogVersionRepo, componentRepo, billingRunRepo, pricingEng,
 		business.CollectionOptions{
 			Instruments:           instrumentSrc,
 			Scheduler:             renewalScheduler,

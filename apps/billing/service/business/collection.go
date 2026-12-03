@@ -114,6 +114,7 @@ type collectionBusiness struct {
 	invoiceRepo  repository.InvoiceRepository
 	subBiz       SubscriptionBusiness
 	planRepo     repository.PlanRepository
+	versionRepo  repository.CatalogVersionRepository
 	compRepo     repository.ComponentRepository
 	runRepo      repository.BillingRunRepository
 	pricing      *PricingEngine
@@ -151,6 +152,7 @@ func NewCollectionBusiness(
 	invoiceRepo repository.InvoiceRepository,
 	subBiz SubscriptionBusiness,
 	planRepo repository.PlanRepository,
+	versionRepo repository.CatalogVersionRepository,
 	compRepo repository.ComponentRepository,
 	runRepo repository.BillingRunRepository,
 	pricing *PricingEngine,
@@ -201,6 +203,7 @@ func NewCollectionBusiness(
 		invoiceRepo:  invoiceRepo,
 		subBiz:       subBiz,
 		planRepo:     planRepo,
+		versionRepo:  versionRepo,
 		instruments:  inst,
 		scheduler:    sched,
 		settleSched:  settleSched,
@@ -309,6 +312,9 @@ func (b *collectionBusiness) StartSubscription(
 	}
 	if plan.CatalogVersionID != in.CatalogVersionID {
 		return nil, fmt.Errorf("%w: plan does not belong to catalog version", ErrCatalogVersionRequired)
+	}
+	if in.Currency, err = b.planCurrency(ctx, in.CatalogVersionID, in.Currency); err != nil {
+		return nil, err
 	}
 
 	components, err := b.compRepo.ListByPlanID(ctx, in.PlanID)
@@ -576,6 +582,35 @@ func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 		return nil, false
 	}
 	return fresh, pinned
+}
+
+// planCurrency is SubscriptionCurrency for StartSubscription.
+func (b *collectionBusiness) planCurrency(ctx context.Context, catalogVersionID, requested string) (string, error) {
+	return SubscriptionCurrency(ctx, b.versionRepo, catalogVersionID, requested)
+}
+
+// SubscriptionCurrency returns the catalog version's currency when requested
+// names it (case-insensitively). Tier fees are plain decimals priced in that
+// currency, so any other currency would bill the same figure in the wrong
+// money; the catalog's spelling is what the subscription keeps. Every path
+// that creates a subscription checks its currency with it.
+func SubscriptionCurrency(
+	ctx context.Context,
+	versions repository.CatalogVersionRepository,
+	catalogVersionID, requested string,
+) (string, error) {
+	version, err := versions.GetByID(ctx, catalogVersionID)
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return "", apperrors.ErrCatalogVersionNotFound.Extend(catalogVersionID)
+		}
+		return "", fmt.Errorf("load catalog version %s: %w", catalogVersionID, err)
+	}
+	if !strings.EqualFold(version.Currency, requested) {
+		return "", fmt.Errorf("%w: requested %s, catalog version %s is priced in %s",
+			ErrSubscriptionCurrencyMismatch, requested, catalogVersionID, version.Currency)
+	}
+	return version.Currency, nil
 }
 
 func (b *collectionBusiness) validateStartSubscriptionInput(in StartSubscriptionInput) error {

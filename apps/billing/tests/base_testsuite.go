@@ -55,11 +55,12 @@ type ServiceResources struct {
 	BillingWorkflow           business.BillingWorkflow
 
 	// Repositories for direct access in tests
-	ComponentRepo    repository.ComponentRepository
-	PlanRepo         repository.PlanRepository
-	BillingRunRepo   repository.BillingRunRepository
-	InvoiceRepo      repository.InvoiceRepository
-	SubscriptionRepo repository.SubscriptionRepository
+	CatalogVersionRepo repository.CatalogVersionRepository
+	ComponentRepo      repository.ComponentRepository
+	PlanRepo           repository.PlanRepository
+	BillingRunRepo     repository.BillingRunRepository
+	InvoiceRepo        repository.InvoiceRepository
+	SubscriptionRepo   repository.SubscriptionRepository
 }
 
 type BaseTestSuite struct {
@@ -176,6 +177,7 @@ func (bs *BaseTestSuite) CreateService(
 		InvoiceEngine:             invoiceEng,
 		BillingWorkflow:           billingWorkflow,
 		ComponentRepo:             componentRepo,
+		CatalogVersionRepo:        catalogVersionRepo,
 		PlanRepo:                  planRepo,
 		BillingRunRepo:            billingRunRepo,
 		InvoiceRepo:               invoiceRepo,

@@ -531,6 +531,54 @@ on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
 (Polar) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 
+### Locality pricing: local-currency mobile money, card in USD
+
+Products that price in the payer's currency (Stawi CV: KES 1,300, NGN 15,000,
+GHS 150, UGX 37,000, ZAR 190 a month, USD 10 elsewhere) need two Fincra
+methods, because Fincra takes no local-currency card in Kenya, Ghana or
+Uganda. `CHECKOUT_ROUTES=fincra` alone derives only `card` (any currency),
+so a KES session would offer a KES card that fails. Keep
+`CHECKOUT_ROUTES=fincra` and set `CHECKOUT_METHODS` to (on one line):
+
+```json
+[
+  {"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",
+   "currencies":["KES","GHS","UGX"],"redirect":true},
+  {"key":"card","name":"Card","route":"fincra","method_type":"card",
+   "currencies":["USD","NGN","ZAR"],"redirect":true}
+]
+```
+
+- `mobile_money` routes to Fincra with `payment_method_type=mobile_money`.
+  `redirect: true` keeps it available to payers known only by email (they
+  enter the phone on Fincra's page).
+- The `card` entry replaces the derived one, so it repeats `redirect: true`
+  (without it a key named `card` is treated as an embedded card form and
+  Pay asks for encrypted card fields). Its currencies keep a KES/GHS/UGX
+  session from ever offering a card.
+- The product asks per session: KES/GHS/UGX sessions with methods
+  `["mobile_money"]`, a separate USD session with `["card"]` for card
+  payers there, NGN/ZAR/USD sessions with `["card"]`. A KES session asking
+  for `["card"]` offers nothing.
+- Billing: one catalog version per currency (`CatalogVersion.Currency`), and
+  `StartSubscription.currency` must be that currency (anything else is
+  `InvalidArgument`); renewals invoice in the subscription's currency.
+
+Fincra settings:
+
+| Setting | Value |
+|---------|-------|
+| `FINCRA_COLLECTION_MODE` | `checkout` (default): Fincra's hosted page narrowed to the prompt's method (`paymentMethods: ["mobile_money"]` or `["card"]`). `direct` (Fincra enables direct charge per business): mobile money pushes a prompt to the payer's phone (GHS asks for an OTP, which checkout's authorize step forwards); card and payers without a phone still use the hosted page |
+| `FINCRA_WEBHOOK_BASE_URL` | Required for `direct` (each charge's `webhookUrl`) |
+| `FINCRA_FEE_BEARER` | `business` (default), so the paid amount equals the session amount checkout verifies |
+| `FINCRA_CHARGE_OPERATORS` | `direct` only. Unset sends the network detected from the number (`MPESA`, `AIRTEL`, `MTN`, `VODAFONE`, `AIRTELTIGO`); pin codes verified in the sandbox, by network or currency, e.g. `{"MPESA":"MPESA","MTN":"MTN"}` |
+| `FINCRA_CHECKOUT_PAYMENT_METHODS` | Not needed: checkout prompts always carry the method |
+
+`apps/default/service/ledgerposting` `TestLocalityCheckout_*` run this
+configuration end to end (checkout, payment service, Fincra worker and
+webhook against the Fincra fake, ledger) for KES mobile money in both modes,
+GHS mobile money with OTP, and USD card.
+
 ## Ledger posting
 
 Received money is posted to service-ledger from durable events on the

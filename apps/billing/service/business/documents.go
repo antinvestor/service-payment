@@ -240,7 +240,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 			"version":     gorm.Expr("version + 1"),
 		}).Error
 	}
-	partAllowed := ev.AllowPartPayment && issuer.AllowPartPayments
+	partAllowed := (ev.AllowPartPayment || inv.AllowPartPayment) && issuer.AllowPartPayments
 	if !platform && amount.LessThan(outstanding) && !partAllowed {
 		return nil, ErrPartPaymentNotAllowed
 	}

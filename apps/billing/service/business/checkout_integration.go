@@ -29,6 +29,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
+	utilmoney "github.com/pitabwire/util/moneyx"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 )
@@ -95,7 +96,13 @@ type CheckoutIntegration interface {
 	SettleFromCheckout(ctx context.Context, sessionRef string) (*models.Invoice, error)
 	// SessionState reads a checkout session without settling anything.
 	SessionState(ctx context.Context, sessionRef string) (*CheckoutSessionState, error)
+	// PaymentEvidence verifies that the checkout session paid the invoice
+	// and describes that payment for its receipt.
+	PaymentEvidence(ctx context.Context, sessionRef string, invoice *models.Invoice) (PaymentEvidence, error)
 }
+
+// ErrSessionNotForInvoice: the checkout session paid something else.
+var ErrSessionNotForInvoice = errors.New("checkout session did not pay this invoice")
 
 type checkoutIntegration struct {
 	checkoutCli checkoutv1connect.CheckoutServiceClient
@@ -437,4 +444,48 @@ func (c *checkoutIntegration) paymentReceipted(ctx context.Context, invoiceID, p
 		}
 	}
 	return false, nil
+}
+
+// PaymentEvidence verifies a completed checkout session paid invoice: the
+// session's order is the invoice (or the product order it invoices), and
+// it was paid in the invoice's currency. The amount is what the session
+// charged.
+func (c *checkoutIntegration) PaymentEvidence(
+	ctx context.Context,
+	sessionRef string,
+	invoice *models.Invoice,
+) (PaymentEvidence, error) {
+	if sessionRef == "" {
+		return PaymentEvidence{}, apperrors.ErrUnspecifiedReference
+	}
+	resp, err := c.checkoutCli.GetCheckoutSession(ctx, &checkoutv1.GetCheckoutSessionRequest{Ref: sessionRef})
+	if err != nil {
+		return PaymentEvidence{}, fmt.Errorf("get checkout session: %w", err)
+	}
+	session := resp.GetData()
+	if session.GetStatus() != checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED {
+		return PaymentEvidence{}, ErrCheckoutNotCompleted
+	}
+	orderRef := session.GetOrderRef()
+	if orderRef == "" || (orderRef != invoice.GetID() && (invoice.SourceRef == "" || orderRef != invoice.SourceRef)) {
+		return PaymentEvidence{}, ErrSessionNotForInvoice
+	}
+	amount := session.GetAmount()
+	if amount == nil || !strings.EqualFold(amount.GetCurrencyCode(), invoice.Currency) {
+		return PaymentEvidence{}, ErrCurrencyMismatch
+	}
+	paid := utilmoney.FromMoney(amount)
+	promptID := session.GetPromptId()
+	if promptID == "" {
+		promptID = session.GetPaymentId()
+	}
+	return PaymentEvidence{
+		Kind:               models.ReceiptKindPayment,
+		Amount:             &paid,
+		Currency:           invoice.Currency,
+		PromptID:           promptID,
+		CheckoutSessionRef: sessionRef,
+		PaymentMethod:      session.GetPaidMethod(),
+		PaymentRoute:       session.GetPaidRoute(),
+	}, nil
 }

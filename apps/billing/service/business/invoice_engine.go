@@ -51,6 +51,11 @@ type InvoiceEngine interface {
 	// IssueCreditNote credits part or all of an issued invoice; the same
 	// reference returns the first credit note.
 	IssueCreditNote(ctx context.Context, invoiceID string, in CreditNoteInput) (*models.CreditNote, *models.Invoice, error)
+	// CreateInvoice creates (and optionally issues) a product's invoice;
+	// idempotent on its source. created is false on a retry.
+	CreateInvoice(ctx context.Context, in CreateInvoiceInput) (inv *models.Invoice, created bool, err error)
+	GetReceipt(ctx context.Context, receiptID string) (*models.Receipt, error)
+	GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error)
 	ListReceipts(ctx context.Context, invoiceID string) ([]*models.Receipt, error)
 	ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error)
 }
@@ -430,4 +435,12 @@ func (e *invoiceEngine) ListReceipts(ctx context.Context, invoiceID string) ([]*
 
 func (e *invoiceEngine) ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error) {
 	return e.creditNoteRepo.ListByInvoiceID(ctx, invoiceID)
+}
+
+func (e *invoiceEngine) GetReceipt(ctx context.Context, receiptID string) (*models.Receipt, error) {
+	return e.receiptRepo.GetByID(ctx, receiptID)
+}
+
+func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error) {
+	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
 }

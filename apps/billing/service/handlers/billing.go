@@ -125,6 +125,27 @@ type BillingServer struct {
 	InvoiceSearch  repository.InvoiceRepository
 	DiscountSearch repository.DiscountRepository
 	SubSearch      repository.SubscriptionRepository
+	// Documents API (receipts, credit notes, checkout-verified payments).
+	Checkout         business.CheckoutIntegration
+	ReceiptSearch    repository.ReceiptRepository
+	CreditNoteSearch repository.CreditNoteRepository
+}
+
+// BillingServerOption configures optional parts of the billing server.
+type BillingServerOption func(*BillingServer)
+
+// WithDocuments wires the documents API: checkout verification of
+// payments, and receipt and credit note search.
+func WithDocuments(
+	checkout business.CheckoutIntegration,
+	receipts repository.ReceiptRepository,
+	creditNotes repository.CreditNoteRepository,
+) BillingServerOption {
+	return func(s *BillingServer) {
+		s.Checkout = checkout
+		s.ReceiptSearch = receipts
+		s.CreditNoteSearch = creditNotes
+	}
 }
 
 // NewBillingServer creates a new BillingServer with injected dependencies.
@@ -144,8 +165,9 @@ func NewBillingServer(
 	invoiceSearch repository.InvoiceRepository,
 	discountSearch repository.DiscountRepository,
 	subSearch repository.SubscriptionRepository,
+	opts ...BillingServerOption,
 ) billingv1connect.BillingServiceHandler {
-	return &BillingServer{
+	srv := &BillingServer{
 		Catalog:        catalog,
 		Subscription:   subscription,
 		Usage:          usage,
@@ -162,6 +184,10 @@ func NewBillingServer(
 		DiscountSearch: discountSearch,
 		SubSearch:      subSearch,
 	}
+	for _, opt := range opts {
+		opt(srv)
+	}
+	return srv
 }
 
 // -- Catalog RPCs --
@@ -547,10 +573,11 @@ func (s *BillingServer) GetInvoice(
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-
-	return &billingv1.GetInvoiceResponse{
-		Data: invoiceToProto(inv),
-	}, nil
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return &billingv1.GetInvoiceResponse{Data: out}, nil
 }
 
 func (s *BillingServer) IssueInvoice(
@@ -585,18 +612,85 @@ func (s *BillingServer) RecordPayment(
 	ctx context.Context,
 	req *billingv1.RecordPaymentRequest,
 ) (*billingv1.RecordPaymentResponse, error) {
-	// The released API carries only the invoice id: the full outstanding
-	// amount, received off-platform.
-	inv, _, err := s.Invoice.RecordPayment(ctx, req.GetId(), business.PaymentEvidence{
-		Kind: models.ReceiptKindRecorded,
-	})
+	ev, err := s.paymentEvidence(ctx, req)
 	if err != nil {
 		return nil, toConnectError(err)
 	}
-
+	inv, receipt, err := s.Invoice.RecordPayment(ctx, req.GetId(), ev)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
 	return &billingv1.RecordPaymentResponse{
-		Data: invoiceToProto(inv),
+		Data:    out,
+		Receipt: receiptToProto(receipt, inv.InvoiceNumber),
 	}, nil
+}
+
+// paymentEvidence turns a RecordPayment request into the payment its
+// receipt records. A platform payment is verified with checkout; a request
+// with only the invoice id keeps the released behaviour (the outstanding
+// amount, received off-platform).
+func (s *BillingServer) paymentEvidence(
+	ctx context.Context,
+	req *billingv1.RecordPaymentRequest,
+) (business.PaymentEvidence, error) {
+	switch req.GetKind() {
+	case billingv1.ReceiptKind_RECEIPT_KIND_PAYMENT:
+		if req.GetCheckoutSessionRef() == "" {
+			return business.PaymentEvidence{}, connect.NewError(connect.CodeInvalidArgument,
+				"a platform payment is verified through its checkout_session_ref")
+		}
+		if s.Checkout == nil {
+			return business.PaymentEvidence{}, connect.NewError(connect.CodeUnavailable,
+				"checkout verification is not configured")
+		}
+		inv, err := s.Invoice.GetInvoice(ctx, req.GetId())
+		if err != nil {
+			return business.PaymentEvidence{}, err
+		}
+		return s.Checkout.PaymentEvidence(ctx, req.GetCheckoutSessionRef(), inv)
+	case billingv1.ReceiptKind_RECEIPT_KIND_RECORDED:
+		ev := business.PaymentEvidence{
+			Kind:          models.ReceiptKindRecorded,
+			Reference:     req.GetReference(),
+			PaymentMethod: req.GetPaymentMethod(),
+		}
+		if req.GetAmount() != nil {
+			ev.Amount = moneyToDecPtr(req.GetAmount())
+			ev.Currency = req.GetAmount().GetCurrencyCode()
+		}
+		if req.GetPaidAt() != nil {
+			ev.PaidAt = req.GetPaidAt().AsTime()
+		}
+		return ev, nil
+	default:
+		return business.PaymentEvidence{Kind: models.ReceiptKindRecorded}, nil
+	}
+}
+
+// invoiceWithDocuments converts an invoice with its receipts and credit
+// notes.
+func (s *BillingServer) invoiceWithDocuments(ctx context.Context, inv *models.Invoice) (*billingv1.Invoice, error) {
+	out := invoiceToProto(inv)
+	receipts, err := s.Invoice.ListReceipts(ctx, inv.GetID())
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range receipts {
+		out.Receipts = append(out.Receipts, receiptToProto(r, inv.InvoiceNumber))
+	}
+	notes, err := s.Invoice.ListCreditNotes(ctx, inv.GetID())
+	if err != nil {
+		return nil, err
+	}
+	for _, cn := range notes {
+		out.CreditNotes = append(out.CreditNotes, creditNoteToProto(cn, inv.InvoiceNumber))
+	}
+	return out, nil
 }
 
 func (s *BillingServer) SearchInvoices(

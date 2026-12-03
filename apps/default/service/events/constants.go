@@ -26,4 +26,5 @@ const (
 	EventNamePaymentOutQueue = "payment.out.queue"
 	EventNamePaymentOutRoute = "payment.out.route"
 	EventNameLedgerDeposit   = "payment.ledger.deposit"
+	EventNameLedgerRefund    = "payment.ledger.refund"
 )

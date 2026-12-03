@@ -145,3 +145,29 @@ const (
 	// ExtraCollectionSource names the product that opened the collection.
 	ExtraCollectionSource = "collection_source"
 )
+
+// Refund extras. A status update on a settled (successful) prompt that
+// carries ExtraRefundID reports money the provider returned to the payer: a
+// refund or a chargeback. The payment service posts the reversal of that
+// prompt's receipt to the ledger, once per refund id.
+const (
+	// ExtraRefundID is the provider's id for the money returned (Paddle
+	// adjustment id); it keys the ledger reversal, so a replay posts nothing.
+	ExtraRefundID = "refund_id"
+	// ExtraRefundAmount is the amount returned, a major-units decimal.
+	ExtraRefundAmount = "refund_amount"
+	// ExtraRefundCurrency is the ISO 4217 currency of ExtraRefundAmount.
+	ExtraRefundCurrency = "refund_currency"
+	// ExtraRefundReason is RefundReasonRefund or RefundReasonChargeback.
+	ExtraRefundReason = "refund_reason"
+
+	RefundReasonRefund     = "refund"
+	RefundReasonChargeback = "chargeback"
+)
+
+// Item extras: what the payer is buying, for hosted pages that show a line
+// item (checkout sets them from the session name and description).
+const (
+	ExtraItemName        = "item_name"
+	ExtraItemDescription = "item_description"
+)

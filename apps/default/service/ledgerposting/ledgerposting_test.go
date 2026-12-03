@@ -450,6 +450,7 @@ func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 		events.NewCostSave(costRepo),
 		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
 		events.NewLedgerDeposit(poster, metrics.NewMetrics()),
+		events.NewLedgerRefund(poster, metrics.NewMetrics()),
 	))
 	s.Require().NoError(svc.Run(ctx, ""))
 
@@ -631,4 +632,140 @@ func (s *postingSuite) TestPostDeposit_AcceptsAnyPaymentID() {
 		_, err := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, id))
 		s.Require().NoError(err, id)
 	}
+}
+
+// refundTxID is the transaction id of refundID of paymentID in partitionID.
+func (s *postingSuite) refundTxID(partitionID, paymentID, refundID string) string {
+	id, err := (&ledgerposting.Refund{PaymentID: paymentID, RefundID: refundID}).TransactionID(partitionID)
+	s.Require().NoError(err)
+	return id
+}
+
+// requireRefund asserts refundID is posted once and cleared: DR unidentified
+// deposits, CR the operator float, both for amount.
+func (s *postingSuite) requireRefund(
+	l *ledgerEnv, partitionID, paymentID, refundID, currency string, amount decimalx.Decimal,
+) {
+	ctx := l.inPartition(tenantA, partitionID)
+	var txn *ledgerv1.Transaction
+	s.Require().Eventually(func() bool {
+		got, err := l.txns.GetTransaction(ctx, s.refundTxID(partitionID, paymentID, refundID))
+		if err != nil {
+			return false
+		}
+		txn = got
+		return true
+	}, 30*time.Second, 100*time.Millisecond, "refund %s must be posted", refundID)
+	s.Equal(ledgerv1.TransactionStatus_POSTED, txn.GetStatus(), "a refund is money already returned")
+	s.Equal(currency, txn.GetCurrencyCode())
+	s.Equal(paymentID, txn.GetExternalRef())
+
+	operator := s.accountID(partitionID, ledgerposting.AccountMobileOperator, currency)
+	unidentified := s.accountID(partitionID, ledgerposting.AccountUnidentifiedDeposits, currency)
+	entries := map[string]bool{}
+	for _, e := range txn.GetEntries() {
+		entries[e.GetAccountId()] = e.GetCredit()
+		// The ledger reports an entry against its account's normal side: a reversal reduces both.
+		got := utilmoney.FromMoney(e.GetAmount())
+		s.True(got.Neg().Equal(amount), "entry %s amount %s, want -%s", e.GetAccountId(), got, amount)
+	}
+	s.Equal(map[string]bool{unidentified: false, operator: true}, entries, "the receipt's entries, reversed")
+}
+
+func refund(paymentID, refundID, currency string, units int64) *ledgerposting.Refund {
+	return &ledgerposting.Refund{
+		PaymentID: paymentID, RefundID: refundID, Reason: "refund",
+		Currency: currency, Amount: decimalx.NewFromInt64(units),
+	}
+}
+
+func (s *postingSuite) TestPostRefund_ReversesTheReceiptOncePerRefund() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	paid := deposit(util.IDString(), "USD", 10)
+	paid.Cleared = true
+	s.Require().NoError(poster.PostDeposit(ctx, partitionA, paid))
+
+	partial := refund(paid.PaymentID, "adj_1", "USD", 4)
+	s.Require().NoError(poster.PostRefund(ctx, partitionA, partial))
+	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+
+	// A redelivered refund (another timestamp) posts nothing more.
+	replay := *partial
+	replay.TransactedAt = time.Now().Add(time.Minute)
+	s.Require().NoError(poster.PostRefund(ctx, partitionA, &replay))
+
+	// Another refund of the same payment is its own transaction.
+	s.Require().NoError(poster.PostRefund(ctx, partitionA, refund(paid.PaymentID, "adj_2", "USD", 6)))
+	s.requireRefund(l, partitionA, paid.PaymentID, "adj_2", "USD", decimalx.NewFromInt64(6))
+	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+
+	// The same refund id reported with another amount is a conflict, never a second posting.
+	changed := *partial
+	changed.Amount = decimalx.NewFromInt64(5)
+	err := poster.PostRefund(ctx, partitionA, &changed)
+	s.Require().ErrorIs(err, ledgerposting.ErrConflict)
+	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+}
+
+func (s *postingSuite) TestPostRefund_RefusesWhatNoRetryCanPost() {
+	l := s.startLedger()
+	poster := ledgerposting.NewPoster(l.client)
+	ctx := serviceCaller(s.T().Context(), tenantA, partitionA)
+
+	for name, r := range map[string]*ledgerposting.Refund{
+		"no refund id":    refund(util.IDString(), "", "USD", 1),
+		"no payment id":   refund("", "adj_1", "USD", 1),
+		"no currency":     refund(util.IDString(), "adj_1", "", 1),
+		"zero amount":     refund(util.IDString(), "adj_1", "USD", 0),
+		"negative amount": refund(util.IDString(), "adj_1", "USD", -1),
+	} {
+		s.Require().ErrorIs(poster.PostRefund(ctx, partitionA, r), ledgerposting.ErrPermanent, name)
+	}
+}
+
+// A refund reported on a settled prompt (the Paddle path) reaches the
+// ledger through the payment service's status events as a cleared reversal;
+// the prompt's payment is not received again.
+func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
+	l := s.startLedger()
+	env := s.startPayment(l)
+	owner := partitionMember(env.ctx, tenantA, partitionA)
+
+	account := &pmodels.Account{AccountNumber: "stawi-cv", Name: "Stawi CV"}
+	account.GenID(owner)
+	s.Require().NoError(env.accounts.Create(owner, account))
+	amount := decimalx.NewFromInt64(10)
+	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "paddle",
+		AccountID: account.ID, Extra: data.JSONMap{"currency": "USD", "reference_id": "CHK-2"}}
+	prompt.GenID(owner)
+	prompt.ID = prompt.GetID()
+	s.Require().NoError(env.prompts.Create(owner, prompt))
+
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
+	emit := func(extra data.JSONMap) {
+		st := &pmodels.Status{
+			EntityID: prompt.ID, EntityType: "prompt",
+			State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+			Extra: extra,
+		}
+		st.GenID(caller)
+		s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+	}
+	emit(data.JSONMap{"provider": "paddle", "amount": "10", "currency": "USD"})
+	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
+
+	refundExtras := data.JSONMap{
+		"provider": "paddle", "refund_id": "adj_full", "refund_amount": "10.00",
+		"refund_currency": "USD", "refund_reason": "refund",
+	}
+	emit(refundExtras)
+	s.requireRefund(l, partitionA, prompt.ID, "adj_full", "USD", amount)
+
+	// Paddle redelivers the adjustment webhook: still one reversal.
+	emit(refundExtras)
+	s.requireRefund(l, partitionA, prompt.ID, "adj_full", "USD", amount)
+	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "USD", amount)
 }

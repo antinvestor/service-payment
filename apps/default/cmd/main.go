@@ -192,6 +192,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewCostSave(costRepo),
 			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
 			events.NewLedgerDeposit(ledgerPoster, ledgerMetrics),
+			events.NewLedgerRefund(ledgerPoster, ledgerMetrics),
 		))
 
 	// Initialize the service with all options

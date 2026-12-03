@@ -179,19 +179,10 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		return err
 	}
 
-	currency := strings.ToUpper(strings.TrimSpace(d.Currency))
-	amount := utilmoney.ToMoney(currency, d.Amount)
-	transactedAt := d.TransactedAt
-	if transactedAt.IsZero() {
-		transactedAt = time.Now()
-	}
-	at := transactedAt.UTC().Format(time.RFC3339)
 	txID, err := d.TransactionID(partitionID)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPermanent, err)
 	}
-	debitID, _ := ledgerchart.TransactionID(partitionID, txID+"/dr")
-	creditID, _ := ledgerchart.TransactionID(partitionID, txID+"/cr")
 
 	extra := data.JSONMap{
 		"payment_id":   d.PaymentID,
@@ -205,31 +196,66 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		"source":       "service_payment",
 	}
 
-	_, err = p.ledgerCli.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
-		Id:           txID,
-		Currency:     currency,
-		TransactedAt: at,
-		Data:         extra.ToProtoStruct(),
-		Cleared:      d.Cleared,
-		Type:         ledgerv1.TransactionType_NORMAL,
-		Entries: []*ledgerv1.TransactionEntry{
-			{Id: debitID, AccountId: operator, TransactionId: txID,
-				TransactedAt: at, Amount: amount, Credit: false},
-			{Id: creditID, AccountId: suspense, TransactionId: txID,
-				TransactedAt: at, Amount: amount, Credit: true},
-		},
-	})
-	if connect.CodeOf(err) == connect.CodeAlreadyExists {
-		// The ledger accepts a replay with the same entries as the posting
-		// it already holds; AlreadyExists means the entries differ.
-		return fmt.Errorf("%w: transaction %s: %w", ErrConflict, txID, err)
-	}
-	if err != nil {
-		return classify(fmt.Errorf("create transaction %s: %w", txID, err))
+	// DR the operator float (the provider holds the money), CR unidentified
+	// deposits (owed to whoever it is matched to).
+	if err = p.post(ctx, partitionID, posting{
+		txID: txID, currency: d.Currency, amount: d.Amount, at: d.TransactedAt,
+		cleared: d.Cleared, debit: operator, credit: suspense, data: extra,
+	}); err != nil {
+		return err
 	}
 
 	util.Log(ctx).WithField("payment_id", d.PaymentID).WithField("transaction_id", txID).
 		Debug("posted deposit to ledger")
+	return nil
+}
+
+// posting is one balanced two-entry ledger transaction.
+type posting struct {
+	txID     string
+	currency string
+	amount   decimalx.Decimal
+	at       time.Time
+	cleared  bool
+	debit    string
+	credit   string
+	data     data.JSONMap
+}
+
+// post creates the transaction. A replay with the same entries is accepted
+// by the ledger; AlreadyExists means the ledger holds other entries under
+// the id (ErrConflict).
+func (p *Poster) post(ctx context.Context, partitionID string, tx posting) error {
+	currency := strings.ToUpper(strings.TrimSpace(tx.currency))
+	amount := utilmoney.ToMoney(currency, tx.amount)
+	transactedAt := tx.at
+	if transactedAt.IsZero() {
+		transactedAt = time.Now()
+	}
+	at := transactedAt.UTC().Format(time.RFC3339)
+	debitID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/dr")
+	creditID, _ := ledgerchart.TransactionID(partitionID, tx.txID+"/cr")
+
+	_, err := p.ledgerCli.CreateTransaction(ctx, &ledgerv1.CreateTransactionRequest{
+		Id:           tx.txID,
+		Currency:     currency,
+		TransactedAt: at,
+		Data:         tx.data.ToProtoStruct(),
+		Cleared:      tx.cleared,
+		Type:         ledgerv1.TransactionType_NORMAL,
+		Entries: []*ledgerv1.TransactionEntry{
+			{Id: debitID, AccountId: tx.debit, TransactionId: tx.txID,
+				TransactedAt: at, Amount: amount, Credit: false},
+			{Id: creditID, AccountId: tx.credit, TransactionId: tx.txID,
+				TransactedAt: at, Amount: amount, Credit: true},
+		},
+	})
+	if connect.CodeOf(err) == connect.CodeAlreadyExists {
+		return fmt.Errorf("%w: transaction %s: %w", ErrConflict, tx.txID, err)
+	}
+	if err != nil {
+		return classify(fmt.Errorf("create transaction %s: %w", tx.txID, err))
+	}
 	return nil
 }
 

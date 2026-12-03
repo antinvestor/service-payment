@@ -59,11 +59,12 @@ type ServiceResources struct {
 	LedgerIntegration         business.LedgerIntegration
 
 	// Repositories for direct access in tests
-	ComponentRepo    repository.ComponentRepository
-	PlanRepo         repository.PlanRepository
-	BillingRunRepo   repository.BillingRunRepository
-	InvoiceRepo      repository.InvoiceRepository
-	SubscriptionRepo repository.SubscriptionRepository
+	CatalogVersionRepo repository.CatalogVersionRepository
+	ComponentRepo      repository.ComponentRepository
+	PlanRepo           repository.PlanRepository
+	BillingRunRepo     repository.BillingRunRepository
+	InvoiceRepo        repository.InvoiceRepository
+	SubscriptionRepo   repository.SubscriptionRepository
 }
 
 type BaseTestSuite struct {
@@ -188,6 +189,7 @@ func (bs *BaseTestSuite) CreateService(
 		BillingWorkflow:           billingWorkflow,
 		LedgerIntegration:         ledgerInteg,
 		ComponentRepo:             componentRepo,
+		CatalogVersionRepo:        catalogVersionRepo,
 		PlanRepo:                  planRepo,
 		BillingRunRepo:            billingRunRepo,
 		InvoiceRepo:               invoiceRepo,

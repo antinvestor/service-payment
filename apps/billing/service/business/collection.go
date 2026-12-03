@@ -120,6 +120,7 @@ type collectionBusiness struct {
 	invoiceRepo    repository.InvoiceRepository
 	subBiz         SubscriptionBusiness
 	planRepo       repository.PlanRepository
+	versionRepo    repository.CatalogVersionRepository
 	compRepo       repository.ComponentRepository
 	runRepo        repository.BillingRunRepository
 	pricing        *PricingEngine
@@ -160,6 +161,7 @@ func NewCollectionBusiness(
 	invoiceRepo repository.InvoiceRepository,
 	subBiz SubscriptionBusiness,
 	planRepo repository.PlanRepository,
+	versionRepo repository.CatalogVersionRepository,
 	compRepo repository.ComponentRepository,
 	runRepo repository.BillingRunRepository,
 	pricing *PricingEngine,
@@ -212,6 +214,7 @@ func NewCollectionBusiness(
 		invoiceRepo:    invoiceRepo,
 		subBiz:         subBiz,
 		planRepo:       planRepo,
+		versionRepo:    versionRepo,
 		instruments:    inst,
 		scheduler:      sched,
 		settleSched:    settleSched,
@@ -323,6 +326,9 @@ func (b *collectionBusiness) StartSubscription(
 	}
 	if plan.CatalogVersionID != in.CatalogVersionID {
 		return nil, fmt.Errorf("%w: plan does not belong to catalog version", ErrCatalogVersionRequired)
+	}
+	if in.Currency, err = b.planCurrency(ctx, in.CatalogVersionID, in.Currency); err != nil {
+		return nil, err
 	}
 
 	components, err := b.compRepo.ListByPlanID(ctx, in.PlanID)
@@ -626,6 +632,22 @@ func (b *collectionBusiness) postCashIfNeeded(ctx context.Context, invoice *mode
 	if _, updateErr := b.invoiceRepo.Update(ctx, fresh); updateErr != nil {
 		util.Log(ctx).WithError(updateErr).Warn("could not persist ledger payment txn id")
 	}
+}
+
+// planCurrency returns the catalog version's currency when requested names
+// it (case-insensitively). Tier fees are plain decimals priced in that
+// currency, so any other currency would bill the same figure in the wrong
+// money; the catalog's spelling is what the subscription keeps.
+func (b *collectionBusiness) planCurrency(ctx context.Context, catalogVersionID, requested string) (string, error) {
+	version, err := b.versionRepo.GetByID(ctx, catalogVersionID)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(version.Currency, requested) {
+		return "", fmt.Errorf("%w: requested %s, catalog version %s is priced in %s",
+			ErrSubscriptionCurrencyMismatch, requested, catalogVersionID, version.Currency)
+	}
+	return version.Currency, nil
 }
 
 func (b *collectionBusiness) validateStartSubscriptionInput(in StartSubscriptionInput) error {

@@ -22,6 +22,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	checkoutModels "github.com/antinvestor/service-payments/apps/checkout/service/models"
+	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
@@ -51,6 +52,7 @@ func newCollectionBiz(
 		resources.InvoiceRepo,
 		resources.SubscriptionBusiness,
 		resources.PlanRepo,
+		resources.CatalogVersionRepo,
 		resources.ComponentRepo,
 		resources.BillingRunRepo,
 		resources.PricingEngine,
@@ -317,4 +319,62 @@ func seedUsageOnlyPlan(
 	require.NoError(t, err)
 
 	return cv.GetID(), plan.GetID()
+}
+
+// TestStartSubscription_CurrencyMustMatchCatalogVersion: a plan's tier fees
+// are priced in its catalog version's currency, so StartSubscription
+// accepts only that currency (any case) and keeps the catalog's spelling.
+func (ts *CollectionSuite) TestStartSubscription_CurrencyMustMatchCatalogVersion() {
+	cases := []struct {
+		name         string
+		planCurrency string
+		requested    string
+		wantErr      error
+		wantStored   string
+	}{
+		{name: "same currency", planCurrency: "KES", requested: "KES", wantStored: "KES"},
+		{name: "different case", planCurrency: "KES", requested: "kes", wantStored: "KES"},
+		{name: "KES on a USD plan", planCurrency: "USD", requested: "KES", wantErr: business.ErrSubscriptionCurrencyMismatch},
+		{name: "USD on a KES plan", planCurrency: "KES", requested: "USD", wantErr: business.ErrSubscriptionCurrencyMismatch},
+	}
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ch := newCheckoutTestHarness(t)
+				profileID := util.IDString()
+				tctx := ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+				cvID, planID := seedFlatPlanInCurrency(t, tctx, resources, "1300.00", tc.planCurrency)
+				coll := newCollectionBiz(resources, ch)
+
+				result, err := coll.StartSubscription(tctx, business.StartSubscriptionInput{
+					ProfileID:        profileID,
+					PlanID:           planID,
+					CatalogVersionID: cvID,
+					Currency:         tc.requested,
+				})
+
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					assert.Nil(t, result)
+					assert.Empty(t, ch.sessionRepo.sessions, "no checkout may open for a refused currency")
+					pending, getErr := resources.SubscriptionRepo.GetPendingByProfileAndPlan(tctx, profileID, planID)
+					require.ErrorIs(t, getErr, apperrors.ErrSubscriptionNotFound, "no subscription may be created for a refused currency")
+					assert.Nil(t, pending)
+					return
+				}
+				require.NoError(t, err)
+				sub, err := resources.SubscriptionBusiness.GetSubscription(tctx, result.SubscriptionID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantStored, sub.Currency)
+				invoice, err := resources.InvoiceRepo.GetByID(tctx, result.InvoiceID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantStored, invoice.Currency)
+				assert.True(t, invoice.TotalAmount.Equal(decimalx.NewFromInt64(1300)), "got %s", invoice.TotalAmount)
+				sess := ch.sessionRepo.sessions[result.SessionRef]
+				require.NotNil(t, sess)
+				assert.Equal(t, tc.wantStored, sess.Currency)
+			})
+		}
+	})
 }

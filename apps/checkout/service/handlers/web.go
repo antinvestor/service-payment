@@ -598,6 +598,34 @@ func bankTransferFromMetadata(meta map[string]any) *BankTransferDetails {
 	}
 }
 
+// ProviderCheckout is a provider whose JS collects the instrument on the
+// confirm page: its name (the checkout.js adapter), its client-side key and
+// the public options its integration reported.
+type ProviderCheckout struct {
+	Provider     string
+	ClientSecret string
+	Options      map[string]any
+}
+
+// providerCheckoutFromMetadata reads the provider checkout captured from the
+// integration's status extras. Nil unless both provider and client secret
+// are known; unreadable options are dropped (the adapter then refuses).
+func providerCheckoutFromMetadata(meta map[string]any) *ProviderCheckout {
+	provider, _ := meta["_provider"].(string)
+	secret, _ := meta["_client_secret"].(string)
+	if provider == "" || secret == "" {
+		return nil
+	}
+	pc := &ProviderCheckout{Provider: provider, ClientSecret: secret}
+	if raw, _ := meta["_client_options"].(string); raw != "" {
+		var opts map[string]any
+		if err := json.Unmarshal([]byte(raw), &opts); err == nil {
+			pc.Options = opts
+		}
+	}
+	return pc
+}
+
 // maskEmail shows first char + domain for Link-style identity strip.
 func maskEmail(email string) string {
 	email = strings.TrimSpace(email)
@@ -921,6 +949,15 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		if note, ok := session.Metadata["_payment_instruction"].(string); ok && note != "" {
 			payload["payment_instruction"] = note
 		}
+		// A provider whose JS collects the instrument on this page names
+		// itself, its client-side key and its public options.
+		if checkout := providerCheckoutFromMetadata(session.Metadata); checkout != nil {
+			payload["provider"] = checkout.Provider
+			payload["client_secret"] = checkout.ClientSecret
+			if checkout.Options != nil {
+				payload["client_options"] = checkout.Options
+			}
+		}
 		if bt := bankTransferFromMetadata(session.Metadata); bt != nil {
 			payload["bank_transfer"] = map[string]string{
 				"bank_name":      bt.BankName,
@@ -984,6 +1021,9 @@ func (s *WebServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		Line2:        strings.TrimSpace(r.FormValue("avs_line2")),
 		PostalCode:   strings.TrimSpace(r.FormValue("avs_postal_code")),
 		State:        strings.TrimSpace(r.FormValue("avs_state")),
+		// Token issued by the provider's JS on the confirm page.
+		PaymentMethodID:  strings.TrimSpace(r.FormValue("payment_method_id")),
+		SaveForRecurring: r.FormValue("recurring") == "true",
 	}
 	if _, err := s.business.Authorize(r.Context(), ref, in); err != nil {
 		if isNotFoundErr(err) {

@@ -34,6 +34,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // promptsByID holds raised prompts.
@@ -194,6 +195,31 @@ func TestAuthorizeStepFillsTheReportedCharge(t *testing.T) {
 	require.Equal(t, "123456", extras["otp"])
 }
 
+// A provider whose JS tokenizes the card on the checkout page continues its
+// prompt with the token and the payer's card-on-file consent; nothing else
+// the caller sends reaches the provider.
+func TestAuthorizeStepCarriesTheTokenizedInstrument(t *testing.T) {
+	f := newContinuationFixture(commonv1.STATUS_IN_PROCESS, map[string]any{
+		"charge_id": "prompt-1", "provider": "paysafe", "client_secret": "public-key",
+	})
+
+	_, err := f.pb.InitiatePrompt(context.Background(), authorizeRequest(t, "prompt-1", map[string]any{
+		"authorization_type": "payment_method",
+		"payment_method_id":  "SCy4pkbhbV6cGGk",
+		"recurring":          "true",
+		"customer_id":        "someone-else",
+	}))
+	require.NoError(t, err)
+
+	extras := f.queue.last(t).GetExtra().AsMap()
+	require.Equal(t, "payment_method", extras["authorization_type"])
+	require.Equal(t, "SCy4pkbhbV6cGGk", extras["payment_method_id"])
+	require.Equal(t, "true", extras["recurring"])
+	require.Equal(t, "prompt-1", extras["charge_id"], "the charge is the one the provider reported")
+	require.NotContains(t, extras, "customer_id", "a continuation names no provider customer")
+	require.NotContains(t, f.prompt.Extra, "payment_method_id", "the token is never stored on the prompt")
+}
+
 func TestAuthorizeStepIsRefused(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -347,27 +373,37 @@ func (e *emittedStatuses) Emit(_ context.Context, _ string, payload any) error {
 }
 
 func TestASettledStatusIsFinal(t *testing.T) {
-	update := func(status commonv1.STATUS) *commonv1.StatusUpdateRequest {
-		extra, _ := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	update := func(status commonv1.STATUS, refundID string) *commonv1.StatusUpdateRequest {
+		fields := map[string]any{"entity_type": "prompt"}
+		if refundID != "" {
+			fields[collection.ExtraRefundID] = refundID
+		}
+		extra, _ := structpb.NewStruct(fields)
 		return &commonv1.StatusUpdateRequest{Id: "prompt-1", Status: status, Extras: extra}
 	}
 	for _, tt := range []struct {
-		name    string
-		settled commonv1.STATUS
-		update  commonv1.STATUS
-		saved   bool
+		name     string
+		settled  commonv1.STATUS
+		update   commonv1.STATUS
+		refundID string
+		saved    bool
 	}{
-		{"failure after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, false},
-		{"pending after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_IN_PROCESS, false},
-		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, false},
-		{"the same success again", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, true},
-		{"success after pending", commonv1.STATUS_IN_PROCESS, commonv1.STATUS_SUCCESSFUL, true},
+		{"failure after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, "", false},
+		{"pending after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_IN_PROCESS, "", false},
+		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, "", false},
+		// A late webhook repeating the worker's answer must not replace its
+		// row (and the card kept on file the row carries).
+		{"the same success again", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, "", false},
+		{"the same failure again", commonv1.STATUS_FAILED, commonv1.STATUS_FAILED, "", false},
+		{"a refund of the success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, "rf-1", true},
+		{"a refund cannot fail a success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, "rf-1", false},
+		{"success after pending", commonv1.STATUS_IN_PROCESS, commonv1.STATUS_SUCCESSFUL, "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newContinuationFixture(tt.settled, nil)
 			events := &emittedStatuses{}
 			f.pb.eventMan = events
-			resp, err := f.pb.StatusUpdate(internalCaller(context.Background()), update(tt.update))
+			resp, err := f.pb.StatusUpdate(internalCaller(context.Background()), update(tt.update, tt.refundID))
 			require.NoError(t, err)
 			if tt.saved {
 				require.Len(t, events.saved, 1)
@@ -376,6 +412,45 @@ func TestASettledStatusIsFinal(t *testing.T) {
 			}
 			require.Empty(t, events.saved, "the settled outcome stands")
 			require.Equal(t, tt.settled, resp.GetStatus())
+		})
+	}
+}
+
+// TestRaisingAgain_RepublishesOnlyAnUnansweredSavedCardCharge: a prompt id
+// asked for again is sent to its integration again only when it charges a
+// card on file and its integration never answered (the first publish
+// failed). Every other prompt is answered with where it stands.
+func TestRaisingAgain_RepublishesOnlyAnUnansweredSavedCardCharge(t *testing.T) {
+	savedCard := data.JSONMap{
+		collection.ExtraRecurring: "true", collection.ExtraPaymentMethodID: "MU0000000000042:pay-initial",
+	}
+	for _, tt := range []struct {
+		name      string
+		extra     data.JSONMap
+		status    commonv1.STATUS
+		published bool
+	}{
+		{"saved-card charge never answered", savedCard, commonv1.STATUS_UNKNOWN, true},
+		{"saved-card charge queued", savedCard, commonv1.STATUS_QUEUED, true},
+		{"saved-card charge in process", savedCard, commonv1.STATUS_IN_PROCESS, false},
+		{"saved-card charge paid", savedCard, commonv1.STATUS_SUCCESSFUL, false},
+		{"a payer prompt never answered", data.JSONMap{"currency": "KES"}, commonv1.STATUS_UNKNOWN, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newContinuationFixture(tt.status, nil)
+			f.prompt.Extra = tt.extra
+			req := &paymentv1.InitiatePromptRequest{Id: "prompt-1", Route: "paysafe"}
+
+			_, err := f.pb.InitiatePrompt(context.Background(), req)
+
+			require.NoError(t, err)
+			if !tt.published {
+				require.Empty(t, f.queue.payloads, "not sent again")
+				return
+			}
+			require.Len(t, f.queue.payloads, 1)
+			require.Equal(t, "prompt-1", f.queue.last(t).GetId(), "the stored prompt, under its own id")
+			require.Equal(t, "true", f.queue.last(t).GetExtra().AsMap()[collection.ExtraRecurring])
 		})
 	}
 }

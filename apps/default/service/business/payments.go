@@ -584,13 +584,18 @@ func (pb *paymentBusiness) StatusUpdate(
 	// A settled outcome is final: a late, replayed or out-of-order update
 	// (a redelivered worker message, a webhook arriving after the worker's
 	// answer) must not turn a success into a failure or back to pending.
+	// The same settled outcome reported again (a webhook after the worker's
+	// answer, a redelivery) is a no-op too: a second row would replace the
+	// first one's extras, such as the card kept on file. Only a refund
+	// report adds to a settled receipt.
 	if latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil && latest != nil &&
-		isTerminal(commonv1.STATUS(latest.Status)) && latest.Status != int32(req.GetStatus()) {
+		isTerminal(commonv1.STATUS(latest.Status)) &&
+		(latest.Status != int32(req.GetStatus()) || extras.GetString(collection.ExtraRefundID) == "") {
 		logger.WithFields(map[string]any{
 			"entity_type": entityType,
 			"settled":     commonv1.STATUS(latest.Status).String(),
 			"update":      req.GetStatus().String(),
-		}).Warn("status update after settlement ignored")
+		}).Debug("status update after settlement ignored")
 		return latest.ToAPI(), nil
 	}
 
@@ -893,8 +898,12 @@ func (pb *paymentBusiness) InitiatePrompt(
 			if isContinuation(req) {
 				return pb.continuePrompt(ctx, existing, req)
 			}
+			current := pb.promptStatus(ctx, existing)
+			if current.GetStatus() == commonv1.STATUS_QUEUED && isSavedCardCharge(existing) {
+				return pb.republishPrompt(ctx, existing, current)
+			}
 			logger.WithField("prompt_id", req.GetId()).Debug("prompt already raised; not sent again")
-			return pb.promptStatus(ctx, existing), nil
+			return current, nil
 		}
 		if getErr != nil && !data.ErrorIsNoRows(getErr) {
 			// Unsure whether it was raised: refuse rather than push twice.

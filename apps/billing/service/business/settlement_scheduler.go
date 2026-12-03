@@ -55,10 +55,9 @@ func (NoopSettlementScheduler) CancelReminder(context.Context, string) error    
 
 // SettlementSchedulerConfig wires Trustage callbacks for per-invoice settle.
 type SettlementSchedulerConfig struct {
-	BillingBaseURL        string
-	AdminTokenPlaceholder string
-	Settlement            SettlementConfig
-	InvoiceRepo           repository.InvoiceRepository // optional: persist nextSettleAt
+	BillingBaseURL string
+	Settlement     SettlementConfig
+	InvoiceRepo    repository.InvoiceRepository // optional: persist nextSettleAt
 }
 
 type trustageSettlementScheduler struct {
@@ -70,9 +69,6 @@ type trustageSettlementScheduler struct {
 func NewTrustageSettlementScheduler(client WorkflowClient, cfg SettlementSchedulerConfig) SettlementScheduler {
 	if client == nil || strings.TrimSpace(cfg.BillingBaseURL) == "" {
 		return NoopSettlementScheduler{}
-	}
-	if cfg.AdminTokenPlaceholder == "" {
-		cfg.AdminTokenPlaceholder = "${BILLING_INTERNAL_ADMIN_TOKEN}"
 	}
 	cfg.BillingBaseURL = strings.TrimRight(cfg.BillingBaseURL, "/")
 	return &trustageSettlementScheduler{client: client, cfg: cfg}
@@ -205,9 +201,9 @@ func buildSettleDSL(cfg SettlementSchedulerConfig, invoiceID, name, cronExpr str
 					"input": map[string]any{
 						"url":    url,
 						"method": "POST",
+						"auth":   trustageServiceAuth(),
 						"headers": map[string]any{
-							"Content-Type":  "application/json",
-							"X-Admin-Token": cfg.AdminTokenPlaceholder,
+							"Content-Type": "application/json",
 						},
 						"body": map[string]any{},
 					},

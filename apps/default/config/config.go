@@ -42,6 +42,11 @@ type PaymentConfig struct {
 	PaymentRoutes        string `env:"PAYMENT_ROUTES"`
 	PaymentLinkTopicName string `envDefault:"create_payment_link"       env:"PAYMENT_LINK_TOPIC_NAME"    required:"true"`
 	PaymentLinkTopicURI  string `envDefault:"mem://create_payment_link" env:"PAYMENT_LINK_TOPIC_URI"     required:"true"`
+
+	// InvoicePaidQueueURI is billing's paid-invoice queue: each message
+	// moves an invoice's money from suspense to revenue and VAT payable
+	// (docs/invoicing-and-receipts.md §10.1). Empty: revenue is not posted.
+	InvoicePaidQueueURI string `envDefault:"" env:"INVOICE_PAID_QUEUE_URI"`
 	// LedgerReconcileIntervalSeconds is how often the ledger reconciliation
 	// job runs (docs/ledger-money-movement.md); 0 turns it off.
 	LedgerReconcileIntervalSeconds int `envDefault:"900" env:"LEDGER_RECONCILE_INTERVAL_SECONDS"`

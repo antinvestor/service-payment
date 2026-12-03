@@ -93,16 +93,16 @@ func (p *Poster) PostSettlement(ctx context.Context, partitionID string, s *Sett
 	if err != nil {
 		return err
 	}
-	legs := make([]leg, 0, 3)
-	legs = append(legs, leg{suffix: "/dr", account: bank, amount: s.Amount.Sub(s.Fee)})
+	legs := make([]postingEntry, 0, 3)
+	legs = append(legs, postingEntry{key: "dr", account: bank, amount: s.Amount.Sub(s.Fee)})
 	if s.Fee.IsPositive() {
 		fees, feesErr := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsExpenses, AccountFees, s.Currency)
 		if feesErr != nil {
 			return feesErr
 		}
-		legs = append(legs, leg{suffix: "/fee", account: fees, amount: s.Fee})
+		legs = append(legs, postingEntry{key: "fee", account: fees, amount: s.Fee})
 	}
-	legs = append(legs, leg{suffix: "/cr", account: clearing, amount: s.Amount, credit: true})
+	legs = append(legs, postingEntry{key: "cr", account: clearing, amount: s.Amount, credit: true})
 
 	extra := data.JSONMap{
 		"payment_type":         "SETTLEMENT",
@@ -116,7 +116,7 @@ func (p *Poster) PostSettlement(ctx context.Context, partitionID string, s *Sett
 	}
 	if err = p.post(ctx, partitionID, posting{
 		txID: txID, currency: s.Currency, amount: s.Amount, at: s.TransactedAt,
-		cleared: true, legs: legs, data: extra,
+		cleared: true, entries: legs, data: extra,
 	}); err != nil {
 		return err
 	}

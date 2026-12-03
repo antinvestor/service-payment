@@ -28,6 +28,7 @@ import (
 
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	frameclient "github.com/pitabwire/frame/v3/client"
 	"github.com/pitabwire/util"
 )
 
@@ -46,11 +47,9 @@ type client struct {
 // NewClient creates a new pawaPay Merchant API v2 client.
 func NewClient() PawapayClient {
 	return &client{
-		httpClient: &http.Client{
-			Timeout: httpTimeout,
-		},
-		metrics:  integrationobs.NewMetrics("pawapay"),
-		keyCache: make(map[string]*ecdsa.PrivateKey),
+		httpClient: frameclient.NewHTTPClient(context.Background(), frameclient.WithHTTPTimeout(httpTimeout)),
+		metrics:    integrationobs.NewMetrics("pawapay"),
+		keyCache:   make(map[string]*ecdsa.PrivateKey),
 	}
 }
 
@@ -144,14 +143,14 @@ func (c *client) doRequest(
 		"response": string(respBody),
 	}).Debug(logType + " response")
 
-	if resp.StatusCode >= http.StatusInternalServerError {
-		// A 5xx says nothing about whether pawaPay applied the request.
-		return collection.Uncertain(
-			fmt.Errorf("%s failed with status %d: %s", logType, resp.StatusCode, string(respBody)),
-		)
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("%s failed with status %d: %s", logType, resp.StatusCode, string(respBody))
+		apiErr := &APIError{Operation: logType, Status: resp.StatusCode, Body: string(respBody)}
+		if apiErr.Transient() {
+			// A 5xx says nothing about whether pawaPay applied the request;
+			// a timeout or rate limit is worth retrying.
+			return collection.Uncertain(apiErr)
+		}
+		return apiErr
 	}
 
 	if err = json.Unmarshal(respBody, result); err != nil {
@@ -461,4 +460,12 @@ func (c *client) WalletBalances(
 		return nil, err
 	}
 	return &resp, nil
+}
+
+func (c *client) PublicKeys(ctx context.Context, creds *Credentials) ([]PublicKey, error) {
+	var resp []PublicKey
+	if err := c.doRequest(ctx, creds, http.MethodGet, "/v2/public-key/http", nil, &resp, "public keys"); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }

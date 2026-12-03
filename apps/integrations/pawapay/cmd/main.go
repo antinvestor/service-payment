@@ -65,7 +65,8 @@ func main() {
 	pawapayCli := client.NewClient()
 	credsResolver := credentials.NewResolver(settingsCli, &cfg)
 
-	webhookServer := handlers.NewPawapayWebhookServer(paymentCli, pawapayCli, credsResolver)
+	webhookServer := handlers.NewPawapayWebhookServer(paymentCli, pawapayCli, credsResolver,
+		handlers.WithCallbackSignatures(cfg.CallbackBaseURL, cfg.RequireSignedCallbacks))
 	paymentWorker := queue.NewPaymentHandler(eventsMan, pawapayCli, credsResolver)
 	promptWorker := queue.NewPromptHandler(eventsMan, pawapayCli, credsResolver)
 

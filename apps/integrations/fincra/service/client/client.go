@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/useragent"
 	"github.com/pitabwire/util"
 )
 
@@ -139,6 +140,9 @@ func (c *client) doOnce(
 		return fmt.Errorf("create %s request: %w", op, err)
 	}
 	httpReq.Header.Set("Accept", "application/json")
+	// Fincra's edge challenges generic clients (Go's default agent gets a
+	// 403 "Attention Required"); name the service honestly.
+	useragent.Set(httpReq)
 	if payload != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}

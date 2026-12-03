@@ -84,4 +84,8 @@ type PawapayClient interface {
 	// WalletBalances returns the balances of the account's pawaPay wallets.
 	// country is an optional filter.
 	WalletBalances(ctx context.Context, creds *Credentials, country string) (*WalletBalances, error)
+
+	// PublicKeys returns the keys pawaPay signs callbacks with (RFC-9421,
+	// ecdsa-p256-sha256), each identified by the keyid callbacks name.
+	PublicKeys(ctx context.Context, creds *Credentials) ([]PublicKey, error)
 }

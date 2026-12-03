@@ -203,6 +203,11 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewLedgerPayout(ledgerPoster, ledgerMetrics),
 			events.NewLedgerSettlement(ledgerPoster, ledgerMetrics),
 		))
+	if cfg.InvoicePaidQueueURI != "" {
+		serviceOptions = append(serviceOptions, frame.WithRegisterSubscriber(
+			events.InvoiceRevenueSubscriberName, cfg.InvoicePaidQueueURI,
+			events.NewInvoiceRevenue(ledgerPoster, ledgerMetrics)))
+	}
 
 	// Initialize the service with all options
 	svc.Init(ctx, serviceOptions...)

@@ -25,18 +25,6 @@ import (
 
 const providerName = "pawapay"
 
-// recordStatus maps a pawaPay deposit/payout status to the platform status.
-func recordStatus(status string) commonv1.STATUS {
-	switch status {
-	case client.PaymentStatusCompleted:
-		return commonv1.STATUS_SUCCESSFUL
-	case client.PaymentStatusFailed:
-		return commonv1.STATUS_FAILED
-	default:
-		return commonv1.STATUS_IN_PROCESS
-	}
-}
-
 // reporter emits the status of one pawaPay record under our entity id.
 type reporter struct {
 	emitter    *events.StatusEmitter
@@ -58,29 +46,50 @@ func (r *reporter) fail(ctx context.Context, id, externalID, reason string, extr
 	return r.emitter.Emit(ctx, r.entityType, id, externalID, commonv1.STATUS_FAILED, extras)
 }
 
+// held is what pawaPay holds for one deposit or payout, read from its API.
+type held struct {
+	providerID string // pawaPay deposit or payout id
+	status     string
+	provider   string // operator code
+	created    string
+	amount     string // what pawaPay collected or sent (final records)
+	currency   string
+	failure    *client.FailureReason
+}
+
 // record reports what pawaPay holds for an initiated deposit or payout.
-func (r *reporter) record(
-	ctx context.Context,
-	id, providerID, status, provider, created string,
-	failure *client.FailureReason,
-) error {
+//
+// A COMPLETED record reports the amount and currency pawaPay's API says
+// moved, so the payment service posts what was actually collected and
+// flags it when it differs from what was asked (pawaPay collects the
+// amount requested; fees come off later). A COMPLETED record that moved
+// nothing is a failure: see client.Settled.
+func (r *reporter) record(ctx context.Context, id string, h held) error {
 	extras := map[string]any{
-		r.kind + "_id": providerID,
+		r.kind + "_id": h.providerID,
 		"provider":     providerName,
-		"status":       status,
+		"status":       h.status,
 	}
-	if provider != "" {
-		extras["network"] = provider
+	if h.provider != "" {
+		extras["network"] = h.provider
 	}
-	if created != "" {
-		extras["created"] = created
+	if h.created != "" {
+		extras["created"] = h.created
 	}
-	mapped := recordStatus(status)
-	if mapped == commonv1.STATUS_FAILED {
-		extras["failure_code"] = failureCode(failure)
-		extras["failure_message"] = failureMessage(failure)
-		return r.fail(ctx, id, providerID, "rejected", extras)
+	mapped := client.Settled(h.status, h.amount)
+	switch mapped {
+	case commonv1.STATUS_FAILED:
+		extras["failure_code"] = failureCode(h.failure)
+		extras["failure_message"] = failureMessage(h.failure)
+		if h.status == client.PaymentStatusCompleted {
+			extras["failure_code"] = client.FailureNothingCollected
+		}
+		return r.fail(ctx, id, h.providerID, "rejected", extras)
+	case commonv1.STATUS_SUCCESSFUL:
+		extras["amount"] = h.amount
+		extras["currency"] = h.currency
+	default:
 	}
 	r.metrics.QueueProcessed(ctx, r.entityType)
-	return r.emitter.Emit(ctx, r.entityType, id, providerID, mapped, extras)
+	return r.emitter.Emit(ctx, r.entityType, id, h.providerID, mapped, extras)
 }

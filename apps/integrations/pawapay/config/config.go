@@ -26,10 +26,6 @@ const (
 	HeaderAPIToken = "X-PAWAPAY_API_TOKEN" //nolint:gosec // header name, not a credential
 	// HeaderEnvironment is the header for the pawaPay environment (sandbox or production).
 	HeaderEnvironment = "X-PAWAPAY_ENVIRONMENT"
-	// HeaderProvider is the header for the default mobile money provider code.
-	HeaderProvider = "X-PAWAPAY_PROVIDER"
-	// HeaderCountry is the header for the default ISO 3166-1 alpha-3 country code.
-	HeaderCountry = "X-PAWAPAY_COUNTRY"
 	// HeaderSignatureKeyID is the header for the RFC-9421 signing key identifier.
 	HeaderSignatureKeyID = "X-PAWAPAY_SIGNATURE_KEY_ID"
 	// HeaderPrivateKeyPEM is the header for the PEM-encoded ECDSA P-256 private key.
@@ -51,15 +47,31 @@ type PawapayConfig struct {
 	// pawaPay API credentials (defaults, overridden by headers or settings)
 	APIToken string `env:"PAWAPAY_API_TOKEN"`
 
-	// Default provider code (e.g. MTN_MOMO_ZMB). When empty, the provider is
-	// predicted from the phone number via the predict-provider endpoint.
-	Provider string `env:"PAWAPAY_PROVIDER"`
+	// There is no fixed provider or country: each payment's mobile money
+	// operator is predicted from the payer's number (predict-provider) and
+	// checked against the account's active configuration for the payment's
+	// currency, so one deployment collects in every country pawaPay has
+	// activated for the account.
 
-	// Default ISO 3166-1 alpha-3 country code.
-	Country string `env:"PAWAPAY_COUNTRY"`
+	// CallbackBaseURL is the public origin (and path prefix, if the gateway
+	// strips one) of this worker as registered on the pawaPay dashboard,
+	// e.g. https://api.stawi.org. Signed callbacks cover @authority and
+	// @path of the URL pawaPay called, which the worker rebuilds from it.
+	CallbackBaseURL string `env:"PAWAPAY_CALLBACK_BASE_URL"`
+
+	// RequireSignedCallbacks refuses callbacks without a valid RFC-9421
+	// signature. Turn on once "signed callbacks" is enabled on the pawaPay
+	// dashboard. Off, a signed callback is still verified and refused when
+	// its signature is wrong; an unsigned one is accepted as a hint only
+	// (the worker always re-reads the payment from the pawaPay API).
+	RequireSignedCallbacks bool `envDefault:"false" env:"PAWAPAY_REQUIRE_SIGNED_CALLBACKS"`
 
 	// Environment: sandbox or production
 	Environment string `envDefault:"sandbox" env:"PAWAPAY_ENVIRONMENT"`
+
+	// BaseURL overrides the API host the environment selects (a stand-in
+	// API in tests). Leave empty in deployments.
+	BaseURL string `env:"PAWAPAY_BASE_URL"`
 
 	// SignatureKeyID is the key identifier used in RFC-9421 request signing.
 	// When both SignatureKeyID and PrivateKeyPEM are set, financial POST

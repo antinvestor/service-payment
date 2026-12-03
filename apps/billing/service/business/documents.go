@@ -204,6 +204,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 	ev PaymentEvidence,
 	issuer Issuer,
 	now time.Time,
+	becamePaid **InvoicePaid,
 ) (*models.Receipt, error) {
 	inv, err := lockInvoice(tx, invoiceID)
 	if err != nil {
@@ -323,8 +324,15 @@ func (e *invoiceEngine) recordPaymentInTx(
 	default:
 		updates["state"] = models.InvoiceStatePartiallyPaid
 	}
+	// UpdateColumns writes the new values into inv too.
+	becomesPaid := inv.State != models.InvoiceStatePaid && updates["state"] == models.InvoiceStatePaid
 	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
 		return nil, fmt.Errorf("update invoice paid total: %w", err)
+	}
+	if becomesPaid {
+		if *becamePaid, err = paidMessageInTx(tx, inv, owed, now); err != nil {
+			return nil, err
+		}
 	}
 	return receipt, nil
 }
@@ -389,6 +397,7 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	in CreditNoteInput,
 	issuer Issuer,
 	now time.Time,
+	becamePaid **InvoicePaid,
 ) (*models.CreditNote, error) {
 	inv, err := lockInvoice(tx, invoiceID)
 	if err != nil {
@@ -474,6 +483,11 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	}
 	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
 		return nil, fmt.Errorf("update invoice credited total: %w", err)
+	}
+	if updates["state"] == models.InvoiceStatePaid {
+		if *becamePaid, err = paidMessageInTx(tx, inv, total.Sub(newCredited), now); err != nil {
+			return nil, err
+		}
 	}
 	return cn, nil
 }

@@ -745,8 +745,12 @@ Checkout derives its catalog from the deployed payment routes:
   prompt on a route it has no queue for (FailedPrecondition) instead of
   queueing it where nobody listens.
 
-On the page: card is first and opens the provider's hosted page; MoMo rails
-appear when the payer's currency and locality match; product rails (Polar)
+On the page: a mobile money rail that serves the payer's selected phone
+contact is first and preselected (see [pawaPay first](#pawapay-first-mobile-money-card-on-fincra));
+otherwise the last-used method, then country, then card. MoMo rails
+appear when the payer's currency and locality match; a session's or
+partition's `methods` entries match a method key or an instrument class
+(`card`, `mobile_money`); product rails (Polar)
 appear only on sessions carrying `product_id` metadata. The submitted method
 is validated with the same resolution the page used, so a crafted POST cannot
 pick an excluded rail. Product apps can ask `CheckoutService.ListPaymentMethods`
@@ -838,16 +842,48 @@ Fincra settings:
 
 #### pawaPay first: mobile money, card on Fincra
 
-The production configuration makes pawaPay the mobile money rail where it
-serves the payer's number, keeps Fincra's hosted mobile money as the
-alternative everywhere else (Kenya until pawaPay activates M-Pesa Kenya on
-the account), and Fincra for card. Where pawaPay is offered follows the
-account's live active configuration: the worker serves it at
-`GET /capability` (in-cluster; `collection.Capability`: country, prefix and
-currencies per active deposit country). The checkout `CHECKOUT_METHODS`
-that reads it is in the checkout method-ordering change; until then a
-`mobile_money` entry on route `pawapay` with explicit `currencies`,
-`countries` and `prefixes` works as below.
+The production configuration makes pawaPay the mobile money rail wherever
+its account collects, keeps Fincra's hosted mobile money as the alternative
+everywhere else (Kenya until pawaPay activates M-Pesa Kenya on the
+account), and Fincra for card. `CHECKOUT_ROUTES=pawapay,fincra` and
+`CHECKOUT_METHODS` (one line; `<ns>` is the payments namespace):
+
+```json
+[
+  {"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",
+   "capability_url":"http://service-payment-pawapay.<ns>.svc/capability"},
+  {"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",
+   "currencies":["KES","GHS","UGX"],"redirect":true},
+  {"key":"card","name":"Card","route":"fincra","method_type":"card",
+   "currencies":["USD","NGN","ZAR"],"redirect":true}
+]
+```
+
+- **Where pawaPay is offered** follows the account: checkout reads the
+  worker's capability (`collection.Capability`: country, prefix and
+  currencies per active deposit country) at start and every 5 minutes. A
+  failed read keeps the last answer; before any answer (and when the
+  account collects nowhere) the method is not offered. `currencies` /
+  `countries` on the entry narrow it (e.g. to what products price in).
+  Country and currency are paired: a Ghanaian number is not offered pawaPay
+  in UGX.
+- **Order and default** come from the payer's selected profile contact.
+  A phone pawaPay serves puts `mobile_money` (pawaPay) first and
+  preselected, with that phone preselected (nothing to retype), even if the
+  payer last paid another way; among rails serving that number, the one used
+  last wins. An email, or a phone in a country pawaPay does not serve
+  (Kenya today), gets the other methods: Fincra's hosted mobile money, card.
+- **Products keep asking for instrument classes.** A session's
+  `methods: ["mobile_money"]` (and a partition allowlist) admits every
+  method of that class, so `mobile_money_fincra` is offered as the
+  alternative without products naming it.
+- `mobile_money` on `pawapay` takes the place of the method `pawapay` would
+  derive from `CHECKOUT_ROUTES`, so the rail is offered once.
+- Payment service: `INITIATE_PROMPT_ROUTE_URIS` has `pawapay` and `fincra`.
+- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` renews on the rail
+  the subscription was paid on (pawaPay or Fincra).
+- With pawaPay's sandbox account, Nigerian numbers can pay mobile money in
+  NGN; sessions get it only if the product asks for `mobile_money` in NGN.
 
 `TestLocalityCheckout_*ThroughPawapay` and `TestPawapay*` in
 `apps/default/service/ledgerposting` run it end to end (checkout, payment

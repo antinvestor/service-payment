@@ -15,12 +15,17 @@
 package business
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/pitabwire/util"
 )
 
 // Method describes one renderable payment method and its prompt route hint.
@@ -55,6 +60,16 @@ type Method struct {
 	RequiresProductID bool `json:"requires_product_id,omitempty"`
 	// Subscriptions marks providers that manage recurring billing themselves.
 	Subscriptions bool `json:"subscriptions,omitempty"`
+	// CapabilityURL is the integration's live collection capability
+	// (collection.Capability, e.g. http://service-payment-pawapay/capability).
+	// When set, where the method is offered follows it: its Localities are
+	// refreshed from the provider account, narrowed by Currencies and
+	// Countries when those are configured too. Until the first answer the
+	// static Prefixes/Countries apply; with none, the method is not offered.
+	CapabilityURL string `json:"capability_url,omitempty"`
+	// Localities pair a country and its phone prefix with the currencies the
+	// method collects there (from CapabilityURL).
+	Localities []collection.Locality `json:"localities,omitempty"`
 }
 
 // IsEmbedded reports whether this method collects payment details on our domain.
@@ -90,7 +105,119 @@ func (m Method) ResolvedMethodType() string {
 // MethodRegistry is the configured catalog of payment methods for this service.
 type MethodRegistry struct {
 	Methods []Method
+
+	mu   sync.RWMutex
+	live map[string][]collection.Locality // method key -> localities from its capability
 }
+
+// current is the catalog with each capability method's live localities.
+// A capability method with no known locality (never answered and nothing
+// static configured, or an account with nothing active) is left out rather
+// than offered everywhere.
+func (r *MethodRegistry) current() []Method {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Method, 0, len(r.Methods))
+	for _, m := range r.Methods {
+		if m.CapabilityURL != "" {
+			if locs, ok := r.live[m.Key]; ok {
+				if len(locs) == 0 {
+					continue
+				}
+				m.Localities = locs
+			} else if methodIsUniversal(m) {
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// HasCapabilities reports whether any method follows a live capability.
+func (r *MethodRegistry) HasCapabilities() bool {
+	for _, m := range r.Methods {
+		if m.CapabilityURL != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// CapabilityFetcher reads an integration's collection capability.
+type CapabilityFetcher func(ctx context.Context, url string) (*collection.Capability, error)
+
+// RefreshCapabilities reads every capability method's capability. A method
+// whose capability cannot be read keeps what it had.
+func (r *MethodRegistry) RefreshCapabilities(ctx context.Context, fetch CapabilityFetcher) {
+	for _, m := range r.Methods {
+		if m.CapabilityURL == "" {
+			continue
+		}
+		capability, err := fetch(ctx, m.CapabilityURL)
+		if err != nil {
+			util.Log(ctx).WithError(err).WithField("method", m.Key).
+				Warn("could not read the method's capability; keeping the last known")
+			continue
+		}
+		locs := narrowLocalities(capability.Localities, m.Currencies, m.Countries)
+		r.mu.Lock()
+		if r.live == nil {
+			r.live = map[string][]collection.Locality{}
+		}
+		r.live[m.Key] = locs
+		r.mu.Unlock()
+	}
+}
+
+// narrowLocalities keeps the localities (and their currencies) a method's
+// configured currencies and countries allow; empty lists allow all.
+func narrowLocalities(in []collection.Locality, currencies, countries []string) []collection.Locality {
+	out := make([]collection.Locality, 0, len(in))
+	for _, l := range in {
+		if len(countries) > 0 && !containsFold(countries, l.Country) {
+			continue
+		}
+		var curs []string
+		for _, c := range l.Currencies {
+			if len(currencies) == 0 || containsFold(currencies, c) {
+				curs = append(curs, strings.ToUpper(c))
+			}
+		}
+		if len(curs) == 0 || strings.TrimSpace(l.Prefix) == "" && strings.TrimSpace(l.Country) == "" {
+			continue
+		}
+		out = append(out, collection.Locality{Country: strings.ToUpper(l.Country), Prefix: l.Prefix, Currencies: curs})
+	}
+	return out
+}
+
+// HTTPCapabilityFetcher reads capabilities with httpClient (its timeout
+// bounds each read).
+func HTTPCapabilityFetcher(httpClient *http.Client) CapabilityFetcher {
+	return func(ctx context.Context, url string) (*collection.Capability, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, fmt.Errorf("capability request: %w", err)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("read capability: %w", err)
+		}
+		defer util.CloseAndLogOnError(ctx, resp.Body, "close capability body")
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("read capability: status %d", resp.StatusCode)
+		}
+		var capability collection.Capability
+		if err = json.NewDecoder(io.LimitReader(resp.Body, maxCapabilityBody)).Decode(&capability); err != nil {
+			return nil, fmt.Errorf("decode capability: %w", err)
+		}
+		return &capability, nil
+	}
+}
+
+// maxCapabilityBody bounds a capability answer.
+const maxCapabilityBody = 1 << 20
 
 // methodFromProvider builds the default method entry for an integration.
 func methodFromProvider(p collection.Provider) Method {
@@ -322,7 +449,7 @@ func (p PartitionAllowlists) ForPartition(partitionID string) []string {
 
 // Get returns the method for a key, or false.
 func (r *MethodRegistry) Get(key string) (Method, bool) {
-	for _, m := range r.Methods {
+	for _, m := range r.current() {
 		if m.Key == key {
 			return m, true
 		}
@@ -405,13 +532,16 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 	partitionKeys := cleanKeys(f.PartitionAllowlist)
 	// Only the payer's own profile contacts (Phones) relax the merchant's
 	// restriction; a typed or cookie phone (Phone) ranks but never widens.
-	phoneLocalKeys := phoneLocalMethodKeys(r.Methods, collectPhones("", f.Phones), "", currency, partitionKeys)
+	catalog := r.current()
+	phoneLocalKeys := phoneLocalMethodKeys(catalog, collectPhones("", f.Phones), "", currency, partitionKeys)
 	effectiveSession := sessionKeys
 	if len(phoneLocalKeys) > 0 && len(sessionKeys) > 0 {
 		effectiveSession = unionKeys(sessionKeys, phoneLocalKeys)
 	}
-	allow, allowNone := intersectAllowlists(effectiveSession, partitionKeys)
-	if allowNone {
+	allowed := func(m Method) bool {
+		return methodInList(effectiveSession, m) && methodInList(partitionKeys, m)
+	}
+	if len(effectiveSession) > 0 && len(partitionKeys) > 0 && !anyMethod(catalog, allowed) {
 		// The merchant's methods and the partition's allowlist share nothing:
 		// offer nothing rather than everything.
 		return MethodResolution{Reason: "allowlists_disjoint"}
@@ -419,8 +549,8 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 	hasLocality := len(phones) > 0 || country != ""
 
 	var available []Method
-	for _, m := range r.Methods {
-		if len(allow) > 0 && !containsFold(allow, m.Key) {
+	for _, m := range catalog {
+		if !allowed(m) {
 			continue
 		}
 		if !MethodAcceptsCurrency(m, currency) || !MethodAcceptsAmount(m, f.Amount) {
@@ -435,16 +565,24 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 		if hasLocality && !methodMatchesAnyLocality(m, phones, country) && !methodIsUniversal(m) {
 			continue
 		}
+		if !localityAccepts(m, phones, country, currency) {
+			continue
+		}
 		available = append(available, m)
 	}
 
 	// Traveler fallback: if locality wiped the list, re-open currency/allowlist set.
 	if len(available) == 0 && hasLocality {
-		for _, m := range r.Methods {
-			if len(allow) > 0 && !containsFold(allow, m.Key) {
+		for _, m := range catalog {
+			if !allowed(m) {
 				continue
 			}
 			if !MethodAcceptsCurrency(m, currency) || !MethodAcceptsAmount(m, f.Amount) {
+				continue
+			}
+			// Never a rail whose locality for this payer cannot take the
+			// currency (a Ghanaian number in UGX): it would fail at the provider.
+			if !localityAccepts(m, phones, country, currency) {
 				continue
 			}
 			if m.RequiresProductID && !f.HasProductID {
@@ -537,7 +675,7 @@ func phoneLocalMethodKeys(
 		if !MethodAcceptsCurrency(m, currency) {
 			continue
 		}
-		if len(partitionAllow) > 0 && !containsFold(partitionAllow, m.Key) {
+		if !methodInList(partitionAllow, m) {
 			continue
 		}
 		keys = append(keys, m.Key)
@@ -599,27 +737,38 @@ func preselect(methods []Method, clueKey, guestKey, phone, country string) (Meth
 	if len(methods) == 0 {
 		return Method{}, "empty"
 	}
-	// 1) Cached profile clue ("last used")
+	// 1) The payer's phone: a push rail that serves the number comes first,
+	//    with that number, ahead of anything used before on another rail
+	//    (owner rule: mobile money on the payer's own number is the default
+	//    where a rail serves its country). Among such rails the one used
+	//    last wins.
+	if phone != "" {
+		var local []Method
+		for _, m := range methods {
+			if !m.Redirect && methodMatchesPhone(m, phone) {
+				local = append(local, m)
+			}
+		}
+		if len(local) > 0 {
+			if m, ok := findMethod(local, clueKey); ok && clueKey != "" {
+				return m, "cached_profile"
+			}
+			if m, ok := findMethod(local, guestKey); ok && guestKey != "" {
+				return m, "cached_device"
+			}
+			return local[0], "location_phone"
+		}
+	}
+	// 2) Cached profile clue ("last used")
 	if clueKey != "" {
 		if m, ok := findMethod(methods, clueKey); ok {
 			return m, "cached_profile"
 		}
 	}
-	// 2) Guest device cookie
+	// 3) Guest device cookie
 	if guestKey != "" {
 		if m, ok := findMethod(methods, guestKey); ok {
 			return m, "cached_device"
-		}
-	}
-	// 3) Phone locality (MSISDN prefix)
-	if phone != "" {
-		for _, m := range methods {
-			if m.Redirect {
-				continue
-			}
-			if methodMatchesPhone(m, phone) {
-				return m, "location_phone"
-			}
 		}
 	}
 	// 4) Country geo
@@ -653,7 +802,11 @@ func rankMethods(methods []Method, clue, guest, phone, country string) []Method 
 		if guest != "" && strings.EqualFold(m.Key, guest) {
 			s += 80
 		}
-		if phone != "" && methodMatchesPhone(m, phone) {
+		// A push rail serving the payer's number outranks any cached
+		// method on another rail (see preselect).
+		if phone != "" && !m.Redirect && methodMatchesPhone(m, phone) {
+			s += 200
+		} else if phone != "" && methodMatchesPhone(m, phone) {
 			s += 40
 		}
 		if country != "" && methodMatchesCountry(m, country) {
@@ -694,7 +847,7 @@ func findMethod(methods []Method, key string) (Method, bool) {
 // no list, or a session with no currency, is unrestricted.
 func MethodAcceptsCurrency(m Method, currency string) bool {
 	currency = strings.TrimSpace(currency)
-	if currency == "" || len(m.Currencies) == 0 {
+	if currency == "" || (len(m.Currencies) == 0 && len(m.Localities) == 0) {
 		return true
 	}
 	return methodSupportsCurrency(m, currency)
@@ -720,6 +873,14 @@ func MethodAcceptsAmount(m Method, amount string) bool {
 }
 
 func methodSupportsCurrency(m Method, currency string) bool {
+	if len(m.Localities) > 0 {
+		for _, l := range m.Localities {
+			if containsFold(l.Currencies, currency) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, c := range m.Currencies {
 		if strings.EqualFold(c, currency) {
 			return true
@@ -729,16 +890,57 @@ func methodSupportsCurrency(m Method, currency string) bool {
 }
 
 func methodIsUniversal(m Method) bool {
-	return len(m.Prefixes) == 0 && len(m.Countries) == 0
+	return len(m.Prefixes) == 0 && len(m.Countries) == 0 && len(m.Localities) == 0
+}
+
+// localityAccepts pairs currency with the payer's locality on a method with
+// localities: the localities serving the payer's numbers (else country)
+// must collect the currency, so a Ghanaian number is not offered a rail in
+// a currency it collects only in another country.
+func localityAccepts(m Method, phones []string, country, currency string) bool {
+	if len(m.Localities) == 0 || strings.TrimSpace(currency) == "" {
+		return true
+	}
+	var matched []collection.Locality
+	for _, l := range m.Localities {
+		for _, p := range phones {
+			if prefixMatches(l.Prefix, p) {
+				matched = append(matched, l)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 && country != "" {
+		for _, l := range m.Localities {
+			if strings.EqualFold(l.Country, country) {
+				matched = append(matched, l)
+			}
+		}
+	}
+	if len(matched) == 0 {
+		matched = m.Localities
+	}
+	for _, l := range matched {
+		if containsFold(l.Currencies, currency) {
+			return true
+		}
+	}
+	return false
+}
+
+func prefixMatches(prefix, phone string) bool {
+	prefix = strings.TrimPrefix(strings.TrimSpace(prefix), "+")
+	return prefix != "" && phone != "" && strings.HasPrefix(phone, prefix)
 }
 
 func methodMatchesPhone(m Method, phone string) bool {
-	if phone == "" || len(m.Prefixes) == 0 {
-		return false
-	}
 	for _, p := range m.Prefixes {
-		p = strings.TrimPrefix(strings.TrimSpace(p), "+")
-		if p != "" && strings.HasPrefix(phone, p) {
+		if prefixMatches(p, phone) {
+			return true
+		}
+	}
+	for _, l := range m.Localities {
+		if prefixMatches(l.Prefix, phone) {
 			return true
 		}
 	}
@@ -746,11 +948,16 @@ func methodMatchesPhone(m Method, phone string) bool {
 }
 
 func methodMatchesCountry(m Method, country string) bool {
-	if country == "" || len(m.Countries) == 0 {
+	if country == "" {
 		return false
 	}
 	for _, c := range m.Countries {
 		if strings.EqualFold(c, country) {
+			return true
+		}
+	}
+	for _, l := range m.Localities {
+		if strings.EqualFold(l.Country, country) {
 			return true
 		}
 	}
@@ -846,29 +1053,25 @@ func DetectCountryFromHeaders(getHeader func(string) string) string {
 	return ""
 }
 
-// intersectAllowlists combines the session restriction with the partition
-// allowlist. An empty list on either side means "no restriction". When both
-// are set and share no key the second result is true: nothing is allowed.
-func intersectAllowlists(a, b []string) ([]string, bool) {
-	a = cleanKeys(a)
-	b = cleanKeys(b)
-	if len(a) == 0 {
-		return b, false
+// methodInList reports whether an allowlist (session methods[] or the
+// partition's keys) admits m: an empty list admits every method; an entry
+// names a method key or an instrument class (card, mobile_money), so a
+// product asking for "mobile_money" is offered every mobile money method
+// the deployment runs, whichever provider carries it.
+func methodInList(list []string, m Method) bool {
+	if len(list) == 0 {
+		return true
 	}
-	if len(b) == 0 {
-		return a, false
-	}
-	set := make(map[string]bool, len(b))
-	for _, k := range b {
-		set[strings.ToLower(k)] = true
-	}
-	var out []string
-	for _, k := range a {
-		if set[strings.ToLower(k)] {
-			out = append(out, k)
+	return containsFold(list, m.Key) || containsFold(list, m.ResolvedMethodType())
+}
+
+func anyMethod(methods []Method, ok func(Method) bool) bool {
+	for _, m := range methods {
+		if ok(m) {
+			return true
 		}
 	}
-	return out, len(out) == 0
+	return false
 }
 
 func cleanKeys(keys []string) []string {

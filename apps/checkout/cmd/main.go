@@ -39,6 +39,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/pitabwire/frame/v3"
+	frameclient "github.com/pitabwire/frame/v3/client"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/frame/v3/security"
@@ -156,6 +157,13 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	// no cron/ticker primitive. Each tick submits the sweep as a frame workerpool
 	// job so the work runs on the managed pool, not an ad-hoc goroutine.
 	go runSweeper(ctx, &cfg, checkoutBiz, workMan)
+	// Methods with a capability_url follow their integration's live
+	// capability (where the rail collects), read now and every few minutes.
+	if registry.HasCapabilities() {
+		fetch := business.HTTPCapabilityFetcher(
+			frameclient.NewHTTPClient(ctx, frameclient.WithHTTPTimeout(capabilityHTTPTimeout)))
+		go runCapabilityRefresh(ctx, registry, fetch, workMan)
+	}
 
 	log.Info("Initiating checkout server operations")
 	if err = svc.Run(ctx, ""); err != nil {
@@ -301,6 +309,43 @@ func runSweeper(
 			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
 				util.Log(ctx).WithError(err).Warn("could not submit sweep job")
 			}
+		}
+	}
+}
+
+// capabilityHTTPTimeout bounds one read of an integration's capability;
+// capabilityRefreshInterval is how often they are read.
+const (
+	capabilityHTTPTimeout     = 5 * time.Second
+	capabilityRefreshInterval = 5 * time.Minute
+)
+
+// runCapabilityRefresh re-reads the methods' capabilities periodically; like
+// runSweeper, the goroutine only schedules and the read runs as a workerpool job.
+func runCapabilityRefresh(
+	ctx context.Context,
+	registry *business.MethodRegistry,
+	fetch business.CapabilityFetcher,
+	workMan workerpool.Manager,
+) {
+	refresh := func() {
+		job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+			registry.RefreshCapabilities(jobCtx, fetch)
+			return nil
+		})
+		if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+			util.Log(ctx).WithError(err).Warn("could not submit capability refresh")
+		}
+	}
+	refresh() // at start; the methods stay hidden until the first answer
+	ticker := time.NewTicker(capabilityRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refresh()
 		}
 	}
 }

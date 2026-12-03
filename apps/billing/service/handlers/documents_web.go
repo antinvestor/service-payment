@@ -28,38 +28,71 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Hosted document page limits: per client address.
+// Hosted document page limits: per client address, with idle clients
+// forgotten and a shared bucket for clients beyond the tracked set.
 const (
 	documentRate      = rate.Limit(1) // one page a second sustained
 	documentBurst     = 10
 	maxTrackedClients = 10000
+	clientIdleTTL     = 10 * time.Minute
 )
 
+type trackedClient struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
+}
+
 // documentLimiter bounds how fast one address can open (or guess) links.
+// When more addresses are seen than it tracks, idle ones are dropped and
+// the rest share one overflow bucket, so a flood of addresses can neither
+// reset genuine clients' buckets nor escape the limit.
 type documentLimiter struct {
-	mu      sync.Mutex
-	clients map[string]*rate.Limiter
+	mu       sync.Mutex
+	clients  map[string]*trackedClient
+	overflow *rate.Limiter
+	now      func() time.Time
+}
+
+func newDocumentLimiter() *documentLimiter {
+	return &documentLimiter{
+		clients:  map[string]*trackedClient{},
+		overflow: rate.NewLimiter(documentRate*10, documentBurst*10),
+		now:      time.Now,
+	}
 }
 
 func (l *documentLimiter) allow(addr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.clients == nil || len(l.clients) > maxTrackedClients {
-		l.clients = map[string]*rate.Limiter{}
+	now := l.now()
+	if c, ok := l.clients[addr]; ok {
+		c.lastSeen = now
+		return c.limiter.Allow()
 	}
-	lim, ok := l.clients[addr]
-	if !ok {
-		lim = rate.NewLimiter(documentRate, documentBurst)
-		l.clients[addr] = lim
+	if len(l.clients) >= maxTrackedClients {
+		for k, c := range l.clients {
+			if now.Sub(c.lastSeen) > clientIdleTTL {
+				delete(l.clients, k)
+			}
+		}
 	}
-	return lim.Allow()
+	if len(l.clients) >= maxTrackedClients {
+		return l.overflow.Allow()
+	}
+	c := &trackedClient{limiter: rate.NewLimiter(documentRate, documentBurst), lastSeen: now}
+	l.clients[addr] = c
+	return c.limiter.Allow()
 }
 
+// clientAddr is the address the gateway saw: the right-most
+// X-Forwarded-For entry (the one the trusted proxy appended; earlier
+// entries are whatever the client sent), else the peer address.
 func clientAddr(r *http.Request) string {
-	// Behind the gateway the first forwarded address is the client.
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first, _, _ := strings.Cut(fwd, ",")
-		return strings.TrimSpace(first)
+		parts := strings.Split(fwd, ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+			return last
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -75,7 +108,7 @@ func MountDocumentRoutes(mux *http.ServeMux, docs *business.DocumentService) {
 	if docs == nil || docs.Links() == nil {
 		return
 	}
-	limiter := &documentLimiter{}
+	limiter := newDocumentLimiter()
 	mux.HandleFunc("GET /d/{kind}/{token}", func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")

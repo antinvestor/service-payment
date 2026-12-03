@@ -52,9 +52,9 @@ currency, and the ledger refuses an entry in another currency.
 **Which clearing account a posting uses.**
 - A prompt's receipt debits `clr_<provider>` for the provider its success
   status names, then the prompt's route, else `operator`.
-- A `Receive` receipt always debits `operator`.
-- A payout credits `clr_<provider>` for the provider its status names, then
-  the payment's route, else `operator`.
+- A `Receive` receipt always debits `operator`, whatever its extras name.
+- A payout credits `clr_<provider>` for the provider its status names, else
+  `operator` (a payment's route is a route record id, not a provider name).
 - Everything later on the same payment (refunds, fees, a payout's fee) uses
   **the account its receipt or payout already used**, read back from the
   ledger, so a payment never moves between clearing accounts: refunds and
@@ -166,7 +166,11 @@ integration's provider name. It picks the clearing account.
   post the fee twice.
 - A later fee-only report is saved as a status row of entity type `fee`
   (same id as the prompt or payment), so the reconciler can see it; the
-  prompt's or payment's own status is unchanged.
+  prompt's or payment's own status is unchanged. A report the ledger could
+  never post (no or unreadable amount, no currency) is refused with
+  `InvalidArgument`. Integrations never send `entity_type=fee` themselves.
+- A fee on a refund report must carry its own `fee_id`; without one it is
+  ignored (it would otherwise be keyed as the collection fee).
 
 **Payouts.** No new extras. A `SUCCESSFUL` status of an outbound payment
 posts the payment's own amount and currency: what the recipient was sent,
@@ -201,7 +205,10 @@ posts nothing: nothing was posted before success.
   token cannot report one. An account that collects for several partitions
   settles into one partition (the integration's configured owner); see §7.
 - A settlement already reported `SUCCESSFUL` under the same id is not
-  recorded again; the posting key makes repeats harmless anyway.
+  recorded again; the posting key makes repeats harmless anyway. A
+  `SUCCESSFUL` report that could never post (id prefix not the provider,
+  no amount or currency, fee not below the amount) is refused with
+  `InvalidArgument` when made, so the corrected resend is accepted.
 Postings run from durable queue events. A transient failure is retried; a
 permanent one is counted in `payment_ledger_postings_total{outcome}` as
 `dropped`, `conflict` or `not_queued`.

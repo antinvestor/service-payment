@@ -264,6 +264,8 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .contact-option input { width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
 .contact-kind { font-size: 0.78rem; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.04em; }
 .contact-value { color: var(--ink); font-weight: 600; }
+.contact-verified { margin-left: auto; font-size: 0.75rem; font-weight: 600; color: var(--ink-3); }
+.one-off-field { margin-top: 0.6rem; }
 
 /* ---------- Payment methods ---------- */
 .method-list { display: grid; gap: 0.6rem; }

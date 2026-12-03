@@ -32,7 +32,11 @@
         {{- if .RequireProfileContacts}}
         <div class="payer-info" id="payer-block">
           <p class="payer-line">{{t .Lang "paying_as"}}{{if .PayerName}} <strong>{{.PayerName}}</strong>{{end}}</p>
-          {{- if .Contacts}}
+          {{- if .ProfileUnavailable}}
+          <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{t .Lang "profile_unavailable"}}</span></div></div>
+          {{- else if not .Contacts}}
+          <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{t .Lang "no_profile_contacts"}}</span></div></div>
+          {{- end}}
           <fieldset class="contact-list" id="contact-list">
             <legend class="field-label">{{t .Lang "select_contact"}}</legend>
             {{- range $i, $c := .Contacts}}
@@ -40,12 +44,20 @@
               <input type="radio" name="contact_id" value="{{$c.ContactID}}" data-kind="{{$c.Kind}}"{{if $c.Preferred}} checked{{else if eq $i 0}} checked{{end}}>
               <span class="contact-kind">{{if eq $c.Kind "email"}}{{t $.Lang "contact_kind_email"}}{{else}}{{t $.Lang "contact_kind_phone"}}{{end}}</span>
               <span class="contact-value">{{$c.Masked}}</span>
+              {{- if $c.Verified}}<span class="contact-verified">{{t $.Lang "contact_verified"}}</span>{{end}}
             </label>
             {{- end}}
+            <label class="contact-option">
+              <input type="radio" name="contact_id" value="one_off" data-kind="phone" data-one-off="1"{{if not .Contacts}} checked{{end}}>
+              <span class="contact-kind">{{t .Lang "contact_kind_phone"}}</span>
+              <span class="contact-value">{{t .Lang "one_off_option"}}</span>
+            </label>
           </fieldset>
-          {{- else}}
-          <div class="banner error" role="alert">{{template "icon_alert"}}<div><span class="banner-text">{{t .Lang "no_profile_contacts"}}</span></div></div>
-          {{- end}}
+          <div class="field one-off-field" id="one-off-field">
+            <label for="one-off-phone">{{t .Lang "phone_label"}}</label>
+            <input id="one-off-phone" name="one_off_phone" type="tel" inputmode="tel" autocomplete="tel" aria-describedby="one-off-hint">
+            <p class="field-hint" id="one-off-hint">{{t .Lang "one_off_hint"}}</p>
+          </div>
         </div>
         {{- else}}
         {{- if or .PayerName .MaskedPhone .MaskedEmail}}
@@ -124,7 +136,7 @@
           <p class="field-error hidden" id="card-error" role="alert"></p>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block" id="pay-btn"{{if and .RequireProfileContacts (not .Contacts)}} disabled{{end}}>
+        <button type="submit" class="btn btn-primary btn-block" id="pay-btn">
           <span class="btn-label">{{t .Lang "pay_button"}}{{if not .Variable}}{{with .AmountDisplay}} {{.}}{{end}}{{end}}</span>
           {{template "icon_arrow"}}
         </button>

@@ -55,10 +55,34 @@ func TestCluesToProperties(t *testing.T) {
 		LastPaidAt:    "2026-06-12T00:00:00Z",
 	}
 	props := c.ToProperties()
-	checkout := props.GetFields()["checkout"].GetStructValue()
-	require.NotNil(t, checkout)
-	assert.Equal(t, "mpesa", checkout.GetFields()["lastProvider"].GetStringValue())
-	assert.Equal(t, "c1", checkout.GetFields()["lastContactId"].GetStringValue())
+	_, isString := props.GetFields()["checkout"].GetKind().(*structpb.Value_StringValue)
+	require.True(t, isString, "clues travel as a JSON string: service-profile stores strings only")
+
+	// Round trip through what service-profile returns.
+	back := business.CluesFromProperties(props)
+	assert.Equal(t, "mpesa", back.LastProvider)
+	assert.Equal(t, "c1", back.LastContactID)
+	assert.Equal(t, "KES", back.LastCurrency)
+}
+
+func TestCluesFromProperties_ToleratesStoredForms(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"json string", `{"lastProvider":"mpesa"}`, "mpesa"},
+		{"object (older writers)", map[string]any{"lastProvider": "mtn"}, "mtn"},
+		{"go map dump from the profile ledger", "map[lastProvider:mpesa]", ""},
+		{"garbage", "{not json", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			props, err := structpb.NewStruct(map[string]any{"checkout": tc.value})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, business.CluesFromProperties(props).LastProvider)
+		})
+	}
 }
 
 func TestGuestCookieRoundTrip(t *testing.T) {

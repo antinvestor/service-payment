@@ -30,6 +30,9 @@ const (
 	ProfilePropAvatarURL = "au_avatar_url"
 	// ProfilePropAvatarFileID is the files-service id for the avatar.
 	ProfilePropAvatarFileID = "au_avatar_file_id"
+	// ProfilePropPreferredLanguage is the person's preferred language
+	// (BCP 47, service-profile validated); it sets the page language.
+	ProfilePropPreferredLanguage = "preferred_language"
 )
 
 // legacyProfileNameKeys are older / alternate property keys sometimes written

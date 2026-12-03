@@ -368,11 +368,13 @@ func extractContacts(prefill map[string]any, clueContactID string) (
 				cluePhone = msisdn
 			}
 		}
+		verified, _ := m["verified"].(bool)
 		contacts = append(contacts, ContactChoice{
 			ContactID: cid,
 			Masked:    masked,
 			Kind:      kind,
 			Preferred: isSel,
+			Verified:  verified,
 		})
 	}
 
@@ -578,6 +580,9 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 		if pmd, _ := session.Prefill["paymentMethodId"].(string); pmd != "" {
 			data.HasSavedCard = true
 		}
+		if loaded, ok := session.Prefill["profileLoaded"].(bool); ok && !loaded {
+			data.ProfileUnavailable = true
+		}
 		if req, _ := session.Prefill["requireProfileContacts"].(bool); req {
 			data.RequireProfileContacts = true
 		} else if session.PayerProfileID != "" {
@@ -757,11 +762,13 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
+		session = s.business.RefreshPayerProfile(r.Context(), session)
 		data := s.pageDataFor(session, r)
 		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session)
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
+		session = s.business.RefreshPayerProfile(r.Context(), session)
 		data := s.pageDataFor(session, r)
 		if r.URL.Query().Get("cancelled") == "1" {
 			data.Notice = T(data.Lang, "cancelled_title")
@@ -864,13 +871,17 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 	in := business.PayInput{
 		MethodKey:       r.FormValue("method"),
 		PhoneNumber:     strings.TrimSpace(r.FormValue("phone")),
-		ContactID:       r.FormValue("contact_id"),
+		ContactID:       strings.TrimSpace(r.FormValue("contact_id")),
 		Amount:          r.FormValue("amount"),
 		Email:           strings.TrimSpace(r.FormValue("email")),
 		GuestEmail:      strings.TrimSpace(r.FormValue("email")),
 		Name:            strings.TrimSpace(r.FormValue("name")),
 		PaymentMethodID: strings.TrimSpace(r.FormValue("payment_method_id")),
 		CustomerID:      strings.TrimSpace(r.FormValue("customer_id")),
+	}
+	// A signed-in payer's number for this payment only.
+	if in.ContactID == business.OneOffContactID {
+		in.PhoneNumber = strings.TrimSpace(r.FormValue("one_off_phone"))
 	}
 	// Encrypted card fields (browser AES-GCM) — never clear PAN.
 	if enc := strings.TrimSpace(r.FormValue("encrypted_card_number")); enc != "" {
@@ -906,8 +917,14 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		if country == "" {
 			country = business.DetectCountryFromHeaders(r.Header.Get)
 		}
+		// A one-off number of a signed-in payer is for this payment only:
+		// it is not remembered on the device either.
+		hintPhone := in.PhoneNumber
+		if in.ContactID == business.OneOffContactID {
+			hintPhone = ""
+		}
 		hints := business.GuestHints{
-			Phone:   in.PhoneNumber,
+			Phone:   hintPhone,
 			Method:  in.MethodKey,
 			Country: country,
 		}

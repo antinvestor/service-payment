@@ -467,6 +467,21 @@
     if (phoneField && chip) show(phoneField, !isCardChip(chip));
     var phone = $('phone');
     if (phone) phone.required = !!chip && !isCardChip(chip);
+    // A signed-in payer's one-off number: only when chosen, and only for
+    // mobile money (a card pays without it).
+    var oneOffField = $('one-off-field');
+    var oneOffPhone = $('one-off-phone');
+    var oneOff = selectedOneOff();
+    var needOneOff = oneOff && !!chip && !isCardChip(chip);
+    if (oneOffField) show(oneOffField, oneOff);
+    if (oneOffPhone) oneOffPhone.required = needOneOff;
+  }
+
+  function selectedOneOff() {
+    for (var i = 0; i < contactRadios.length; i++) {
+      if (contactRadios[i].checked) return contactRadios[i].getAttribute('data-one-off') === '1';
+    }
+    return false;
   }
 
   Array.prototype.forEach.call(contactRadios, function (r) { r.addEventListener('change', filterMethodsForContact); });

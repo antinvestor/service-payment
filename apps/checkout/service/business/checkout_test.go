@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -250,6 +251,23 @@ type fakeProfileClient struct {
 	getErr    error
 	updateReq *profilev1.UpdateRequest
 	updateErr error
+	// updates records every Update, in order.
+	updates []*profilev1.UpdateRequest
+	// createdContacts records CreateContact details; createContactID is
+	// the id returned (empty → error).
+	createdContacts []string
+	createContactID string
+}
+
+func (f *fakeProfileClient) CreateContact(
+	_ context.Context,
+	req *profilev1.CreateContactRequest,
+) (*profilev1.CreateContactResponse, error) {
+	f.createdContacts = append(f.createdContacts, req.GetContact())
+	if f.createContactID == "" {
+		return nil, errors.New("contact_manage not granted")
+	}
+	return &profilev1.CreateContactResponse{Data: &profilev1.ContactObject{Id: f.createContactID}}, nil
 }
 
 //nolint:revive,staticcheck // Method name matches the generated proto interface (buf.build protobuf naming).
@@ -267,6 +285,7 @@ func (f *fakeProfileClient) Update(
 	_ context.Context,
 	req *profilev1.UpdateRequest,
 ) (*profilev1.UpdateResponse, error) {
+	f.updates = append(f.updates, req)
 	f.updateReq = req
 	if f.updateErr != nil {
 		return nil, f.updateErr
@@ -1511,8 +1530,7 @@ func TestRefreshStatus_Successful_WithClue(t *testing.T) {
 	require.NotNil(t, profCli.updateReq)
 	assert.Equal(t, "profile-001", profCli.updateReq.GetId())
 	props := profCli.updateReq.GetProperties().AsMap()
-	checkout, ok := props["checkout"].(map[string]any)
-	require.True(t, ok)
+	checkout := storedClues(t, props)
 	assert.Equal(t, "mpesa", checkout["lastProvider"])
 	assert.Equal(t, "contact-xyz", checkout["lastContactId"])
 	assert.Equal(t, "KES", checkout["lastCurrency"])
@@ -1547,8 +1565,7 @@ func TestRefreshStatus_Successful_NoContactId_WritesMethodClue(t *testing.T) {
 	assert.Equal(t, models.SessionStatusCompleted, updated.Status)
 	require.NotNil(t, profCli.updateReq, "profile Update must store last method without contact")
 	props := profCli.updateReq.GetProperties().AsMap()
-	checkout, ok := props["checkout"].(map[string]any)
-	require.True(t, ok)
+	checkout := storedClues(t, props)
 	assert.Equal(t, "mpesa", checkout["lastProvider"])
 	assert.Equal(t, "mobile_money", checkout["lastMethod"])
 	assert.Equal(t, "KES", checkout["lastCurrency"])
@@ -2413,4 +2430,15 @@ func TestRefreshStatus_CheckoutURL_Unsafe_Ignored(t *testing.T) {
 	if updated.Metadata != nil {
 		assert.Empty(t, updated.Metadata["_redirect_url"])
 	}
+}
+
+// storedClues decodes the clues as service-profile stores them: a JSON
+// string value (its property ledger keeps strings only).
+func storedClues(t *testing.T, props map[string]any) map[string]any {
+	t.Helper()
+	raw, ok := props["checkout"].(string)
+	require.True(t, ok, "checkout clues are a JSON string")
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &out))
+	return out
 }

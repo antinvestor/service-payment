@@ -128,7 +128,9 @@ func (b *CheckoutBusiness) RefreshPayerProfile(
 	if loaded, _ := session.Prefill["profileLoaded"].(bool); !loaded {
 		return session
 	}
-	if _, err := b.sessionRepo.Update(ctx, session); err != nil {
+	// Only the prefill column: a concurrent pay or poll owns the rest of
+	// the row, and a GET must never overwrite it.
+	if _, err := b.sessionRepo.Update(ctx, session, "prefill"); err != nil {
 		util.Log(ctx).WithError(err).WithField("session_ref", session.Ref).
 			Warn("could not persist the refreshed payer profile")
 	}

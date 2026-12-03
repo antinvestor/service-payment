@@ -167,6 +167,8 @@ func TestRefreshPayerProfile_RecoversAfterProfileOutage(t *testing.T) {
 	assert.Equal(t, []string{"p1"}, contactIDs(t, refreshed.Prefill))
 	assert.Equal(t, "Eve", refreshed.Prefill["displayName"])
 	assert.Equal(t, []string{"p1"}, contactIDs(t, sessionRepo.sessions[session.Ref].Prefill), "persisted")
+	assert.Equal(t, []string{"prefill"}, sessionRepo.lastFields,
+		"a page view writes the prefill column only, never payment state")
 
 	// Loaded sessions are never re-read.
 	profCli.profile = &profilev1.ProfileObject{}
@@ -363,4 +365,36 @@ func TestRefreshStatus_RecordsProviderPayerNameOnProfile(t *testing.T) {
 			assert.NotEmpty(t, got[0]["observed_at"])
 		})
 	}
+}
+
+func TestPay_OneOffKeepsSavedPhoneClueAndResolvesContactOnlyAfterPrompt(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{}
+	profCli := &fakeProfileClient{createContactID: "standalone-1"}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, profCli)
+	s := pendingSignedIn("sess-oneoff-clue", []any{
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone"},
+	})
+	s.Prefill["cluePhoneContactId"] = "cid-1"
+	sessionRepo.sessions[s.Ref] = s
+
+	updated, err := b.Pay(context.Background(), s.Ref,
+		business.PayInput{MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "254722222222"})
+	require.NoError(t, err)
+	assert.Equal(t, "cid-1", updated.Metadata["_phone_contact_id"], "saved preferred phone survives a one-off payment")
+	assert.Nil(t, updated.Metadata["_contact_id"])
+}
+
+func TestPay_OneOffContactNotResolvedWhenPromptFails(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{promptErr: errors.New("provider down")}
+	profCli := &fakeProfileClient{createContactID: "standalone-1"}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, profCli)
+	s := pendingSignedIn("sess-oneoff-fail", nil)
+	sessionRepo.sessions[s.Ref] = s
+
+	_, err := b.Pay(context.Background(), s.Ref,
+		business.PayInput{MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "254722222222"})
+	require.Error(t, err)
+	assert.Empty(t, profCli.createdContacts, "no contact is created for a payment that never started")
 }

@@ -905,7 +905,7 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, payErr := s.business.Pay(r.Context(), ref, in)
+	paid, payErr := s.business.Pay(r.Context(), ref, in)
 	if payErr != nil {
 		s.handlePayError(w, r, ref, payErr)
 		return
@@ -917,10 +917,10 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		if country == "" {
 			country = business.DetectCountryFromHeaders(r.Header.Get)
 		}
-		// A one-off number of a signed-in payer is for this payment only:
-		// it is not remembered on the device either.
+		// A signed-in payer's typed number is for this payment only: it is
+		// not remembered on the device either.
 		hintPhone := in.PhoneNumber
-		if in.ContactID == business.OneOffContactID {
+		if in.ContactID == business.OneOffContactID || (paid != nil && paid.PayerProfileID != "") {
 			hintPhone = ""
 		}
 		hints := business.GuestHints{

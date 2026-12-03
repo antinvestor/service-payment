@@ -51,6 +51,8 @@ type fakeSessionRepo struct {
 	getRefErr   error
 	lastUpdate  *models.CheckoutSession
 	updateCount int
+	// lastFields are the columns the last Update named (none = all).
+	lastFields []string
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
@@ -71,11 +73,12 @@ func (f *fakeSessionRepo) Create(_ context.Context, s *models.CheckoutSession) e
 func (f *fakeSessionRepo) Update(
 	_ context.Context,
 	s *models.CheckoutSession,
-	_ ...string,
+	fields ...string,
 ) (int64, error) {
 	if f.updateErr != nil {
 		return 0, f.updateErr
 	}
+	f.lastFields = fields
 	f.sessions[s.Ref] = s
 	f.lastUpdate = s
 	f.updateCount++

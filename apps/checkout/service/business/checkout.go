@@ -1029,11 +1029,11 @@ func (b *CheckoutBusiness) Pay(
 	for _, k := range []string{"_contact_id", "_phone_contact_id", "_email_contact_id", metaOneOffContactID} {
 		delete(session.Metadata, k)
 	}
-	if resolved.OneOff {
-		// The number is used for this payment only; only the profile
-		// service's contact id for it is kept, for payer-name signals.
-		if oneOffID := b.oneOffContactID(ctx, resolved.Phone); oneOffID != "" {
-			session.Metadata[metaOneOffContactID] = oneOffID
+	if resolved.OneOff && session.Prefill != nil {
+		// A one-off number must not erase the payer's saved preferred
+		// phone from the clues written after this payment.
+		if pid, _ := session.Prefill["cluePhoneContactId"].(string); pid != "" {
+			session.Metadata["_phone_contact_id"] = pid
 		}
 	}
 	if contactID != "" {
@@ -1072,6 +1072,15 @@ func (b *CheckoutBusiness) Pay(
 		b.obs.RecordPayFailure(ctx, "prompt_error")
 		err = promptErr
 		return nil, err
+	}
+
+	if resolved.OneOff {
+		// The number is used for this payment only; only the profile
+		// service's contact id for it is kept, for payer-name signals.
+		// Resolved once a prompt was really sent, never for refused input.
+		if oneOffID := b.oneOffContactID(ctx, resolved.Phone); oneOffID != "" {
+			session.Metadata[metaOneOffContactID] = oneOffID
+		}
 	}
 
 	session.PromptID = promptID

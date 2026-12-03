@@ -64,6 +64,10 @@ type Invoice struct {
 	// payment of the same invoice); the issuer refunds the excess.
 	Overpaid bool `gorm:"not null;default:false" json:"overpaid"`
 
+	// AllowPartPayment lets recorded payments below the outstanding amount
+	// through, when the issuing partition also allows part payments.
+	AllowPartPayment bool `gorm:"not null;default:false" json:"allow_part_payment"`
+
 	// PaymentTermsDays is the issue-to-due period; nil means the default.
 	PaymentTermsDays *int `gorm:"type:integer" json:"payment_terms_days"`
 
@@ -93,4 +97,14 @@ type InvoiceLine struct {
 	Currency       string            `gorm:"type:varchar(10);not null"            json:"currency"`
 	LineType       string            `gorm:"type:varchar(50)"                     json:"line_type"`
 	Data           data.JSONMap      `gorm:"type:jsonb;index:,gin:jsonb_path_ops" json:"data"`
+
+	// ItemType / ItemRef: the selling product's catalog item.
+	ItemType string `gorm:"type:varchar(50);not null;default:''"  json:"item_type"`
+	ItemRef  string `gorm:"type:varchar(100);not null;default:''" json:"item_ref"`
+	// Tax on the line: code (e.g. VAT), rate in percent, amount, and whether
+	// the price already includes it.
+	TaxCode      string            `gorm:"type:varchar(30);not null;default:''" json:"tax_code"`
+	TaxRate      *decimalx.Decimal `gorm:"type:numeric(9,4)"                    json:"tax_rate"`
+	TaxAmount    *decimalx.Decimal `gorm:"type:numeric(29,9)"                   json:"tax_amount"`
+	TaxInclusive bool              `gorm:"not null;default:false"               json:"tax_inclusive"`
 }

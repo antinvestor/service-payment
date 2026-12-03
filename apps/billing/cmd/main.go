@@ -243,7 +243,10 @@ func main() {
 	billingServer := handlers.NewBillingServer(
 		catalogBus, subscriptionBus, usageIngestionBus, meteringEng, pricingEng,
 		discountEng, creditEng, invoiceEng, billingWorkflow,
-		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo)
+		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo,
+		handlers.WithDocuments(checkoutInteg,
+			repository.NewReceiptRepository(ctx, dbPool, workMan),
+			repository.NewCreditNoteRepository(ctx, dbPool, workMan)))
 	collectionServer := handlers.NewCollectionServer(collectionBiz, providerSubs)
 
 	// Handle database migration if requested

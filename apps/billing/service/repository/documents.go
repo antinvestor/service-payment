@@ -77,6 +77,7 @@ func NextDocumentNumber(
 type ReceiptRepository interface {
 	datastore.BaseRepository[*models.Receipt]
 	ListByInvoiceID(ctx context.Context, invoiceID string) ([]*models.Receipt, error)
+	SearchAsESQ(ctx context.Context, query string) (workerpool.JobResultPipe[[]*models.Receipt], error)
 }
 
 type receiptRepository struct {
@@ -103,6 +104,7 @@ func (r *receiptRepository) ListByInvoiceID(ctx context.Context, invoiceID strin
 type CreditNoteRepository interface {
 	datastore.BaseRepository[*models.CreditNote]
 	ListByInvoiceID(ctx context.Context, invoiceID string) ([]*models.CreditNote, error)
+	SearchAsESQ(ctx context.Context, query string) (workerpool.JobResultPipe[[]*models.CreditNote], error)
 }
 
 type creditNoteRepository struct {
@@ -123,4 +125,55 @@ func (r *creditNoteRepository) ListByInvoiceID(ctx context.Context, invoiceID st
 	err := r.Pool().DB(ctx, true).Where("invoice_id = ?", invoiceID).
 		Order("issued_at ASC, created_at ASC").Find(&out).Error
 	return out, err
+}
+
+func (r *receiptRepository) SearchAsESQ(
+	ctx context.Context, query string,
+) (workerpool.JobResultPipe[[]*models.Receipt], error) {
+	return searchESQ[*models.Receipt](ctx, r.BaseRepository, query, receiptSearchColumns)
+}
+
+func (r *creditNoteRepository) SearchAsESQ(
+	ctx context.Context, query string,
+) (workerpool.JobResultPipe[[]*models.CreditNote], error) {
+	return searchESQ[*models.CreditNote](ctx, r.BaseRepository, query, creditNoteSearchColumns)
+}
+
+// searchESQ runs a search query over repo's table in batches on the worker
+// pool, the same way the other billing searches do.
+func searchESQ[T any](
+	ctx context.Context,
+	repo datastore.BaseRepository[T],
+	query string,
+	cols searchColumns,
+) (workerpool.JobResultPipe[[]T], error) {
+	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]T]) error {
+		rawQuery, queryErr := NewSearchRawQuery(ctx, query, cols)
+		if queryErr != nil {
+			return jobResult.WriteError(ctx, queryErr)
+		}
+		sqlQuery := rawQuery.ToQueryConditions()
+		for sqlQuery.canLoad() {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var list []T
+			result := repo.Pool().DB(ctx, true).Where(sqlQuery.sql, sqlQuery.args...).
+				Order("created_at DESC").Offset(sqlQuery.offset).Limit(sqlQuery.batchSize).Find(&list)
+			if result.Error != nil {
+				return jobResult.WriteError(ctx, searchQueryError(ctx, result.Error))
+			}
+			if writeErr := jobResult.WriteResult(ctx, list); writeErr != nil {
+				return writeErr
+			}
+			if sqlQuery.stop(len(list)) {
+				break
+			}
+		}
+		return nil
+	})
+	if err := workerpool.SubmitJob(ctx, repo.WorkManager(), job); err != nil {
+		return nil, err
+	}
+	return job, nil
 }

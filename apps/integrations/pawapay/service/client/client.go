@@ -28,6 +28,7 @@ import (
 
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	frameclient "github.com/pitabwire/frame/v3/client"
 	"github.com/pitabwire/util"
 )
 
@@ -46,11 +47,9 @@ type client struct {
 // NewClient creates a new pawaPay Merchant API v2 client.
 func NewClient() PawapayClient {
 	return &client{
-		httpClient: &http.Client{
-			Timeout: httpTimeout,
-		},
-		metrics:  integrationobs.NewMetrics("pawapay"),
-		keyCache: make(map[string]*ecdsa.PrivateKey),
+		httpClient: frameclient.NewHTTPClient(context.Background(), frameclient.WithHTTPTimeout(httpTimeout)),
+		metrics:    integrationobs.NewMetrics("pawapay"),
+		keyCache:   make(map[string]*ecdsa.PrivateKey),
 	}
 }
 

@@ -199,7 +199,11 @@ func TestPromptWorkerRedeliveryPromptsOnce(t *testing.T) {
 	}
 
 	assert.Equal(t, 1, fake.DepositCount(), "one deposit for the prompt")
-	assert.Len(t, fake.DepositRequests, 1, "the deposit is initiated once")
+	for _, req := range fake.DepositRequests {
+		// The HTTP client may retry the lost answer; every attempt carries
+		// the same deposit id, so pawaPay holds one deposit.
+		assert.Equal(t, fake.DepositRequests[0]["depositId"], req["depositId"])
+	}
 	for _, st := range ev.emitted {
 		assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
 	}

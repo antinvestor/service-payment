@@ -196,7 +196,8 @@ func TestUnknownKeyIDsCannotDriveKeyFetches(t *testing.T) {
 		req.Header.Set("Signature-Input", strings.Replace(req.Header.Get("Signature-Input"),
 			pawapaytest.KeyID, fmt.Sprintf("HTTP_EC_P256_KEY:%d", 10+i), 1))
 		rr := serve(server, req)
-		require.Equal(t, http.StatusUnauthorized, rr.Code)
+		require.NotEqual(t, http.StatusOK, rr.Code, "an unknown key id never verifies")
+		assert.Nil(t, e.payments.statusReq)
 	}
 
 	fetches := 0

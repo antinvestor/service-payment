@@ -490,7 +490,9 @@ func (s *PawapayWebhookServer) publicKey(
 		// most once per publicKeyRefetch, so unauthenticated callers with
 		// made-up key ids cannot drive calls to pawaPay with our token.
 		if recent, _, _ := s.publicKeys.Get(ctx, base+"|fetched"); recent != "" {
-			return nil, fmt.Errorf("%w: unknown key id %q", client.ErrInvalidCallbackSignature, keyID)
+			// Not refused as invalid: a rotation may be landing; pawaPay
+			// redelivers (503) and a made-up key id never verifies.
+			return nil, fmt.Errorf("unknown key id %q; keys fetched recently", keyID)
 		}
 		_ = s.publicKeys.Set(ctx, base+"|fetched", "1", publicKeyRefetch)
 		keys, fetchErr := s.pawapayCli.PublicKeys(ctx, creds)

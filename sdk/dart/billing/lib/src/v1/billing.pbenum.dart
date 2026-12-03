@@ -121,6 +121,10 @@ class InvoiceState extends $pb.ProtobufEnum {
       InvoiceState._(3, _omitEnumNames ? '' : 'INVOICE_VOIDED');
   static const InvoiceState INVOICE_OVERDUE =
       InvoiceState._(4, _omitEnumNames ? '' : 'INVOICE_OVERDUE');
+  static const InvoiceState INVOICE_PARTIALLY_PAID =
+      InvoiceState._(5, _omitEnumNames ? '' : 'INVOICE_PARTIALLY_PAID');
+  static const InvoiceState INVOICE_CREDITED =
+      InvoiceState._(6, _omitEnumNames ? '' : 'INVOICE_CREDITED');
 
   static const $core.List<InvoiceState> values = <InvoiceState>[
     INVOICE_DRAFT,
@@ -128,14 +132,72 @@ class InvoiceState extends $pb.ProtobufEnum {
     INVOICE_PAID,
     INVOICE_VOIDED,
     INVOICE_OVERDUE,
+    INVOICE_PARTIALLY_PAID,
+    INVOICE_CREDITED,
   ];
 
   static final $core.List<InvoiceState?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 4);
+      $pb.ProtobufEnum.$_initByValueList(values, 6);
   static InvoiceState? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
   const InvoiceState._(super.value, super.name);
+}
+
+/// ReceiptKind says how the money on a receipt was received.
+class ReceiptKind extends $pb.ProtobufEnum {
+  static const ReceiptKind RECEIPT_KIND_UNSPECIFIED =
+      ReceiptKind._(0, _omitEnumNames ? '' : 'RECEIPT_KIND_UNSPECIFIED');
+  static const ReceiptKind RECEIPT_KIND_PAYMENT =
+      ReceiptKind._(1, _omitEnumNames ? '' : 'RECEIPT_KIND_PAYMENT');
+  static const ReceiptKind RECEIPT_KIND_RECORDED =
+      ReceiptKind._(2, _omitEnumNames ? '' : 'RECEIPT_KIND_RECORDED');
+
+  static const $core.List<ReceiptKind> values = <ReceiptKind>[
+    RECEIPT_KIND_UNSPECIFIED,
+    RECEIPT_KIND_PAYMENT,
+    RECEIPT_KIND_RECORDED,
+  ];
+
+  static final $core.List<ReceiptKind?> _byValue =
+      $pb.ProtobufEnum.$_initByValueList(values, 2);
+  static ReceiptKind? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const ReceiptKind._(super.value, super.name);
+}
+
+/// CreditNoteReason says why a credit note was issued.
+class CreditNoteReason extends $pb.ProtobufEnum {
+  static const CreditNoteReason CREDIT_NOTE_REASON_UNSPECIFIED =
+      CreditNoteReason._(
+          0, _omitEnumNames ? '' : 'CREDIT_NOTE_REASON_UNSPECIFIED');
+  static const CreditNoteReason CREDIT_NOTE_REASON_REFUND =
+      CreditNoteReason._(1, _omitEnumNames ? '' : 'CREDIT_NOTE_REASON_REFUND');
+  static const CreditNoteReason CREDIT_NOTE_REASON_CHARGEBACK =
+      CreditNoteReason._(
+          2, _omitEnumNames ? '' : 'CREDIT_NOTE_REASON_CHARGEBACK');
+  static const CreditNoteReason CREDIT_NOTE_REASON_ADJUSTMENT =
+      CreditNoteReason._(
+          3, _omitEnumNames ? '' : 'CREDIT_NOTE_REASON_ADJUSTMENT');
+  static const CreditNoteReason CREDIT_NOTE_REASON_CANCELLATION =
+      CreditNoteReason._(
+          4, _omitEnumNames ? '' : 'CREDIT_NOTE_REASON_CANCELLATION');
+
+  static const $core.List<CreditNoteReason> values = <CreditNoteReason>[
+    CREDIT_NOTE_REASON_UNSPECIFIED,
+    CREDIT_NOTE_REASON_REFUND,
+    CREDIT_NOTE_REASON_CHARGEBACK,
+    CREDIT_NOTE_REASON_ADJUSTMENT,
+    CREDIT_NOTE_REASON_CANCELLATION,
+  ];
+
+  static final $core.List<CreditNoteReason?> _byValue =
+      $pb.ProtobufEnum.$_initByValueList(values, 4);
+  static CreditNoteReason? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const CreditNoteReason._(super.value, super.name);
 }
 
 /// BillingRunState defines the state machine for billing run execution.

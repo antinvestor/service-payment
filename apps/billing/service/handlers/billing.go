@@ -38,6 +38,10 @@ func toConnectError(err error) error {
 		return nil
 	}
 
+	if errors.Is(err, business.ErrSubscriptionCurrencyMismatch) {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	}
+
 	var appErr apperrors.ApplicationError
 	if !errors.As(err, &appErr) {
 		// A lookup of an id that does not exist (or is outside the caller's
@@ -354,6 +358,14 @@ func (s *BillingServer) CreateSubscription(
 	}
 	if req.GetId() != "" {
 		sub.ID = req.GetId()
+	}
+
+	if sub.CatalogVersionID != "" && sub.Currency != "" && s.CatalogSearch != nil {
+		currency, err := business.SubscriptionCurrency(ctx, s.CatalogSearch, sub.CatalogVersionID, sub.Currency)
+		if err != nil {
+			return nil, toConnectError(err)
+		}
+		sub.Currency = currency
 	}
 
 	created, err := s.Subscription.CreateSubscription(ctx, sub)

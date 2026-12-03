@@ -137,3 +137,79 @@ func TestMethodForPay_MatchesPageResolution(t *testing.T) {
 	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES"}, "nope")
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 }
+
+// localityMethods is CHECKOUT_ROUTES=fincra plus the locality-pricing
+// CHECKOUT_METHODS: Fincra mobile money in KES/GHS/UGX, Fincra card where
+// Fincra takes a card in that currency (KE/GH/UG card payers pay in USD).
+const localityMethods = `[` +
+	`{"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",` +
+	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
+	`{"key":"card","name":"Card","route":"fincra","method_type":"card",` +
+	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
+
+func TestResolve_LocalityPricingMethods(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("fincra", localityMethods)
+	require.NoError(t, err)
+	require.Len(t, reg.Methods, 2)
+	momo, ok := reg.Get("mobile_money")
+	require.True(t, ok)
+	assert.Equal(t, "fincra", momo.Route)
+	assert.Equal(t, collection.PaymentMethodTypeMobileMoney, momo.ResolvedMethodType())
+	assert.False(t, momo.IsCard())
+	assert.True(t, momo.Redirect, "email-only payers can still reach Fincra's hosted page")
+	assert.True(t, momo.RequiresWholeAmount(), "fincra's whole-amount rule applies")
+	card, ok := reg.Get("card")
+	require.True(t, ok)
+	assert.True(t, card.IsCard())
+	assert.False(t, card.IsEmbedded(), "Fincra card stays on Fincra's hosted page")
+
+	cases := []struct {
+		currency string
+		methods  []string
+		want     []string
+	}{
+		{currency: "KES", methods: []string{"mobile_money"}, want: []string{"mobile_money"}},
+		{currency: "GHS", methods: []string{"mobile_money"}, want: []string{"mobile_money"}},
+		{currency: "UGX", methods: []string{"mobile_money"}, want: []string{"mobile_money"}},
+		{currency: "USD", methods: []string{"card"}, want: []string{"card"}},
+		{currency: "NGN", methods: []string{"card"}, want: []string{"card"}},
+		{currency: "ZAR", methods: []string{"card"}, want: []string{"card"}},
+		// No local-currency card where Fincra has none, even unrestricted.
+		{currency: "KES", methods: []string{"card"}, want: nil},
+		{currency: "KES", want: []string{"mobile_money"}},
+		{currency: "USD", methods: []string{"mobile_money"}, want: nil},
+		{currency: "USD", want: []string{"card"}},
+	}
+	for _, tc := range cases {
+		res := reg.Resolve(business.MethodFilter{Currency: tc.currency, Amount: "1300", SessionRestriction: tc.methods})
+		var got []string
+		for _, m := range res.Available {
+			got = append(got, m.Key)
+		}
+		assert.Equal(t, tc.want, got, "%s %v", tc.currency, tc.methods)
+	}
+
+	// A payer's Kenyan phone does not widen a USD card session to mobile money.
+	res := reg.Resolve(business.MethodFilter{
+		Currency: "USD", Amount: "10", SessionRestriction: []string{"card"}, Phones: []string{"254712345678"},
+	})
+	require.Len(t, res.Available, 1)
+	assert.Equal(t, "card", res.Available[0].Key)
+
+	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES", Amount: "1300"}, "card")
+	require.ErrorIs(t, err, business.ErrMethodCurrencyUnsupported, "a KES card is refused at pay")
+	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES", Amount: "1300.50"}, "mobile_money")
+	require.ErrorIs(t, err, business.ErrMethodAmountUnsupported, "Fincra charges whole KES")
+}
+
+func TestBuildMethodRegistry_OverrideOfAnotherClassKeepsItsOwnName(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("fincra",
+		`[{"key":"mobile_money","route":"fincra","method_type":"mobile_money"}]`)
+	require.NoError(t, err)
+	momo, ok := reg.Get("mobile_money")
+	require.True(t, ok)
+	assert.Equal(t, "Mobile Money", momo.Name, "fincra's descriptor name (Card) labels only its card method")
+	card, ok := reg.Get("card")
+	require.True(t, ok)
+	assert.Equal(t, "Card", card.Name)
+}

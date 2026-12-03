@@ -178,7 +178,10 @@ func (f *fakeTrustage) activeReminder(subscriptionID string) *workflowv1.Workflo
 // saved-card route: real Postgres, real checkout service, lifecycle events
 // on an in-memory queue, Trustage faked at its API.
 type selfCollectedEnv struct {
-	ctx        context.Context
+	ctx context.Context
+	// sysCtx carries no caller claims, as the Trustage/ops callback routes
+	// (/_internal/billing/*) hand business code.
+	sysCtx     context.Context
 	resources  *billingTests.ServiceResources
 	subBiz     business.SubscriptionBusiness
 	collection business.CollectionBusiness
@@ -200,6 +203,7 @@ func (ts *SelfCollectedSubscriptionSuite) newEnv(
 		frame.WithRegisterPublisher(lifecycleTopicRef, topicURI),
 		frame.WithRegisterSubscriber("product-lifecycle-consumer", topicURI, capture),
 	)
+	sysCtx := ctx
 	ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
 
 	notifier := business.NewSubscriptionLifecycleNotifier(svc.QueueManager(), nil,
@@ -227,7 +231,7 @@ func (ts *SelfCollectedSubscriptionSuite) newEnv(
 		resources.InvoiceRepo, resources.InvoiceEngine, nil, nil, renewalCfg, scheduler,
 	)
 	return &selfCollectedEnv{
-		ctx: ctx, resources: resources, subBiz: subBiz, collection: coll,
+		ctx: ctx, sysCtx: sysCtx, resources: resources, subBiz: subBiz, collection: coll,
 		renewals: renewals, checkout: ch, trustage: trustage, events: capture,
 	}
 }
@@ -614,4 +618,55 @@ func cronOf(w *workflowv1.WorkflowDefinition) string {
 		return ""
 	}
 	return sched[0].GetStructValue().GetFields()["cron_expr"].GetStringValue()
+}
+
+// TestRenewalFromCallbackContext_WritesInSubscriptionTenancy renews through a
+// claim-less context, as the Trustage callback route does, and checks the
+// billing run and renewal invoice land in the subscription's own tenancy
+// (so the owning tenant can see them under RLS).
+func (ts *SelfCollectedSubscriptionSuite) TestRenewalFromCallbackContext_WritesInSubscriptionTenancy() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep, business.NewRenewalConfigFromEnv(24, 4, "", ""))
+		sub, signupInvoiceID := env.startAndActivate(t)
+		require.NotEmpty(t, sub.TenantID)
+		require.NotEmpty(t, sub.PartitionID)
+
+		env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
+		res, err := env.renewals.ProcessSubscription(env.sysCtx, sub.GetID())
+		require.NoError(t, err)
+		require.Equal(t, "failed", res.Action, "no saved card: the renewal invoice is issued for collection")
+
+		failed := env.events.waitFor(t, models.SubscriptionEventPaymentFailed, 1)
+		renewalInvoiceID := failed[0].InvoiceID
+		require.NotEmpty(t, renewalInvoiceID)
+		require.NotEqual(t, signupInvoiceID, renewalInvoiceID)
+
+		// The owning tenant (its own claims, RLS enforced) sees the invoice.
+		inv, err := env.resources.InvoiceRepo.GetByID(env.ctx, renewalInvoiceID)
+		require.NoError(t, err, "owning tenant must see the renewal invoice")
+		require.Equal(t, sub.TenantID, inv.TenantID)
+		require.Equal(t, sub.PartitionID, inv.PartitionID)
+
+		run, err := env.resources.BillingRunRepo.GetByID(env.ctx, inv.BillingRunID)
+		require.NoError(t, err, "owning tenant must see the billing run")
+		require.Equal(t, sub.TenantID, run.TenantID)
+		require.Equal(t, sub.PartitionID, run.PartitionID)
+
+		// The payer pays on the hosted page; Trustage's settle one-shot
+		// (claim-less callback context again) confirms it.
+		link, err := env.collection.CollectPayment(env.ctx, business.CollectPaymentInput{InvoiceID: renewalInvoiceID})
+		require.NoError(t, err)
+		env.checkout.sessionRepo.sessions[link.SessionRef].Status = checkoutModels.SessionStatusCompleted
+
+		settler := business.NewSettlementProcessor(env.resources.InvoiceRepo, env.collection,
+			business.NewSettlementConfigFromEnv(6, ""), business.NoopSettlementScheduler{})
+		settled, err := settler.ProcessInvoice(env.sysCtx, renewalInvoiceID)
+		require.NoError(t, err)
+		require.True(t, settled.Paid, "settle callback must confirm the completed session: %+v", settled)
+
+		paid, err := env.resources.InvoiceRepo.GetByID(env.ctx, renewalInvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, models.InvoiceStatePaid, paid.State)
+		require.Equal(t, sub.TenantID, paid.TenantID)
+	})
 }

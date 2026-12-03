@@ -49,8 +49,12 @@ Product / Admin UI  (or opportunities SPA)
 |----------|---------|---------|
 | `CHECKOUT_SERVICE_URI` | Checkout Connect target | cluster DNS |
 | `CHECKOUT_INVOICE_RETURN_URL` | Browser landing after pay | `https://admin.stawi.org/billing/payment/return` |
-| `BILLING_SETTLEMENT_SWEEP_INTERVAL_SECONDS` | Auto-confirm open sessions | `60` (0 disables) |
-| `BILLING_SETTLEMENT_SWEEP_BATCH_SIZE` | Invoices per tick | `50` |
+| `TRUSTAGE_URL` | Trustage Connect target; enables per-entity renew/settle schedules | cluster DNS |
+| `BILLING_INTERNAL_BASE_URL` | Base Trustage calls back into (its host must be in Trustage's `TRUSTAGE_SERVICE_AUTH_HOSTS`) | `http://service-billing.payments.svc` |
+| `BILLING_INTERNAL_SERVICE_CALLERS` | `service_name`s whose service tokens may call `/_internal/billing/*` | `service_trustage` (default) |
+| `BILLING_INTERNAL_ADMIN_TOKEN` | Optional ops secret for calling `/_internal/billing/*` by hand; Trustage does not use it | random, ≥ 32 chars |
+| `OAUTH2_RESOURCE_AUDIENCE` | Billing's own audience; Trustage's token must carry it | `https://api.stawi.org/billing` |
+| `BILLING_SETTLEMENT_MAX_ATTEMPTS` / `BILLING_SETTLEMENT_RETRY_DELAYS_MINUTES` | Per-invoice settle retries | `6` / `2,5,15,30,60,120` |
 | `BILLING_LEDGER_AR_ACCOUNT_ID` | AR account for cash post | ledger account id |
 | `BILLING_LEDGER_CASH_ACCOUNT_ID` | Cash account for capture | ledger account id |
 | `BILLING_LEDGER_REVENUE_ACCOUNT_ID` | Revenue on invoice issue | ledger account id |
@@ -248,10 +252,63 @@ Namespace: `service_billing`
 
 Grant `payment_collect` to product and admin service accounts that initiate collection.
 
+## Trustage callbacks (renew + settle)
+
+Billing keeps one Trustage one-shot workflow per subscription
+(`billing.subscription.renew.<id>`) and per open invoice
+(`billing.invoice.settle.<id>`). When it fires, the workflow's single
+`http.request` step POSTs back to billing:
+
+- `POST {BILLING_INTERNAL_BASE_URL}/_internal/billing/subscriptions/{id}/renew`
+- `POST {BILLING_INTERNAL_BASE_URL}/_internal/billing/invoices/{id}/settle`
+
+**How Trustage authenticates.** Each step declares `"auth": {"mode": "service"}`
+and sends no secret header, so nothing secret is stored in Trustage. Trustage
+then attaches its own short-lived OAuth2 client-credentials token (service
+account `service_trustage`), but only for hosts listed in its
+`TRUSTAGE_SERVICE_AUTH_HOSTS`; for any other host the step fails with
+`SERVICE_AUTH_HOST_NOT_ALLOWED`. Billing verifies the token with its Frame JWT
+authenticator (signature, issuer, expiry, audience) and accepts it only when it
+carries the `internal` role, a `service_name` listed in
+`BILLING_INTERNAL_SERVICE_CALLERS` (default `service_trustage`) and billing's
+`OAUTH2_RESOURCE_AUDIENCE` in `aud`. The request then runs as billing itself, scoped
+to the subscription's or invoice's own tenant and partition (so the renewal
+invoice and billing run belong to the owning tenant); Trustage's identity is
+not propagated.
+
+Operators can still call the routes by hand with `BILLING_INTERNAL_ADMIN_TOKEN`
+in `X-Admin-Token` or `Authorization: Bearer` (constant-time compare).
+
+| Caller | Result |
+|--------|--------|
+| No credentials, wrong admin token, invalid/expired JWT, token for another audience | 401 |
+| Verified token from a service not in `BILLING_INTERNAL_SERVICE_CALLERS`, or without the `internal` role | 403 |
+| Neither admin token nor service auth configured | 503 |
+
+Deployment requirements:
+
+- **Trustage:** `TRUSTAGE_SERVICE_AUTH_HOSTS` includes billing's in-cluster
+  host exactly as it appears in `BILLING_INTERNAL_BASE_URL` (e.g.
+  `service-billing.payments.svc`; add `:port` only to pin a port), and
+  `OAUTH2_REQUESTED_AUDIENCES` (colony `oauth2.audience`) includes billing's
+  `OAUTH2_RESOURCE_AUDIENCE`.
+- **Billing:** OAuth2/JWT verification configured (`OAUTH2_RESOURCE_AUDIENCE`,
+  `OAUTH2_JWT_VERIFY_ISSUER`, JWKS); `BILLING_INTERNAL_SERVICE_CALLERS` left
+  at `service_trustage`.
+- Roll out the Trustage settings first. Workflows created before this change
+  (literal `X-Admin-Token: ${BILLING_INTERNAL_ADMIN_TOKEN}`, which Trustage
+  never expands) are archived and recreated with service auth the next time
+  billing syncs that subscription's or invoice's schedule.
+
+**Confused deputy.** Anyone who can create workflows in Trustage can make it
+call billing with this token. Keep Trustage `workflow_manage` limited to
+platform service accounts, list exact hosts (never wildcards) in
+`TRUSTAGE_SERVICE_AUTH_HOSTS`, and keep `/_internal/*` unrouted at the edge.
+
 ## Settlement recovery
 
 1. **Primary:** return URL → Flutter `PaymentReturnScreen` → ConfirmPayment  
-2. **Secondary:** billing settlement sweeper every N seconds for ISSUED invoices with `data.checkoutSessionRef`  
+2. **Secondary:** per-invoice Trustage settle one-shot (see above) retries ISSUED invoices with `data.checkoutSessionRef`  
 3. **Manual:** admin “Confirm” snackbar action / ConfirmPayment RPC  
 
 ## Payment methods
@@ -356,7 +413,7 @@ the transaction id above.
 
 - [ ] `CHECKOUT_PUBLIC_BASE_URL` is public HTTPS  
 - [ ] Return URL hits ConfirmPayment path  
-- [ ] Settlement sweeper enabled in production  
+- [ ] Trustage `TRUSTAGE_SERVICE_AUTH_HOSTS` lists billing's host and its OAuth2 audiences include billing's resource audience  
 - [ ] Ledger cash + AR IDs set if financial posting required  
 - [ ] Gateway routes for pay.* and collection/billing APIs  
 - [ ] Keto grants for `payment_collect`  

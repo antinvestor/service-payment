@@ -78,10 +78,19 @@ type BillingConfig struct {
 	// renewal asks the payer to pay on the hosted payment page.
 	RenewalDefaultRoute string `env:"BILLING_RENEWAL_DEFAULT_ROUTE"`
 
-	// InternalAdminToken authenticates Trustage callers of
-	// POST /_internal/billing/subscriptions/{id}/renew and settlement.
-	// Empty disables the HTTP trigger.
+	// InternalAdminToken lets operators call
+	// POST /_internal/billing/subscriptions/{id}/renew and
+	// POST /_internal/billing/invoices/{id}/settle by hand
+	// (X-Admin-Token or Authorization: Bearer). Trustage does not use it.
+	// Empty disables admin-token auth.
 	InternalAdminToken string `env:"BILLING_INTERNAL_ADMIN_TOKEN"`
+	// InternalServiceCallers lists the service_name claims of internal
+	// service accounts allowed to call /_internal/billing/* with their own
+	// OAuth2 token. Trustage workflow steps declare auth: {mode: service},
+	// so Trustage sends a token for its service account service_trustage.
+	// The token must also carry the "internal" role and this service's
+	// OAUTH2_RESOURCE_AUDIENCE in aud. Empty accepts no service tokens.
+	InternalServiceCallers string `envDefault:"service_trustage" env:"BILLING_INTERNAL_SERVICE_CALLERS"`
 
 	// TrustageURL enables per-subscription renew reminders (Create/Activate/Archive workflows).
 	// Empty → NoopRenewalScheduler (no automatic per-sub schedules).

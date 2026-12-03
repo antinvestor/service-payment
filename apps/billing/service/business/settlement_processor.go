@@ -108,6 +108,7 @@ func (s *settlementProcessor) ProcessInvoice(
 	if getErr != nil {
 		return out, getErr
 	}
+	ctx = inOwnerTenancy(ctx, &inv.BaseModel)
 
 	// Terminal / no session → drop Trustage reminder.
 	if inv.State == models.InvoiceStatePaid {

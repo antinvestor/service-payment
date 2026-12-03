@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -196,16 +195,14 @@ func main() {
 		log.WithError(trustageErr).Warn("trustage client unavailable — per-entity schedules disabled")
 	} else if trustageCli != nil && strings.TrimSpace(cfg.BillingInternalBaseURL) != "" {
 		renewalScheduler = business.NewTrustageRenewalScheduler(trustageCli, business.TrustageSchedulerConfig{
-			BillingBaseURL:        cfg.BillingInternalBaseURL,
-			AdminTokenPlaceholder: "${BILLING_INTERNAL_ADMIN_TOKEN}",
-			Renewal:               renewalCfg,
-			SubBiz:                subscriptionBus,
+			BillingBaseURL: cfg.BillingInternalBaseURL,
+			Renewal:        renewalCfg,
+			SubBiz:         subscriptionBus,
 		})
 		settlementScheduler = business.NewTrustageSettlementScheduler(trustageCli, business.SettlementSchedulerConfig{
-			BillingBaseURL:        cfg.BillingInternalBaseURL,
-			AdminTokenPlaceholder: "${BILLING_INTERNAL_ADMIN_TOKEN}",
-			Settlement:            settlementCfg,
-			InvoiceRepo:           invoiceRepo,
+			BillingBaseURL: cfg.BillingInternalBaseURL,
+			Settlement:     settlementCfg,
+			InvoiceRepo:    invoiceRepo,
 		})
 		log.WithField("billing_base", cfg.BillingInternalBaseURL).
 			Info("trustage: per-subscription renew + per-invoice settle schedulers enabled")
@@ -255,7 +252,12 @@ func main() {
 	// Trustage / ops internal HTTP (renew + settle) mounted alongside Connect.
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", connectHandler)
-	mountInternalBillingRoutes(rootMux, &cfg, settlementProcessor, renewalSweeper)
+	handlers.MountInternalBillingRoutes(rootMux, handlers.InternalAuthConfig{
+		AdminToken:      cfg.InternalAdminToken,
+		Authenticator:   service.SecurityManager().GetAuthenticator(ctx),
+		ServiceCallers:  handlers.ParseServiceCallers(cfg.InternalServiceCallers),
+		ServiceAudience: cfg.GetResourceAudience(),
+	}, settlementProcessor, renewalSweeper)
 
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{
@@ -390,85 +392,4 @@ func setupConnectServer(
 	connecthttp.Mount(mux, server, connecthttp.WithReadMaxBytes(billingMaxRequestMessageBytes))
 
 	return mux
-}
-
-// mountInternalBillingRoutes exposes Trustage-triggerable per-entity endpoints.
-// Renew:  POST /_internal/billing/subscriptions/{id}/renew
-// Settle: POST /_internal/billing/invoices/{id}/settle
-// Auth: X-Admin-Token or Authorization: Bearer <BILLING_INTERNAL_ADMIN_TOKEN>.
-func mountInternalBillingRoutes(
-	mux *http.ServeMux,
-	cfg *aconfig.BillingConfig,
-	settlement business.SettlementProcessor,
-	renewal business.RenewalProcessor,
-) {
-	token := strings.TrimSpace(cfg.InternalAdminToken)
-	auth := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if token == "" {
-				http.Error(w, `{"error":"internal_routes_disabled"}`, http.StatusServiceUnavailable)
-				return
-			}
-			got := strings.TrimSpace(r.Header.Get("X-Admin-Token"))
-			if got == "" {
-				if authz := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(authz), "bearer ") {
-					got = strings.TrimSpace(authz[7:])
-				}
-			}
-			if got == "" || got != token {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-				return
-			}
-			next(w, r)
-		}
-	}
-	writeJSON := func(w http.ResponseWriter, status int, v any) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(v)
-	}
-
-	// Per-subscription Trustage callback — one subscription only.
-	mux.HandleFunc("POST /_internal/billing/subscriptions/{id}/renew", auth(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "subscription id required"})
-			return
-		}
-		result, err := renewal.ProcessSubscription(r.Context(), id)
-		if err != nil {
-			if result != nil && result.Action != "" && result.Action != "error" {
-				writeJSON(w, http.StatusOK, result)
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":  err.Error(),
-				"result": result,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	}))
-
-	// Per-invoice Trustage callback — one invoice only (no bulk scan).
-	mux.HandleFunc("POST /_internal/billing/invoices/{id}/settle", auth(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invoice id required"})
-			return
-		}
-		result, err := settlement.ProcessInvoice(r.Context(), id)
-		if err != nil {
-			if result != nil && result.Action != "" && result.Action != "error" {
-				writeJSON(w, http.StatusOK, result)
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":  err.Error(),
-				"result": result,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	}))
 }

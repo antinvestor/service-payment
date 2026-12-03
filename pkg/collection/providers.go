@@ -127,15 +127,6 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true, Dormant: true,
 	},
 	{
-		// Paddle is Merchant of Record: it collects cards (and the wallets
-		// Paddle Checkout offers), handles tax and receipts, and reports
-		// refunds and chargebacks. A deployment sends the "card" method to it
-		// with a CHECKOUT_METHODS entry {"key":"card","route":"paddle",...}.
-		Route: "paddle", Name: "Card", MethodKey: "paddle",
-		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		Collect: true, Refunds: true,
-	},
-	{
 		Route: "polar", Name: "Polar", MethodKey: "polar",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,

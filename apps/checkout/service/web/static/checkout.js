@@ -19,12 +19,6 @@
           }
           showInstruction(data.payment_instruction);
           showBankTransfer(data.bank_transfer);
-          // A provider checkout that runs over this page (card provider JS).
-          // Keep polling: the provider's signed webhook settles the payment.
-          if (data.client_secret) {
-            if (openProviderCheckout(data.provider, data.client_secret)) return;
-            if (!data.redirect_url) showProviderUnavailable();
-          }
           if (data.next_action === 'requires_pin') {
             showAuthStep('auth-pin');
             return;
@@ -72,77 +66,6 @@
     } else {
       location.reload();
     }
-  }
-
-  // --- provider checkouts over this page ---
-  // Each opens the provider's own checkout for the payment id the provider's
-  // integration reported (client_secret); returns false when it cannot.
-  var providerCheckouts = {
-    paddle: openPaddleCheckout
-  };
-  var providerCheckoutOpened = '';
-
-  function openProviderCheckout(provider, secret) {
-    if (providerCheckoutOpened === secret) return true;
-    var open = providerCheckouts[provider];
-    if (!open || !open(secret)) return false;
-    providerCheckoutOpened = secret;
-    return true;
-  }
-
-  function loadScript(src, done) {
-    var existing = document.querySelector('script[data-provider-src="' + src + '"]');
-    if (existing && existing.dataset.loaded === 'true') { done(null); return; }
-    var s = document.createElement('script');
-    s.src = src;
-    s.async = true;
-    s.dataset.providerSrc = src;
-    s.onload = function () { s.dataset.loaded = 'true'; done(null); };
-    s.onerror = function () { done(new Error('load failed')); };
-    document.head.appendChild(s);
-  }
-
-  // Paddle (Paddle.js v2): opens the overlay checkout for transaction txn_….
-  var paddleReady = false;
-  function openPaddleCheckout(transactionId) {
-    var token = body.dataset.paddleToken;
-    if (!token || !/^txn_[a-z0-9]+$/i.test(transactionId)) return false;
-    var settings = { displayMode: 'overlay', variant: 'one-page', allowLogout: false, theme: 'light' };
-    loadScript('https://cdn.paddle.com/paddle/v2/paddle.js', function (err) {
-      if (err || !window.Paddle) {
-        showProviderUnavailable();
-        return;
-      }
-      if (!paddleReady) {
-        if (body.dataset.paddleEnv === 'sandbox') window.Paddle.Environment.set('sandbox');
-        window.Paddle.Initialize({
-          token: token,
-          eventCallback: function (event) {
-            if (!event) return;
-            if (event.name === 'checkout.error') showProviderUnavailable();
-            // Closed without paying: "Try again" reopens it (page reload).
-            if (event.name === 'checkout.closed') showProviderClosed();
-          }
-        });
-        paddleReady = true;
-      }
-      window.Paddle.Checkout.open({ transactionId: transactionId, settings: settings });
-    });
-    return true;
-  }
-
-  function showProviderClosed() {
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.add('hidden');
-    var retry = document.querySelector('.retry-link');
-    if (retry) retry.classList.add('btn-primary');
-  }
-
-  function showProviderUnavailable() {
-    var el = document.getElementById('provider-unavailable');
-    if (el) el.classList.remove('hidden');
-    var spin = document.querySelector('.spinner');
-    if (spin) spin.classList.add('hidden');
   }
 
   // Ignore redirects back to this checkout host (providers echo success_url).

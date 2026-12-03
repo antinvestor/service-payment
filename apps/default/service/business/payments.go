@@ -730,7 +730,9 @@ func (pb *paymentBusiness) recordFeeReport(
 }
 
 // feeAlreadyRecorded reports whether the success itself or an earlier fee
-// report already holds this fee (same fee id and amount).
+// report already holds this fee (same fee id and amount). Fee rows are saved
+// through an event, so two reports racing within that latency can both add
+// a row; the ledger posting is keyed per fee, so the books are unaffected.
 func (pb *paymentBusiness) feeAlreadyRecorded(
 	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
 	latest *models.Status, extras data.JSONMap,

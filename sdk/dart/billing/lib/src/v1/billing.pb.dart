@@ -1066,6 +1066,19 @@ class Invoice extends $pb.GeneratedMessage {
     $core.String? ledgerTxnId,
     $1.Struct? data,
     $core.Iterable<InvoiceLine>? lines,
+    $core.String? contactId,
+    $core.String? sourceType,
+    $core.String? sourceRef,
+    $2.Money? taxAmount,
+    $2.Money? amountPaid,
+    $2.Money? amountCredited,
+    $core.int? paymentTermsDays,
+    $core.String? hostedUrl,
+    $core.Iterable<Receipt>? receipts,
+    $core.Iterable<CreditNote>? creditNotes,
+    $core.String? fiscalStatus,
+    $core.String? fiscalRef,
+    $core.bool? overpaid,
   }) {
     final result = Invoice._();
     if (id != null) result.id = id;
@@ -1087,6 +1100,19 @@ class Invoice extends $pb.GeneratedMessage {
     if (ledgerTxnId != null) result.ledgerTxnId = ledgerTxnId;
     if (data != null) result.data = data;
     if (lines != null) result.lines.addAll(lines);
+    if (contactId != null) result.contactId = contactId;
+    if (sourceType != null) result.sourceType = sourceType;
+    if (sourceRef != null) result.sourceRef = sourceRef;
+    if (taxAmount != null) result.taxAmount = taxAmount;
+    if (amountPaid != null) result.amountPaid = amountPaid;
+    if (amountCredited != null) result.amountCredited = amountCredited;
+    if (paymentTermsDays != null) result.paymentTermsDays = paymentTermsDays;
+    if (hostedUrl != null) result.hostedUrl = hostedUrl;
+    if (receipts != null) result.receipts.addAll(receipts);
+    if (creditNotes != null) result.creditNotes.addAll(creditNotes);
+    if (fiscalStatus != null) result.fiscalStatus = fiscalStatus;
+    if (fiscalRef != null) result.fiscalRef = fiscalRef;
+    if (overpaid != null) result.overpaid = overpaid;
     return result;
   }
 
@@ -1134,6 +1160,24 @@ class Invoice extends $pb.GeneratedMessage {
         subBuilder: $1.Struct.$_createMessage)
     ..pPM<InvoiceLine>(19, _omitFieldNames ? '' : 'lines',
         subBuilder: InvoiceLine.$_createMessage)
+    ..aOS(20, _omitFieldNames ? '' : 'contactId')
+    ..aOS(21, _omitFieldNames ? '' : 'sourceType')
+    ..aOS(22, _omitFieldNames ? '' : 'sourceRef')
+    ..aOM<$2.Money>(23, _omitFieldNames ? '' : 'taxAmount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(24, _omitFieldNames ? '' : 'amountPaid',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(25, _omitFieldNames ? '' : 'amountCredited',
+        subBuilder: $2.Money.$_createMessage)
+    ..aI(26, _omitFieldNames ? '' : 'paymentTermsDays')
+    ..aOS(27, _omitFieldNames ? '' : 'hostedUrl')
+    ..pPM<Receipt>(28, _omitFieldNames ? '' : 'receipts',
+        subBuilder: Receipt.$_createMessage)
+    ..pPM<CreditNote>(29, _omitFieldNames ? '' : 'creditNotes',
+        subBuilder: CreditNote.$_createMessage)
+    ..aOS(30, _omitFieldNames ? '' : 'fiscalStatus')
+    ..aOS(31, _omitFieldNames ? '' : 'fiscalRef')
+    ..aOB(32, _omitFieldNames ? '' : 'overpaid')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1340,6 +1384,117 @@ class Invoice extends $pb.GeneratedMessage {
 
   @$pb.TagNumber(19)
   $pb.PbList<InvoiceLine> get lines => $_getList(18);
+
+  @$pb.TagNumber(20)
+  $core.String get contactId => $_getSZ(19);
+  @$pb.TagNumber(20)
+  set contactId($core.String value) => $_setString(19, value);
+  @$pb.TagNumber(20)
+  $core.bool hasContactId() => $_has(19);
+  @$pb.TagNumber(20)
+  void clearContactId() => $_clearField(20);
+
+  @$pb.TagNumber(21)
+  $core.String get sourceType => $_getSZ(20);
+  @$pb.TagNumber(21)
+  set sourceType($core.String value) => $_setString(20, value);
+  @$pb.TagNumber(21)
+  $core.bool hasSourceType() => $_has(20);
+  @$pb.TagNumber(21)
+  void clearSourceType() => $_clearField(21);
+
+  @$pb.TagNumber(22)
+  $core.String get sourceRef => $_getSZ(21);
+  @$pb.TagNumber(22)
+  set sourceRef($core.String value) => $_setString(21, value);
+  @$pb.TagNumber(22)
+  $core.bool hasSourceRef() => $_has(21);
+  @$pb.TagNumber(22)
+  void clearSourceRef() => $_clearField(22);
+
+  @$pb.TagNumber(23)
+  $2.Money get taxAmount => $_getN(22);
+  @$pb.TagNumber(23)
+  set taxAmount($2.Money value) => $_setField(23, value);
+  @$pb.TagNumber(23)
+  $core.bool hasTaxAmount() => $_has(22);
+  @$pb.TagNumber(23)
+  void clearTaxAmount() => $_clearField(23);
+  @$pb.TagNumber(23)
+  $2.Money ensureTaxAmount() => $_ensure(22);
+
+  @$pb.TagNumber(24)
+  $2.Money get amountPaid => $_getN(23);
+  @$pb.TagNumber(24)
+  set amountPaid($2.Money value) => $_setField(24, value);
+  @$pb.TagNumber(24)
+  $core.bool hasAmountPaid() => $_has(23);
+  @$pb.TagNumber(24)
+  void clearAmountPaid() => $_clearField(24);
+  @$pb.TagNumber(24)
+  $2.Money ensureAmountPaid() => $_ensure(23);
+
+  @$pb.TagNumber(25)
+  $2.Money get amountCredited => $_getN(24);
+  @$pb.TagNumber(25)
+  set amountCredited($2.Money value) => $_setField(25, value);
+  @$pb.TagNumber(25)
+  $core.bool hasAmountCredited() => $_has(24);
+  @$pb.TagNumber(25)
+  void clearAmountCredited() => $_clearField(25);
+  @$pb.TagNumber(25)
+  $2.Money ensureAmountCredited() => $_ensure(24);
+
+  @$pb.TagNumber(26)
+  $core.int get paymentTermsDays => $_getIZ(25);
+  @$pb.TagNumber(26)
+  set paymentTermsDays($core.int value) => $_setSignedInt32(25, value);
+  @$pb.TagNumber(26)
+  $core.bool hasPaymentTermsDays() => $_has(25);
+  @$pb.TagNumber(26)
+  void clearPaymentTermsDays() => $_clearField(26);
+
+  @$pb.TagNumber(27)
+  $core.String get hostedUrl => $_getSZ(26);
+  @$pb.TagNumber(27)
+  set hostedUrl($core.String value) => $_setString(26, value);
+  @$pb.TagNumber(27)
+  $core.bool hasHostedUrl() => $_has(26);
+  @$pb.TagNumber(27)
+  void clearHostedUrl() => $_clearField(27);
+
+  @$pb.TagNumber(28)
+  $pb.PbList<Receipt> get receipts => $_getList(27);
+
+  @$pb.TagNumber(29)
+  $pb.PbList<CreditNote> get creditNotes => $_getList(28);
+
+  @$pb.TagNumber(30)
+  $core.String get fiscalStatus => $_getSZ(29);
+  @$pb.TagNumber(30)
+  set fiscalStatus($core.String value) => $_setString(29, value);
+  @$pb.TagNumber(30)
+  $core.bool hasFiscalStatus() => $_has(29);
+  @$pb.TagNumber(30)
+  void clearFiscalStatus() => $_clearField(30);
+
+  @$pb.TagNumber(31)
+  $core.String get fiscalRef => $_getSZ(30);
+  @$pb.TagNumber(31)
+  set fiscalRef($core.String value) => $_setString(30, value);
+  @$pb.TagNumber(31)
+  $core.bool hasFiscalRef() => $_has(30);
+  @$pb.TagNumber(31)
+  void clearFiscalRef() => $_clearField(31);
+
+  @$pb.TagNumber(32)
+  $core.bool get overpaid => $_getBF(31);
+  @$pb.TagNumber(32)
+  set overpaid($core.bool value) => $_setBool(31, value);
+  @$pb.TagNumber(32)
+  $core.bool hasOverpaid() => $_has(31);
+  @$pb.TagNumber(32)
+  void clearOverpaid() => $_clearField(32);
 }
 
 /// InvoiceLine represents a line item on an invoice.
@@ -1358,6 +1513,11 @@ class InvoiceLine extends $pb.GeneratedMessage {
     $core.String? currency,
     InvoiceLineType? lineType,
     $1.Struct? data,
+    $core.String? itemType,
+    $core.String? itemRef,
+    $core.String? taxCode,
+    $core.String? taxRate,
+    $2.Money? taxAmount,
   }) {
     final result = InvoiceLine._();
     if (id != null) result.id = id;
@@ -1373,6 +1533,11 @@ class InvoiceLine extends $pb.GeneratedMessage {
     if (currency != null) result.currency = currency;
     if (lineType != null) result.lineType = lineType;
     if (data != null) result.data = data;
+    if (itemType != null) result.itemType = itemType;
+    if (itemRef != null) result.itemRef = itemRef;
+    if (taxCode != null) result.taxCode = taxCode;
+    if (taxRate != null) result.taxRate = taxRate;
+    if (taxAmount != null) result.taxAmount = taxAmount;
     return result;
   }
 
@@ -1409,6 +1574,12 @@ class InvoiceLine extends $pb.GeneratedMessage {
         enumValues: InvoiceLineType.values)
     ..aOM<$1.Struct>(13, _omitFieldNames ? '' : 'data',
         subBuilder: $1.Struct.$_createMessage)
+    ..aOS(14, _omitFieldNames ? '' : 'itemType')
+    ..aOS(15, _omitFieldNames ? '' : 'itemRef')
+    ..aOS(16, _omitFieldNames ? '' : 'taxCode')
+    ..aOS(17, _omitFieldNames ? '' : 'taxRate')
+    ..aOM<$2.Money>(18, _omitFieldNames ? '' : 'taxAmount',
+        subBuilder: $2.Money.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1561,6 +1732,537 @@ class InvoiceLine extends $pb.GeneratedMessage {
   void clearData() => $_clearField(13);
   @$pb.TagNumber(13)
   $1.Struct ensureData() => $_ensure(12);
+
+  @$pb.TagNumber(14)
+  $core.String get itemType => $_getSZ(13);
+  @$pb.TagNumber(14)
+  set itemType($core.String value) => $_setString(13, value);
+  @$pb.TagNumber(14)
+  $core.bool hasItemType() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearItemType() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $core.String get itemRef => $_getSZ(14);
+  @$pb.TagNumber(15)
+  set itemRef($core.String value) => $_setString(14, value);
+  @$pb.TagNumber(15)
+  $core.bool hasItemRef() => $_has(14);
+  @$pb.TagNumber(15)
+  void clearItemRef() => $_clearField(15);
+
+  @$pb.TagNumber(16)
+  $core.String get taxCode => $_getSZ(15);
+  @$pb.TagNumber(16)
+  set taxCode($core.String value) => $_setString(15, value);
+  @$pb.TagNumber(16)
+  $core.bool hasTaxCode() => $_has(15);
+  @$pb.TagNumber(16)
+  void clearTaxCode() => $_clearField(16);
+
+  @$pb.TagNumber(17)
+  $core.String get taxRate => $_getSZ(16);
+  @$pb.TagNumber(17)
+  set taxRate($core.String value) => $_setString(16, value);
+  @$pb.TagNumber(17)
+  $core.bool hasTaxRate() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearTaxRate() => $_clearField(17);
+
+  @$pb.TagNumber(18)
+  $2.Money get taxAmount => $_getN(17);
+  @$pb.TagNumber(18)
+  set taxAmount($2.Money value) => $_setField(18, value);
+  @$pb.TagNumber(18)
+  $core.bool hasTaxAmount() => $_has(17);
+  @$pb.TagNumber(18)
+  void clearTaxAmount() => $_clearField(18);
+  @$pb.TagNumber(18)
+  $2.Money ensureTaxAmount() => $_ensure(17);
+}
+
+/// Receipt is proof that money was received against an invoice.
+class Receipt extends $pb.GeneratedMessage {
+  factory Receipt({
+    $core.String? id,
+    $core.String? receiptNumber,
+    $core.String? invoiceId,
+    $core.String? invoiceNumber,
+    ReceiptKind? kind,
+    $2.Money? amount,
+    $0.Timestamp? paidAt,
+    $core.String? promptId,
+    $core.String? checkoutSessionRef,
+    $core.String? reference,
+    $core.String? paymentMethod,
+    $core.String? paymentRoute,
+    $core.String? ledgerTransactionId,
+    $core.String? profileId,
+    $core.String? contactId,
+    $core.String? hostedUrl,
+    $0.Timestamp? createdAt,
+  }) {
+    final result = Receipt._();
+    if (id != null) result.id = id;
+    if (receiptNumber != null) result.receiptNumber = receiptNumber;
+    if (invoiceId != null) result.invoiceId = invoiceId;
+    if (invoiceNumber != null) result.invoiceNumber = invoiceNumber;
+    if (kind != null) result.kind = kind;
+    if (amount != null) result.amount = amount;
+    if (paidAt != null) result.paidAt = paidAt;
+    if (promptId != null) result.promptId = promptId;
+    if (checkoutSessionRef != null)
+      result.checkoutSessionRef = checkoutSessionRef;
+    if (reference != null) result.reference = reference;
+    if (paymentMethod != null) result.paymentMethod = paymentMethod;
+    if (paymentRoute != null) result.paymentRoute = paymentRoute;
+    if (ledgerTransactionId != null)
+      result.ledgerTransactionId = ledgerTransactionId;
+    if (profileId != null) result.profileId = profileId;
+    if (contactId != null) result.contactId = contactId;
+    if (hostedUrl != null) result.hostedUrl = hostedUrl;
+    if (createdAt != null) result.createdAt = createdAt;
+    return result;
+  }
+
+  Receipt._();
+
+  factory Receipt.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      Receipt()..mergeFromBuffer(data, registry);
+  factory Receipt.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      Receipt()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'Receipt',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: Receipt.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aOS(2, _omitFieldNames ? '' : 'receiptNumber')
+    ..aOS(3, _omitFieldNames ? '' : 'invoiceId')
+    ..aOS(4, _omitFieldNames ? '' : 'invoiceNumber')
+    ..aE<ReceiptKind>(5, _omitFieldNames ? '' : 'kind',
+        enumValues: ReceiptKind.values)
+    ..aOM<$2.Money>(6, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$0.Timestamp>(7, _omitFieldNames ? '' : 'paidAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOS(8, _omitFieldNames ? '' : 'promptId')
+    ..aOS(9, _omitFieldNames ? '' : 'checkoutSessionRef')
+    ..aOS(10, _omitFieldNames ? '' : 'reference')
+    ..aOS(11, _omitFieldNames ? '' : 'paymentMethod')
+    ..aOS(12, _omitFieldNames ? '' : 'paymentRoute')
+    ..aOS(13, _omitFieldNames ? '' : 'ledgerTransactionId')
+    ..aOS(14, _omitFieldNames ? '' : 'profileId')
+    ..aOS(15, _omitFieldNames ? '' : 'contactId')
+    ..aOS(16, _omitFieldNames ? '' : 'hostedUrl')
+    ..aOM<$0.Timestamp>(17, _omitFieldNames ? '' : 'createdAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  Receipt clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  Receipt copyWith(void Function(Receipt) updates) =>
+      super.copyWith((message) => updates(message as Receipt)) as Receipt;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use Receipt() / Receipt.new instead')
+  static Receipt create() => Receipt._();
+  static $pb.GeneratedMessage $_createMessage() => Receipt._();
+  @$core.override
+  Receipt createEmptyInstance() => Receipt._();
+  @$core.pragma('dart2js:noInline')
+  static Receipt getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<Receipt>(Receipt.$_createMessage);
+  static Receipt? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get receiptNumber => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set receiptNumber($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasReceiptNumber() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearReceiptNumber() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get invoiceId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set invoiceId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasInvoiceId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearInvoiceId() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.String get invoiceNumber => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set invoiceNumber($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasInvoiceNumber() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearInvoiceNumber() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  ReceiptKind get kind => $_getN(4);
+  @$pb.TagNumber(5)
+  set kind(ReceiptKind value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasKind() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearKind() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $2.Money get amount => $_getN(5);
+  @$pb.TagNumber(6)
+  set amount($2.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasAmount() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearAmount() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $2.Money ensureAmount() => $_ensure(5);
+
+  @$pb.TagNumber(7)
+  $0.Timestamp get paidAt => $_getN(6);
+  @$pb.TagNumber(7)
+  set paidAt($0.Timestamp value) => $_setField(7, value);
+  @$pb.TagNumber(7)
+  $core.bool hasPaidAt() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearPaidAt() => $_clearField(7);
+  @$pb.TagNumber(7)
+  $0.Timestamp ensurePaidAt() => $_ensure(6);
+
+  @$pb.TagNumber(8)
+  $core.String get promptId => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set promptId($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasPromptId() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearPromptId() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.String get checkoutSessionRef => $_getSZ(8);
+  @$pb.TagNumber(9)
+  set checkoutSessionRef($core.String value) => $_setString(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasCheckoutSessionRef() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearCheckoutSessionRef() => $_clearField(9);
+
+  @$pb.TagNumber(10)
+  $core.String get reference => $_getSZ(9);
+  @$pb.TagNumber(10)
+  set reference($core.String value) => $_setString(9, value);
+  @$pb.TagNumber(10)
+  $core.bool hasReference() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearReference() => $_clearField(10);
+
+  @$pb.TagNumber(11)
+  $core.String get paymentMethod => $_getSZ(10);
+  @$pb.TagNumber(11)
+  set paymentMethod($core.String value) => $_setString(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasPaymentMethod() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearPaymentMethod() => $_clearField(11);
+
+  @$pb.TagNumber(12)
+  $core.String get paymentRoute => $_getSZ(11);
+  @$pb.TagNumber(12)
+  set paymentRoute($core.String value) => $_setString(11, value);
+  @$pb.TagNumber(12)
+  $core.bool hasPaymentRoute() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearPaymentRoute() => $_clearField(12);
+
+  @$pb.TagNumber(13)
+  $core.String get ledgerTransactionId => $_getSZ(12);
+  @$pb.TagNumber(13)
+  set ledgerTransactionId($core.String value) => $_setString(12, value);
+  @$pb.TagNumber(13)
+  $core.bool hasLedgerTransactionId() => $_has(12);
+  @$pb.TagNumber(13)
+  void clearLedgerTransactionId() => $_clearField(13);
+
+  @$pb.TagNumber(14)
+  $core.String get profileId => $_getSZ(13);
+  @$pb.TagNumber(14)
+  set profileId($core.String value) => $_setString(13, value);
+  @$pb.TagNumber(14)
+  $core.bool hasProfileId() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearProfileId() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $core.String get contactId => $_getSZ(14);
+  @$pb.TagNumber(15)
+  set contactId($core.String value) => $_setString(14, value);
+  @$pb.TagNumber(15)
+  $core.bool hasContactId() => $_has(14);
+  @$pb.TagNumber(15)
+  void clearContactId() => $_clearField(15);
+
+  @$pb.TagNumber(16)
+  $core.String get hostedUrl => $_getSZ(15);
+  @$pb.TagNumber(16)
+  set hostedUrl($core.String value) => $_setString(15, value);
+  @$pb.TagNumber(16)
+  $core.bool hasHostedUrl() => $_has(15);
+  @$pb.TagNumber(16)
+  void clearHostedUrl() => $_clearField(16);
+
+  @$pb.TagNumber(17)
+  $0.Timestamp get createdAt => $_getN(16);
+  @$pb.TagNumber(17)
+  set createdAt($0.Timestamp value) => $_setField(17, value);
+  @$pb.TagNumber(17)
+  $core.bool hasCreatedAt() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearCreatedAt() => $_clearField(17);
+  @$pb.TagNumber(17)
+  $0.Timestamp ensureCreatedAt() => $_ensure(16);
+}
+
+/// CreditNote reduces what an invoice charged: a refund, chargeback,
+/// adjustment or cancellation.
+class CreditNote extends $pb.GeneratedMessage {
+  factory CreditNote({
+    $core.String? id,
+    $core.String? creditNoteNumber,
+    $core.String? invoiceId,
+    $core.String? invoiceNumber,
+    $core.String? receiptId,
+    CreditNoteReason? reason,
+    $2.Money? amount,
+    $2.Money? taxAmount,
+    $core.String? description,
+    $core.String? promptId,
+    $core.String? refundId,
+    $core.String? ledgerTransactionId,
+    $core.String? hostedUrl,
+    $0.Timestamp? issuedAt,
+  }) {
+    final result = CreditNote._();
+    if (id != null) result.id = id;
+    if (creditNoteNumber != null) result.creditNoteNumber = creditNoteNumber;
+    if (invoiceId != null) result.invoiceId = invoiceId;
+    if (invoiceNumber != null) result.invoiceNumber = invoiceNumber;
+    if (receiptId != null) result.receiptId = receiptId;
+    if (reason != null) result.reason = reason;
+    if (amount != null) result.amount = amount;
+    if (taxAmount != null) result.taxAmount = taxAmount;
+    if (description != null) result.description = description;
+    if (promptId != null) result.promptId = promptId;
+    if (refundId != null) result.refundId = refundId;
+    if (ledgerTransactionId != null)
+      result.ledgerTransactionId = ledgerTransactionId;
+    if (hostedUrl != null) result.hostedUrl = hostedUrl;
+    if (issuedAt != null) result.issuedAt = issuedAt;
+    return result;
+  }
+
+  CreditNote._();
+
+  factory CreditNote.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreditNote()..mergeFromBuffer(data, registry);
+  factory CreditNote.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreditNote()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CreditNote',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CreditNote.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aOS(2, _omitFieldNames ? '' : 'creditNoteNumber')
+    ..aOS(3, _omitFieldNames ? '' : 'invoiceId')
+    ..aOS(4, _omitFieldNames ? '' : 'invoiceNumber')
+    ..aOS(5, _omitFieldNames ? '' : 'receiptId')
+    ..aE<CreditNoteReason>(6, _omitFieldNames ? '' : 'reason',
+        enumValues: CreditNoteReason.values)
+    ..aOM<$2.Money>(7, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(8, _omitFieldNames ? '' : 'taxAmount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOS(9, _omitFieldNames ? '' : 'description')
+    ..aOS(10, _omitFieldNames ? '' : 'promptId')
+    ..aOS(11, _omitFieldNames ? '' : 'refundId')
+    ..aOS(12, _omitFieldNames ? '' : 'ledgerTransactionId')
+    ..aOS(13, _omitFieldNames ? '' : 'hostedUrl')
+    ..aOM<$0.Timestamp>(14, _omitFieldNames ? '' : 'issuedAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreditNote clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreditNote copyWith(void Function(CreditNote) updates) =>
+      super.copyWith((message) => updates(message as CreditNote)) as CreditNote;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use CreditNote() / CreditNote.new instead')
+  static CreditNote create() => CreditNote._();
+  static $pb.GeneratedMessage $_createMessage() => CreditNote._();
+  @$core.override
+  CreditNote createEmptyInstance() => CreditNote._();
+  @$core.pragma('dart2js:noInline')
+  static CreditNote getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CreditNote>(CreditNote.$_createMessage);
+  static CreditNote? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get creditNoteNumber => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set creditNoteNumber($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasCreditNoteNumber() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearCreditNoteNumber() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get invoiceId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set invoiceId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasInvoiceId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearInvoiceId() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.String get invoiceNumber => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set invoiceNumber($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasInvoiceNumber() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearInvoiceNumber() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.String get receiptId => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set receiptId($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasReceiptId() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearReceiptId() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  CreditNoteReason get reason => $_getN(5);
+  @$pb.TagNumber(6)
+  set reason(CreditNoteReason value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasReason() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearReason() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $2.Money get amount => $_getN(6);
+  @$pb.TagNumber(7)
+  set amount($2.Money value) => $_setField(7, value);
+  @$pb.TagNumber(7)
+  $core.bool hasAmount() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearAmount() => $_clearField(7);
+  @$pb.TagNumber(7)
+  $2.Money ensureAmount() => $_ensure(6);
+
+  @$pb.TagNumber(8)
+  $2.Money get taxAmount => $_getN(7);
+  @$pb.TagNumber(8)
+  set taxAmount($2.Money value) => $_setField(8, value);
+  @$pb.TagNumber(8)
+  $core.bool hasTaxAmount() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearTaxAmount() => $_clearField(8);
+  @$pb.TagNumber(8)
+  $2.Money ensureTaxAmount() => $_ensure(7);
+
+  @$pb.TagNumber(9)
+  $core.String get description => $_getSZ(8);
+  @$pb.TagNumber(9)
+  set description($core.String value) => $_setString(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasDescription() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearDescription() => $_clearField(9);
+
+  @$pb.TagNumber(10)
+  $core.String get promptId => $_getSZ(9);
+  @$pb.TagNumber(10)
+  set promptId($core.String value) => $_setString(9, value);
+  @$pb.TagNumber(10)
+  $core.bool hasPromptId() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearPromptId() => $_clearField(10);
+
+  @$pb.TagNumber(11)
+  $core.String get refundId => $_getSZ(10);
+  @$pb.TagNumber(11)
+  set refundId($core.String value) => $_setString(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasRefundId() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearRefundId() => $_clearField(11);
+
+  @$pb.TagNumber(12)
+  $core.String get ledgerTransactionId => $_getSZ(11);
+  @$pb.TagNumber(12)
+  set ledgerTransactionId($core.String value) => $_setString(11, value);
+  @$pb.TagNumber(12)
+  $core.bool hasLedgerTransactionId() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearLedgerTransactionId() => $_clearField(12);
+
+  @$pb.TagNumber(13)
+  $core.String get hostedUrl => $_getSZ(12);
+  @$pb.TagNumber(13)
+  set hostedUrl($core.String value) => $_setString(12, value);
+  @$pb.TagNumber(13)
+  $core.bool hasHostedUrl() => $_has(12);
+  @$pb.TagNumber(13)
+  void clearHostedUrl() => $_clearField(13);
+
+  @$pb.TagNumber(14)
+  $0.Timestamp get issuedAt => $_getN(13);
+  @$pb.TagNumber(14)
+  set issuedAt($0.Timestamp value) => $_setField(14, value);
+  @$pb.TagNumber(14)
+  $core.bool hasIssuedAt() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearIssuedAt() => $_clearField(14);
+  @$pb.TagNumber(14)
+  $0.Timestamp ensureIssuedAt() => $_ensure(13);
 }
 
 /// CreditGrant represents a prepaid credit grant to a customer.
@@ -4666,13 +5368,33 @@ class VoidInvoiceResponse extends $pb.GeneratedMessage {
   Invoice ensureData() => $_ensure(0);
 }
 
-/// RecordPaymentRequest records payment on an invoice.
+/// RecordPaymentRequest records payment on an invoice and issues its
+/// receipt. With checkout_session_ref or prompt_id the payment is verified
+/// with the payment service before the receipt is written (idempotent per
+/// payment). kind RECEIPT_RECORDED records money received off-platform,
+/// keyed by reference. With kind unspecified and no payment fields, the old
+/// behaviour is kept: the full outstanding amount, recorded.
 class RecordPaymentRequest extends $pb.GeneratedMessage {
   factory RecordPaymentRequest({
     $core.String? id,
+    ReceiptKind? kind,
+    $2.Money? amount,
+    $core.String? checkoutSessionRef,
+    $core.String? promptId,
+    $core.String? reference,
+    $0.Timestamp? paidAt,
+    $core.String? paymentMethod,
   }) {
     final result = RecordPaymentRequest._();
     if (id != null) result.id = id;
+    if (kind != null) result.kind = kind;
+    if (amount != null) result.amount = amount;
+    if (checkoutSessionRef != null)
+      result.checkoutSessionRef = checkoutSessionRef;
+    if (promptId != null) result.promptId = promptId;
+    if (reference != null) result.reference = reference;
+    if (paidAt != null) result.paidAt = paidAt;
+    if (paymentMethod != null) result.paymentMethod = paymentMethod;
     return result;
   }
 
@@ -4690,6 +5412,16 @@ class RecordPaymentRequest extends $pb.GeneratedMessage {
       package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
       createEmptyInstance: RecordPaymentRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aE<ReceiptKind>(2, _omitFieldNames ? '' : 'kind',
+        enumValues: ReceiptKind.values)
+    ..aOM<$2.Money>(3, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOS(4, _omitFieldNames ? '' : 'checkoutSessionRef')
+    ..aOS(5, _omitFieldNames ? '' : 'promptId')
+    ..aOS(6, _omitFieldNames ? '' : 'reference')
+    ..aOM<$0.Timestamp>(7, _omitFieldNames ? '' : 'paidAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOS(8, _omitFieldNames ? '' : 'paymentMethod')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -4723,15 +5455,85 @@ class RecordPaymentRequest extends $pb.GeneratedMessage {
   $core.bool hasId() => $_has(0);
   @$pb.TagNumber(1)
   void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  ReceiptKind get kind => $_getN(1);
+  @$pb.TagNumber(2)
+  set kind(ReceiptKind value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasKind() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearKind() => $_clearField(2);
+
+  /// Amount received; defaults to the outstanding amount.
+  @$pb.TagNumber(3)
+  $2.Money get amount => $_getN(2);
+  @$pb.TagNumber(3)
+  set amount($2.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasAmount() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearAmount() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $2.Money ensureAmount() => $_ensure(2);
+
+  @$pb.TagNumber(4)
+  $core.String get checkoutSessionRef => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set checkoutSessionRef($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasCheckoutSessionRef() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearCheckoutSessionRef() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.String get promptId => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set promptId($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasPromptId() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearPromptId() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.String get reference => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set reference($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasReference() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearReference() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $0.Timestamp get paidAt => $_getN(6);
+  @$pb.TagNumber(7)
+  set paidAt($0.Timestamp value) => $_setField(7, value);
+  @$pb.TagNumber(7)
+  $core.bool hasPaidAt() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearPaidAt() => $_clearField(7);
+  @$pb.TagNumber(7)
+  $0.Timestamp ensurePaidAt() => $_ensure(6);
+
+  @$pb.TagNumber(8)
+  $core.String get paymentMethod => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set paymentMethod($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasPaymentMethod() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearPaymentMethod() => $_clearField(8);
 }
 
-/// RecordPaymentResponse returns the paid invoice.
+/// RecordPaymentResponse returns the invoice and the receipt issued.
 class RecordPaymentResponse extends $pb.GeneratedMessage {
   factory RecordPaymentResponse({
     Invoice? data,
+    Receipt? receipt,
   }) {
     final result = RecordPaymentResponse._();
     if (data != null) result.data = data;
+    if (receipt != null) result.receipt = receipt;
     return result;
   }
 
@@ -4750,6 +5552,8 @@ class RecordPaymentResponse extends $pb.GeneratedMessage {
       createEmptyInstance: RecordPaymentResponse.$_createMessage)
     ..aOM<Invoice>(1, _omitFieldNames ? '' : 'data',
         subBuilder: Invoice.$_createMessage)
+    ..aOM<Receipt>(2, _omitFieldNames ? '' : 'receipt',
+        subBuilder: Receipt.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -4786,6 +5590,1040 @@ class RecordPaymentResponse extends $pb.GeneratedMessage {
   void clearData() => $_clearField(1);
   @$pb.TagNumber(1)
   Invoice ensureData() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  Receipt get receipt => $_getN(1);
+  @$pb.TagNumber(2)
+  set receipt(Receipt value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasReceipt() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearReceipt() => $_clearField(2);
+  @$pb.TagNumber(2)
+  Receipt ensureReceipt() => $_ensure(1);
+}
+
+/// CreateInvoiceLine is one line of a product invoice.
+class CreateInvoiceLine extends $pb.GeneratedMessage {
+  factory CreateInvoiceLine({
+    $core.String? description,
+    $core.String? quantity,
+    $2.Money? unitPrice,
+    $2.Money? discountAmount,
+    $core.String? itemType,
+    $core.String? itemRef,
+    $core.String? taxCode,
+    $core.String? taxRate,
+    $core.bool? taxInclusive,
+    $1.Struct? data,
+  }) {
+    final result = CreateInvoiceLine._();
+    if (description != null) result.description = description;
+    if (quantity != null) result.quantity = quantity;
+    if (unitPrice != null) result.unitPrice = unitPrice;
+    if (discountAmount != null) result.discountAmount = discountAmount;
+    if (itemType != null) result.itemType = itemType;
+    if (itemRef != null) result.itemRef = itemRef;
+    if (taxCode != null) result.taxCode = taxCode;
+    if (taxRate != null) result.taxRate = taxRate;
+    if (taxInclusive != null) result.taxInclusive = taxInclusive;
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  CreateInvoiceLine._();
+
+  factory CreateInvoiceLine.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceLine()..mergeFromBuffer(data, registry);
+  factory CreateInvoiceLine.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceLine()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CreateInvoiceLine',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CreateInvoiceLine.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'description')
+    ..aOS(2, _omitFieldNames ? '' : 'quantity')
+    ..aOM<$2.Money>(3, _omitFieldNames ? '' : 'unitPrice',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(4, _omitFieldNames ? '' : 'discountAmount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOS(5, _omitFieldNames ? '' : 'itemType')
+    ..aOS(6, _omitFieldNames ? '' : 'itemRef')
+    ..aOS(7, _omitFieldNames ? '' : 'taxCode')
+    ..aOS(8, _omitFieldNames ? '' : 'taxRate')
+    ..aOB(9, _omitFieldNames ? '' : 'taxInclusive')
+    ..aOM<$1.Struct>(10, _omitFieldNames ? '' : 'data',
+        subBuilder: $1.Struct.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceLine clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceLine copyWith(void Function(CreateInvoiceLine) updates) =>
+      super.copyWith((message) => updates(message as CreateInvoiceLine))
+          as CreateInvoiceLine;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use CreateInvoiceLine() / CreateInvoiceLine.new instead')
+  static CreateInvoiceLine create() => CreateInvoiceLine._();
+  static $pb.GeneratedMessage $_createMessage() => CreateInvoiceLine._();
+  @$core.override
+  CreateInvoiceLine createEmptyInstance() => CreateInvoiceLine._();
+  @$core.pragma('dart2js:noInline')
+  static CreateInvoiceLine getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<CreateInvoiceLine>(
+          CreateInvoiceLine.$_createMessage);
+  static CreateInvoiceLine? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get description => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set description($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasDescription() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearDescription() => $_clearField(1);
+
+  /// Decimal string, e.g. "2" or "1.5"; must be above zero. (InvoiceLine
+  /// reports it as a double, as it always has.)
+  @$pb.TagNumber(2)
+  $core.String get quantity => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set quantity($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasQuantity() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearQuantity() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $2.Money get unitPrice => $_getN(2);
+  @$pb.TagNumber(3)
+  set unitPrice($2.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasUnitPrice() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearUnitPrice() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $2.Money ensureUnitPrice() => $_ensure(2);
+
+  @$pb.TagNumber(4)
+  $2.Money get discountAmount => $_getN(3);
+  @$pb.TagNumber(4)
+  set discountAmount($2.Money value) => $_setField(4, value);
+  @$pb.TagNumber(4)
+  $core.bool hasDiscountAmount() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearDiscountAmount() => $_clearField(4);
+  @$pb.TagNumber(4)
+  $2.Money ensureDiscountAmount() => $_ensure(3);
+
+  @$pb.TagNumber(5)
+  $core.String get itemType => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set itemType($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasItemType() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearItemType() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.String get itemRef => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set itemRef($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasItemRef() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearItemRef() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.String get taxCode => $_getSZ(6);
+  @$pb.TagNumber(7)
+  set taxCode($core.String value) => $_setString(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasTaxCode() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearTaxCode() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.String get taxRate => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set taxRate($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasTaxRate() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearTaxRate() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.bool get taxInclusive => $_getBF(8);
+  @$pb.TagNumber(9)
+  set taxInclusive($core.bool value) => $_setBool(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasTaxInclusive() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearTaxInclusive() => $_clearField(9);
+
+  @$pb.TagNumber(10)
+  $1.Struct get data => $_getN(9);
+  @$pb.TagNumber(10)
+  set data($1.Struct value) => $_setField(10, value);
+  @$pb.TagNumber(10)
+  $core.bool hasData() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearData() => $_clearField(10);
+  @$pb.TagNumber(10)
+  $1.Struct ensureData() => $_ensure(9);
+}
+
+/// CreateInvoiceRequest creates an invoice for a product's sale.
+class CreateInvoiceRequest extends $pb.GeneratedMessage {
+  factory CreateInvoiceRequest({
+    $core.String? sourceType,
+    $core.String? sourceRef,
+    $core.String? profileId,
+    $core.String? contactId,
+    $core.String? currency,
+    $core.Iterable<CreateInvoiceLine>? lines,
+    $core.int? paymentTermsDays,
+    $core.bool? issue,
+    $core.bool? deliver,
+    $core.bool? allowPartPayment,
+    $1.Struct? data,
+  }) {
+    final result = CreateInvoiceRequest._();
+    if (sourceType != null) result.sourceType = sourceType;
+    if (sourceRef != null) result.sourceRef = sourceRef;
+    if (profileId != null) result.profileId = profileId;
+    if (contactId != null) result.contactId = contactId;
+    if (currency != null) result.currency = currency;
+    if (lines != null) result.lines.addAll(lines);
+    if (paymentTermsDays != null) result.paymentTermsDays = paymentTermsDays;
+    if (issue != null) result.issue = issue;
+    if (deliver != null) result.deliver = deliver;
+    if (allowPartPayment != null) result.allowPartPayment = allowPartPayment;
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  CreateInvoiceRequest._();
+
+  factory CreateInvoiceRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceRequest()..mergeFromBuffer(data, registry);
+  factory CreateInvoiceRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CreateInvoiceRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CreateInvoiceRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'sourceType')
+    ..aOS(2, _omitFieldNames ? '' : 'sourceRef')
+    ..aOS(3, _omitFieldNames ? '' : 'profileId')
+    ..aOS(4, _omitFieldNames ? '' : 'contactId')
+    ..aOS(5, _omitFieldNames ? '' : 'currency')
+    ..pPM<CreateInvoiceLine>(6, _omitFieldNames ? '' : 'lines',
+        subBuilder: CreateInvoiceLine.$_createMessage)
+    ..aI(7, _omitFieldNames ? '' : 'paymentTermsDays')
+    ..aOB(8, _omitFieldNames ? '' : 'issue')
+    ..aOB(9, _omitFieldNames ? '' : 'deliver')
+    ..aOB(10, _omitFieldNames ? '' : 'allowPartPayment')
+    ..aOM<$1.Struct>(11, _omitFieldNames ? '' : 'data',
+        subBuilder: $1.Struct.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceRequest copyWith(void Function(CreateInvoiceRequest) updates) =>
+      super.copyWith((message) => updates(message as CreateInvoiceRequest))
+          as CreateInvoiceRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CreateInvoiceRequest() / CreateInvoiceRequest.new instead')
+  static CreateInvoiceRequest create() => CreateInvoiceRequest._();
+  static $pb.GeneratedMessage $_createMessage() => CreateInvoiceRequest._();
+  @$core.override
+  CreateInvoiceRequest createEmptyInstance() => CreateInvoiceRequest._();
+  @$core.pragma('dart2js:noInline')
+  static CreateInvoiceRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CreateInvoiceRequest>(
+          CreateInvoiceRequest.$_createMessage);
+  static CreateInvoiceRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get sourceType => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set sourceType($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSourceType() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSourceType() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get sourceRef => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set sourceRef($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasSourceRef() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearSourceRef() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get profileId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set profileId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasProfileId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearProfileId() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.String get contactId => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set contactId($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasContactId() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearContactId() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.String get currency => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set currency($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasCurrency() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearCurrency() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $pb.PbList<CreateInvoiceLine> get lines => $_getList(5);
+
+  @$pb.TagNumber(7)
+  $core.int get paymentTermsDays => $_getIZ(6);
+  @$pb.TagNumber(7)
+  set paymentTermsDays($core.int value) => $_setSignedInt32(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasPaymentTermsDays() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearPaymentTermsDays() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.bool get issue => $_getBF(7);
+  @$pb.TagNumber(8)
+  set issue($core.bool value) => $_setBool(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasIssue() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearIssue() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.bool get deliver => $_getBF(8);
+  @$pb.TagNumber(9)
+  set deliver($core.bool value) => $_setBool(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasDeliver() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearDeliver() => $_clearField(9);
+
+  @$pb.TagNumber(10)
+  $core.bool get allowPartPayment => $_getBF(9);
+  @$pb.TagNumber(10)
+  set allowPartPayment($core.bool value) => $_setBool(9, value);
+  @$pb.TagNumber(10)
+  $core.bool hasAllowPartPayment() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearAllowPartPayment() => $_clearField(10);
+
+  @$pb.TagNumber(11)
+  $1.Struct get data => $_getN(10);
+  @$pb.TagNumber(11)
+  set data($1.Struct value) => $_setField(11, value);
+  @$pb.TagNumber(11)
+  $core.bool hasData() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearData() => $_clearField(11);
+  @$pb.TagNumber(11)
+  $1.Struct ensureData() => $_ensure(10);
+}
+
+/// CreateInvoiceResponse returns the invoice (the existing one on a retry
+/// with the same source_type and source_ref).
+class CreateInvoiceResponse extends $pb.GeneratedMessage {
+  factory CreateInvoiceResponse({
+    Invoice? data,
+    $core.bool? created,
+  }) {
+    final result = CreateInvoiceResponse._();
+    if (data != null) result.data = data;
+    if (created != null) result.created = created;
+    return result;
+  }
+
+  CreateInvoiceResponse._();
+
+  factory CreateInvoiceResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceResponse()..mergeFromBuffer(data, registry);
+  factory CreateInvoiceResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CreateInvoiceResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CreateInvoiceResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CreateInvoiceResponse.$_createMessage)
+    ..aOM<Invoice>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: Invoice.$_createMessage)
+    ..aOB(2, _omitFieldNames ? '' : 'created')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CreateInvoiceResponse copyWith(
+          void Function(CreateInvoiceResponse) updates) =>
+      super.copyWith((message) => updates(message as CreateInvoiceResponse))
+          as CreateInvoiceResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CreateInvoiceResponse() / CreateInvoiceResponse.new instead')
+  static CreateInvoiceResponse create() => CreateInvoiceResponse._();
+  static $pb.GeneratedMessage $_createMessage() => CreateInvoiceResponse._();
+  @$core.override
+  CreateInvoiceResponse createEmptyInstance() => CreateInvoiceResponse._();
+  @$core.pragma('dart2js:noInline')
+  static CreateInvoiceResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CreateInvoiceResponse>(
+          CreateInvoiceResponse.$_createMessage);
+  static CreateInvoiceResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  Invoice get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(Invoice value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  Invoice ensureData() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  $core.bool get created => $_getBF(1);
+  @$pb.TagNumber(2)
+  set created($core.bool value) => $_setBool(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasCreated() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearCreated() => $_clearField(2);
+}
+
+/// IssueCreditNoteRequest credits part or all of an issued invoice. A refund
+/// or chargeback names the payment it returns (prompt_id or receipt_id).
+class IssueCreditNoteRequest extends $pb.GeneratedMessage {
+  factory IssueCreditNoteRequest({
+    $core.String? invoiceId,
+    CreditNoteReason? reason,
+    $2.Money? amount,
+    $core.String? description,
+    $core.String? receiptId,
+    $core.String? reference,
+    $core.bool? deliver,
+    $core.String? promptId,
+    $core.String? refundId,
+  }) {
+    final result = IssueCreditNoteRequest._();
+    if (invoiceId != null) result.invoiceId = invoiceId;
+    if (reason != null) result.reason = reason;
+    if (amount != null) result.amount = amount;
+    if (description != null) result.description = description;
+    if (receiptId != null) result.receiptId = receiptId;
+    if (reference != null) result.reference = reference;
+    if (deliver != null) result.deliver = deliver;
+    if (promptId != null) result.promptId = promptId;
+    if (refundId != null) result.refundId = refundId;
+    return result;
+  }
+
+  IssueCreditNoteRequest._();
+
+  factory IssueCreditNoteRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      IssueCreditNoteRequest()..mergeFromBuffer(data, registry);
+  factory IssueCreditNoteRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      IssueCreditNoteRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'IssueCreditNoteRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: IssueCreditNoteRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'invoiceId')
+    ..aE<CreditNoteReason>(2, _omitFieldNames ? '' : 'reason',
+        enumValues: CreditNoteReason.values)
+    ..aOM<$2.Money>(3, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOS(4, _omitFieldNames ? '' : 'description')
+    ..aOS(5, _omitFieldNames ? '' : 'receiptId')
+    ..aOS(6, _omitFieldNames ? '' : 'reference')
+    ..aOB(7, _omitFieldNames ? '' : 'deliver')
+    ..aOS(8, _omitFieldNames ? '' : 'promptId')
+    ..aOS(9, _omitFieldNames ? '' : 'refundId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  IssueCreditNoteRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  IssueCreditNoteRequest copyWith(
+          void Function(IssueCreditNoteRequest) updates) =>
+      super.copyWith((message) => updates(message as IssueCreditNoteRequest))
+          as IssueCreditNoteRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use IssueCreditNoteRequest() / IssueCreditNoteRequest.new instead')
+  static IssueCreditNoteRequest create() => IssueCreditNoteRequest._();
+  static $pb.GeneratedMessage $_createMessage() => IssueCreditNoteRequest._();
+  @$core.override
+  IssueCreditNoteRequest createEmptyInstance() => IssueCreditNoteRequest._();
+  @$core.pragma('dart2js:noInline')
+  static IssueCreditNoteRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<IssueCreditNoteRequest>(
+          IssueCreditNoteRequest.$_createMessage);
+  static IssueCreditNoteRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get invoiceId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set invoiceId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasInvoiceId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearInvoiceId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  CreditNoteReason get reason => $_getN(1);
+  @$pb.TagNumber(2)
+  set reason(CreditNoteReason value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasReason() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearReason() => $_clearField(2);
+
+  /// Amount credited, tax included.
+  @$pb.TagNumber(3)
+  $2.Money get amount => $_getN(2);
+  @$pb.TagNumber(3)
+  set amount($2.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasAmount() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearAmount() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $2.Money ensureAmount() => $_ensure(2);
+
+  @$pb.TagNumber(4)
+  $core.String get description => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set description($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasDescription() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearDescription() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.String get receiptId => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set receiptId($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasReceiptId() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearReceiptId() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.String get reference => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set reference($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasReference() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearReference() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.bool get deliver => $_getBF(6);
+  @$pb.TagNumber(7)
+  set deliver($core.bool value) => $_setBool(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasDeliver() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearDeliver() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.String get promptId => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set promptId($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasPromptId() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearPromptId() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.String get refundId => $_getSZ(8);
+  @$pb.TagNumber(9)
+  set refundId($core.String value) => $_setString(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasRefundId() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearRefundId() => $_clearField(9);
+}
+
+/// IssueCreditNoteResponse returns the credit note and the updated invoice.
+class IssueCreditNoteResponse extends $pb.GeneratedMessage {
+  factory IssueCreditNoteResponse({
+    CreditNote? data,
+    Invoice? invoice,
+  }) {
+    final result = IssueCreditNoteResponse._();
+    if (data != null) result.data = data;
+    if (invoice != null) result.invoice = invoice;
+    return result;
+  }
+
+  IssueCreditNoteResponse._();
+
+  factory IssueCreditNoteResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      IssueCreditNoteResponse()..mergeFromBuffer(data, registry);
+  factory IssueCreditNoteResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      IssueCreditNoteResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'IssueCreditNoteResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: IssueCreditNoteResponse.$_createMessage)
+    ..aOM<CreditNote>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: CreditNote.$_createMessage)
+    ..aOM<Invoice>(2, _omitFieldNames ? '' : 'invoice',
+        subBuilder: Invoice.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  IssueCreditNoteResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  IssueCreditNoteResponse copyWith(
+          void Function(IssueCreditNoteResponse) updates) =>
+      super.copyWith((message) => updates(message as IssueCreditNoteResponse))
+          as IssueCreditNoteResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use IssueCreditNoteResponse() / IssueCreditNoteResponse.new instead')
+  static IssueCreditNoteResponse create() => IssueCreditNoteResponse._();
+  static $pb.GeneratedMessage $_createMessage() => IssueCreditNoteResponse._();
+  @$core.override
+  IssueCreditNoteResponse createEmptyInstance() => IssueCreditNoteResponse._();
+  @$core.pragma('dart2js:noInline')
+  static IssueCreditNoteResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<IssueCreditNoteResponse>(
+          IssueCreditNoteResponse.$_createMessage);
+  static IssueCreditNoteResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  CreditNote get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(CreditNote value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  CreditNote ensureData() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  Invoice get invoice => $_getN(1);
+  @$pb.TagNumber(2)
+  set invoice(Invoice value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasInvoice() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearInvoice() => $_clearField(2);
+  @$pb.TagNumber(2)
+  Invoice ensureInvoice() => $_ensure(1);
+}
+
+/// GetReceiptRequest retrieves a receipt by ID.
+class GetReceiptRequest extends $pb.GeneratedMessage {
+  factory GetReceiptRequest({
+    $core.String? id,
+  }) {
+    final result = GetReceiptRequest._();
+    if (id != null) result.id = id;
+    return result;
+  }
+
+  GetReceiptRequest._();
+
+  factory GetReceiptRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetReceiptRequest()..mergeFromBuffer(data, registry);
+  factory GetReceiptRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetReceiptRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetReceiptRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetReceiptRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetReceiptRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetReceiptRequest copyWith(void Function(GetReceiptRequest) updates) =>
+      super.copyWith((message) => updates(message as GetReceiptRequest))
+          as GetReceiptRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use GetReceiptRequest() / GetReceiptRequest.new instead')
+  static GetReceiptRequest create() => GetReceiptRequest._();
+  static $pb.GeneratedMessage $_createMessage() => GetReceiptRequest._();
+  @$core.override
+  GetReceiptRequest createEmptyInstance() => GetReceiptRequest._();
+  @$core.pragma('dart2js:noInline')
+  static GetReceiptRequest getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<GetReceiptRequest>(
+          GetReceiptRequest.$_createMessage);
+  static GetReceiptRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+}
+
+/// GetReceiptResponse returns the receipt.
+class GetReceiptResponse extends $pb.GeneratedMessage {
+  factory GetReceiptResponse({
+    Receipt? data,
+  }) {
+    final result = GetReceiptResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  GetReceiptResponse._();
+
+  factory GetReceiptResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetReceiptResponse()..mergeFromBuffer(data, registry);
+  factory GetReceiptResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetReceiptResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetReceiptResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetReceiptResponse.$_createMessage)
+    ..aOM<Receipt>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: Receipt.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetReceiptResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetReceiptResponse copyWith(void Function(GetReceiptResponse) updates) =>
+      super.copyWith((message) => updates(message as GetReceiptResponse))
+          as GetReceiptResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use GetReceiptResponse() / GetReceiptResponse.new instead')
+  static GetReceiptResponse create() => GetReceiptResponse._();
+  static $pb.GeneratedMessage $_createMessage() => GetReceiptResponse._();
+  @$core.override
+  GetReceiptResponse createEmptyInstance() => GetReceiptResponse._();
+  @$core.pragma('dart2js:noInline')
+  static GetReceiptResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<GetReceiptResponse>(
+          GetReceiptResponse.$_createMessage);
+  static GetReceiptResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  Receipt get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(Receipt value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  Receipt ensureData() => $_ensure(0);
+}
+
+/// SearchReceiptsResponse returns receipts matching search criteria.
+class SearchReceiptsResponse extends $pb.GeneratedMessage {
+  factory SearchReceiptsResponse({
+    $core.Iterable<Receipt>? data,
+  }) {
+    final result = SearchReceiptsResponse._();
+    if (data != null) result.data.addAll(data);
+    return result;
+  }
+
+  SearchReceiptsResponse._();
+
+  factory SearchReceiptsResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SearchReceiptsResponse()..mergeFromBuffer(data, registry);
+  factory SearchReceiptsResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SearchReceiptsResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'SearchReceiptsResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: SearchReceiptsResponse.$_createMessage)
+    ..pPM<Receipt>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: Receipt.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SearchReceiptsResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SearchReceiptsResponse copyWith(
+          void Function(SearchReceiptsResponse) updates) =>
+      super.copyWith((message) => updates(message as SearchReceiptsResponse))
+          as SearchReceiptsResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use SearchReceiptsResponse() / SearchReceiptsResponse.new instead')
+  static SearchReceiptsResponse create() => SearchReceiptsResponse._();
+  static $pb.GeneratedMessage $_createMessage() => SearchReceiptsResponse._();
+  @$core.override
+  SearchReceiptsResponse createEmptyInstance() => SearchReceiptsResponse._();
+  @$core.pragma('dart2js:noInline')
+  static SearchReceiptsResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<SearchReceiptsResponse>(
+          SearchReceiptsResponse.$_createMessage);
+  static SearchReceiptsResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $pb.PbList<Receipt> get data => $_getList(0);
+}
+
+/// GetCreditNoteRequest retrieves a credit note by ID.
+class GetCreditNoteRequest extends $pb.GeneratedMessage {
+  factory GetCreditNoteRequest({
+    $core.String? id,
+  }) {
+    final result = GetCreditNoteRequest._();
+    if (id != null) result.id = id;
+    return result;
+  }
+
+  GetCreditNoteRequest._();
+
+  factory GetCreditNoteRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetCreditNoteRequest()..mergeFromBuffer(data, registry);
+  factory GetCreditNoteRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetCreditNoteRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetCreditNoteRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetCreditNoteRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetCreditNoteRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetCreditNoteRequest copyWith(void Function(GetCreditNoteRequest) updates) =>
+      super.copyWith((message) => updates(message as GetCreditNoteRequest))
+          as GetCreditNoteRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use GetCreditNoteRequest() / GetCreditNoteRequest.new instead')
+  static GetCreditNoteRequest create() => GetCreditNoteRequest._();
+  static $pb.GeneratedMessage $_createMessage() => GetCreditNoteRequest._();
+  @$core.override
+  GetCreditNoteRequest createEmptyInstance() => GetCreditNoteRequest._();
+  @$core.pragma('dart2js:noInline')
+  static GetCreditNoteRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<GetCreditNoteRequest>(
+          GetCreditNoteRequest.$_createMessage);
+  static GetCreditNoteRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+}
+
+/// GetCreditNoteResponse returns the credit note.
+class GetCreditNoteResponse extends $pb.GeneratedMessage {
+  factory GetCreditNoteResponse({
+    CreditNote? data,
+  }) {
+    final result = GetCreditNoteResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  GetCreditNoteResponse._();
+
+  factory GetCreditNoteResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetCreditNoteResponse()..mergeFromBuffer(data, registry);
+  factory GetCreditNoteResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetCreditNoteResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetCreditNoteResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetCreditNoteResponse.$_createMessage)
+    ..aOM<CreditNote>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: CreditNote.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetCreditNoteResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetCreditNoteResponse copyWith(
+          void Function(GetCreditNoteResponse) updates) =>
+      super.copyWith((message) => updates(message as GetCreditNoteResponse))
+          as GetCreditNoteResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use GetCreditNoteResponse() / GetCreditNoteResponse.new instead')
+  static GetCreditNoteResponse create() => GetCreditNoteResponse._();
+  static $pb.GeneratedMessage $_createMessage() => GetCreditNoteResponse._();
+  @$core.override
+  GetCreditNoteResponse createEmptyInstance() => GetCreditNoteResponse._();
+  @$core.pragma('dart2js:noInline')
+  static GetCreditNoteResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<GetCreditNoteResponse>(
+          GetCreditNoteResponse.$_createMessage);
+  static GetCreditNoteResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  CreditNote get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(CreditNote value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  CreditNote ensureData() => $_ensure(0);
+}
+
+/// SearchCreditNotesResponse returns credit notes matching search criteria.
+class SearchCreditNotesResponse extends $pb.GeneratedMessage {
+  factory SearchCreditNotesResponse({
+    $core.Iterable<CreditNote>? data,
+  }) {
+    final result = SearchCreditNotesResponse._();
+    if (data != null) result.data.addAll(data);
+    return result;
+  }
+
+  SearchCreditNotesResponse._();
+
+  factory SearchCreditNotesResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SearchCreditNotesResponse()..mergeFromBuffer(data, registry);
+  factory SearchCreditNotesResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SearchCreditNotesResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'SearchCreditNotesResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: SearchCreditNotesResponse.$_createMessage)
+    ..pPM<CreditNote>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: CreditNote.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SearchCreditNotesResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SearchCreditNotesResponse copyWith(
+          void Function(SearchCreditNotesResponse) updates) =>
+      super.copyWith((message) => updates(message as SearchCreditNotesResponse))
+          as SearchCreditNotesResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use SearchCreditNotesResponse() / SearchCreditNotesResponse.new instead')
+  static SearchCreditNotesResponse create() => SearchCreditNotesResponse._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      SearchCreditNotesResponse._();
+  @$core.override
+  SearchCreditNotesResponse createEmptyInstance() =>
+      SearchCreditNotesResponse._();
+  @$core.pragma('dart2js:noInline')
+  static SearchCreditNotesResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<SearchCreditNotesResponse>(
+          SearchCreditNotesResponse.$_createMessage);
+  static SearchCreditNotesResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $pb.PbList<CreditNote> get data => $_getList(0);
 }
 
 /// SearchInvoicesResponse returns invoices matching search criteria.
@@ -5617,6 +7455,43 @@ class BillingServiceApi {
           $pb.ClientContext? ctx, $4.SearchRequest request) =>
       _client.invoke<SearchInvoicesResponse>(ctx, 'BillingService',
           'SearchInvoices', request, SearchInvoicesResponse());
+
+  /// CreateInvoice creates an invoice for a product's sale (an order, a
+  /// one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  $async.Future<CreateInvoiceResponse> createInvoice(
+          $pb.ClientContext? ctx, CreateInvoiceRequest request) =>
+      _client.invoke<CreateInvoiceResponse>(ctx, 'BillingService',
+          'CreateInvoice', request, CreateInvoiceResponse());
+
+  /// IssueCreditNote credits part or all of an issued invoice.
+  $async.Future<IssueCreditNoteResponse> issueCreditNote(
+          $pb.ClientContext? ctx, IssueCreditNoteRequest request) =>
+      _client.invoke<IssueCreditNoteResponse>(ctx, 'BillingService',
+          'IssueCreditNote', request, IssueCreditNoteResponse());
+
+  /// GetReceipt retrieves a receipt by ID.
+  $async.Future<GetReceiptResponse> getReceipt(
+          $pb.ClientContext? ctx, GetReceiptRequest request) =>
+      _client.invoke<GetReceiptResponse>(
+          ctx, 'BillingService', 'GetReceipt', request, GetReceiptResponse());
+
+  /// SearchReceipts searches for receipts.
+  $async.Future<SearchReceiptsResponse> searchReceipts(
+          $pb.ClientContext? ctx, $4.SearchRequest request) =>
+      _client.invoke<SearchReceiptsResponse>(ctx, 'BillingService',
+          'SearchReceipts', request, SearchReceiptsResponse());
+
+  /// GetCreditNote retrieves a credit note by ID.
+  $async.Future<GetCreditNoteResponse> getCreditNote(
+          $pb.ClientContext? ctx, GetCreditNoteRequest request) =>
+      _client.invoke<GetCreditNoteResponse>(ctx, 'BillingService',
+          'GetCreditNote', request, GetCreditNoteResponse());
+
+  /// SearchCreditNotes searches for credit notes.
+  $async.Future<SearchCreditNotesResponse> searchCreditNotes(
+          $pb.ClientContext? ctx, $4.SearchRequest request) =>
+      _client.invoke<SearchCreditNotesResponse>(ctx, 'BillingService',
+          'SearchCreditNotes', request, SearchCreditNotesResponse());
 
   /// GrantCredit creates a prepaid credit grant for a customer.
   $async.Future<GrantCreditResponse> grantCredit(

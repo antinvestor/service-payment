@@ -289,7 +289,10 @@ func main() {
 		handlers.WithDocuments(checkoutInteg,
 			repository.NewReceiptRepository(ctx, dbPool, workMan),
 			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
-		handlers.WithDocumentService(documentSvc))
+		handlers.WithDocumentService(documentSvc),
+		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(
+			service.SecurityManager().GetAuthorizer(ctx),
+			permissions.ForService(billingpb.File_v1_billing_proto.Services().ByName("BillingService")).Namespace)))
 	collectionServer := handlers.NewCollectionServer(collectionBiz, providerSubs)
 
 	// Handle database migration if requested

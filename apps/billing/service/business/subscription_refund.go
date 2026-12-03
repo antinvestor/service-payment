@@ -514,6 +514,11 @@ func (w *subscriptionRefundWatcher) creditRefund(
 			Warn("refund amount unreadable; no credit note issued")
 		return nil
 	}
+	if !representable(cumulative, invoice.Currency) {
+		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("refunded_amount", refund.Amount).
+			Warn("refund amount has more decimals than the invoice currency; no credit note issued")
+		return nil
+	}
 	notes, err := w.invoiceEng.ListCreditNotes(ctx, invoice.GetID())
 	if err != nil {
 		return fmt.Errorf("list credit notes of invoice %s: %w", invoice.GetID(), err)
@@ -529,7 +534,7 @@ func (w *subscriptionRefundWatcher) creditRefund(
 		}
 	}
 	delta := cumulative.Sub(refunded)
-	room := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	room := refundRoom(invoice, notes)
 	if delta.GreaterThan(room) {
 		delta = room
 	}
@@ -547,6 +552,27 @@ func (w *subscriptionRefundWatcher) creditRefund(
 		return fmt.Errorf("credit note for refund of invoice %s: %w", invoice.GetID(), err)
 	}
 	return nil
+}
+
+// refundRoom is how much refunds may still credit on invoice: what it
+// still charges, plus the money received beyond that and not yet refunded (issueCreditNoteInTx re-checks it under the
+// invoice lock).
+func refundRoom(invoice *models.Invoice, notes []*models.CreditNote) decimalx.Decimal {
+	charge := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	if charge.IsNegative() {
+		charge = decimalx.Zero()
+	}
+	refunded := decimalx.Zero()
+	for _, cn := range notes {
+		if isCashRefund(cn.Reason) {
+			refunded = refunded.Add(dec(cn.Amount))
+		}
+	}
+	over := dec(invoice.AmountPaid).Sub(refunded).Sub(charge)
+	if over.IsNegative() {
+		return charge
+	}
+	return charge.Add(over)
 }
 
 // creditedCumulatively reports whether refunds of promptID were credited
@@ -584,7 +610,7 @@ func (w *subscriptionRefundWatcher) creditEachRefund(
 			credited[cn.RefundID] = true
 		}
 	}
-	room := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	room := refundRoom(invoice, notes)
 	log := util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", promptID)
 	for _, r := range refunds {
 		if credited[r.ID] {
@@ -597,6 +623,11 @@ func (w *subscriptionRefundWatcher) creditEachRefund(
 			continue
 		}
 		amount, err := decimalx.NewFromString(r.Amount)
+		if err == nil && !representable(amount, invoice.Currency) {
+			log.WithField("refund_id", r.ID).WithField("refund_amount", r.Amount).
+				Warn("refund amount has more decimals than the invoice currency; no credit note issued")
+			continue
+		}
 		if err != nil || !amount.IsPositive() {
 			log.WithField("refund_id", r.ID).Warn("refund amount unreadable; no credit note issued")
 			continue

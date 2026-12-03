@@ -644,3 +644,50 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_CardPayerKeepsT
 		assert.Equal(t, "no_saved_instrument", failed[0].Data[models.SubDataLastRenewError])
 	})
 }
+
+// TestRenewal_PayLinkAttemptsAreCountedToPastDue: renewals that raise no
+// prompt (no saved instrument, or the payment service refuses the push)
+// are attempts like any other: each retry slot sends payment_failed once
+// more and the last one declares the subscription past due, instead of
+// waiting on a prompt that was never raised.
+func (ts *SelfCollectedSubscriptionSuite) TestRenewal_PayLinkAttemptsAreCountedToPastDue() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		for _, tt := range []struct {
+			name    string
+			prompts bool
+			// refuse makes the payer's contact unknown to the profile, so
+			// the payment service refuses every push.
+			refuse bool
+			reason string
+		}{
+			{"no saved instrument", false, false, "no_saved_instrument"},
+			{"push refused by the payment service", true, true, ""},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				e := ts.newMomoEnv(t, dep, momoOptions{prompts: tt.prompts, maxAttempts: 3})
+				if tt.refuse {
+					e.rail.mu.Lock()
+					e.rail.numbers = map[string]string{}
+					e.rail.mu.Unlock()
+				}
+
+				for attempt := 1; attempt <= 3; attempt++ {
+					if attempt > 1 {
+						e.retryDue(t)
+					}
+					_, _ = e.renewals.ProcessSubscription(e.ctx, e.sub.GetID())
+					assert.Equal(t, attempt, attemptsOf(t, e.current(t)), "attempt %d is counted", attempt)
+				}
+
+				failed := e.events.waitFor(t, models.SubscriptionEventPaymentFailed, 3)
+				if tt.reason != "" {
+					assert.Equal(t, tt.reason, failed[2].Data[models.SubDataLastRenewError])
+				}
+				e.events.waitFor(t, models.SubscriptionEventPastDue, 1)
+				after := e.run(t)
+				assert.Equal(t, "max_attempts", after.Reason)
+				assert.Equal(t, 0, e.rail.chargeCalls(), "nothing pushed")
+			})
+		}
+	})
+}

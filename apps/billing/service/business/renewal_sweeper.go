@@ -417,6 +417,16 @@ func (s *renewalProcessor) processOne(
 		return nil
 	}
 
+	// What this attempt charges, if anything. An attempt that raises no
+	// prompt (the payer pays through the pay link) names none, so the next
+	// attempt counts as a new one instead of waiting on a prompt that was
+	// never raised.
+	inst, route := s.renewalInstrument(ctx, sub, invoice)
+	attemptPrompt := promptID
+	if inst == nil {
+		attemptPrompt = ""
+	}
+
 	// Record the attempt only while the period is still unpaid: a
 	// ConfirmPayment that settled this invoice meanwhile has advanced the
 	// period and cleared the counters, which a stale write must not undo.
@@ -435,7 +445,7 @@ func (s *renewalProcessor) processOne(
 			models.SubDataRenewAttemptCount:  attempts,
 			models.SubDataLastRenewInvoiceID: invoice.GetID(),
 			models.SubDataRenewPeriodKey:     periodKey,
-			models.SubDataLastRenewPromptID:  promptID,
+			models.SubDataLastRenewPromptID:  attemptPrompt,
 			// Set again only if this attempt fails.
 			models.SubDataLastRenewError: "",
 		}
@@ -448,7 +458,6 @@ func (s *renewalProcessor) processOne(
 		return nil
 	}
 
-	inst, route := s.renewalInstrument(ctx, sub, invoice)
 	if inst == nil {
 		out.hostedNeed = true
 		s.notifyPaymentFailed(ctx, sub, invoice, "no_saved_instrument")
@@ -470,6 +479,9 @@ func (s *renewalProcessor) processOne(
 			out.waiting = string(priorUnknown)
 			return chargeErr
 		}
+		// Refused as it stands: nothing was raised, so the next attempt
+		// is a new one, not a wait on this prompt.
+		s.forgetPrompt(ctx, sub.GetID(), promptID)
 		out.failed = true
 		s.notifyPaymentFailed(ctx, sub, invoice, chargeErr.Error())
 		if attempts >= s.cfg.MaxAttempts {
@@ -515,6 +527,21 @@ func (s *renewalProcessor) processOne(
 	}
 	out.collected = true
 	return nil
+}
+
+// forgetPrompt clears the attempt's prompt id when the payment service
+// refused to raise it, unless a later attempt has replaced it.
+func (s *renewalProcessor) forgetPrompt(ctx context.Context, subscriptionID, promptID string) {
+	_, _, err := s.subBiz.UpdateSubscriptionData(ctx, subscriptionID, func(cur *models.Subscription) map[string]any {
+		if recorded, _ := cur.Data[models.SubDataLastRenewPromptID].(string); recorded != promptID {
+			return nil
+		}
+		return map[string]any{models.SubDataLastRenewPromptID: ""}
+	})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", subscriptionID).
+			Warn("renewal: could not clear a refused prompt")
+	}
 }
 
 // priorState is how the last saved-card attempt on an invoice ended.

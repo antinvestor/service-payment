@@ -103,6 +103,18 @@ func (r *chainSessionRepo) Update(_ context.Context, s *checkoutModels.CheckoutS
 	return 1, nil
 }
 
+// ClaimAttempt is the compare-and-set on the stored attempt count.
+func (r *chainSessionRepo) ClaimAttempt(_ context.Context, ref string, read int, at time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[ref]
+	if !ok || s.Attempts != read {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = read+1, &at
+	return true, nil
+}
+
 func (r *chainSessionRepo) GetByRef(_ context.Context, ref string) (*checkoutModels.CheckoutSession, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

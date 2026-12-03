@@ -241,7 +241,6 @@ func (ts *SelfCollectedSubscriptionSuite) newEnv(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,
 		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
 		resources.PricingEngine,
-		nil, business.CollectionLedgerAccounts{},
 		business.CollectionOptions{Scheduler: scheduler},
 	)
 	renewals := business.NewRenewalSweeper(

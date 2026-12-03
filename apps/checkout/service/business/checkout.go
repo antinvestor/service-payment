@@ -35,6 +35,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/observability"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/presentation"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
@@ -79,15 +80,7 @@ const (
 // IsSafeReturnURL returns true when rawURL is a non-empty URL with scheme http
 // or https (case-insensitive).  Empty string is NOT safe (caller decides).
 func IsSafeReturnURL(rawURL string) bool {
-	if rawURL == "" {
-		return false
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	return scheme == "http" || scheme == "https"
+	return presentation.IsSafeReturnURL(rawURL)
 }
 
 // IsExternalAuthRedirect returns true when rawURL is a safe http(s) URL that is
@@ -1681,12 +1674,21 @@ func sessionTenancy(ctx context.Context, session *models.CheckoutSession) contex
 	})
 }
 
+// MetaRedirectKind records what the session's redirect URL is: a provider's
+// hosted payment page (RedirectKindPage, opened in place of the checkout) or
+// a bank authentication step (RedirectKindAuth, framed when the bank allows).
+const (
+	MetaRedirectKind = "_redirect_kind"
+	RedirectKindPage = "page"
+	RedirectKindAuth = "auth"
+)
+
 // MetaFailureCode is the session metadata key holding the failure_code of
 // the current prompt when it failed.
 const MetaFailureCode = "_failure_code"
 
 // FailureCodeProviderUnavailable is the failure_code a rail reports when
-// its provider account is not configured (Fincra CREDENTIALS_ERROR): the
+// its provider account is not configured (every adapter reports CREDENTIALS_ERROR): the
 // payer did nothing wrong and cannot pay with that rail for now.
 const FailureCodeProviderUnavailable = "CREDENTIALS_ERROR"
 
@@ -1866,16 +1868,20 @@ func (b *CheckoutBusiness) captureProviderExtras(
 	if b.cfg != nil {
 		publicBase = b.cfg.PublicBaseURL
 	}
+	// checkout_url is a provider's hosted payment page (the payer leaves for
+	// it); auth_redirect_url is a bank authentication step the page may frame.
 	if f, ok := extras.GetFields()["checkout_url"]; ok {
 		urlStr := f.GetStringValue()
 		if IsExternalAuthRedirect(urlStr, publicBase) {
 			set("_redirect_url", urlStr)
+			set(MetaRedirectKind, RedirectKindPage)
 		}
 	}
 	if f, ok := extras.GetFields()["auth_redirect_url"]; ok {
 		urlStr := f.GetStringValue()
 		if IsExternalAuthRedirect(urlStr, publicBase) {
 			set("_redirect_url", urlStr)
+			set(MetaRedirectKind, RedirectKindAuth)
 		}
 	}
 	// Resolve whether any redirect URL in extras is an external bank/ACS target.

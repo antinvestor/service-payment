@@ -632,7 +632,8 @@ func TestHandleStatus_ProcessingSession_BankTransfer(t *testing.T) {
 	assert.Contains(t, body, "01234567890")
 	assert.Contains(t, body, "Ken Adams")
 	assert.Contains(t, body, "JJ8094861")
-	assert.Contains(t, body, `id="bank-transfer" class="bank-transfer"`)
+	assert.Contains(t, body, `id="bank-transfer" class="step bank-transfer"`)
+	assert.Contains(t, body, `id="step-waiting"`, "the waiting step is rendered (hidden) for the poller")
 }
 
 // 8b. GET /c/{ref}/status unknown → 404 JSON.
@@ -989,9 +990,9 @@ func TestHandlePage_FractionalAmount_HidesWholeUnitRails(t *testing.T) {
 	}
 }
 
-// A second Pay while the previous prompt is still live is refused with a
-// message telling the payer to check their phone.
-func TestHandlePay_PaymentInProgress_409(t *testing.T) {
+// A second Pay while the previous prompt is still live (a double tap, a
+// second tab) starts nothing and sends the payer to the live prompt.
+func TestHandlePay_PaymentInProgress_RedirectsToLivePrompt(t *testing.T) {
 	h := newHarness(t)
 	sent := fixedNow().Add(-30 * time.Second)
 	h.sessionRepo.sessions["sess-busy"] = &models.CheckoutSession{
@@ -1017,7 +1018,7 @@ func TestHandlePay_PaymentInProgress_409(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 
-	assert.Equal(t, http.StatusConflict, rec.Code)
-	assert.Contains(t, rec.Body.String(), "already in progress")
+	assert.Equal(t, http.StatusSeeOther, rec.Code)
+	assert.Equal(t, "/c/sess-busy", rec.Header().Get("Location"))
 	assert.Equal(t, 1, h.sessionRepo.sessions["sess-busy"].Attempts)
 }

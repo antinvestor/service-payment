@@ -255,7 +255,7 @@ func TestOrderPaid_OneTimePurchaseSettlesPrompt(t *testing.T) {
 	require.NotNil(t, pay.last())
 	assert.Equal(t, "prompt-9", pay.last().GetId())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
-	assert.Equal(t, "5.00", pay.last().GetExtras().AsMap()["Amount"])
+	assert.Equal(t, "5.00", pay.last().GetExtras().AsMap()["amount"])
 }
 
 // ─── checkout events ─────────────────────────────────────────────────────────
@@ -289,10 +289,33 @@ func TestCheckoutUpdated_StatusMapping(t *testing.T) {
 			assert.Equal(t, "chk_1", pay.last().GetExternalId())
 			if tc.want == commonv1.STATUS_SUCCESSFUL {
 				extras := pay.last().GetExtras().AsMap()
-				assert.Equal(t, "10.00", extras["Amount"])
-				assert.Equal(t, "USD", extras["Currency"])
+				assert.Equal(t, "10.00", extras["amount"], "the key the payment service reads")
+				assert.Equal(t, "USD", extras["currency"])
+				assert.NotContains(t, extras, collection.ExtraFundsCollected, "a paid checkout collected money")
 				assert.Equal(t, "sub_1", extras[collection.ExtraExternalSubscriptionID])
 			}
+		})
+	}
+}
+
+// A trial or fully discounted checkout settles its prompt without moving
+// money; the payment service then posts nothing to the ledger.
+func TestNoMoneyMoved_SaysSo(t *testing.T) {
+	for name, event := range map[string]*client.WebhookEvent{
+		"free checkout": {Type: "checkout.updated", Data: map[string]any{
+			"id": "chk_0", "status": "succeeded", "total_amount": float64(0), "currency": "usd",
+			"metadata": map[string]any{"prompt_id": "prompt-t"},
+		}},
+		"trial subscription": subEvent("subscription.created", "sub_t", "trialing", "2026-07-01T00:00:00Z", false,
+			map[string]any{"prompt_id": "prompt-t"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pay := &fakePaymentClient{}
+			rr := postWebhook(t, newWebhookServer(pay, &fakeBillingClient{}, event))
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.NotNil(t, pay.last())
+			assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
+			assert.Equal(t, "false", pay.last().GetExtras().AsMap()[collection.ExtraFundsCollected])
 		})
 	}
 }

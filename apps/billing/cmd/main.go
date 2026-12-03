@@ -42,10 +42,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
 	"github.com/antinvestor/service-payments/pkg/collection"
 
-	// Ledger integration dependencies.
 	"buf.build/gen/go/antinvestor/workflow/connectrpc/go/v2/v1/workflowv1connect"
-	ledgerBusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
-	ledgerRepo "github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/frame/v3/datastore"
@@ -118,16 +115,6 @@ func main() {
 	invoiceLineRepo := repository.NewInvoiceLineRepository(ctx, dbPool, workMan)
 	billingRunRepo := repository.NewBillingRunRepository(ctx, dbPool, workMan)
 
-	// Create ledger repositories for integration
-	lLedgerRepo := ledgerRepo.NewLedgerRepository(ctx, dbPool, workMan)
-	lAccountRepo := ledgerRepo.NewAccountRepository(ctx, dbPool, workMan)
-	lTransactionRepo := ledgerRepo.NewTransactionRepository(ctx, dbPool, workMan, lAccountRepo)
-
-	// Create ledger business layers for integration
-	_ = ledgerBusiness.NewLedgerBusiness(workMan, lLedgerRepo, lAccountRepo)
-	_ = ledgerBusiness.NewAccountBusiness(workMan, lLedgerRepo, lAccountRepo)
-	ledgerTxnBusiness := ledgerBusiness.NewTransactionBusiness(workMan, lAccountRepo, lTransactionRepo)
-
 	// Subscription lifecycle fan-out to external entity integrators
 	// (product apps / entitlements) — payment Send/Receive style.
 	integrationRouteRepo := repository.NewIntegrationRouteRepository(ctx, dbPool, workMan)
@@ -157,7 +144,6 @@ func main() {
 	discountEng := business.NewDiscountEngine(workMan, discountRepo, discountedLineRepo)
 	creditEng := business.NewCreditEngine(workMan, dbPool, creditGrantRepo, creditEntryRepo)
 	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo)
-	ledgerInteg := business.NewLedgerIntegration(ledgerTxnBusiness)
 
 	checkoutCli, checkoutErr := setupCheckoutClient(ctx, cfg)
 	if checkoutErr != nil {
@@ -229,16 +215,11 @@ func main() {
 
 	billingWorkflow := business.NewBillingWorkflow(
 		workMan, billingRunRepo, ratedLineRepo, subscriptionBus, catalogBus, componentRepo,
-		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, ledgerInteg, checkoutInteg)
+		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, checkoutInteg)
 
-	ledgerAccounts := business.CollectionLedgerAccounts{
-		CashAccountID: cfg.LedgerCashAccountID,
-		ARAccountID:   cfg.LedgerARAccountID,
-	}
 	collectionBiz := business.NewCollectionBusiness(
 		checkoutInteg, invoiceEng, invoiceRepo, subscriptionBus,
 		planRepo, catalogVersionRepo, componentRepo, billingRunRepo, pricingEng,
-		ledgerInteg, ledgerAccounts,
 		business.CollectionOptions{
 			Instruments:           instrumentSrc,
 			Scheduler:             renewalScheduler,
@@ -261,7 +242,7 @@ func main() {
 	// Create handlers with injected business layer
 	billingServer := handlers.NewBillingServer(
 		catalogBus, subscriptionBus, usageIngestionBus, meteringEng, pricingEng,
-		discountEng, creditEng, invoiceEng, billingWorkflow, ledgerInteg,
+		discountEng, creditEng, invoiceEng, billingWorkflow,
 		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo)
 	collectionServer := handlers.NewCollectionServer(collectionBiz, providerSubs)
 

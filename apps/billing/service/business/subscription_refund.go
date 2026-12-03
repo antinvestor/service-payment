@@ -83,9 +83,23 @@ type PaymentRefund struct {
 	State    string
 	Amount   string
 	Currency string
+	// Refunds are the individual refunds behind the summary, once per
+	// refund id (collection.ExtraRefunds). Empty from a payment service
+	// that reports only the summary.
+	Refunds []RefundReport
 	// PromptNotFound: the payment service answered NotFound for the prompt
 	// (unknown, or outside the caller's tenancy); treated as not refunded.
 	PromptNotFound bool
+}
+
+// RefundReport is one refund the payment service reports for a prompt.
+type RefundReport struct {
+	ID       string
+	Amount   string
+	Currency string
+	// Reason is collection.RefundReasonRefund, RefundReasonChargeback or
+	// RefundReasonReversal.
+	Reason string
 }
 
 // PaymentRefundSource reads the refund summary of a payment prompt.
@@ -117,11 +131,24 @@ func (s *paymentRefundSource) PromptRefund(ctx context.Context, promptID string)
 		return PaymentRefund{}, fmt.Errorf("payment status of prompt %s: %w", promptID, err)
 	}
 	fields := resp.GetExtras().GetFields()
-	return PaymentRefund{
+	out := PaymentRefund{
 		State:    strings.TrimSpace(fields[collection.ExtraRefundState].GetStringValue()),
 		Amount:   strings.TrimSpace(fields[collection.ExtraRefundedAmount].GetStringValue()),
 		Currency: strings.TrimSpace(fields[collection.ExtraRefundCurrency].GetStringValue()),
-	}, nil
+	}
+	for _, v := range fields[collection.ExtraRefunds].GetListValue().GetValues() {
+		f := v.GetStructValue().GetFields()
+		r := RefundReport{
+			ID:       strings.TrimSpace(f[collection.ExtraRefundID].GetStringValue()),
+			Amount:   strings.TrimSpace(f[collection.ExtraRefundAmount].GetStringValue()),
+			Currency: strings.TrimSpace(f[collection.ExtraRefundCurrency].GetStringValue()),
+			Reason:   strings.TrimSpace(f[collection.ExtraRefundReason].GetStringValue()),
+		}
+		if r.ID != "" {
+			out.Refunds = append(out.Refunds, r)
+		}
+	}
+	return out, nil
 }
 
 // RefundCheckResult is the outcome of checking one paid invoice.
@@ -136,8 +163,11 @@ type RefundCheckResult struct {
 	Reason string
 }
 
-// SubscriptionRefundWatcher turns a full refund of a paid subscription
-// invoice's payment into one subscription.refunded lifecycle event.
+// SubscriptionRefundWatcher documents the refunds of a paid invoice's
+// payment: every refund the payment service reports, on any invoice
+// (subscription or product), becomes a credit note, once per refund. A
+// full refund of a subscription invoice also sends one
+// subscription.refunded lifecycle event.
 //
 // Billing only signals: it does not cancel the subscription. The product
 // ends the refunded period's access and calls CancelSubscription, the same
@@ -183,13 +213,12 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 	invoice *models.Invoice,
 ) (*RefundCheckResult, error) {
 	out := &RefundCheckResult{}
-	switch {
-	case invoice == nil || invoice.State != models.InvoiceStatePaid:
+	if invoice == nil || invoice.State != models.InvoiceStatePaid {
 		out.Reason = "not_paid"
 		return out, nil
-	case invoice.SubscriptionID == "":
-		out.Reason = "no_subscription"
-		return out, nil
+	}
+	if invoice.SubscriptionID == "" {
+		return w.checkProductInvoice(ctx, invoice, out)
 	}
 	if _, done := invoice.Data[InvoiceDataSubscriptionRefundedAt]; done {
 		out.Refunded = true
@@ -259,6 +288,34 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 	return out, nil
 }
 
+// checkProductInvoice documents the refunds of a paid invoice that belongs
+// to no subscription (a product's sale): credit notes only, no lifecycle
+// event. Refunded once the payment is fully refunded.
+func (w *subscriptionRefundWatcher) checkProductInvoice(
+	ctx context.Context,
+	invoice *models.Invoice,
+	out *RefundCheckResult,
+) (*RefundCheckResult, error) {
+	promptID, err := w.paymentPromptID(ctx, invoice)
+	if err != nil {
+		return out, err
+	}
+	refund, err := w.refunds.PromptRefund(ctx, promptID)
+	if err != nil {
+		return out, err
+	}
+	if refund.PromptNotFound {
+		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", promptID).
+			Warn("refund check: payment service has no such prompt (or not in this tenancy); treated as not refunded")
+	}
+	out.RefundState = refund.State
+	if err = w.creditRefund(ctx, invoice, promptID, refund); err != nil {
+		return out, err
+	}
+	out.Refunded = refund.State == collection.RefundStateFull
+	return out, nil
+}
+
 // paymentPromptID finds the payment prompt that paid the invoice: the
 // saved-card charge recorded on it, else the paid checkout session's.
 func (w *subscriptionRefundWatcher) paymentPromptID(ctx context.Context, invoice *models.Invoice) (string, error) {
@@ -279,21 +336,48 @@ func (w *subscriptionRefundWatcher) paymentPromptID(ctx context.Context, invoice
 	return state.PromptID, nil
 }
 
-// nextRefundCheckAt is when a paid subscription invoice's payment is next
-// checked for a refund: interval from now, at the latest at the end of the
-// invoice's period rounded up to the minute (Trustage one-shots have minute
-// resolution; the fire at or after the end is the last check). A refund
-// after the period no longer ends any access. ok is false when the invoice
-// is not watched.
+// ProductRefundWatchWindow is how long after payment a product invoice's
+// payment is checked for refunds: card chargebacks can arrive up to 120
+// days after the charge.
+const ProductRefundWatchWindow = 120 * 24 * time.Hour
+
+// nextRefundCheckAt is when a paid invoice's payment is next checked for a
+// refund. ok is false when the invoice is not watched.
+//
+// A subscription invoice is checked every interval until the end of its
+// period rounded up to the minute (Trustage one-shots have minute
+// resolution; the fire at or after the end is the last check): a refund
+// after the period no longer ends any access.
+//
+// A product invoice (no subscription) is checked until
+// ProductRefundWatchWindow after payment, or until it is fully credited.
+// The gap between checks doubles with the time since payment (at least
+// interval), so a purchase costs a handful of checks, not one a day.
 func nextRefundCheckAt(now time.Time, interval time.Duration, invoice *models.Invoice) (time.Time, bool) {
-	if interval <= 0 || invoice == nil || invoice.State != models.InvoiceStatePaid || invoice.SubscriptionID == "" {
+	if interval <= 0 || invoice == nil || invoice.State != models.InvoiceStatePaid {
 		return time.Time{}, false
 	}
-	if _, done := invoice.Data[InvoiceDataSubscriptionRefundedAt]; done {
-		return time.Time{}, false
-	}
-	end := invoice.PeriodEnd.UTC()
 	now = now.UTC()
+	gap := interval
+	var end time.Time
+	if invoice.SubscriptionID != "" {
+		if _, done := invoice.Data[InvoiceDataSubscriptionRefundedAt]; done {
+			return time.Time{}, false
+		}
+		end = invoice.PeriodEnd.UTC()
+	} else {
+		if dec(invoice.AmountCredited).GreaterThanOrEqual(dec(invoice.TotalAmount)) {
+			return time.Time{}, false // fully credited: nothing left to refund
+		}
+		paidAt := now
+		if invoice.PaidAt != nil && !invoice.PaidAt.IsZero() {
+			paidAt = invoice.PaidAt.UTC()
+		}
+		end = paidAt.Add(ProductRefundWatchWindow)
+		if since := now.Sub(paidAt); since > gap {
+			gap = since
+		}
+	}
 	if !now.Before(end) {
 		return time.Time{}, false
 	}
@@ -301,7 +385,7 @@ func nextRefundCheckAt(now time.Time, interval time.Duration, invoice *models.In
 	if last.Before(end) {
 		last = last.Add(time.Minute)
 	}
-	next := now.Add(interval)
+	next := now.Add(gap)
 	if next.After(last) {
 		next = last
 	}
@@ -430,9 +514,17 @@ func (w *subscriptionRefundWatcher) creditRefund(
 			Warn("refund amount unreadable; no credit note issued")
 		return nil
 	}
+	if !representable(cumulative, invoice.Currency) {
+		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("refunded_amount", refund.Amount).
+			Warn("refund amount has more decimals than the invoice currency; no credit note issued")
+		return nil
+	}
 	notes, err := w.invoiceEng.ListCreditNotes(ctx, invoice.GetID())
 	if err != nil {
 		return fmt.Errorf("list credit notes of invoice %s: %w", invoice.GetID(), err)
+	}
+	if len(refund.Refunds) > 0 && !creditedCumulatively(notes, promptID) {
+		return w.creditEachRefund(ctx, invoice, promptID, refund.Refunds, notes)
 	}
 	refunded := decimalx.Zero()
 	for _, cn := range notes {
@@ -442,7 +534,7 @@ func (w *subscriptionRefundWatcher) creditRefund(
 		}
 	}
 	delta := cumulative.Sub(refunded)
-	room := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	room := refundRoom(invoice, notes)
 	if delta.GreaterThan(room) {
 		delta = room
 	}
@@ -458,6 +550,110 @@ func (w *subscriptionRefundWatcher) creditRefund(
 	})
 	if err != nil {
 		return fmt.Errorf("credit note for refund of invoice %s: %w", invoice.GetID(), err)
+	}
+	return nil
+}
+
+// refundRoom is how much refunds may still credit on invoice: what it
+// still charges, plus the money received beyond that and not yet refunded (issueCreditNoteInTx re-checks it under the
+// invoice lock).
+func refundRoom(invoice *models.Invoice, notes []*models.CreditNote) decimalx.Decimal {
+	charge := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	if charge.IsNegative() {
+		charge = decimalx.Zero()
+	}
+	refunded := decimalx.Zero()
+	for _, cn := range notes {
+		if isCashRefund(cn.Reason) {
+			refunded = refunded.Add(dec(cn.Amount))
+		}
+	}
+	over := dec(invoice.AmountPaid).Sub(refunded).Sub(charge)
+	if over.IsNegative() {
+		return charge
+	}
+	return charge.Add(over)
+}
+
+// creditedCumulatively reports whether refunds of promptID were credited
+// before the payment service listed refund ids (credit notes keyed on the
+// cumulative amount, without a refund id). Such a payment stays on the
+// cumulative path, so no refund is credited twice.
+func creditedCumulatively(notes []*models.CreditNote, promptID string) bool {
+	for _, cn := range notes {
+		if cn.PromptID == promptID && cn.RefundID == "" && isRefundCredit(cn.Reason) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRefundCredit(reason string) bool {
+	return reason == models.CreditNoteReasonRefund || reason == models.CreditNoteReasonChargeback
+}
+
+// creditEachRefund issues one credit note per refund id the payment
+// service reports for promptID, keyed by the refund id (reference
+// "refund-id:<prompt id>:<refund id>", and the credit note's refund_id, which
+// names the payment core's ledger reversal). A refund already credited is
+// skipped; credit never exceeds what the invoice still charges.
+func (w *subscriptionRefundWatcher) creditEachRefund(
+	ctx context.Context,
+	invoice *models.Invoice,
+	promptID string,
+	refunds []RefundReport,
+	notes []*models.CreditNote,
+) error {
+	credited := make(map[string]bool, len(notes))
+	for _, cn := range notes {
+		if cn.PromptID == promptID && cn.RefundID != "" {
+			credited[cn.RefundID] = true
+		}
+	}
+	room := refundRoom(invoice, notes)
+	log := util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", promptID)
+	for _, r := range refunds {
+		if credited[r.ID] {
+			continue
+		}
+		credited[r.ID] = true
+		if r.Currency != "" && !strings.EqualFold(r.Currency, invoice.Currency) {
+			log.WithField("refund_id", r.ID).WithField("refund_currency", r.Currency).
+				Warn("refund reported in another currency than the invoice; no credit note issued")
+			continue
+		}
+		amount, err := decimalx.NewFromString(r.Amount)
+		if err == nil && !representable(amount, invoice.Currency) {
+			log.WithField("refund_id", r.ID).WithField("refund_amount", r.Amount).
+				Warn("refund amount has more decimals than the invoice currency; no credit note issued")
+			continue
+		}
+		if err != nil || !amount.IsPositive() {
+			log.WithField("refund_id", r.ID).Warn("refund amount unreadable; no credit note issued")
+			continue
+		}
+		if amount.GreaterThan(room) {
+			amount = room
+		}
+		if !amount.IsPositive() {
+			log.WithField("refund_id", r.ID).Warn("refund exceeds what the invoice still charges; no credit note issued")
+			continue
+		}
+		reason, description := models.CreditNoteReasonRefund, "Refund"
+		if strings.EqualFold(r.Reason, collection.RefundReasonChargeback) {
+			reason, description = models.CreditNoteReasonChargeback, "Chargeback"
+		}
+		if _, _, err = w.invoiceEng.IssueCreditNote(ctx, invoice.GetID(), CreditNoteInput{
+			Reason:      reason,
+			Amount:      amount,
+			Description: description,
+			Reference:   "refund-id:" + promptID + ":" + r.ID,
+			PromptID:    promptID,
+			RefundID:    r.ID,
+		}); err != nil {
+			return fmt.Errorf("credit note for refund %s of invoice %s: %w", r.ID, invoice.GetID(), err)
+		}
+		room = room.Sub(amount)
 	}
 	return nil
 }

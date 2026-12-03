@@ -15,7 +15,6 @@
 package queue
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"strconv"
@@ -126,32 +125,6 @@ func paymentMetadata(
 		"partitionId": headers["partition_id"],
 		"connection":  headers[config.HeaderConnectionCredentials],
 	}
-}
-
-// resolveProvider determines the mobile money provider for a payment, in
-// order of precedence: the payment's extra "provider" field, the
-// credential/config default, and finally the pawaPay predict-provider
-// endpoint. The prediction also sanitises the phone number into the MSISDN
-// format the rest of the API expects.
-// It returns the provider code and the (possibly sanitised) MSISDN.
-func resolveProvider(
-	ctx context.Context,
-	pawapayCli client.PawapayClient,
-	creds *client.Credentials,
-	extraProvider, phoneNumber string,
-) (string, string, error) {
-	if extraProvider != "" {
-		return extraProvider, phoneNumber, nil
-	}
-	if creds.Provider != "" {
-		return creds.Provider, phoneNumber, nil
-	}
-
-	prediction, err := pawapayCli.PredictProvider(ctx, creds, phoneNumber)
-	if err != nil {
-		return "", "", fmt.Errorf("predict provider for phone number: %w", err)
-	}
-	return prediction.Provider, prediction.PhoneNumber, nil
 }
 
 // failureCode extracts the failure code from an optional failure reason.

@@ -508,6 +508,16 @@ func (pb *paymentBusiness) addRefundSummary(ctx context.Context, promptID string
 	if summary.Currency != "" {
 		fields[collection.ExtraRefundCurrency] = summary.Currency
 	}
+	list := make([]any, 0, len(summary.Refunds))
+	for _, r := range summary.Refunds {
+		list = append(list, map[string]any{
+			collection.ExtraRefundID:       r.ID,
+			collection.ExtraRefundAmount:   r.Amount.String(),
+			collection.ExtraRefundCurrency: r.Currency,
+			collection.ExtraRefundReason:   r.Reason,
+		})
+	}
+	fields[collection.ExtraRefunds] = list
 	extras, err := structpb.NewStruct(fields)
 	if err != nil {
 		return fmt.Errorf("refund summary of prompt %s: %w", promptID, err)
@@ -522,6 +532,18 @@ type RefundSummary struct {
 	State    string
 	Refunded decimalx.Decimal
 	Currency string
+	// Refunds are the refunds counted, once per refund id, in report order.
+	Refunds []RefundEntry
+}
+
+// RefundEntry is one refund reported for a payment.
+type RefundEntry struct {
+	ID       string
+	Amount   decimalx.Decimal
+	Currency string
+	// Reason is collection.RefundReasonRefund, RefundReasonChargeback or
+	// RefundReasonReversal.
+	Reason string
 }
 
 // SummarizeRefunds totals refund reports, once per refund id (a provider
@@ -539,10 +561,12 @@ func SummarizeRefunds(refunds []*models.Status, paid *decimalx.Decimal) RefundSu
 			continue
 		}
 		seen[id] = true
-		if strings.EqualFold(r.Extra.GetString(collection.ExtraRefundReason), collection.RefundReasonChargeback) {
+		reason := strings.ToLower(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundReason)))
+		if reason == collection.RefundReasonChargeback {
 			chargeback = true
 		}
-		if currency := strings.ToUpper(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundCurrency))); currency != "" {
+		currency := strings.ToUpper(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundCurrency)))
+		if currency != "" {
 			summary.Currency = currency
 		}
 		amount, err := decimalx.NewFromString(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundAmount)))
@@ -550,6 +574,7 @@ func SummarizeRefunds(refunds []*models.Status, paid *decimalx.Decimal) RefundSu
 			continue
 		}
 		summary.Refunded = summary.Refunded.Add(amount)
+		summary.Refunds = append(summary.Refunds, RefundEntry{ID: id, Amount: amount, Currency: currency, Reason: reason})
 	}
 	if chargeback || (paid != nil && paid.IsPositive() && summary.Refunded.GreaterThanOrEqual(*paid)) {
 		summary.State = collection.RefundStateFull

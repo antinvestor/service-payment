@@ -59,6 +59,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/fincratest"
 	fincraHandlers "github.com/antinvestor/service-payments/apps/integrations/fincra/service/handlers"
 	fincraQueue "github.com/antinvestor/service-payments/apps/integrations/fincra/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/pawapaytest"
 	pkgEvents "github.com/antinvestor/service-payments/pkg/events"
 )
 
@@ -141,24 +142,28 @@ type chainEnv struct {
 	payment  *paymentEnv
 	payCli   paymentv1connect.PaymentServiceClient
 	fincra   *fincratest.Server
+	pawapay  *pawapaytest.Server
 	webhook  http.Handler
 	checkout *checkoutBusiness.CheckoutBusiness
 	sessions *chainSessionRepo
 }
 
-// startChain starts every service of the chain for a Kenyan payer, with
-// the Fincra worker in fincraMode (direct or checkout).
-func (s *postingSuite) startChain(fincraMode string) *chainEnv {
-	return s.startChainFor(fincraMode, chainPhone)
+// paymentCore is the payment service of a chain: Postgres with RLS, its
+// events with ledger posting, the prompt publisher for one route, and its
+// Connect API with a client per calling service.
+type paymentCore struct {
+	*paymentEnv
+	newPayCli func(service string) paymentv1connect.PaymentServiceClient
+	promptURI string
 }
 
-// startChainFor is startChain for a payer whose phone contact is phone.
+// startPaymentCore starts the payment service for prompts on route.
 //
-//nolint:funlen // one wiring, service by service
-func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
-	l := s.startLedger()
-	promptURI := "mem://fincra-prompts-" + util.RandomAlphaNumericString(8)
-
+//nolint:funlen // one wiring, as the payment service's main wires it
+func (s *postingSuite) startPaymentCore(
+	l *ledgerEnv, route string, profiles profilev1connect.ProfileServiceClient,
+) *paymentCore {
+	promptURI := "mem://" + route + "-prompts-" + util.RandomAlphaNumericString(8)
 	// Payment service: events (with ledger posting), the prompt publisher
 	// for route fincra, and its Connect API.
 	ctx := s.T().Context()
@@ -174,7 +179,7 @@ func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
 	useOwnEventsQueue(&cfg)
 	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithName("payment-under-test"), frame.WithConfig(&cfg),
 		frame.WithTenancyProvider(rlsProv), frametests.WithNoopDriver(), frame.WithDatastore(),
-		frame.WithRegisterPublisher("prompt.fincra", promptURI))
+		frame.WithRegisterPublisher("prompt."+route, promptURI))
 	s.T().Cleanup(func() { svc.Stop(ctx) })
 	s.Require().NoError(prepository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
 	s.enableRLS(ctx, dsn, rlsProv)
@@ -199,11 +204,11 @@ func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
 	))
 	s.Require().NoError(svc.Run(ctx, ""))
 
-	pb, err := business.NewPaymentBusiness(ctx, workMan, svc.QueueManager(), "", "", evtsMan, nil, nil, l.client,
+	pb, err := business.NewPaymentBusiness(ctx, workMan, svc.QueueManager(), "", "", evtsMan, profiles, nil, l.client,
 		paymentRepo, statusRepo, costRepo, accountRepo,
 		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
-	pb = pb.WithPromptRoutes([]string{"fincra"})
+	pb = pb.WithPromptRoutes([]string{route})
 
 	server := connect.NewServer(asServiceAccount())
 	paymentv1connect.RegisterPaymentServiceHandler(server, handlers.NewPaymentServer(pb, nil, l.client, nil))
@@ -219,6 +224,26 @@ func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
 			interceptors.NewPartitionInfoInterceptor(service),
 		))
 	}
+
+	return &paymentCore{
+		paymentEnv: &paymentEnv{ctx: ctx, pb: pb, evtsMan: evtsMan, payments: paymentRepo, prompts: promptRepo,
+			statuses: statusRepo, accounts: accountRepo},
+		newPayCli: newPayCli,
+		promptURI: promptURI,
+	}
+}
+
+// startChain starts every service of the chain for a Kenyan payer, with
+// the Fincra worker in fincraMode (direct or checkout).
+func (s *postingSuite) startChain(fincraMode string) *chainEnv {
+	return s.startChainFor(fincraMode, chainPhone)
+}
+
+// startChainFor is startChain for a payer whose phone contact is phone.
+func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
+	l := s.startLedger()
+	core := s.startPaymentCore(l, "fincra", nil)
+	newPayCli := core.newPayCli
 
 	// Fincra integration: its prompt worker on route fincra's queue, its
 	// status events to the payment service, its webhook.
@@ -240,7 +265,7 @@ func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
 	creds := fincraCredentials.NewResolver(nil, &fcfg)
 	fsvc.Init(fctx,
 		frame.WithRegisterEvents(pkgEvents.NewPaymentStatusUpdate(fctx, fincraPayCli)),
-		frame.WithRegisterSubscriber("fincra-prompts", promptURI,
+		frame.WithRegisterSubscriber("fincra-prompts", core.promptURI,
 			fincraQueue.NewPromptHandler(fsvc.EventsManager(), fincraCli, creds, &fcfg)),
 	)
 	s.Require().NoError(fsvc.Run(fctx, ""))
@@ -257,9 +282,7 @@ func (s *postingSuite) startChainFor(fincraMode, payerPhone string) *chainEnv {
 		newPayCli("service_payment_checkout"), chainProfiles{phone: payerPhone}, nil).WithSynchronousClues()
 
 	return &chainEnv{
-		ledger: l,
-		payment: &paymentEnv{ctx: ctx, pb: pb, evtsMan: evtsMan, payments: paymentRepo, prompts: promptRepo,
-			statuses: statusRepo, accounts: accountRepo},
+		ledger: l, payment: core.paymentEnv,
 		payCli: newPayCli("test"), fincra: fake, webhook: webhook, checkout: checkout, sessions: sessions,
 	}
 }

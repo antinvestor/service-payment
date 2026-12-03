@@ -125,11 +125,31 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true,
 	},
 	{
+		// pawaPay reaches the mobile money operators of every country it
+		// has activated for the account; the worker predicts the operator
+		// from the payer's number and checks it against pawaPay's active
+		// configuration for the prompt's currency and amount
+		// (https://docs.pawapay.io/v2/docs/providers). USD (DRC, Zimbabwe)
+		// is left out: a method cannot pair a currency with a country, and
+		// a USD session must not offer it to a Kenyan number. A
+		// deployment narrows the list with a CHECKOUT_METHODS entry. A
+		// recurring prompt is a deposit (PIN request) to the payer's
+		// number keyed by the prompt id.
 		Route: "pawapay", Name: "Mobile Money", MethodKey: "pawapay",
 		MethodType: PaymentMethodTypeMobileMoney, Flow: FlowPush,
-		Countries: []string{"BJ", "BF", "CM", "CD", "CG", "CI", "GA", "GH", "KE", "MW", "ML", "MZ", "NG", "RW", "SN", "SL", "TZ", "UG", "ZM"},
-		Prefixes:  []string{"229", "226", "237", "243", "242", "225", "241", "233", "254", "265", "223", "258", "234", "250", "221", "232", "255", "256", "260"},
-		Collect:   true, Payout: true, Refunds: true,
+		Currencies: []string{
+			"KES", "GHS", "UGX", "TZS", "RWF", "ZMW", "MWK", "MZN", "NGN",
+			"XOF", "XAF", "CDF", "SLE", "ETB", "LSL",
+		},
+		Countries: []string{
+			"BJ", "BF", "CM", "CD", "CG", "CI", "ET", "GA", "GH", "KE", "LS", "MW", "ML", "MZ", "NG",
+			"RW", "SN", "SL", "TZ", "UG", "ZM",
+		},
+		Prefixes: []string{
+			"229", "226", "237", "243", "242", "225", "251", "241", "233", "254", "266", "265", "223",
+			"258", "234", "250", "221", "232", "255", "256", "260",
+		},
+		Collect: true, Payout: true, Refunds: true, RecurringPush: true,
 	},
 	{
 		Route: "yellowcard", Name: "Yellow Card", MethodKey: "yellowcard",

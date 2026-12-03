@@ -29,7 +29,7 @@ which decides who posts money to the ledger.
 | Issue | `DRAFT → ISSUED`, sets `issued_at`, `due_at = issued + 30 days` (fixed). Nothing freezes the row afterwards: `UpdateInvoiceTotals` and `Data` patches can still change an issued invoice. | `IssueInvoice` |
 | Payment | `RecordPayment(id)`: `ISSUED → PAID`, `paid_at`. Called from checkout settlement (`SettleFromCheckout`, which checks the session is completed and the amount matches), the renewal sweeper (saved-card charges) and zero-total invoices. No record of *which* payment paid it, beyond `Data.checkoutSessionRef` / `Data.paymentPromptId`. No partial payments. | `checkout_integration.go`, `collection.go`, `renewal_sweeper.go` |
 | Void | Any state but `PAID` → `VOIDED`. | `VoidInvoice` |
-| Refunds | A paid **subscription** invoice is watched; a full refund reported by the payment service marks `Data.subscriptionRefundedAt` once and emits `subscription.refunded`. No document is produced, partial refunds are ignored. | `subscription_refund.go` |
+| Refunds | Every paid invoice (subscription or product) is watched; each refund the payment service reports becomes one credit note (§3.3). A full refund of a subscription invoice also marks `Data.subscriptionRefundedAt` once and emits `subscription.refunded`. | `subscription_refund.go` |
 | Ledger | `ledger_integration.go` writes AR/cash entries into the billing database. The ledger audit found it double-records, skips partition charts and is off in production; it is being removed. The payment core's deposit (`DR operator / CR suspense`, id derived from `<payment id>/deposit-step1`) and refund reversal (`<payment id>/refund/<refund id>`) are the single ledger record of money. | ledger audit row h |
 | API | `BillingService`: `GetInvoice`, `IssueInvoice`, `VoidInvoice`, `RecordPayment`, `SearchInvoices`. `CollectionService`: `CollectPayment(invoice)`, `StartSubscription`, `ConfirmPayment(session_ref)`. Permissions `invoice_view`, `invoice_manage`, `payment_record`, bound to tenancy roles (owner, admin, operator, viewer, member, service). | `proto/billing/v1/billing.proto`, `proto/billing/collection/v1` |
 | Events | `SubscriptionLifecycleEvent` (`subscription.activated`, `.billed`, `.refunded`, …) fanned out per partition through integration routes or the default queue. Carries `invoice_id`. | `subscription_lifecycle.go` |
@@ -173,6 +173,23 @@ document chain, one numbering scheme per type, and one API for products.
   `overpaid` and counted, and the over-payment is for the issuer to refund
   (its refund then produces a credit note). `CollectPayment` reuses an
   open session per invoice instead of opening a new one each call.
+- *Refunding an overpayment* needs no other document type. A `refund` or
+  `chargeback` credit note on an overpaid invoice returns the overpayment
+  first: the credit note's `overpayment_amount` is the part that returns
+  money paid beyond the charge, which does **not** reduce what the invoice
+  charges (`amount_credited` grows by `amount - overpayment_amount` only).
+  Cash refunds are capped at the money received (`amount_paid` less cash
+  already refunded), which also lets an invoice paid in full and then
+  adjusted down refund what it holds beyond the new charge; adjustments and cancellations stay capped at what the
+  invoice still charges. Billing's refund watcher applies the same room.
+- *Amounts must fit the currency.* Billing never rounds a caller's amount:
+  a unit price, discount, credit note amount or recorded payment with more
+  decimals than the currency's ISO 4217 exponent allows (KES 2, UGX 0) is
+  refused with `InvalidArgument` ("send amounts in major units"); sending
+  cents for UGX is the usual cause. Amounts billing works out (quantity x
+  price, tax) are rounded half-up to the currency. A refund the payment
+  core reports in an amount the currency cannot carry is logged and not
+  credited.
 - *Atomicity*: receipt insert, number allocation, invoice paid/state update
   and the delivery event are one database transaction (the delivery event
   through a transactional outbox row), so a crash cannot leave a paid
@@ -189,18 +206,25 @@ document chain, one numbering scheme per type, and one API for products.
 | `refund_id`, `prompt_id` | the refund the payment core reported; partial unique index `(partition_id, prompt_id, refund_id) WHERE refund_id <> ''` so each refund yields one credit note. |
 | `ledger_transaction_id` | the core's reversal, `ledgerchart.TransactionID(partition, prompt_id + "/refund/" + refund_id)`. Empty for a non-cash adjustment (a credit before payment), which needs no ledger movement. |
 
-**Refund ids are not readable by billing today.** Billing's refund watcher
-reads only the aggregate `refund_state` / `refunded_amount` extras from
-`PaymentService.Status`; individual `refund_id`s reach the core but are not
-exposed, and Polar reports only a cumulative amount. Until the payment
-service exposes a refund list (an additive field on the status extras or
-the payment proto), credit notes are keyed on the **cumulative refunded
-amount**: when the reported cumulative amount exceeds what billing has
-already credited for that payment, one credit note for the difference is
-issued (unique on `(prompt_id, cumulative_amount)`), and its
-`ledger_transaction_id` is left empty and filled by lookup once refund ids
-are available. This is correct for documents (the credited total always
-matches what the core reports) and needs no proto change.
+**Credit notes are keyed by refund id.** The payment service's
+`Status` of a refunded prompt lists each refund it counted
+(`refunds`: `refund_id`, `refund_amount`, `refund_currency`,
+`refund_reason`, once per refund id) next to the `refund_state` /
+`refunded_amount` summary. Billing's refund watcher issues one credit note
+per refund id not yet credited (reference `refund-id:<prompt id>:<refund id>`,
+`refund_id` set, so `ledger_transaction_id` names the core's reversal); a
+chargeback becomes a `CHARGEBACK` credit note. A payment service that
+reports only the summary (and a payment whose refunds were credited before
+refund ids were listed) falls back to the **cumulative refunded amount**:
+one credit note for what the reported total exceeds what billing has
+already credited for that payment (reference
+`refund:<prompt id>:<cumulative amount>`, `ledger_transaction_id` empty).
+
+The watcher runs on the invoice's settle one-shot once it is paid: a
+subscription invoice every `BILLING_REFUND_WATCH_INTERVAL_MINUTES` until
+its period ends; a product invoice (no subscription) at gaps that double
+with the time since payment (at least the interval) for 120 days after
+payment (the card chargeback window), or until it is fully credited.
 
 A credit note is how billing records **every refund**, full or partial,
 subscription or not. `subscription.refunded` keeps working: it fires when
@@ -313,9 +337,24 @@ the credit notes reach the invoice total for a subscription invoice.
   the recipient and service-notification resolves its contacts. A
   document with neither is issued normally and its delivery is recorded as
   `skipped: no recipient`; delivery never fails an issue.
-- Each product can opt out per invoice (`deliver = false`) when it wants to
-  send its own branded message, but it then links to billing's hosted URL;
-  it never renders its own receipt.
+- **Who sends.** A product's invoice (created with `CreateInvoice`) follows
+  its `deliver` flag for **every** document: the invoice, its receipts and
+  its credit notes. `deliver = false` (the default) means billing sends
+  nothing: the product sends its own branded message and links to
+  billing's hosted URL, so the buyer never gets the same document twice.
+  It never renders its own receipt. With `deliver = true`, billing sends
+  them all; a sale paid at once (§3.2) sets `data.deliver_invoice =
+  false` as well, so its customer gets the receipt (and any credit note)
+  but not the invoice. Billing's own invoices (subscriptions, renewals)
+  always have their receipts and credit notes delivered; their invoices
+  are not sent.
+- **Anonymous customers.** A walk-in or back-office sale may have no
+  profile and no contact. `CreateInvoice` then takes the customer's name
+  and/or reference in `data.customer_name` / `data.customer_reference`,
+  and only a caller holding **`payment_record`** (issuer staff, the same
+  permission as recorded payments) may create it. The name and reference
+  are frozen into the invoice's customer snapshot. Such an invoice is
+  never delivered: the issuer hands the documents over (hosted links).
 
 ## 6. API (extensions to `billing.v1.BillingService`)
 

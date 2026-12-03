@@ -84,6 +84,12 @@ type Report struct {
 	// prompt not settled yet, a settlement without an owner, a failure);
 	// the next pull reads them again.
 	Skipped int
+	// Inconsistent counts settlements whose amounts disagree with the
+	// wallet balance: never reported, an operator reconciles them.
+	Inconsistent int
+	// Unmodelled counts money moved from our bank into the wallet (wallet
+	// funding or a reversed withdrawal), which the ledger does not post yet.
+	Unmodelled int
 }
 
 // Reporter pulls the wallet statement and reports fees and settlements.
@@ -138,7 +144,7 @@ func splitList(raw string, norm func(string) string) []string {
 // that finds another still going in this process returns at once.
 func (r *Reporter) Run(ctx context.Context) (*Report, error) {
 	if !r.running.TryLock() {
-		util.Log(ctx).Info("Fincra wallet statement pull still running; this one is skipped")
+		util.Log(ctx).Debug("Fincra wallet statement pull still running; this one is skipped")
 		return &Report{}, nil
 	}
 	defer r.running.Unlock()
@@ -157,6 +163,7 @@ func (r *Reporter) Run(ctx context.Context) (*Report, error) {
 	}
 	util.Log(ctx).WithFields(map[string]any{
 		"entries": report.Entries, "fees": report.Fees, "settlements": report.Settlements, "skipped": report.Skipped,
+		"inconsistent": report.Inconsistent, "unmodelled": report.Unmodelled,
 	}).Info("Fincra wallet statement pulled")
 	return report, errors.Join(errs...)
 }
@@ -168,6 +175,7 @@ func (r *Reporter) runCurrency(
 	// The bearer is today's setting; a change within the lookback window
 	// applies to the older entries read again.
 	businessBearsFees := creds.ResolveFeeBearer() == client.FeeBearerBusiness
+	previousFirst := ""
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -176,39 +184,44 @@ func (r *Reporter) runCurrency(
 		if err != nil {
 			return err
 		}
+		if len(got.Results) == 0 || (page > 1 && got.Results[0].Reference == previousFirst) {
+			// The end, or an API that answers a page past the end with the
+			// last page again.
+			return nil
+		}
+		previousFirst = got.Results[0].Reference
 		for i := range got.Results {
 			entry := &got.Results[i]
 			report.Entries++
 			switch {
-			case isSettlement(entry, accounts):
+			case toOurBank(entry, accounts):
 				r.reportSettlement(ctx, entry, currency, report)
-			case isSettlementReturn(entry, accounts):
+			case fromOurBank(entry, accounts):
+				// Wallet funding or a reversed withdrawal: DR clr_fincra /
+				// CR bank is not posted yet (docs §7).
 				util.Log(ctx).WithField("reference", entry.Reference).
-					Error("money came back from our bank account to the Fincra wallet; reconcile the settlement by hand")
-				report.Skipped++
+					Debug("money moved from our bank into the Fincra wallet; not posted to the ledger yet")
+				report.Unmodelled++
 			case businessBearsFees && isCollectionFee(entry):
 				r.reportFee(ctx, entry, currency, report)
 			}
 		}
-		if len(got.Results) == 0 || (got.Pagination.TotalPages > 0 && page >= got.Pagination.TotalPages) {
+		if got.Pagination.TotalPages > 0 && page >= got.Pagination.TotalPages {
 			return nil
 		}
 	}
 	return fmt.Errorf("%w: more than %d pages", ErrStatementTooLong, maxPages)
 }
 
-// isSettlement: money leaving the wallet for one of our own bank accounts
-// that is not a payout we sent (ours carry our reference as the merchant
-// reference and are posted as payouts).
-func isSettlement(e *client.StatementEntry, accounts map[string]bool) bool {
+// toOurBank: money leaving the wallet for one of our own bank accounts: a
+// settlement, unless it is a payout we sent (checked in reportSettlement).
+func toOurBank(e *client.StatementEntry, accounts map[string]bool) bool {
 	return strings.EqualFold(e.Action, client.StatementActionDebit) &&
-		accounts[strings.TrimSpace(e.RecipientDetails.BankAccountNumber)] &&
-		strings.TrimSpace(e.MerchantReference) == ""
+		accounts[strings.TrimSpace(e.RecipientDetails.BankAccountNumber)]
 }
 
-// isSettlementReturn: money coming back from one of our bank accounts (a
-// withdrawal reversed). Not modelled yet: logged for an operator.
-func isSettlementReturn(e *client.StatementEntry, accounts map[string]bool) bool {
+// fromOurBank: money coming into the wallet from one of our bank accounts.
+func fromOurBank(e *client.StatementEntry, accounts map[string]bool) bool {
 	return strings.EqualFold(e.Action, client.StatementActionCredit) &&
 		accounts[strings.TrimSpace(e.SenderDetails.BankAccountNumber)]
 }
@@ -253,14 +266,21 @@ func (r *Reporter) reportSettlement(ctx context.Context, e *client.StatementEntr
 		report.Skipped++
 		return
 	}
+	if ours, err := r.isOurPayout(ctx, e); err != nil || ours {
+		if err != nil {
+			logger.WithError(err).Warn("could not tell a Fincra withdrawal from our payout; read again next pull")
+			report.Skipped++
+		}
+		return
+	}
 	ref := strings.TrimSpace(e.Reference)
 	amount, consistent := settledAmount(e)
 	if !consistent {
+		report.Inconsistent++
 		logger.WithFields(map[string]any{
 			"sent": e.SourceAmount.String(), "fee": e.Fee.String(),
 			"balance_before": e.LedgerBalanceBefore.String(), "balance_after": e.LedgerBalanceAfter.String(),
 		}).Error("Fincra settlement amounts disagree with the wallet balance; not reported, reconcile by hand")
-		report.Skipped++
 		return
 	}
 	if ref == "" || len(providerName)+1+len(ref) > maxIDLength || !amount.IsPositive() || !e.Fee.LessThan(amount) {
@@ -342,4 +362,24 @@ func (r *Reporter) reportFee(ctx context.Context, e *client.StatementEntry, curr
 		return
 	}
 	report.Fees++
+}
+
+// isOurPayout reports whether a debit to one of our bank accounts is a
+// payout we sent through the payment service (posted as a payout, not a
+// settlement): its merchant reference names one of our payments.
+func (r *Reporter) isOurPayout(ctx context.Context, e *client.StatementEntry) (bool, error) {
+	ref := strings.TrimSpace(e.MerchantReference)
+	if ref == "" {
+		return false, nil
+	}
+	lookup := data.JSONMap{"entity_type": "payment"}
+	_, err := r.payments.Status(ctx, &commonv1.StatusRequest{Id: ref, Extras: lookup.ToProtoStruct()})
+	switch {
+	case err == nil:
+		return true, nil
+	case connect.CodeOf(err) == connect.CodeNotFound:
+		return false, nil
+	default:
+		return false, err
+	}
 }

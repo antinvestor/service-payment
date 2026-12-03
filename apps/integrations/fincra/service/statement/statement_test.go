@@ -95,7 +95,7 @@ func setup(t *testing.T, mutate func(*config.FincraConfig)) (*fincratest.Server,
 }
 
 func collectionEntry(ref string, fee float64) map[string]any {
-	return map[string]any{"reference": "fcr-" + ref, "merchantReference": ref, "action": "credit",
+	return map[string]any{"reference": "fcr-" + util.RandomAlphaNumericString(10), "merchantReference": ref, "action": "credit",
 		"transactionType": "collection", "sourceCurrency": "KES", "sourceAmount": 1000, "fee": fee}
 }
 
@@ -207,6 +207,7 @@ func TestReporter_Enabled(t *testing.T) {
 func TestReporter_LeavesWhatIsNotASettlementOrCannotBeTrusted(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
+	p.statuses["payment-1"] = commonv1.STATUS_SUCCESSFUL
 	// A fee logged apart: the balance dropped by the amount only.
 	fake.AddStatementEntry("KES", debit("wd-split", "0011", map[string]any{
 		"sourceAmount": 1000, "fee": 10, "ledgerBalanceBefore": 5000, "ledgerBalanceAfter": 4000,
@@ -215,7 +216,7 @@ func TestReporter_LeavesWhatIsNotASettlementOrCannotBeTrusted(t *testing.T) {
 	fake.AddStatementEntry("KES", debit("po-own", "0011", map[string]any{
 		"sourceAmount": 300, "merchantReference": "payment-1",
 	}))
-	// Money back from our bank (a reversed withdrawal).
+	// Money from our bank into the wallet (funding, or a reversed withdrawal).
 	fake.AddStatementEntry("KES", map[string]any{"reference": "wd-back", "action": "credit",
 		"transactionType": "deposit", "sourceAmount": 100,
 		"senderDetails": map[string]any{"bankAccountNumber": "2233"}})
@@ -225,8 +226,22 @@ func TestReporter_LeavesWhatIsNotASettlementOrCannotBeTrusted(t *testing.T) {
 	report, err := r.Run(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, report.Settlements)
-	require.Equal(t, 3, report.Skipped, "the split fee, the return and the long id")
+	require.Equal(t, 1, report.Inconsistent, "the split fee")
+	require.Equal(t, 1, report.Unmodelled, "money from our bank")
+	require.Equal(t, 1, report.Skipped, "the long id")
 	require.Empty(t, p.updates)
+}
+
+func TestReporter_AWithdrawalWithAForeignReferenceIsStillASettlement(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	fake.AddStatementEntry("KES", debit("wd-ref", "0011", map[string]any{
+		"sourceAmount": 300, "merchantReference": "dashboard-withdrawal-9",
+	}))
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Settlements)
+	require.Equal(t, "fincra:wd-ref", p.updates[0].GetId())
 }
 
 func TestReporter_FeesAreInTheWalletCurrencyAndFailedPromptsAreQuiet(t *testing.T) {
@@ -264,4 +279,17 @@ func TestPayoutFeeExtras_AreTheGenericFeeExtras(t *testing.T) {
 	require.Equal(t, map[string]any{collection.ExtraFeeAmount: "12.5", collection.ExtraFeeCurrency: "KES"},
 		p.FeeExtras(), "no fee_id: every report of the payout fee keys it alike")
 	require.Nil(t, (&client.Payout{}).FeeExtras())
+}
+
+func TestReporter_StopsWhenAPageRepeatsTheLast(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	fake.StatementRepeatLastPage = true
+	for range 3 {
+		fake.AddStatementEntry("KES", collectionEntry("prompt-paid", 1))
+	}
+	report, err := r.Run(t.Context())
+	require.NoError(t, err, "a clamped page is the end, not a statement too long")
+	require.Equal(t, 3, report.Entries)
+	require.Len(t, p.updates, 3)
 }

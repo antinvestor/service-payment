@@ -63,6 +63,9 @@ type Server struct {
 	// StatementPageCap, when set, caps the statement page size below what
 	// the client asks for, as an API with its own maximum does.
 	StatementPageCap int
+	// StatementRepeatLastPage answers pages past the end with the last
+	// page and no pagination, as an API that clamps the page does.
+	StatementRepeatLastPage bool
 	// PayoutError makes payout creation fail with this Fincra errorType.
 	PayoutError string
 
@@ -173,17 +176,25 @@ func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	start := min((page-1)*perPage, len(entries))
+	if s.StatementRepeatLastPage && start >= len(entries) && len(entries) > 0 {
+		start = ((len(entries) - 1) / perPage) * perPage
+	}
 	end := min(start+perPage, len(entries))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true, "message": "Wallet Log Statement fetched successfully",
-		"data": map[string]any{
-			"results": entries[start:end],
-			"pagination": map[string]any{
-				"current_page": page, "page_size": perPage, "count": end - start,
-				"total_count": len(entries), "total_pages": (len(entries) + perPage - 1) / perPage,
-			},
-		},
+		"data": s.statementData(entries[start:end], page, perPage, len(entries)),
 	})
+}
+
+func (s *Server) statementData(results []map[string]any, page, perPage, total int) map[string]any {
+	out := map[string]any{"results": results}
+	if !s.StatementRepeatLastPage {
+		out["pagination"] = map[string]any{
+			"current_page": page, "page_size": perPage, "count": len(results),
+			"total_count": total, "total_pages": (total + perPage - 1) / perPage,
+		}
+	}
+	return out
 }
 
 // SetCheckout changes a stored checkout's outcome.

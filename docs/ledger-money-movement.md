@@ -33,6 +33,7 @@ Each partition has its own system ledgers, opened on first use:
 | `<partition>-pay_assets` | asset | What the partition owns from payments. |
 | `<partition>-pay_liabilities` | liability | What the partition owes from payments. |
 | `<partition>-pay_expenses` | expense | What payments cost the partition: provider fees. |
+| `<partition>-pay_income` | income | What the partition earned: the revenue of paid invoices. |
 
 Accounts are `<partition>-<code>-<currency, lower case>`. A code is 1 to 15
 characters from `[a-z0-9_]`, and the whole id is at most 40 characters: the
@@ -47,7 +48,8 @@ currency, and the ledger refuses an entry in another currency.
 | `bank` | pay_assets | Money settled from a provider into the partition's bank account. | in use (fees and settlements series) |
 | `suspense` | pay_liabilities | Money received and not yet matched to a member, order or invoice. Payouts draw it down. | in use |
 | `fees` | pay_expenses | Fees providers took from collections, payouts and settlements. | in use (fees and settlements series) |
-| `revenue`, `vat_pay` | to be added | Matched revenue, VAT payable. | proposed (invoicing design) |
+| `revenue` | pay_income | Revenue of paid invoices (net of tax). | in use |
+| `vat_pay` | pay_liabilities | Tax collected on paid invoices, owed to the tax authority. | in use |
 
 **Which clearing account a posting uses.**
 - A prompt's receipt debits `clr_<provider>` for the provider its success
@@ -91,6 +93,7 @@ or `operator`).
 | Provider fee on a payment | `<payment id>/fee/<fee id>`. The fee id is the provider's, else `collection` on a prompt and `payout` on a payout. | DR fees / CR clearing | Cleared. |
 | Payout (`Send`) that succeeded | `<payment id>/payout` | DR suspense / CR clearing | Cleared. |
 | Settlement: provider balance to our bank | `settlement/<status id>`, where the status id is `<provider>:<provider settlement id>` | DR bank (amount − fee), DR fees (fee, when any) / CR `clr_<provider>` (amount) | Cleared, one transaction. |
+| Paid invoice (revenue recognition, not for `commerce.order`) | `invoice/<invoice id>/revenue` | DR suspense / CR revenue (charge less tax) / CR vat_pay (tax) | Cleared. Billing publishes the paid invoice on `INVOICE_PAID_QUEUE_URI`; the core posts. |
 
 **Ids other services may store.** Billing credit notes and commerce
 refunds that are paid out reference the payout's transaction id,

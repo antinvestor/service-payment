@@ -26,6 +26,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/pitabwire/frame/v3/datastore/pool"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"gorm.io/gorm"
 )
@@ -70,6 +71,7 @@ type invoiceEngine struct {
 	creditNoteRepo repository.CreditNoteRepository
 	issuers        IssuerSource
 	events         EventEmitter
+	paidEvents     EventEmitter
 	now            func() time.Time
 	obs            *observability.Metrics
 }
@@ -91,6 +93,13 @@ func WithIssuerSource(src IssuerSource) InvoiceEngineOption {
 // events (frame's events manager). Without it nothing is delivered.
 func WithDocumentEvents(events EventEmitter) InvoiceEngineOption {
 	return func(e *invoiceEngine) { e.events = events }
+}
+
+// WithPaidEvents publishes each invoice that becomes paid
+// (EventNameInvoicePaid) so the payment core can recognise its revenue.
+// Without it nothing is published.
+func WithPaidEvents(events EventEmitter) InvoiceEngineOption {
+	return func(e *invoiceEngine) { e.paidEvents = events }
 }
 
 // WithInvoiceClock overrides the engine's clock (tests).
@@ -390,10 +399,12 @@ func (e *invoiceEngine) RecordPayment(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
+	var becamePaid *InvoicePaid
 	record := func() error {
+		becamePaid = nil
 		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 			var txErr error
-			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid)
 			return txErr
 		})
 	}
@@ -413,6 +424,7 @@ func (e *invoiceEngine) RecordPayment(
 	if receipt != nil && deliversDocuments(result) {
 		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
 	}
+	e.publishPaid(ctx, becamePaid)
 	return result, receipt, nil
 }
 
@@ -438,9 +450,10 @@ func (e *invoiceEngine) IssueCreditNote(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
+	var becamePaid *InvoicePaid
 	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 		var txErr error
-		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now)
+		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now, &becamePaid)
 		return txErr
 	})
 	if err != nil {
@@ -453,6 +466,7 @@ func (e *invoiceEngine) IssueCreditNote(
 	if deliversDocuments(result) {
 		RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
 	}
+	e.publishPaid(ctx, becamePaid)
 	return cn, result, nil
 }
 
@@ -470,6 +484,20 @@ func (e *invoiceEngine) GetReceipt(ctx context.Context, receiptID string) (*mode
 
 func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error) {
 	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
+}
+
+// publishPaid queues a just-paid invoice for revenue recognition. The
+// transition and its amounts were decided under the invoice lock, so it is
+// published once. An emit failure is logged; the payment core posts once
+// per invoice, so a manual re-publish is safe.
+func (e *invoiceEngine) publishPaid(ctx context.Context, paid *InvoicePaid) {
+	if e.paidEvents == nil || paid == nil {
+		return
+	}
+	if err := e.paidEvents.Emit(ctx, EventNameInvoicePaid, paid); err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", paid.InvoiceID).
+			Error("paid invoice not queued for revenue recognition; re-publish it")
+	}
 }
 
 // deliverInvoice queues an issued invoice for delivery when its creator

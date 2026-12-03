@@ -509,7 +509,14 @@ func (b *CheckoutBusiness) applyPayer(
 	var paymentMethodID, providerCustomerID string
 	var profileContacts []*profilev1.ContactObject
 	var profileProps *structpb.Struct
-	email := strings.TrimSpace(payer.Email)
+	// A signed-in payer (profile_id) pays only from their profile's
+	// contacts: product-supplied email or phone is never used for them.
+	profileBound := payer.ProfileID != ""
+	profileLoaded := false
+	email := ""
+	if !profileBound {
+		email = strings.TrimSpace(payer.Email)
+	}
 	nameSource := "caller"
 
 	// Fetch profile if ID provided — authoritative identity for the pay session.
@@ -524,8 +531,13 @@ func (b *CheckoutBusiness) applyPayer(
 				WithField("profile_id", payer.ProfileID).
 				Warn("could not fetch profile for prefill — continuing without it")
 		} else if resp.GetData() != nil {
+			profileLoaded = true
 			profile := resp.GetData()
 			profileProps = profile.GetProperties()
+			// The person's preferred language wins over the product's guess.
+			if l := stringField(profileProps.GetFields(), ProfilePropPreferredLanguage); l != "" {
+				language = l
+			}
 			// Identity from service_authentication (au_name) wins over caller label.
 			if n := ResolveDisplayName(callerDisplayName, profileProps); n != "" {
 				displayName = n
@@ -556,9 +568,12 @@ func (b *CheckoutBusiness) applyPayer(
 	// Profiles have multiple contacts (emails + phones). Classify carefully and
 	// prefer previously successful payment contacts when present.
 	// ContactType_EMAIL is protobuf zero (0) — shape corrects mislabels.
-	emailPick := pickEmailFromCallerContacts(payer.Contacts, clueEmailContactID)
-	if email == "" {
-		email = emailPick.Detail
+	var emailPick contactPick
+	if !profileBound {
+		emailPick = pickEmailFromCallerContacts(payer.Contacts, clueEmailContactID)
+		if email == "" {
+			email = emailPick.Detail
+		}
 	}
 	if emailPick.ContactID == "" || email == "" {
 		emailPick = pickEmailFromContacts(profileContacts, clueEmailContactID)
@@ -578,9 +593,9 @@ func (b *CheckoutBusiness) applyPayer(
 		cluePhoneContactID,
 		clueContactID,
 	)
-	// If product passed explicit contacts and profile was empty, keep phone-shaped
-	// caller contacts only when they carry real contact IDs (never free-text).
-	if len(contactMaps) == 0 && len(payer.Contacts) > 0 {
+	// Guests only: product-passed contacts are kept when they carry real
+	// contact IDs (never free-text). Signed-in payers never get them.
+	if !profileBound && len(contactMaps) == 0 && len(payer.Contacts) > 0 {
 		for _, c := range payer.Contacts {
 			raw := strings.TrimSpace(c.Msisdn)
 			if raw == "" || strings.TrimSpace(c.ContactID) == "" {
@@ -664,7 +679,13 @@ func (b *CheckoutBusiness) applyPayer(
 		"nameSource": nameSource,
 		// requireProfileContacts: profile-bound payers never type free-text email/phone
 		// (anti-forgery). Empty contacts → pay UI blocks until profile has email/phone.
-		"requireProfileContacts": payer.ProfileID != "",
+		"requireProfileContacts": profileBound,
+		// profileLoaded is false when the profile could not be read; the
+		// page retries so a transient outage does not strand the payer.
+		"profileLoaded": profileLoaded,
+		// callerDisplayName is the product's label, kept for that retry.
+		"callerDisplayName": callerDisplayName,
+		"callerLanguage":    payer.Language,
 	}
 	if emailPick.ContactID != "" {
 		prefill["emailContactId"] = emailPick.ContactID
@@ -1003,6 +1024,18 @@ func (b *CheckoutBusiness) Pay(
 	}
 	session.Metadata["_method"] = in.MethodKey
 	session.Metadata["_route"] = method.Route
+	// Contact ids describe this attempt only: an earlier attempt's choice
+	// must not be credited with this attempt's payment.
+	for _, k := range []string{"_contact_id", "_phone_contact_id", "_email_contact_id", metaOneOffContactID} {
+		delete(session.Metadata, k)
+	}
+	if resolved.OneOff && session.Prefill != nil {
+		// A one-off number must not erase the payer's saved preferred
+		// phone from the clues written after this payment.
+		if pid, _ := session.Prefill["cluePhoneContactId"].(string); pid != "" {
+			session.Metadata["_phone_contact_id"] = pid
+		}
+	}
 	session.Metadata[MetaPaidMethodType] = method.ResolvedMethodType()
 	// The phone contact this attempt pays from (billing renews a mobile
 	// money subscription on it); a card or guest attempt has none.
@@ -1047,6 +1080,15 @@ func (b *CheckoutBusiness) Pay(
 		b.obs.RecordPayFailure(ctx, "prompt_error")
 		err = promptErr
 		return nil, err
+	}
+
+	if resolved.OneOff {
+		// The number is used for this payment only; only the profile
+		// service's contact id for it is kept, for payer-name signals.
+		// Resolved once a prompt was really sent, never for refused input.
+		if oneOffID := b.oneOffContactID(ctx, resolved.Phone); oneOffID != "" {
+			session.Metadata[metaOneOffContactID] = oneOffID
+		}
 	}
 
 	session.PromptID = promptID
@@ -1349,10 +1391,25 @@ type payContactResolved struct {
 	Phone          string // MSISDN when kind is phone
 	Email          string // email used for card rails (selected email contact or profile email)
 	EmailContactID string
+	// OneOff marks a number a signed-in payer typed for this payment only.
+	OneOff bool
 }
 
+// metaOneOffContactID holds the profile-service contact id of a one-off
+// number (a standalone contact, never linked to the payer's profile).
+const metaOneOffContactID = "_one_off_contact_id"
+
+// OneOffContactID is the contact choice of a signed-in payer who types a
+// mobile money number for this payment only. The number is not added to
+// their profile: the checkout page is reachable by anyone holding the
+// link, so saving (and verifying) a number from it would let a link
+// holder attach their own number to someone else's profile.
+const OneOffContactID = "one_off"
+
 // resolvePayContact enforces profile-bound payment:
-//   - With profile_id + prefill contacts: contact_id must be one of them (no free-text forgery).
+//   - Signed-in payers (profile_id) pay from a contact on their profile
+//     (no free-text forgery), or with a one-off mobile money number used
+//     for this payment only and never saved.
 //   - Email contact → method must be card; Phone contact → card or MoMo.
 //   - Guests (no profile) may still type phone for MoMo-only paths.
 func (b *CheckoutBusiness) resolvePayContact(
@@ -1360,48 +1417,8 @@ func (b *CheckoutBusiness) resolvePayContact(
 	in PayInput,
 	method Method,
 ) (payContactResolved, error) {
-	requireProfile := session.PayerProfileID != "" &&
-		session.Prefill != nil &&
-		prefillHasContacts(session.Prefill)
-
-	if requireProfile {
-		cid := strings.TrimSpace(in.ContactID)
-		if cid == "" {
-			// Default to prefill preferred contact when form omitted radio (single contact).
-			if v, _ := session.Prefill["clueContactId"].(string); v != "" {
-				cid = v
-			}
-		}
-		if cid == "" {
-			return payContactResolved{}, ErrContactRequired
-		}
-		pc, ok := findPrefillContact(session.Prefill, cid)
-		if !ok {
-			return payContactResolved{}, ErrContactNotOnProfile
-		}
-		if !MethodAllowedForContact(method, pc.Kind) {
-			return payContactResolved{}, ErrMethodNotAllowedForContact
-		}
-		out := payContactResolved{ContactID: pc.ContactID, Kind: pc.Kind}
-		switch pc.Kind {
-		case contactKindPhone:
-			out.Phone = pc.Detail
-			// Companion email from profile for card customer object.
-			if em, ok := firstPrefillContactOfKind(session.Prefill, contactKindEmail); ok {
-				out.Email = em.Detail
-				out.EmailContactID = em.ContactID
-			} else if v, _ := session.Prefill["email"].(string); strings.TrimSpace(v) != "" {
-				out.Email = strings.TrimSpace(v)
-			}
-		case contactKindEmail:
-			out.Email = pc.Detail
-			out.EmailContactID = pc.ContactID
-		}
-		// MoMo / non-card requires a phone contact.
-		if !IsCardMethod(method) && out.Phone == "" {
-			return payContactResolved{}, ErrContactRequired
-		}
-		return out, nil
+	if session.PayerProfileID != "" {
+		return resolveProfilePayContact(session, in, method)
 	}
 
 	// Guest / no profile contacts: phone free-text only for non-card rails.
@@ -1418,6 +1435,105 @@ func (b *CheckoutBusiness) resolvePayContact(
 		email = strings.TrimSpace(in.GuestEmail)
 	}
 	return payContactResolved{Email: email, Kind: contactKindEmail}, nil
+}
+
+// oneOffContactID resolves the profile-service contact id of a one-off
+// number without attaching it to any profile (CreateContact returns the
+// existing contact for a known number). Best effort: payment never waits
+// on it.
+func (b *CheckoutBusiness) oneOffContactID(ctx context.Context, phone string) string {
+	if b.profileCli == nil || phone == "" {
+		return ""
+	}
+	resp, err := b.profileCli.CreateContact(ctx, &profilev1.CreateContactRequest{Contact: phone})
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("could not resolve a contact id for a one-off payment number")
+		return ""
+	}
+	return resp.GetData().GetId()
+}
+
+// resolveProfilePayContact resolves the paying contact of a signed-in payer.
+func resolveProfilePayContact(
+	session *models.CheckoutSession,
+	in PayInput,
+	method Method,
+) (payContactResolved, error) {
+	cid := strings.TrimSpace(in.ContactID)
+	hasContacts := prefillHasContacts(session.Prefill)
+	if cid == "" && hasContacts {
+		// Default to prefill preferred contact when form omitted radio (single contact).
+		if v, _ := session.Prefill["clueContactId"].(string); v != "" {
+			cid = v
+		}
+	}
+
+	if cid == OneOffContactID || cid == "" {
+		return resolveOneOffPayContact(session, in, method, cid == OneOffContactID)
+	}
+
+	pc, ok := findPrefillContact(session.Prefill, cid)
+	if !ok {
+		return payContactResolved{}, ErrContactNotOnProfile
+	}
+	if !MethodAllowedForContact(method, pc.Kind) {
+		return payContactResolved{}, ErrMethodNotAllowedForContact
+	}
+	out := payContactResolved{ContactID: pc.ContactID, Kind: pc.Kind}
+	switch pc.Kind {
+	case contactKindPhone:
+		out.Phone = pc.Detail
+		// Companion email from profile for card customer object.
+		out.Email, out.EmailContactID = profileEmail(session.Prefill)
+	case contactKindEmail:
+		out.Email = pc.Detail
+		out.EmailContactID = pc.ContactID
+	}
+	// MoMo / non-card requires a phone contact.
+	if !IsCardMethod(method) && out.Phone == "" {
+		return payContactResolved{}, ErrContactRequired
+	}
+	return out, nil
+}
+
+// resolveOneOffPayContact handles a signed-in payer paying without one of
+// their profile contacts: a card needs none (the card itself pays); mobile
+// money needs a number typed for this payment only.
+func resolveOneOffPayContact(
+	session *models.CheckoutSession,
+	in PayInput,
+	method Method,
+	chosen bool,
+) (payContactResolved, error) {
+	email, emailContactID := profileEmail(session.Prefill)
+	if IsCardMethod(method) {
+		return payContactResolved{Kind: contactKindEmail, Email: email, EmailContactID: emailContactID}, nil
+	}
+	if !chosen && prefillHasContacts(session.Prefill) {
+		return payContactResolved{}, ErrContactRequired
+	}
+	phone := strings.TrimSpace(in.PhoneNumber)
+	if classifyContactDetail(phone) != contactKindPhone {
+		return payContactResolved{}, ErrContactRequired
+	}
+	return payContactResolved{
+		Phone: phone, Kind: contactKindPhone, OneOff: true,
+		Email: email, EmailContactID: emailContactID,
+	}, nil
+}
+
+// profileEmail returns the profile email (and its contact id) from prefill.
+func profileEmail(prefill map[string]any) (string, string) {
+	if em, ok := firstPrefillContactOfKind(prefill, contactKindEmail); ok {
+		return em.Detail, em.ContactID
+	}
+	if prefill != nil {
+		if v, _ := prefill["email"].(string); strings.TrimSpace(v) != "" {
+			id, _ := prefill["emailContactId"].(string)
+			return strings.TrimSpace(v), id
+		}
+	}
+	return "", ""
 }
 
 func prefillHasContacts(prefill map[string]any) bool {
@@ -1618,6 +1734,9 @@ func (b *CheckoutBusiness) completeSession(
 		return nil, fmt.Errorf("update session completed: %w", updateErr)
 	}
 	b.obs.RecordOutcomeCompleted(ctx)
+	// The provider-verified payer name travels to the profile service in
+	// memory only: checkout never stores it.
+	payerName := payerNameFromExtras(resp.GetExtras())
 	// writeClues is best-effort hint persistence. Loss is tolerable, so the
 	// frame workerpool (not a durable queue) is the right tier of the async
 	// decision tree: bounded parallel, survives nothing. Raw goroutines are
@@ -1627,12 +1746,14 @@ func (b *CheckoutBusiness) completeSession(
 		// Synchronous path: FOR TESTS ONLY (cluesSync via WithSynchronousClues,
 		// or nil workMan when constructed without one).
 		b.writeClues(ctx, session)
+		b.recordPayerName(ctx, session, payerName)
 	} else {
 		snapshot := *session // shallow copy — capture values before submission to avoid racing on caller's pointer
 		job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
 			clueCtx, cancel := context.WithTimeout(context.WithoutCancel(jobCtx), clueWriteTimeoutSec*time.Second)
 			defer cancel()
 			b.writeClues(clueCtx, &snapshot)
+			b.recordPayerName(clueCtx, &snapshot, payerName)
 			return nil
 		})
 		if submitErr := workerpool.SubmitJob(ctx, b.workMan, job); submitErr != nil {

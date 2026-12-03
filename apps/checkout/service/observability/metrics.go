@@ -56,6 +56,8 @@ type Metrics struct {
 
 	// Clue write-back instruments.
 	clueWritebackFailures telemetry.Counter
+	payerNameSignals      telemetry.Counter
+	payerNameFailures     telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the checkout service.
@@ -114,6 +116,14 @@ func NewMetrics() *Metrics {
 		clueWritebackFailures: bm.Counter(
 			pkgName+"/clue_writeback/failures",
 			"Number of profile clue write-back errors (best-effort, not fatal)",
+		),
+		payerNameSignals: bm.Counter(
+			pkgName+"/payer_name/signals",
+			"Provider-reported payer names recorded on payer profiles, by provider",
+		),
+		payerNameFailures: bm.Counter(
+			pkgName+"/payer_name/failures",
+			"Payer name signals that could not be recorded (best-effort, not fatal)",
 		),
 	}
 }
@@ -231,4 +241,20 @@ func (m *Metrics) RecordClueWritebackFailure(ctx context.Context) {
 		return
 	}
 	m.clueWritebackFailures.Add(ctx, 1)
+}
+
+// RecordPayerNameSignal counts a payer name recorded on a profile.
+func (m *Metrics) RecordPayerNameSignal(ctx context.Context, provider string) {
+	if m == nil {
+		return
+	}
+	m.payerNameSignals.Add(ctx, 1, attribute.String("provider", provider))
+}
+
+// RecordPayerNameSignalFailure counts a payer name that could not be recorded.
+func (m *Metrics) RecordPayerNameSignalFailure(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.payerNameFailures.Add(ctx, 1)
 }

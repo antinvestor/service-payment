@@ -614,11 +614,15 @@ func (s *BillingServer) RecordPayment(
 ) (*billingv1.RecordPaymentResponse, error) {
 	ev, err := s.paymentEvidence(ctx, req)
 	if err != nil {
-		return nil, toConnectError(err)
+		var connectErr *connect.Error
+		if errors.As(err, &connectErr) {
+			return nil, connectErr
+		}
+		return nil, documentError(err)
 	}
 	inv, receipt, err := s.Invoice.RecordPayment(ctx, req.GetId(), ev)
 	if err != nil {
-		return nil, toConnectError(err)
+		return nil, documentError(err)
 	}
 	out, err := s.invoiceWithDocuments(ctx, inv)
 	if err != nil {

@@ -284,6 +284,15 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 	// pawaPay names the operator by code only: the page names it.
 	processing("pv-network", 10*time.Second, map[string]any{"network": "MTN_MOMO_UGA"},
 		map[string]any{"_method": "pawapay", "_route": "pawapay", "_prompt_to": "+256 7•• ••321"})
+	// A partition's own colours on the phone view.
+	phonePrompt("pv-cv-prompt", 25*time.Second, nil)
+	cvPrompt := seeds["pv-cv-prompt"]
+	seeds["pv-cv-prompt"] = func() {
+		cvPrompt()
+		s := repo.sessions["pv-cv-prompt"]
+		s.PartitionID = partitionCV
+		s.Name = "CV review"
+	}
 	failedPrompt("pv-declined", "DECLINED")
 	failedPrompt("pv-not-approved", "CANCELLED")
 

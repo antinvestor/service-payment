@@ -285,6 +285,7 @@ try {
     ['approve-confirming', '/c/pv-confirming?reset'],
     ['approve-expired', '/c/pv-prompt-expired?reset'],
     ['approve-operator', '/c/pv-network?reset'],
+    ['approve-tenant', '/c/pv-cv-prompt?reset'],
     ['declined', '/c/pv-declined?reset'],
     ['not-approved', '/c/pv-not-approved?reset'],
     ['pay', '/c/pv-pay'],

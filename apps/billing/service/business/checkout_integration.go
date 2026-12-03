@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 )
@@ -371,9 +372,22 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		return nil, err
 	}
 
-	// Idempotent: already paid → return without error.
+	promptID := session.GetPromptId()
+	if promptID == "" {
+		promptID = session.GetPaymentId()
+	}
+	// Idempotent: a paid invoice whose payment by this session is already
+	// receipted is returned as it is. A different payment of a paid invoice
+	// (a second checkout session) moved money too: it is receipted below
+	// and the invoice flagged overpaid.
 	if invoice.State == models.InvoiceStatePaid {
-		return invoice, nil
+		receipted, recErr := c.paymentReceipted(ctx, invoiceID, promptID)
+		if recErr != nil {
+			return nil, recErr
+		}
+		if receipted {
+			return invoice, nil
+		}
 	}
 
 	// Verify session amount matches invoice total.
@@ -384,7 +398,16 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		)
 	}
 
-	invoice, err = c.invoiceEng.RecordPayment(ctx, invoiceID)
+	paidAmount := decimalx.DerefOr(invoice.TotalAmount, decimalx.Zero())
+	invoice, _, err = c.invoiceEng.RecordPayment(ctx, invoiceID, PaymentEvidence{
+		Kind:               models.ReceiptKindPayment,
+		Amount:             &paidAmount,
+		Currency:           invoice.Currency,
+		PromptID:           promptID,
+		CheckoutSessionRef: sessionRef,
+		PaymentMethod:      session.GetPaidMethod(),
+		PaymentRoute:       session.GetPaidRoute(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -395,4 +418,23 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		Info("invoice settled from checkout session")
 
 	return invoice, nil
+}
+
+// paymentReceipted reports whether promptID's payment already has a
+// receipt on the invoice. A paid invoice with no prompt to compare is
+// treated as receipted (nothing new to record).
+func (c *checkoutIntegration) paymentReceipted(ctx context.Context, invoiceID, promptID string) (bool, error) {
+	if promptID == "" {
+		return true, nil
+	}
+	receipts, err := c.invoiceEng.ListReceipts(ctx, invoiceID)
+	if err != nil {
+		return false, fmt.Errorf("list receipts of invoice %s: %w", invoiceID, err)
+	}
+	for _, r := range receipts {
+		if r.PromptID == promptID {
+			return true, nil
+		}
+	}
+	return false, nil
 }

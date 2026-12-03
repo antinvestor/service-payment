@@ -194,7 +194,7 @@ func main() {
 	// Full refunds of paid subscription invoices → subscription.refunded,
 	// checked on the invoice's settle one-shot (no payment client → off).
 	refundWatcher := business.NewSubscriptionRefundWatcher(
-		invoiceRepo, subscriptionBus, checkoutInteg, business.NewPaymentRefundSource(paymentCli),
+		invoiceRepo, subscriptionBus, checkoutInteg, business.NewPaymentRefundSource(paymentCli), invoiceEng,
 	)
 	settlementCfg.RefundWatchInterval = 0
 	if refundWatcher != nil {

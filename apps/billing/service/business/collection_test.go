@@ -100,7 +100,7 @@ func (ts *CollectionSuite) TestCollectPayment_AlreadyPaid_Idempotent() {
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
 
 		invoice := makeIssuedInvoice(t, ctx, resources, profileID, "40.00")
-		_, err := resources.InvoiceEngine.RecordPayment(ctx, invoice.GetID())
+		_, _, err := resources.InvoiceEngine.RecordPayment(ctx, invoice.GetID(), business.PaymentEvidence{})
 		require.NoError(t, err)
 
 		coll := newCollectionBiz(resources, ch)
@@ -129,10 +129,9 @@ func (ts *CollectionSuite) TestConfirmPayment_SettlesAndActivatesSubscription() 
 		})
 		require.NoError(t, err)
 
-		invoice := makeIssuedInvoice(t, ctx, resources, profileID, "99.00")
-		invoice.SubscriptionID = sub.GetID()
-		_, err = resources.InvoiceRepo.Update(ctx, invoice)
-		require.NoError(t, err)
+		invoice := makeIssuedInvoiceWith(t, ctx, resources, profileID, "99.00", func(inv *models.Invoice) {
+			inv.SubscriptionID = sub.GetID()
+		})
 
 		coll := newCollectionBiz(resources, ch)
 		opened, err := coll.CollectPayment(ctx, business.CollectPaymentInput{InvoiceID: invoice.GetID()})

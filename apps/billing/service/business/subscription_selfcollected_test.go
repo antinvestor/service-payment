@@ -582,7 +582,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewalPaid_ConcurrentSettlesAdvan
 
 		// Paid outside this process's view (e.g. the settle reminder);
 		// several renewal runs then race to apply it.
-		_, err = env.resources.InvoiceEngine.RecordPayment(ctx, renewalInvoiceID)
+		_, _, err = env.resources.InvoiceEngine.RecordPayment(ctx, renewalInvoiceID, business.PaymentEvidence{})
 		require.NoError(t, err)
 		// The retry slot is open.
 		_, err = env.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{

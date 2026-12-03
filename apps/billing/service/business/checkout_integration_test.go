@@ -161,8 +161,9 @@ func (f *fakeCheckoutPaymentClient) InitiatePrompt(
 	if f.promptResp != nil {
 		return f.promptResp, nil
 	}
+	// Each prompt is a distinct payment, as in the payment service.
 	return &paymentv1.InitiatePromptResponse{
-		Data: &commonv1.StatusResponse{Id: "prompt-test-id"},
+		Data: &commonv1.StatusResponse{Id: "prompt-test-" + util.IDString()},
 	}, nil
 }
 
@@ -287,6 +288,19 @@ func makeIssuedInvoice(
 	profileID string,
 	amount string,
 ) *models.Invoice {
+	return makeIssuedInvoiceWith(t, ctx, resources, profileID, amount, nil)
+}
+
+// makeIssuedInvoiceWith is makeIssuedInvoice with draft applied to the
+// invoice before it is issued: an issued invoice cannot be changed.
+func makeIssuedInvoiceWith(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	profileID string,
+	amount string,
+	draft func(*models.Invoice),
+) *models.Invoice {
 	t.Helper()
 
 	const currency = "KES"
@@ -326,6 +340,11 @@ func makeIssuedInvoice(
 
 	invoice, err := invoiceEng.GenerateInvoice(ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
 	require.NoError(t, err)
+	if draft != nil {
+		draft(invoice)
+		_, err = resources.InvoiceRepo.Update(ctx, invoice)
+		require.NoError(t, err)
+	}
 
 	invoice, err = invoiceEng.IssueInvoice(ctx, invoice.GetID())
 	require.NoError(t, err)

@@ -114,16 +114,19 @@ what was sold as the product described it.
 **States** (proto `InvoiceState`, additive):
 
 ```
-DRAFT ──issue──▶ ISSUED ──receipt (full)──▶ PAID ──credit note (full)──▶ CREDITED
+DRAFT ──issue──▶ ISSUED ──receipt (full)──▶ PAID   (refunds: credit notes, stays PAID)
   │                │  └─receipt (part)──▶ PARTIALLY_PAID ──▶ PAID
+  │                └──credit notes cover the total, nothing paid──▶ CREDITED
   └──void──▶ VOIDED ◀──void (no receipts yet)──┘
 ISSUED/PARTIALLY_PAID ──due date passes──▶ OVERDUE ──receipt──▶ PAID
 ```
 
 - `VOIDED` is only allowed while no receipt exists. A paid invoice is
   corrected with a credit note, never edited or voided.
-- `CREDITED` (new): credit notes cover the whole total. A partial credit
-  keeps `PAID` with `amount_credited > 0`.
+- `CREDITED` (new): credit notes cover the whole total of an invoice
+  nothing was paid on (a cancelled sale). A paid invoice that is refunded,
+  in part or in full, stays `PAID`: it was paid, and its credit notes
+  (`amount_credited`) say what went back.
 - `PARTIALLY_PAID` (new): only reachable when the issuer allows part
   payments (B2B). Checkout sessions stay exact-amount.
 
@@ -287,9 +290,10 @@ the credit notes reach the invoice total for a subscription invoice.
   document. It is the link in every notification.
 - **Delivery**: billing sends through **service-notification** (`Send`,
   `Notification{recipient: ContactLink{contact_id, profile_id}, template,
-  payload, language: "en"}`). Templates in service-notification:
-  `billing.invoice.issued`, `billing.receipt.issued`,
-  `billing.credit_note.issued`, `billing.invoice.overdue`. The payload
+  payload, language: "en"}`). Templates in service-notification (named by
+  the `common/notification` convention): `template.billing.invoice.issued`,
+  `template.billing.receipt.issued`, `template.billing.credit_note.issued`,
+  `template.billing.invoice.overdue`. The payload
   carries issuer name, document number, amounts formatted in the currency,
   due date and the hosted URL. Sending runs on a durable queue event
   (`billing.document.deliver`) after the document commits, so a
@@ -388,7 +392,7 @@ rendering, delivery, hosted URL) ships first.
   the session.
 - *Receipt email*: PR #258's product-side `ReceiptSender` and
   `template.opportunities.billing.receipt` are **not** merged; billing's
-  `billing.receipt.issued` replaces them. The local-currency and payer
+  `template.billing.receipt.issued` replaces them. The local-currency and payer
   tenancy parts of #258 stay. `GET /billing/invoices` reads
   `SearchInvoices(contact/profile)` from billing and links each row to its
   hosted URL.

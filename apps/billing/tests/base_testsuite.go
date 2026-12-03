@@ -16,6 +16,8 @@ package tests
 
 import (
 	"context"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	aconfig "github.com/antinvestor/service-payments/apps/billing/config"
@@ -200,7 +202,7 @@ func (bs *BaseTestSuite) CreateService(
 	err = ledgerRepo.Migrate(ctx, dbManager, "../../ledger/migrations/0001")
 	require.NoError(t, err)
 
-	err = repository.Migrate(ctx, dbManager, "../../billing/migrations/0001")
+	err = repository.Migrate(ctx, dbManager, BillingMigrationsPath())
 	require.NoError(t, err)
 
 	require.NoError(t, rlstest.GrantAll(ctx, testDS.String()))
@@ -211,6 +213,15 @@ func (bs *BaseTestSuite) CreateService(
 	require.NoError(t, err)
 
 	return ctx, svc, resources
+}
+
+// BillingMigrationsPath is apps/billing/migrations/0001, found from this
+// file's location so it does not depend on the test package's directory
+// (a relative path silently matched no files, and the SQL migrations did
+// not run in tests).
+func BillingMigrationsPath() string {
+	_, self, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(self), "..", "migrations", "0001")
 }
 
 func (bs *BaseTestSuite) TearDownSuite() {

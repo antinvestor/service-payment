@@ -31,23 +31,62 @@ import (
 
 const defaultPaymentTermDays = 30
 
-// InvoiceEngine generates and manages invoices.
+// InvoiceEngine generates and manages invoices and their receipts and
+// credit notes.
 type InvoiceEngine interface {
 	GenerateInvoice(ctx context.Context, billingRun *models.BillingRun, ratedLines []*models.RatedLine,
 		discountedLines []*models.DiscountedLine, creditAmount decimalx.Decimal) (*models.Invoice, error)
 	UpdateInvoiceTotals(ctx context.Context, invoice *models.Invoice, creditAmount decimalx.Decimal) error
 	GetInvoice(ctx context.Context, invoiceID string) (*models.Invoice, error)
+	// IssueInvoice numbers a draft invoice in its issuer's series, freezes
+	// it with a snapshot of issuer and customer, and sets its due date.
 	IssueInvoice(ctx context.Context, invoiceID string) (*models.Invoice, error)
+	// VoidInvoice cancels an invoice no payment has been received for.
 	VoidInvoice(ctx context.Context, invoiceID string) (*models.Invoice, error)
-	RecordPayment(ctx context.Context, invoiceID string) (*models.Invoice, error)
+	// RecordPayment writes the receipt for a payment and moves the
+	// invoice's paid total and state. Replaying the same payment (prompt
+	// id, or recorded reference) returns the first receipt. The receipt is
+	// nil when nothing was receipted (a zero-total invoice).
+	RecordPayment(ctx context.Context, invoiceID string, ev PaymentEvidence) (*models.Invoice, *models.Receipt, error)
+	// IssueCreditNote credits part or all of an issued invoice; the same
+	// reference returns the first credit note.
+	IssueCreditNote(ctx context.Context, invoiceID string, in CreditNoteInput) (*models.CreditNote, *models.Invoice, error)
+	ListReceipts(ctx context.Context, invoiceID string) ([]*models.Receipt, error)
+	ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error)
 }
 
 type invoiceEngine struct {
-	workMan     workerpool.Manager
-	dbPool      pool.Pool
-	invoiceRepo repository.InvoiceRepository
-	lineRepo    repository.InvoiceLineRepository
-	obs         *observability.Metrics
+	workMan        workerpool.Manager
+	dbPool         pool.Pool
+	invoiceRepo    repository.InvoiceRepository
+	lineRepo       repository.InvoiceLineRepository
+	receiptRepo    repository.ReceiptRepository
+	creditNoteRepo repository.CreditNoteRepository
+	issuers        IssuerSource
+	now            func() time.Time
+	obs            *observability.Metrics
+}
+
+// InvoiceEngineOption configures the invoice engine.
+type InvoiceEngineOption func(*invoiceEngine)
+
+// WithIssuerSource sets where issuer details (branding, legal details,
+// number prefixes) come from. Default: plain details for every partition.
+func WithIssuerSource(src IssuerSource) InvoiceEngineOption {
+	return func(e *invoiceEngine) {
+		if src != nil {
+			e.issuers = src
+		}
+	}
+}
+
+// WithInvoiceClock overrides the engine's clock (tests).
+func WithInvoiceClock(now func() time.Time) InvoiceEngineOption {
+	return func(e *invoiceEngine) {
+		if now != nil {
+			e.now = now
+		}
+	}
 }
 
 func NewInvoiceEngine(
@@ -55,14 +94,23 @@ func NewInvoiceEngine(
 	dbPool pool.Pool,
 	invoiceRepo repository.InvoiceRepository,
 	lineRepo repository.InvoiceLineRepository,
+	opts ...InvoiceEngineOption,
 ) InvoiceEngine {
-	return &invoiceEngine{
-		workMan:     workMan,
-		dbPool:      dbPool,
-		invoiceRepo: invoiceRepo,
-		lineRepo:    lineRepo,
-		obs:         observability.NewMetrics(),
+	e := &invoiceEngine{
+		workMan:        workMan,
+		dbPool:         dbPool,
+		invoiceRepo:    invoiceRepo,
+		lineRepo:       lineRepo,
+		receiptRepo:    repository.NewReceiptRepository(context.Background(), dbPool, workMan),
+		creditNoteRepo: repository.NewCreditNoteRepository(context.Background(), dbPool, workMan),
+		issuers:        StaticIssuerSource{},
+		now:            func() time.Time { return time.Now().UTC() },
+		obs:            observability.NewMetrics(),
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure
@@ -237,29 +285,23 @@ func (e *invoiceEngine) IssueInvoice(ctx context.Context, invoiceID string) (res
 	if invoiceID == "" {
 		return nil, ErrInvoiceIDRequired
 	}
-
-	var invoice *models.Invoice
-	invoice, err = e.invoiceRepo.GetByID(ctx, invoiceID)
+	invoice, err := e.invoiceRepo.GetByID(ctx, invoiceID)
 	if err != nil {
 		return nil, err
 	}
-
 	if invoice.State != models.InvoiceStateDraft {
 		return nil, apperrors.ErrInvoiceNotIssuable
 	}
-
-	now := time.Now()
-	dueAt := now.AddDate(0, 0, defaultPaymentTermDays)
-	invoice.State = models.InvoiceStateIssued
-	invoice.IssuedAt = &now
-	invoice.DueAt = &dueAt
-
-	_, err = e.invoiceRepo.Update(ctx, invoice)
+	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
+	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
+	now := e.now()
+	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		return e.issueInTx(ctx, tx, invoiceID, issuer, now)
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	return invoice, nil
+	return e.invoiceRepo.GetByID(ctx, invoiceID)
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure
@@ -275,29 +317,43 @@ func (e *invoiceEngine) VoidInvoice(ctx context.Context, invoiceID string) (resu
 	if invoiceID == "" {
 		return nil, ErrInvoiceIDRequired
 	}
-
-	var invoice *models.Invoice
-	invoice, err = e.invoiceRepo.GetByID(ctx, invoiceID)
+	invoice, err := e.invoiceRepo.GetByID(ctx, invoiceID)
 	if err != nil {
 		return nil, err
 	}
-
-	if invoice.State == models.InvoiceStatePaid {
-		return nil, apperrors.ErrInvoiceNotVoidable.Extend("Cannot void a paid invoice")
-	}
-
-	invoice.State = models.InvoiceStateVoided
-
-	_, err = e.invoiceRepo.Update(ctx, invoice)
+	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
+	now := e.now()
+	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		locked, lockErr := lockInvoice(tx, invoiceID)
+		if lockErr != nil {
+			return lockErr
+		}
+		switch locked.State {
+		case models.InvoiceStateDraft, models.InvoiceStateIssued, models.InvoiceStateOverdue:
+		default:
+			return apperrors.ErrInvoiceNotVoidable.Extend("Cannot void an invoice that has been paid or credited")
+		}
+		if dec(locked.AmountPaid).IsPositive() {
+			return apperrors.ErrInvoiceNotVoidable.Extend("Cannot void an invoice with payments; issue a credit note")
+		}
+		return tx.Model(locked).UpdateColumns(map[string]any{
+			"state":       models.InvoiceStateVoided,
+			"modified_at": now,
+			"version":     gorm.Expr("version + 1"),
+		}).Error
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	return invoice, nil
+	return e.invoiceRepo.GetByID(ctx, invoiceID)
 }
 
-//nolint:dupl,nonamedreturns // same span+counter pattern; named err captured by deferred span-end closure
-func (e *invoiceEngine) RecordPayment(ctx context.Context, invoiceID string) (result *models.Invoice, err error) {
+//nolint:nonamedreturns // named err captured by deferred span-end closure
+func (e *invoiceEngine) RecordPayment(
+	ctx context.Context,
+	invoiceID string,
+	ev PaymentEvidence,
+) (result *models.Invoice, receipt *models.Receipt, err error) {
 	ctx, span := e.obs.StartSpan(ctx, "RecordPayment")
 	defer func() {
 		e.obs.EndSpan(ctx, span, err)
@@ -307,27 +363,71 @@ func (e *invoiceEngine) RecordPayment(ctx context.Context, invoiceID string) (re
 	}()
 
 	if invoiceID == "" {
-		return nil, ErrInvoiceIDRequired
+		return nil, nil, ErrInvoiceIDRequired
 	}
-
-	var invoice *models.Invoice
-	invoice, err = e.invoiceRepo.GetByID(ctx, invoiceID)
+	invoice, err := e.invoiceRepo.GetByID(ctx, invoiceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	if invoice.State != models.InvoiceStateIssued {
-		return nil, apperrors.ErrInvoiceNotPayable
-	}
-
-	now := time.Now()
-	invoice.State = models.InvoiceStatePaid
-	invoice.PaidAt = &now
-
-	_, err = e.invoiceRepo.Update(ctx, invoice)
+	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
+	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
+	now := e.now()
+	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
+		return txErr
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	result, err = e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, receipt, nil
+}
 
-	return invoice, nil
+//nolint:nonamedreturns // named err captured by deferred span-end closure
+func (e *invoiceEngine) IssueCreditNote(
+	ctx context.Context,
+	invoiceID string,
+	in CreditNoteInput,
+) (cn *models.CreditNote, result *models.Invoice, err error) {
+	ctx, span := e.obs.StartSpan(ctx, "IssueCreditNote")
+	defer func() { e.obs.EndSpan(ctx, span, err) }()
+
+	if invoiceID == "" {
+		return nil, nil, ErrInvoiceIDRequired
+	}
+	if err = validateCreditNote(in); err != nil {
+		return nil, nil, err
+	}
+	invoice, err := e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
+	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
+	now := e.now()
+	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now)
+		return txErr
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	result, err = e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cn, result, nil
+}
+
+func (e *invoiceEngine) ListReceipts(ctx context.Context, invoiceID string) ([]*models.Receipt, error) {
+	return e.receiptRepo.ListByInvoiceID(ctx, invoiceID)
+}
+
+func (e *invoiceEngine) ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error) {
+	return e.creditNoteRepo.ListByInvoiceID(ctx, invoiceID)
 }

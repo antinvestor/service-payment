@@ -175,6 +175,9 @@ func (ws *WebhookServer) HandleGeneralCallback(w http.ResponseWriter, r *http.Re
 			"additional_info": string(raw),
 		},
 	}
+	// Jenga reports the paying customer's name as its records hold it; the
+	// push sends Jenga no name, so this is never an echo of ours.
+	collection.SetPayerName(s.extras, callback.Customer.Name)
 	ws.settle(ctx, w, r, kindGeneral, s)
 }
 

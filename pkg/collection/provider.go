@@ -93,6 +93,11 @@ const (
 	ExtraProvider           = "provider"
 	ExtraAPIVersion         = "api_version"
 	ExtraMode               = "mode"
+	// ExtraPayerName is the payer's name as the provider itself reported it
+	// on a collection status (never the name we submitted). It is a
+	// name-consistency signal only: integrations neither log nor store it.
+	// Set it with SetPayerName.
+	ExtraPayerName = "payer_name"
 
 	// Bank transfer instructions returned by adapters when the payer must
 	// push money to an account (checkout renders these on the confirm page).

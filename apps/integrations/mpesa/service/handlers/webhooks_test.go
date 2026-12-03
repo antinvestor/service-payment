@@ -522,6 +522,77 @@ func TestC2BConfirmation_SettlesOnlyVerifiedPrompts(t *testing.T) {
 	}
 }
 
+func TestC2BConfirmation_ReportsSafaricomPayerName(t *testing.T) {
+	tests := []struct {
+		name    string
+		names   map[string]string
+		stored  data.JSONMap
+		want    string
+		wantSet bool
+	}{
+		{
+			name:  "first middle and last joined",
+			names: map[string]string{"FirstName": " John ", "MiddleName": "Kamau", "LastName": "Doe"},
+			want:  "John Kamau Doe", wantSet: true,
+		},
+		{
+			name:  "missing middle name skipped",
+			names: map[string]string{"FirstName": "Mary", "LastName": "Wanjiru"},
+			want:  "Mary Wanjiru", wantSet: true,
+		},
+		{
+			name:  "masked parts dropped",
+			names: map[string]string{"FirstName": "John", "MiddleName": "***", "LastName": "D***"},
+			want:  "John", wantSet: true,
+		},
+		{
+			name:  "fully masked name omitted",
+			names: map[string]string{"FirstName": "*****", "LastName": "****"},
+		},
+		{
+			name: "no name reported omitted",
+		},
+		{
+			name:   "the name we hold for the customer is never reported",
+			stored: data.JSONMap{"customer_name": "Our Customer", "display_name": "Our Display"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stored := data.JSONMap{"entity_type": "prompt", client.ExtraRequestedAmount: "100"}
+			for k, v := range tt.stored {
+				stored[k] = v
+			}
+			pay := &stubPaymentClient{stored: map[string]data.JSONMap{"prompt-1": stored}}
+			var connections []string
+			srv := handlers.NewMpesaWebhookServer(pay, &stubMpesa{}, credsFor(&connections),
+				handlers.WithSourceGuard(guard(t, "196.201.214.0/24", 0)))
+
+			body := map[string]any{
+				"TransactionType": "Pay Bill", "TransID": "RKTQDM7W6S", "TransTime": "20191122063845",
+				"TransAmount": "100", "BusinessShortCode": "174379", "BillRefNumber": "prompt-1",
+				"MSISDN": "254700000001",
+			}
+			for k, v := range tt.names {
+				body[k] = v
+			}
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+
+			rr := postFrom(srv, "/webhook/mpesa/c2b/confirmation?tenant_id=t1", "196.201.214.200:4433", raw)
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			require.Len(t, pay.updates, 1)
+			require.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.updates[0].GetStatus())
+			got, ok := pay.updates[0].GetExtras().GetFields()["payer_name"]
+			require.Equal(t, tt.wantSet, ok, "payer_name presence")
+			if tt.wantSet {
+				assert.Equal(t, tt.want, got.GetStringValue())
+			}
+		})
+	}
+}
+
 func TestSourceGuard_Allowlist(t *testing.T) {
 	tests := []struct {
 		name   string

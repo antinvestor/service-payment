@@ -197,8 +197,15 @@ func main() {
 		invoiceRepo, subscriptionBus, checkoutInteg, business.NewPaymentRefundSource(paymentCli),
 	)
 	settlementCfg.RefundWatchInterval = 0
-	if refundWatcher != nil && cfg.RefundWatchIntervalMinutes > 0 {
-		settlementCfg.RefundWatchInterval = time.Duration(cfg.RefundWatchIntervalMinutes) * time.Minute
+	if refundWatcher != nil {
+		interval, raised := business.ClampRefundWatchInterval(
+			time.Duration(cfg.RefundWatchIntervalMinutes) * time.Minute)
+		if raised {
+			log.WithField("configured_minutes", cfg.RefundWatchIntervalMinutes).
+				WithField("minimum", business.MinRefundWatchInterval.String()).
+				Warn("BILLING_REFUND_WATCH_INTERVAL_MINUTES below the minimum; raised")
+		}
+		settlementCfg.RefundWatchInterval = interval
 	}
 	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
 	if trustageErr != nil {

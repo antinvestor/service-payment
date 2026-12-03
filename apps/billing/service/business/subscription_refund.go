@@ -54,8 +54,26 @@ const (
 )
 
 // DefaultRefundWatchInterval is how often a paid subscription invoice's
-// payment is checked for a refund while its period runs.
-const DefaultRefundWatchInterval = 6 * time.Hour
+// payment is checked for a refund while its period runs. Each re-arm
+// writes a Trustage workflow version, so checks are daily.
+const DefaultRefundWatchInterval = 24 * time.Hour
+
+// MinRefundWatchInterval is the shortest allowed refund check cadence.
+const MinRefundWatchInterval = time.Hour
+
+// ClampRefundWatchInterval applies the configured cadence: zero or less
+// turns refund checks off, and anything shorter than
+// MinRefundWatchInterval is raised to it (raised reports that).
+func ClampRefundWatchInterval(d time.Duration) (interval time.Duration, raised bool) {
+	switch {
+	case d <= 0:
+		return 0, false
+	case d < MinRefundWatchInterval:
+		return MinRefundWatchInterval, true
+	default:
+		return d, false
+	}
+}
 
 // PaymentRefund is the payment service's refund summary for one prompt.
 type PaymentRefund struct {
@@ -63,6 +81,9 @@ type PaymentRefund struct {
 	State    string
 	Amount   string
 	Currency string
+	// PromptNotFound: the payment service answered NotFound for the prompt
+	// (unknown, or outside the caller's tenancy); treated as not refunded.
+	PromptNotFound bool
 }
 
 // PaymentRefundSource reads the refund summary of a payment prompt.
@@ -88,7 +109,7 @@ func (s *paymentRefundSource) PromptRefund(ctx context.Context, promptID string)
 	extras, _ := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
 	resp, err := s.pay.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: extras})
 	if connect.CodeOf(err) == connect.CodeNotFound {
-		return PaymentRefund{}, nil // no such prompt: nothing refunded
+		return PaymentRefund{PromptNotFound: true}, nil
 	}
 	if err != nil {
 		return PaymentRefund{}, fmt.Errorf("payment status of prompt %s: %w", promptID, err)
@@ -178,6 +199,10 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 	refund, err := w.refunds.PromptRefund(ctx, promptID)
 	if err != nil {
 		return out, err
+	}
+	if refund.PromptNotFound {
+		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", promptID).
+			Warn("refund check: payment service has no such prompt (or not in this tenancy); treated as not refunded")
 	}
 	out.RefundState = refund.State
 	if refund.State != collection.RefundStateFull {

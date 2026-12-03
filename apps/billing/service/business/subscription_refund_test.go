@@ -56,8 +56,22 @@ type fakeRefundPayments struct {
 
 	mu      sync.Mutex
 	refunds map[string]business.PaymentRefund
-	charged []string
-	calls   int
+	// unavailable prompts answer Unavailable (payment service down).
+	unavailable map[string]bool
+	charged     []string
+	calls       int
+}
+
+func (f *fakeRefundPayments) setUnavailable(promptID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unavailable[promptID] = true
+}
+
+func (f *fakeRefundPayments) forget(promptID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.refunds, promptID)
 }
 
 func (f *fakeRefundPayments) setRefund(promptID string, r business.PaymentRefund) {
@@ -92,6 +106,9 @@ func (f *fakeRefundPayments) Status(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.unavailable[req.GetId()] {
+		return nil, connect.NewError(connect.CodeUnavailable, "payment service unavailable")
+	}
 	r, ok := f.refunds[req.GetId()]
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "no such prompt")
@@ -119,6 +136,17 @@ type refundEnv struct {
 
 func (ts *SubscriptionRefundSuite) newEnv(t *testing.T, dep *definition.DependencyOption) *refundEnv {
 	t.Helper()
+	return ts.newEnvWith(t, dep, true)
+}
+
+// newEnvWith wires billing as main.go does; without a payment client
+// refunds cannot be read, so the watcher is nil and checks are off.
+func (ts *SubscriptionRefundSuite) newEnvWith(
+	t *testing.T,
+	dep *definition.DependencyOption,
+	withPaymentClient bool,
+) *refundEnv {
+	t.Helper()
 	capture := &lifecycleCapture{}
 	topicURI := "mem://billing-refund-" + util.RandomAlphaNumericString(8)
 	ctx, svc, resources := ts.CreateService(t, dep,
@@ -131,9 +159,18 @@ func (ts *SubscriptionRefundSuite) newEnv(t *testing.T, dep *definition.Dependen
 		business.LifecycleNotifierConfig{DefaultTopicName: lifecycleTopicRef, DefaultTopicURI: topicURI})
 	subBiz := business.NewSubscriptionBusiness(svc.WorkManager(), resources.SubscriptionRepo, notifier)
 
+	payments := &fakeRefundPayments{
+		refunds:     map[string]business.PaymentRefund{},
+		unavailable: map[string]bool{},
+	}
+	var paymentCli paymentv1connect.PaymentServiceClient
+	if withPaymentClient {
+		paymentCli = payments
+	}
+
 	trustage := &fakeTrustage{}
 	settleCfg := business.NewSettlementConfigFromEnv(6, "")
-	settleCfg.RefundWatchInterval = refundWatchInterval
+	settleCfg.RefundWatchInterval = 0
 	settleSched := business.NewTrustageSettlementScheduler(trustage, business.SettlementSchedulerConfig{
 		BillingBaseURL: "http://billing.test",
 		Settlement:     settleCfg,
@@ -142,17 +179,18 @@ func (ts *SubscriptionRefundSuite) newEnv(t *testing.T, dep *definition.Dependen
 
 	ch := newCheckoutTestHarnessWithRoutes(t, "fincra,mpesa", "")
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+	watcher := business.NewSubscriptionRefundWatcher(
+		resources.InvoiceRepo, subBiz, integ, business.NewPaymentRefundSource(paymentCli))
+	if watcher != nil {
+		settleCfg.RefundWatchInterval = refundWatchInterval
+	}
 	coll := business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,
 		resources.PlanRepo, resources.ComponentRepo, resources.BillingRunRepo, resources.PricingEngine,
 		nil, business.CollectionLedgerAccounts{},
-		business.CollectionOptions{SettlementScheduler: settleSched, RefundWatchInterval: refundWatchInterval},
+		business.CollectionOptions{SettlementScheduler: settleSched, RefundWatchInterval: settleCfg.RefundWatchInterval},
 	)
-
-	payments := &fakeRefundPayments{refunds: map[string]business.PaymentRefund{}}
-	watcher := business.NewSubscriptionRefundWatcher(
-		resources.InvoiceRepo, subBiz, integ, business.NewPaymentRefundSource(payments))
-	require.NotNil(t, watcher)
+	require.Equal(t, withPaymentClient, watcher != nil, "refund watcher exists only with a payment client")
 
 	return &refundEnv{
 		selfCollectedEnv: &selfCollectedEnv{
@@ -457,6 +495,112 @@ func (ts *SubscriptionRefundSuite) TestPaidInvoice_RearmFailureIsRetried() {
 		assert.Equal(t, "error", res.Action)
 		assert.True(t, res.Paid)
 	})
+}
+
+func (ts *SubscriptionRefundSuite) TestPaidInvoice_CheckOutcomesKeepOrStopTheWatch() {
+	cases := []struct {
+		name        string
+		arrange     func(t *testing.T, env *refundEnv, inv *models.Invoice, promptID string)
+		wantAction  string
+		wantReason  string
+		wantWatched bool
+	}{
+		{
+			name: "payment service unavailable: next check scheduled, fire not retried",
+			arrange: func(_ *testing.T, env *refundEnv, _ *models.Invoice, promptID string) {
+				env.payments.setUnavailable(promptID)
+			},
+			wantAction:  business.RefundCheckWatching,
+			wantReason:  "refund_check_failed",
+			wantWatched: true,
+		},
+		{
+			name: "checkout session unreadable: next check scheduled, fire not retried",
+			arrange: func(t *testing.T, env *refundEnv, inv *models.Invoice, _ string) {
+				inv.Data[business.InvoiceDataCheckoutSessionRef] = "missing-session-" + util.IDString()
+				_, err := env.resources.InvoiceRepo.Update(env.ctx, inv)
+				require.NoError(t, err)
+			},
+			wantAction:  business.RefundCheckWatching,
+			wantReason:  "refund_check_failed",
+			wantWatched: true,
+		},
+		{
+			name: "prompt unknown to the payment service: no event, watch continues",
+			arrange: func(_ *testing.T, env *refundEnv, _ *models.Invoice, promptID string) {
+				env.payments.forget(promptID)
+			},
+			wantAction:  business.RefundCheckWatching,
+			wantWatched: true,
+		},
+		{
+			name: "paid invoice with no payment reference: workflow archived",
+			arrange: func(t *testing.T, env *refundEnv, inv *models.Invoice, _ string) {
+				delete(inv.Data, business.InvoiceDataCheckoutSessionRef)
+				_, err := env.resources.InvoiceRepo.Update(env.ctx, inv)
+				require.NoError(t, err)
+			},
+			wantAction: "skipped",
+			wantReason: "no_payment_reference",
+		},
+	}
+	for _, tc := range cases {
+		ts.Run(tc.name, func() {
+			ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+				env := ts.newEnv(t, dep)
+				promptID := "prompt-" + util.IDString()
+				_, inv := env.paidSignup(t, promptID)
+				require.NotNil(t, env.activeSettleWorkflow(inv.GetID()))
+				tc.arrange(t, env, inv, promptID)
+
+				res, err := env.settler.ProcessInvoice(env.ctx, inv.GetID())
+				require.NoError(t, err, "the settle route answers 200: Trustage must not retry")
+				assert.Equal(t, tc.wantAction, res.Action, "reason: %s", res.Reason)
+				assert.Contains(t, res.Reason, tc.wantReason)
+				assert.Equal(t, tc.wantWatched, env.activeSettleWorkflow(inv.GetID()) != nil, "refund watch")
+				if tc.wantWatched {
+					assert.NotEmpty(t, res.NextSettleAt)
+				}
+				assertEventCount(t, env.events, models.SubscriptionEventRefunded, 0)
+			})
+		})
+	}
+}
+
+func (ts *SubscriptionRefundSuite) TestNoPaymentClient_PaidInvoiceIsNotWatched() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnvWith(t, dep, false)
+		_, inv := env.paidSignup(t, "prompt-"+util.IDString())
+		assert.Nil(t, env.activeSettleWorkflow(inv.GetID()), "ConfirmPayment archives the one-shot")
+
+		res, err := env.settler.ProcessInvoice(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "skipped", res.Action)
+		assert.Equal(t, "already_paid", res.Reason)
+		assert.Nil(t, env.activeSettleWorkflow(inv.GetID()))
+		assertEventCount(t, env.events, models.SubscriptionEventRefunded, 0)
+	})
+}
+
+func TestClampRefundWatchInterval(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in         time.Duration
+		want       time.Duration
+		wantRaised bool
+	}{
+		{0, 0, false},
+		{-time.Minute, 0, false},
+		{time.Minute, business.MinRefundWatchInterval, true},
+		{59 * time.Minute, business.MinRefundWatchInterval, true},
+		{time.Hour, time.Hour, false},
+		{24 * time.Hour, 24 * time.Hour, false},
+	}
+	for _, tc := range cases {
+		got, raised := business.ClampRefundWatchInterval(tc.in)
+		assert.Equal(t, tc.want, got, "interval for %s", tc.in)
+		assert.Equal(t, tc.wantRaised, raised, "raised for %s", tc.in)
+	}
 }
 
 func TestNextRefundCheckAt(t *testing.T) {

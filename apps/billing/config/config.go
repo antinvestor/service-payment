@@ -38,8 +38,9 @@ type BillingConfig struct {
 	// RefundWatchIntervalMinutes: after a subscription invoice is paid, its
 	// settle one-shot keeps firing at this cadence until the invoice's
 	// period ends, checking the payment for a full refund
-	// (subscription.refunded). 0 turns refund checks off.
-	RefundWatchIntervalMinutes int `envDefault:"360" env:"BILLING_REFUND_WATCH_INTERVAL_MINUTES"`
+	// (subscription.refunded). 0 or less turns refund checks off; values
+	// below 60 are raised to 60 (each re-arm writes a Trustage version).
+	RefundWatchIntervalMinutes int `envDefault:"1440" env:"BILLING_REFUND_WATCH_INTERVAL_MINUTES"`
 
 	// Ledger account IDs used when posting invoice issue and payment capture.
 	// Empty values skip the corresponding ledger posts (safe for local dev).

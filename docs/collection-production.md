@@ -55,7 +55,7 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_INTERNAL_ADMIN_TOKEN` | Optional ops secret for calling `/_internal/billing/*` by hand; Trustage does not use it | random, ≥ 32 chars |
 | `OAUTH2_RESOURCE_AUDIENCE` | Billing's own audience; Trustage's token must carry it | `https://api.stawi.org/billing` |
 | `BILLING_SETTLEMENT_MAX_ATTEMPTS` / `BILLING_SETTLEMENT_RETRY_DELAYS_MINUTES` | Per-invoice settle retries | `6` / `2,5,15,30,60,120` |
-| `BILLING_REFUND_WATCH_INTERVAL_MINUTES` | Refund check cadence for paid subscription invoices until period end (`subscription.refunded`) | `360` (0 disables) |
+| `BILLING_REFUND_WATCH_INTERVAL_MINUTES` | Refund check cadence for paid subscription invoices until period end (`subscription.refunded`); minimum 60 (lower values are raised, with a startup warning) | `1440` (0 disables) |
 | `BILLING_LEDGER_AR_ACCOUNT_ID` | AR account for cash post | ledger account id |
 | `BILLING_LEDGER_CASH_ACCOUNT_ID` | Cash account for capture | ledger account id |
 | `BILLING_LEDGER_REVENUE_ACCOUNT_ID` | Revenue on invoice issue | ledger account id |
@@ -267,11 +267,21 @@ delivery is best-effort.
 per-invoice Trustage settle one-shot (`billing.invoice.settle.{id}`,
 `POST /_internal/billing/invoices/{id}/settle`) is not archived when a
 subscription invoice is paid. It is re-armed every
-`BILLING_REFUND_WATCH_INTERVAL_MINUTES` (default 360) until the invoice's
-`period_end` (the last check lands on it); each fire reads the prompt's
-status from the payment service and sends `subscription.refunded` on a
-full refund, then stops. A refund after the period ends no longer ends any
-access, so it is not watched. `0`, or no payment client, turns the checks off.
+`BILLING_REFUND_WATCH_INTERVAL_MINUTES` (default 1440, so a refund reaches
+the product within about a day; minimum 60) until the invoice's
+`period_end`. The last check fires at or just after `period_end` (rounded
+up to the minute) and can still report a refund it finds then. Each fire
+reads the paying prompt's status from the payment service and sends
+`subscription.refunded` on a full refund, then stops. A refund after the
+period ends no longer ends any access, so it is not watched afterwards.
+`0`, or no payment client, turns the checks off. A check that cannot
+reach the payment service or checkout keeps the next check scheduled; a
+fire that cannot re-arm its one-shot fails so Trustage retries it.
+
+Operational note: every re-arm archives the previous one-shot and writes
+a new Trustage workflow version (about 30 per paid monthly invoice at the
+daily default), so keep Trustage's retention of archived workflow
+versions bounded.
 
 ### Binding a product entity
 

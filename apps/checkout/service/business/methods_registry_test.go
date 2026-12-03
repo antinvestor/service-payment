@@ -75,6 +75,29 @@ func TestBuildMethodRegistry_OverrideMergesWithDescriptor(t *testing.T) {
 	require.Error(t, err, "an override needs key and route")
 }
 
+// The deployment that takes cards through Paddle: the "card" method (what
+// products such as Stawi CV ask for) goes to the paddle route, mobile money
+// stays on its rails.
+func TestBuildMethodRegistry_CardThroughPaddle(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("paddle,mpesa",
+		`[{"key":"card","name":"Card","route":"paddle","redirect":true,"currencies":["USD"]}]`)
+	require.NoError(t, err)
+	card, ok := reg.Get("card")
+	require.True(t, ok)
+	assert.Equal(t, "paddle", card.Route)
+	assert.True(t, card.Redirect, "Paddle Checkout is hosted by Paddle.js on the payment link page")
+	assert.False(t, card.RequiresWholeAmount(), "Paddle charges cents")
+	assert.Equal(t, collection.PaymentMethodTypeCard, card.ResolvedMethodType())
+	mpesa, ok := reg.Get("mpesa")
+	require.True(t, ok)
+	assert.Equal(t, "mpesa", mpesa.Route)
+
+	res := reg.Resolve(business.MethodFilter{Currency: "USD", SessionRestriction: []string{"card"}})
+	require.Len(t, res.Available, 1)
+	assert.Equal(t, "card", res.Available[0].Key)
+	assert.Equal(t, "paddle", res.Available[0].Route)
+}
+
 func TestResolve_DisjointAllowlistsOfferNothing(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(testMethodsJSON)
 	require.NoError(t, err)

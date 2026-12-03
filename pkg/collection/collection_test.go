@@ -112,6 +112,12 @@ func TestProviderRegistry(t *testing.T) {
 	card, ok := collection.ProviderByMethodKey("card")
 	require.True(t, ok)
 	require.Equal(t, "fincra", card.Route)
+	paddle, ok := collection.ProviderByRoute("paddle")
+	require.True(t, ok)
+	require.Equal(t, collection.FlowRedirect, paddle.Flow)
+	require.Equal(t, collection.PaymentMethodTypeCard, paddle.MethodType)
+	require.True(t, paddle.Collect && paddle.Refunds && !paddle.Payout)
+	require.False(t, paddle.WholeAmounts, "Paddle charges cents")
 	require.True(t, collection.RouteRequiresWholeAmount("fincra"))
 	require.False(t, collection.RouteRequiresWholeAmount("pawapay"))
 	// Retired rails are unknown: they cannot be configured or selected, while

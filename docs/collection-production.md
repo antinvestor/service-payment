@@ -283,7 +283,7 @@ which rails a session would be offered. Sessions take a `cancel_url`;
 
 Products never name a provider: they create a checkout session with methods
 `["card"]` and read the session's outcome (`status`, and with
-`?include=refunds` the generic `refund_state` / `refunded_amount`). Which
+`?include=refunds` the generic `refund_state` / `refunded_amount` / `refund_currency`). Which
 provider takes the card is deployment configuration plus one integration
 worker:
 
@@ -305,7 +305,7 @@ worker:
    route.
 4. **Refunds** reach products without change: the payment service totals
    every refund report of a prompt into `refund_state` (`partial` / `full`)
-   and `refunded_amount` on its Status, and posts the ledger reversal.
+   `refunded_amount` and `refund_currency` on its Status, and posts the ledger reversal.
 
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
 each renewal sends the payer to the hosted page. Provider-managed plans

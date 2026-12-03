@@ -51,41 +51,41 @@ func TestSummarizeRefunds(t *testing.T) {
 	}{
 		{
 			name:    "part of the payment returned is partial",
-			refunds: []*models.Status{refundStatus("adj_1", "4.00", collection.RefundReasonRefund)},
+			refunds: []*models.Status{refundStatus("refund_1", "4.00", collection.RefundReasonRefund)},
 			paid:    &ten, state: collection.RefundStatePartial, refunded: "4.00",
 		},
 		{
 			name: "refunds adding up to the payment are full",
 			refunds: []*models.Status{
-				refundStatus("adj_1", "4.00", collection.RefundReasonRefund),
-				refundStatus("adj_2", "6.00", collection.RefundReasonRefund),
+				refundStatus("refund_1", "4.00", collection.RefundReasonRefund),
+				refundStatus("refund_2", "6.00", collection.RefundReasonRefund),
 			},
 			paid: &ten, state: collection.RefundStateFull, refunded: "10.00",
 		},
 		{
 			name: "a refund reported twice counts once",
 			refunds: []*models.Status{
-				refundStatus("adj_1", "6.00", collection.RefundReasonRefund),
-				refundStatus("adj_1", "6.00", collection.RefundReasonRefund),
+				refundStatus("refund_1", "6.00", collection.RefundReasonRefund),
+				refundStatus("refund_1", "6.00", collection.RefundReasonRefund),
 			},
 			paid: &ten, state: collection.RefundStatePartial, refunded: "6.00",
 		},
 		{
 			name:    "a chargeback is full whatever its amount",
-			refunds: []*models.Status{refundStatus("adj_1", "1.00", collection.RefundReasonChargeback)},
+			refunds: []*models.Status{refundStatus("refund_1", "1.00", collection.RefundReasonChargeback)},
 			paid:    &ten, state: collection.RefundStateFull, refunded: "1.00",
 		},
 		{
 			name:    "without the paid amount a refund is partial",
-			refunds: []*models.Status{refundStatus("adj_1", "10.00", collection.RefundReasonRefund)},
+			refunds: []*models.Status{refundStatus("refund_1", "10.00", collection.RefundReasonRefund)},
 			state:   collection.RefundStatePartial, refunded: "10.00",
 		},
 		{
 			name: "unreadable and empty-id reports add nothing",
 			refunds: []*models.Status{
-				refundStatus("adj_1", "x", collection.RefundReasonRefund),
+				refundStatus("refund_1", "x", collection.RefundReasonRefund),
 				refundStatus("", "9.00", collection.RefundReasonRefund),
-				refundStatus("adj_2", "-3", collection.RefundReasonRefund),
+				refundStatus("refund_2", "-3", collection.RefundReasonRefund),
 			},
 			paid: &ten, state: collection.RefundStatePartial, refunded: "0",
 		},
@@ -125,14 +125,14 @@ func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
 	got := status()
 	s.NotContains(got, collection.ExtraRefundState, "a paid prompt with no refund has no refund state")
 
-	save(refundStatus("adj_1", "4.00", collection.RefundReasonRefund))
+	save(refundStatus("refund_1", "4.00", collection.RefundReasonRefund))
 	got = status()
 	s.Equal(collection.RefundStatePartial, got[collection.ExtraRefundState])
 	s.Equal("4.00", got[collection.ExtraRefundedAmount])
 	s.Equal("USD", got[collection.ExtraRefundCurrency])
 
-	save(refundStatus("adj_1", "4.00", collection.RefundReasonRefund)) // redelivered
-	save(refundStatus("adj_2", "6.00", collection.RefundReasonRefund))
+	save(refundStatus("refund_1", "4.00", collection.RefundReasonRefund)) // redelivered
+	save(refundStatus("refund_2", "6.00", collection.RefundReasonRefund))
 	got = status()
 	s.Equal(collection.RefundStateFull, got[collection.ExtraRefundState])
 	s.Equal("10.00", got[collection.ExtraRefundedAmount])

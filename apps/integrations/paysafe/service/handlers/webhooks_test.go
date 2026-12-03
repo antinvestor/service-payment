@@ -398,6 +398,7 @@ func TestCompletedLaterKeepsTheCard(t *testing.T) {
 // the vault refused): the payment is recorded with the failure stated.
 func TestCompletedLaterCannotKeepTheCard(t *testing.T) {
 	h := newHarness(t)
+	h.payment.extras = map[string]any{"paysafe_card_on_file": "pending"}
 	p := h.payKeepingCard(t, paysafetest.TokenPending)
 	h.srv.SetPaymentStatus(p.ID, client.PaymentStatusCompleted)
 	h.srv.FailSaveCard()
@@ -565,4 +566,22 @@ func TestTenancyAccountVerifiesItsOwnWebhooks(t *testing.T) {
 	}}
 	assert.Equal(t, http.StatusServiceUnavailable, h2.post(t, target, body, client.Sign("tenant-key", []byte(body))).Code)
 	assert.Empty(t, h2.payment.recorded())
+}
+
+// TestWorkerKeepingTheCardIsWaitedFor: a first payment that keeps its card
+// completed at once, so the worker keeps the card and reports it; a webhook
+// arriving before that report is asked again rather than recording the
+// payment without the card (a settled status is never replaced).
+func TestWorkerKeepingTheCardIsWaitedFor(t *testing.T) {
+	h := newHarness(t)
+	p := h.payKeepingCard(t, "SCtok0000000001")
+	body := paysafetest.PaymentEvent("PAYMENT_COMPLETED", p.ID, h.now)
+
+	require.Equal(t, http.StatusServiceUnavailable, h.post(t, target, body, signed(body)).Code)
+	require.Empty(t, h.payment.recorded())
+	assert.Zero(t, h.srv.Customers(), "the webhook does not race the worker for the card")
+
+	h.payment.settled = commonv1.STATUS_SUCCESSFUL // the worker reported it
+	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+	require.Empty(t, h.payment.recorded())
 }

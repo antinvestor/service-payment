@@ -384,6 +384,7 @@ func TestCredentials_TransientSettingsErrorsRedeliver(t *testing.T) {
 		{name: "settings unavailable", err: connect.NewError(connect.CodeUnavailable, "down"), redeliver: true},
 		{name: "settings timed out", err: connect.NewError(connect.CodeDeadlineExceeded, "slow"), redeliver: true},
 		{name: "no such connection", err: connect.NewError(connect.CodeNotFound, "no setting")},
+		{name: "settings refuses this worker", err: connect.NewError(connect.CodePermissionDenied, "no setting_view")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

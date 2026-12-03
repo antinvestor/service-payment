@@ -171,7 +171,7 @@ type Payment struct {
 func (p *Payment) KeepsCard() bool {
 	sc := p.StoredCredential
 	return sc != nil && strings.EqualFold(sc.Type, StoredCredentialRecurring) &&
-		strings.EqualFold(sc.Occurrence, OccurrenceInitial) && p.PaymentHandleToken != ""
+		strings.EqualFold(sc.Occurrence, OccurrenceInitial)
 }
 
 // Refund returns money of a settlement.

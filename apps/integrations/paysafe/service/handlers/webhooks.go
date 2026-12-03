@@ -423,12 +423,19 @@ func (s *WebhookServer) record(
 		// the outcome; recording it again could only drop what it holds.
 		logger.Debug("prompt already settled; acknowledged")
 		return http.StatusOK
-	case !res.refund && res.status == commonv1.STATUS_SUCCESSFUL && wantsCardKept(res.payment, current):
+	case !res.refund && res.status == commonv1.STATUS_SUCCESSFUL && cardKeptLater(current):
 		// A payment that completed after the worker answered (PENDING,
 		// HELD): the card the payer agreed to keep is kept now.
 		queue.KeepCard(ctx, s.cli, creds, queue.KeepCardRequest{
 			PromptID: res.entityID, Token: res.payment.PaymentHandleToken, PaymentID: res.payment.ID,
 		}, res.extras)
+	case !res.refund && res.status == commonv1.STATUS_SUCCESSFUL && res.payment.KeepsCard():
+		// The worker is still keeping this card and reports the payment
+		// with it: recording the payment first would leave the card out
+		// (a settled status is not replaced).
+		logger.Info("payment keeps its card and the worker has not reported it yet; asking for redelivery")
+		s.metrics.WebhookRejected(ctx, res.kind, "not_final")
+		return http.StatusServiceUnavailable
 	default:
 	}
 
@@ -473,14 +480,10 @@ func isTerminal(status commonv1.STATUS) bool {
 	return status == commonv1.STATUS_SUCCESSFUL || status == commonv1.STATUS_FAILED
 }
 
-// wantsCardKept: the payment was made to keep its card (its stored
-// credential, or the worker's note that it waits to keep it).
-func wantsCardKept(payment *client.Payment, current *commonv1.StatusResponse) bool {
-	if payment == nil {
-		return false
-	}
-	return payment.KeepsCard() ||
-		current.GetExtras().GetFields()[queue.ExtraCardOnFile].GetStringValue() == queue.CardOnFilePending
+// cardKeptLater: the worker left keeping the card to the payment's webhook
+// (the payment was not final when it answered).
+func cardKeptLater(current *commonv1.StatusResponse) bool {
+	return current.GetExtras().GetFields()[queue.ExtraCardOnFile].GetStringValue() == queue.CardOnFilePending
 }
 
 func (s *WebhookServer) alreadyRecorded(ctx context.Context, key string) bool {

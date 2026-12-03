@@ -104,9 +104,17 @@ func (r *Resolver) FromConnection(ctx context.Context, connection string) (*clie
 		return nil, fmt.Errorf("%s: %w: %w", connection, ErrConnectionNotFound, err)
 	}
 	if err != nil {
-		// Unreachable, overloaded or refusing for now: not an answer about
-		// the connection.
-		return nil, fmt.Errorf("%w: %w", ErrSettingsUnavailable, err)
+		switch connect.CodeOf(err) {
+		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
+			connect.CodeAborted, connect.CodeInternal, connect.CodeUnknown, connect.CodeCanceled:
+			// Unreachable or overloaded for now: not an answer about the
+			// connection.
+			return nil, fmt.Errorf("%w: %w", ErrSettingsUnavailable, err)
+		default:
+			// Refused (permission, malformed request): asking again
+			// changes nothing.
+			return nil, fmt.Errorf("settings lookup failed: %w", err)
+		}
 	}
 
 	value := settingResp.GetData().GetValue()

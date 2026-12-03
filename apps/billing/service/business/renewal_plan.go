@@ -107,6 +107,10 @@ func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.T
 	// Missed fire / catch-up: don't leave forever in the past.
 	if dueAt.Before(now) {
 		dueAt = now.Add(time.Minute)
+		if lastAttemptAwaited(sub.Data) {
+			// The overdue run only waits on a running charge.
+			dueAt = now.Add(awaitAttemptInterval)
+		}
 	}
 	return RenewalPlan{
 		Action: ReminderEnsure,

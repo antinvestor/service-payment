@@ -46,6 +46,9 @@ type cardRail struct {
 	next commonv1.STATUS
 	// refuse fails InitiatePrompt before anything is raised.
 	refuse error
+	// dropPublish stores the prompt (QUEUED) but fails to hand it to the
+	// integration, and answers with an error.
+	dropPublish bool
 }
 
 func newCardRail(next commonv1.STATUS) *cardRail {
@@ -67,7 +70,14 @@ func (r *cardRail) InitiatePrompt(
 	if req.GetExtra().GetFields()[collection.ExtraRecurring].GetStringValue() != "true" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "a renewal is a recurring charge")
 	}
-	if _, ok := r.prompts[id]; !ok {
+	st, known := r.prompts[id]
+	if r.dropPublish && !known {
+		r.prompts[id] = commonv1.STATUS_QUEUED
+		return nil, connect.NewError(connect.CodeUnavailable, "queue unavailable")
+	}
+	// A new prompt is charged; a saved-card prompt its integration never
+	// answered (QUEUED) is sent on again and charged then.
+	if !known || st == commonv1.STATUS_QUEUED {
 		r.prompts[id] = r.next
 		r.raised = append(r.raised, id)
 	}
@@ -101,6 +111,12 @@ func (r *cardRail) charges() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.raised...)
+}
+
+func (r *cardRail) setDropPublish(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dropPublish = on
 }
 
 func (r *cardRail) setRefuse(err error) {
@@ -300,5 +316,30 @@ func (ts *SelfCollectedSubscriptionSuite) TestCOFRenewal_LastAttemptDeclinedLate
 		assert.Equal(t, "skipped", after.Action)
 		assert.Equal(t, "max_attempts", after.Reason)
 		assert.Nil(t, e.trustage.activeReminder(e.sub.GetID()))
+	})
+}
+
+// TestCOFRenewal_LostPublishIsRaisedAgain: the payment service stored the
+// last attempt's prompt but could not hand it to its integration. The
+// attempt is not counted as a decline; the next run raises the same prompt
+// again (sent on, charged once) and the renewal is paid.
+func (ts *SelfCollectedSubscriptionSuite) TestCOFRenewal_LostPublishIsRaisedAgain() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newCOFEnv(t, dep, 1, commonv1.STATUS_SUCCESSFUL)
+		periodStart := periodEndOf(t, e.current(t))
+
+		e.rail.setDropPublish(true)
+		_, err := e.renewals.ProcessSubscription(e.ctx, e.sub.GetID())
+		require.Error(t, err)
+		require.Empty(t, e.rail.charges())
+		assert.Empty(t, e.events.ofType(models.SubscriptionEventPastDue), "an unconfirmed raise is no decline")
+		require.NotNil(t, e.trustage.activeReminder(e.sub.GetID()), "the last attempt is awaited")
+		recorded, _ := e.current(t).Data[models.SubDataLastRenewPromptID].(string)
+
+		e.rail.setDropPublish(false)
+		done := e.run(t)
+		assert.Equal(t, "renewed", done.Action)
+		assert.Equal(t, []string{recorded}, e.rail.charges(), "the same prompt, charged once")
+		e.requirePaidOnce(t, periodStart)
 	})
 }

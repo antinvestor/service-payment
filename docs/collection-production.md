@@ -177,7 +177,9 @@ Recurring (card on file): on a prompt that pays a subscription
 for a payment that completed later, its webhook) creates the Paysafe
 customer named after the prompt (`merchantCustomerId` = prompt id, so a
 redelivery finds it and its saved card) and turns the single-use handle
-into a multi-use handle. `paysafe_card_on_file` records `saved`, `pending`
+into a multi-use handle. A webhook that arrives before the worker reported a
+card-keeping payment is answered 503, so the worker's report, which carries
+the card, is the one recorded. `paysafe_card_on_file` records `saved`, `pending`
 or `failed` (with `paysafe_card_on_file_error`: e.g. the single-use handle
 expired, 15 minutes after Paysafe.js issued it). The success status carries `payment_method_id` =
 `<multi-use token>:<initial payment id>` and `customer_id`, which checkout
@@ -188,8 +190,13 @@ charged as RECURRING/SUBSEQUENT with the initial payment id, no payer
 present. Billing names each attempt's prompt before raising it
 (`lastRenewPromptID` on the subscription); a retry on the same invoice first
 reads that prompt: paid → the renewal is recorded from it, still charging →
-no new charge, never raised → raised under the same id, declined → a new
-charge. A last attempt still charging is checked hourly until it ends.
+no new charge, never raised or never answered by its integration (QUEUED) →
+raised under the same id (the payment service sends an unanswered
+saved-card prompt on again; Paysafe charges a prompt id once), declined → a
+new charge. A raise that may have landed (an unavailable payment service) is
+not a decline. A last attempt still charging is checked hourly, for at most
+72 hours; then the subscription is past due and the charge is left to
+reconciliation.
 Without a kept card, renewals fall back to the reminder and pay link.
 
 | Variable | Purpose |

@@ -224,10 +224,10 @@ the credit notes reach the invoice total for a subscription invoice.
   `payment_record` permission, are printed "recorded payment", and are
   counted separately so they are never mistaken for money the platform
   saw.
-- **Revenue recognition** (AR, revenue, tax payable accounts) is not in the
-  ledger today; the core posts cash into suspense. Moving suspense to
-  revenue/tax-payable on invoice payment is an owner decision (§10), not
-  part of this work.
+- **Revenue recognition**: the core posts cash into suspense. Per the owner
+  decision (§10.1), the payment core / ledger side moves a paid invoice's
+  money from suspense to revenue and VAT payable, driven by billing's
+  `invoice.paid` event (amount and tax summary). Billing does not post.
 
 ## 4. Numbering
 
@@ -262,17 +262,19 @@ the credit notes reach the invoice total for a subscription invoice.
   receipt and credit note, from the issued row plus its snapshots. English
   templates. Print CSS so "Save as PDF" in a browser is a faithful copy.
 - **PDF**: generated server-side from the same data with a pure-Go PDF
-  library (no headless browser in the pod). Phase 2 ships HTML; PDF is the
-  next step (owner decision on library and layout fidelity, §10).
+  library (no headless browser in the pod). Phase 2 ships HTML first,
+  then PDF in pure Go (§10.4).
 - **Branding**: the issuer snapshot is taken from the partition's tenancy
   properties (`branding_name`, `branding_logo_url`, `branding_primary_colour`,
   `support_email`, `support_url`) — the same keys and validation as the
   hosted checkout page — plus new legal keys `legal_name`,
   `legal_address`, `tax_id` (e.g. KRA PIN), `billing_invoice_footer`.
-  The presentation resolver moves from `apps/checkout` to a shared `pkg/`
-  package so checkout and billing read one source.
-- **Hosted URL**: `GET https://<public host>/d/<document id>.<secret>`
-  serves one document. The document id is not secret; the secret is a
+  Once the checkout redesign has merged, its presentation resolver moves
+  from `apps/checkout` to a shared `pkg/` package, so checkout and billing
+  read one source. Until then billing reads the same keys itself.
+- **Hosted URL**: `GET https://pay.stawi.org/d/<document id>.<secret>`
+  serves one document. `pay.stawi.org` is the hosted checkout's host; the
+  gateway routes the `/d/` path prefix to billing, which renders the page. The document id is not secret; the secret is a
   random 32-character capability (`util` generator) stored hashed. The
   handler looks the document up by id under a narrow, read-only system
   principal for document pages (documents live under partition RLS and the
@@ -366,7 +368,7 @@ rendering, delivery, hosted URL) ships first.
   (`pending`, `signed`, `failed`, `not_required`) and `fiscal_ref` / QR
   payload on the document, and re-rendering with them. Partitions opt in
   with `fiscalisation = etims` plus their eTIMS credentials. **Not built**:
-  it needs an owner decision (§10).
+  eTIMS comes when a seller needs it (§10.2).
 
 ## 8. How each product uses it
 
@@ -455,33 +457,24 @@ per payment under replayed settlement, credit-note total caps and their
 ledger reversal ids, tenancy isolation of documents and hosted tokens,
 and HTML escaping of every product-supplied string.
 
-## 10. Owner decisions
+## 10. Owner decisions (recorded 2026-12-03)
 
-1. **Revenue and tax accounts in the ledger.** Today the core books cash
-   to `suspense`; nothing moves it to revenue or VAT payable when an
-   invoice is paid. Should billing (or the core, on billing's event) post
-   `DR suspense / CR revenue (+ CR VAT payable)` per receipt? This is the
-   "who posts" question the ledger audit owns.
-2. **KRA eTIMS.** Which sellers need it first (Stawi itself? commerce
-   sellers that are VAT-registered?), OSCU vs VSCU integration, and who
-   holds the device credentials. The design leaves a `Fiscaliser` step;
-   nothing is built.
-3. **Tax rates source.** Products supply rates per line (current design),
-   or billing keeps a per-partition tax table (VAT 16%, exempt, zero-rated)
-   that products reference by code?
-4. **PDF.** Pure-Go generation (small, no browser, simpler layouts) versus
-   a rendering service (pixel-identical to HTML). Recommendation: pure Go.
-5. **Number format and reset.** `INV-2026-000123`, yearly reset,
-   overridable prefix per partition — confirm, or a continuous series.
-6. **Part payments.** Allow `PARTIALLY_PAID` for any issuer, or only when a
-   partition enables B2B terms? (Commerce instalments need it.)
-7. **Customer-facing hosted documents.** Public host name for the hosted
-   document URL (billing's own public route vs the checkout host
-   `pay.…/d/<token>`), and how long tokens live (recommendation: no fixed expiry;
-   revocable, rotated on revoke).
-8. **Retention and erasure.** Issued documents are immutable and hold
-   customer name and address. Proposed: keep for 7 years (Kenyan tax
-   records), and answer an erasure request by revoking the hosted URL and
-   stopping delivery, not by editing the document.
-9. **Supplier bills (procurement).** Bring payables into billing later
-   (`direction = payable`) or keep them in procurement.
+1. **Revenue and VAT payable.** When an invoice is paid, the money moves
+   from `suspense` to revenue and VAT payable in the ledger. The payment
+   core / ledger side posts it, coordinated with the ledger audit.
+   **Billing still never posts**: it publishes the paid invoice with its
+   tax summary, and the receipt references the posting.
+2. **KRA eTIMS: later**, when a seller needs it. Only the `Fiscaliser`
+   plug-in point (`fiscal_status`, `fiscal_ref`) is kept now.
+3. **Tax rates** are supplied per line by the product. A per-partition tax
+   table comes later.
+4. **PDF** is generated in pure Go.
+5. **Numbering**: `INV` / `RCT` / `CRN`-`YYYY`-`NNNNNN`, reset yearly, and
+   each partition can override the prefix.
+6. **Part payments** are off unless a partition opts in. Commerce
+   instalments opt in.
+7. **Hosted documents** are served on `pay.stawi.org`. Links are
+   revocable, rotated on revoke, and have no fixed expiry.
+8. **Retention** is 7 years. An erasure request revokes the document's
+   links and stops delivery; the document itself is not edited.
+9. **Supplier bills** stay in procurement for now.

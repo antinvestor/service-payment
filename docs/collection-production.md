@@ -62,6 +62,8 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_NAME` | Default lifecycle queue ref | `subscription.lifecycle` |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI` | Queue URI product apps subscribe to | `nats://…` / `mem://…` |
 | `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Polar) | `{"polar":"nats://…/polar.subscriptions.dequeue"}` |
+| `BILLING_RENEWAL_DEFAULT_ROUTE` | Route that charges a card kept on file at renewal; empty = no silent card renewals | empty (`paysafe` when enabled) |
+| `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS` | Renew a subscription last paid by mobile money through Fincra with a PIN request on the payer's phone ([below](#renewal-by-mobile-money-fincra)) | `false` |
 
 ### Yellow Card (`apps/integrations/yellowcard`) — dormant
 
@@ -92,9 +94,15 @@ See [provider-subscriptions.md](./provider-subscriptions.md) for the flow,
 plan configuration, billing's `SyncProviderSubscription` RPC and the
 `provider_subscription_sync` grant.
 
-### Fincra (`apps/integrations/fincra`) — card provider
+### Fincra (`apps/integrations/fincra`) — card and mobile money
 
-Checkout's default `card` method routes here (Fincra's hosted payment page).
+Checkout's default `card` method routes here (Fincra's hosted payment page);
+mobile money reaches it through a `CHECKOUT_METHODS` entry
+([Enabling payments](#enabling-payments-checkout-routes-and-methods)), and
+billing's mobile money renewals push a PIN request through it
+([Renewal by mobile money](#renewal-by-mobile-money-fincra)). Fincra stays
+disabled in production until `FINCRA_SECRET_KEY` (and the other account
+settings) are provided: without them prompts fail `CREDENTIALS_ERROR`.
 Run the sandbox checklist in the guide before production traffic.
 
 See [fincra-integration.md](./fincra-integration.md) for full setup.
@@ -108,7 +116,9 @@ Docs: [docs.fincra.com](https://docs.fincra.com/docs/getting-started).
 | `FINCRA_ENVIRONMENT` | `sandbox` or `production` |
 | `FINCRA_COLLECTION_MODE` | `checkout` (hosted page, default) or `direct` (direct charge) |
 | `FINCRA_FEE_BEARER` | `business` (default) or `customer` |
-| `FINCRA_WEBHOOK_BASE_URL` | Public URL for direct-charge `webhookUrl` |
+| `FINCRA_WEBHOOK_BASE_URL` | Public URL for direct-charge `webhookUrl` (required for mobile money renewals) |
+| `FINCRA_FALLBACK_CUSTOMER_EMAIL` | Customer email when the prompt has none (required for mobile money renewals: billing sends none) |
+| `FINCRA_CHARGE_OPERATORS` | Network or currency → operator code for direct mobile money charges, e.g. `{"KES":"MPESA"}` (default: detected from the number) |
 | `QUEUE_FINCRA_PROMPT_URI` | Must be the `fincra` entry in `INITIATE_PROMPT_ROUTE_URIS` |
 | `QUEUE_FINCRA_PAYMENT_URI` | Must be the `uri` of the partition's `tx` route in `PAYMENT_ROUTES` |
 
@@ -225,6 +235,116 @@ Checkout sends no Content-Security-Policy; a future CSP must allow
 `hosted.test.paysafe.com` in test) and `connect-src` the matching
 `api(.test).paysafe.com` (Paysafe publishes no CSP list; these come from
 Paysafe.js itself).
+
+## Enabling payments: checkout routes and methods
+
+Products open checkout with methods `["card"]` or `["card","mobile_money"]`;
+which provider takes each is deployment configuration. Nothing below is
+enabled in production yet: each option needs its provider's secrets first
+(Fincra: `FINCRA_SECRET_KEY`, `FINCRA_PUBLIC_KEY`, `FINCRA_BUSINESS_ID`,
+`FINCRA_WEBHOOK_SECRET`; Paysafe: `PAYSAFE_API_KEY`,
+`PAYSAFE_SINGLE_USE_TOKEN_KEY`, `PAYSAFE_WEBHOOK_HMAC_KEY`,
+`PAYSAFE_ACCOUNT_IDS`), the route's queue in the payment service's
+`INITIATE_PROMPT_ROUTE_URIS`, and the worker deployed.
+
+**Fincra for card and mobile money.** `CHECKOUT_ROUTES` includes `fincra`, and
+`CHECKOUT_METHODS` maps both keys to it:
+
+```json
+[
+  {"key":"card","name":"Card","route":"fincra","redirect":true,
+   "method_type":"card","currencies":["USD"]},
+  {"key":"mobile_money","name":"M-PESA","route":"fincra","redirect":true,
+   "method_type":"mobile_money","currencies":["KES"],"countries":["KE"],"prefixes":["254"]}
+]
+```
+
+- Card: Fincra's hosted checkout in USD (no card is tokenized or kept, so a
+  card payer renews through the pay link every period).
+- Mobile money: the payer's local currency (M-Pesa is KES only); the payer
+  picks a phone contact on our page and, with `FINCRA_COLLECTION_MODE=checkout`
+  (default), confirms on Fincra's hosted page; with `direct` the PIN request
+  goes straight to the phone. Add a currency/country/prefix set per corridor
+  Fincra enables (e.g. UGX/UG/256), one entry each or one entry listing all.
+- The checkout session records the paid method type and the payer's phone
+  contact id (`paid_method_type`, `paid_contact_id` on `CheckoutSession`),
+  which billing keeps for mobile money renewals.
+
+**Paysafe for card (alternative).** `CHECKOUT_ROUTES` includes `paysafe` and
+the `card` entry points at it
+(`{"key":"card","name":"Card","route":"paysafe","redirect":true,"method_type":"card","currencies":["USD"]}`);
+mobile money can stay on Fincra with the `mobile_money` entry above. With
+`BILLING_RENEWAL_DEFAULT_ROUTE=paysafe`, card payers renew silently on the
+card kept on file.
+
+## Renewal by mobile money (Fincra)
+
+Fincra has no card tokenization, card on file or mandates, but its direct
+mobile money charge pushes a PIN request to a phone with no page. Billing
+uses it to renew a subscription that was paid by mobile money:
+
+1. **What is kept.** When ConfirmPayment settles a subscription invoice
+   (signup or renewal pay link) whose checkout session was paid by
+   `mobile_money` on `fincra` from the payer's profile phone contact,
+   billing keeps on the subscription `renewalMethodType=mobile_money`,
+   `renewalContactId` (the profile contact id, never the number),
+   `renewalRoute=fincra` and `renewalCurrency` (the invoice currency). A later
+   mobile money payment replaces them; a card payment, a guest's typed
+   number or another rail keeps nothing. These keys cannot be set through
+   StartSubscription metadata.
+2. **Renewal.** With `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`, the renew
+   callback issues the renewal invoice and, when there is no card on file
+   on `BILLING_RENEWAL_DEFAULT_ROUTE` and the invoice currency equals
+   `renewalCurrency`, raises a prompt on `fincra`: `recurring=true`,
+   `payment_method_type=mobile_money`, source = the payer's profile and
+   phone contact. The payment service reads the number from the profile as
+   the prompt leaves; the Fincra worker makes a direct charge (in any
+   `FINCRA_COLLECTION_MODE`) keyed by the prompt id, and the payer only
+   enters the PIN.
+3. **Outcome.** The run waits for the charge as for a saved card (attempt
+   recorded on `lastRenewPromptID` before raising):
+   - approved → the invoice is paid, the period advances once,
+     `subscription.billed`;
+   - declined or failed → `subscription.payment_failed`
+     (`lastRenewError=charge_FAILED`): the product sends the reminder and pay
+     link; the next slot of `BILLING_RENEWAL_RETRY_DELAYS_HOURS` pushes again,
+     up to `BILLING_RENEWAL_MAX_ATTEMPTS`;
+   - not approved within the charge wait → `subscription.payment_failed`
+     (`lastRenewError=charge_not_approved`) so the pay link goes out now; the
+     push stays awaited: a late approval is recorded by the next run (never
+     pushed twice), a late decline lets the next slot push again, and a last
+     attempt is checked hourly for up to 72 hours before past due.
+   - the push never reached Fincra (lost publish) → not a decline; the next
+     run raises the same prompt, which the payment service sends on
+     (Fincra charges a prompt id once).
+4. **Falls back to the pay link** (`payment_failed`, `no_saved_instrument`, as
+   before) when the switch is off, the subscription has no mobile money
+   number, or the renewal invoice is in another currency than the number
+   (no conversion: M-Pesa takes KES only; a log line names both currencies).
+   Card payers are unchanged: reminder and pay link every period.
+
+**Enable** (after Fincra is live for collections):
+
+- Fincra grants direct charge access to the business (the API refuses
+  direct charges otherwise; each renewal then fails and falls back to the
+  pay link).
+- Fincra worker: `FINCRA_WEBHOOK_BASE_URL` (direct-charge outcomes arrive by
+  webhook only) and `FINCRA_FALLBACK_CUSTOMER_EMAIL`; optionally pin
+  `FINCRA_CHARGE_OPERATORS` (e.g. `{"KES":"MPESA"}`).
+- Checkout: the `mobile_money` → `fincra` method above, so first payments
+  record the phone contact.
+- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`.
+- Verify in sandbox: a KES subscription paid by mobile money renews with a
+  PIN request to the same number; decline and ignore it once each to see the
+  pay link fall back.
+
+Known limits: operators that ask for an OTP (Ghana) cannot be completed
+off-session and fall back at the charge wait. A payer who pays the pay link
+after `charge_not_approved` and then also approves the late push has paid
+twice: the push's payment is received by the payment service (prompt
+SUCCESSFUL, ledger receipt) but applied to no invoice, so it must be
+refunded from the Fincra dashboard. Billing's charge wait is 45 seconds;
+an M-Pesa push normally expires within about a minute.
 
 ## Subscription external-entity integration
 
@@ -530,7 +650,9 @@ worker:
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
 each renewal sends the payer to the hosted page. A provider that keeps cards
 on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
-`BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Provider-managed plans
+`BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Mobile money renewals on Fincra
+(`RecurringPush` in its descriptor) are a separate switch,
+`BILLING_RENEWAL_MOBILE_MONEY_PROMPTS`. Provider-managed plans
 (Polar) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 

@@ -166,7 +166,8 @@ func main() {
 	}
 	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL)
 
-	// Payment + profile clients for silent COF renewals (token charges on BILLING_RENEWAL_DEFAULT_ROUTE).
+	// Payment + profile clients for off-session renewals (card on file on
+	// BILLING_RENEWAL_DEFAULT_ROUTE; mobile money pushes when enabled).
 	paymentCli, paymentErr := setupPaymentClient(ctx, cfg)
 	if paymentErr != nil {
 		log.WithError(paymentErr).Warn("payment client unavailable — COF renewals disabled until configured")
@@ -183,6 +184,10 @@ func main() {
 		cfg.RenewalRetryDelaysCSV,
 		cfg.RenewalDefaultRoute,
 	)
+	renewalCfg.MobileMoneyPrompts = cfg.RenewalMobileMoneyPrompts
+	if renewalCfg.MobileMoneyPrompts {
+		log.Info("renewals push a PIN request to the payer's saved mobile money number (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS)")
+	}
 
 	// Per-entity Trustage one-shots (renew per subscription, settle per invoice).
 	var renewalScheduler business.RenewalScheduler = business.NoopRenewalScheduler{}

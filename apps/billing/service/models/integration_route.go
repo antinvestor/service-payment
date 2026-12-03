@@ -60,6 +60,15 @@ const (
 	SubDataPaymentMethodID    = "paymentMethodId"
 	SubDataProviderCustomerID = "providerCustomerId"
 	SubDataPaymentProvider    = "paymentProvider"
+	// Mobile money renewal instrument, kept from the last payment of a
+	// subscription invoice by mobile money on a route that pushes a saved
+	// number off-session (Fincra): the payer's phone contact id on their
+	// profile (never the number), the route, and the currency it was paid
+	// in. Renewals push the PIN request to that phone when enabled.
+	SubDataRenewalMethodType = "renewalMethodType"
+	SubDataRenewalRoute      = "renewalRoute"
+	SubDataRenewalContactID  = "renewalContactId"
+	SubDataRenewalCurrency   = "renewalCurrency"
 	// CancelAtPeriodEnd mirrors product soft-cancel: skip rebill, expire after EndAt.
 	SubDataCancelAtPeriodEnd = "cancelAtPeriodEnd"
 	// Renewal bookkeeping (JSON-friendly strings / numbers).

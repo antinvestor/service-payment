@@ -47,7 +47,9 @@ type promptHandler struct {
 // In checkout mode (the default) it creates a Fincra hosted checkout and
 // hands the payer its link. In direct mode it starts a direct charge: mobile
 // money prompts the payer's phone (asking checkout for an OTP when the
-// operator needs one) and bank transfer returns an account to pay into.
+// operator needs one) and bank transfer returns an account to pay into. A
+// recurring mobile money prompt (a subscription renewal on a saved number)
+// is always a direct charge: nobody is at a page to use a hosted checkout.
 // Prompt ids are Fincra references, so a redelivered prompt finds the
 // existing checkout or charge instead of creating another.
 func NewPromptHandler(
@@ -134,6 +136,15 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	method := collectionMethod(extra)
+	if method == client.ChargeTypeMobileMoney && isOffSession(extra) {
+		// A recurring charge of a saved number (billing's renewal) has no
+		// payer at a page: whatever the collection mode, the PIN request
+		// goes straight to the phone.
+		if phone == "" {
+			return h.fail(ctx, promptID, "", "invalid_customer", failureExtras(failureMissingPhone, ""))
+		}
+		return h.directCharge(ctx, job, method)
+	}
 	if creds.ResolveCollectionMode() == client.CollectionModeDirect && method != client.ChargeTypeCard &&
 		(method != client.ChargeTypeMobileMoney || phone != "") {
 		return h.directCharge(ctx, job, method)
@@ -142,6 +153,12 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	// provider-hosted methods to email-only payers), go to the hosted page,
 	// which asks for the phone itself.
 	return h.hostedCheckout(ctx, job, method)
+}
+
+// isOffSession reports a recurring prompt: a saved instrument charged with
+// no payer present.
+func isOffSession(extra *structpb.Struct) bool {
+	return strings.EqualFold(extraString(extra, collection.ExtraRecurring), "true")
 }
 
 // --- hosted checkout ---

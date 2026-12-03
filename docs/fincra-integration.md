@@ -31,6 +31,8 @@ Checkout / Billing
                                        OTP operators → next_action=requires_otp
                         bank_transfer → account details (bank_* extras)
                         card → hosted checkout (direct card needs PCI-DSS)
+       any mode, recurring mobile money (billing's renewal on a saved number):
+                      POST /checkout/charges → PIN request on the phone, no page
   → StatusUpdate(IN_PROCESS | FAILED)
   → webhook (HMAC-SHA512 "signature") → re-read from Fincra by our reference
   → StatusUpdate(SUCCESSFUL | FAILED)
@@ -161,6 +163,16 @@ named settings connection as before.
   delivers again.
 - In direct mode a mobile money prompt without a phone (a payer known only by
   email) goes to the hosted checkout, which asks for the phone.
+- A recurring mobile money prompt (`recurring=true`,
+  `payment_method_type=mobile_money`: billing renewing a subscription on the
+  payer's saved number) is a direct charge in every collection mode: nobody
+  is at a page to use a hosted checkout. Without a number it fails
+  (`MISSING_PHONE_NUMBER`). It needs Fincra's direct charge access,
+  `FINCRA_WEBHOOK_BASE_URL` (the outcome arrives only by webhook) and
+  `FINCRA_FALLBACK_CUSTOMER_EMAIL` (billing sends no email). Operators that
+  ask for an OTP (Ghana) cannot be completed off-session: such a renewal
+  ends at billing's charge wait and falls back to the pay link. See
+  [collection-production.md](./collection-production.md#renewal-by-mobile-money-fincra).
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes
   neither a per-request `webhookUrl` nor `metadata`. A Fincra account's payout
   results are therefore recorded under the tenancy (and `connection`) on that
@@ -251,8 +263,10 @@ Add the checkout method:
 - [ ] Egress IP whitelisted (no `0.0.0.0` wildcard)
 - [ ] `FINCRA_ENVIRONMENT=production`, `FINCRA_BUSINESS_ID` set
 - [ ] Live dashboard webhook URL set with `tenant_id` / `partition_id`
-- [ ] `FINCRA_WEBHOOK_BASE_URL` set if `FINCRA_COLLECTION_MODE=direct`
+- [ ] `FINCRA_WEBHOOK_BASE_URL` set if `FINCRA_COLLECTION_MODE=direct` or
+      billing's `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`
       (direct charge access granted by Fincra)
+- [ ] `FINCRA_FALLBACK_CUSTOMER_EMAIL` set if mobile money renewals are on
 - [ ] `INITIATE_PROMPT_ROUTE_URIS` includes `fincra`
 - [ ] `PAYMENT_ROUTES` declares the partition's `tx` route with `uri` = `QUEUE_FINCRA_PAYMENT_URI`
 - [ ] Operator codes verified in sandbox; pinned in `FINCRA_CHARGE_OPERATORS` /

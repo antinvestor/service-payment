@@ -83,6 +83,13 @@ type BillingConfig struct {
 	// (card-on-file) silently. Empty turns silent renewals off: every
 	// renewal asks the payer to pay on the hosted payment page.
 	RenewalDefaultRoute string `env:"BILLING_RENEWAL_DEFAULT_ROUTE"`
+	// RenewalMobileMoneyPrompts renews a subscription last paid by mobile
+	// money through Fincra by pushing a PIN request to the payer's phone
+	// (a direct charge on the saved number, in the number's currency only).
+	// Declined, failed or not approved within the charge wait, the renewal
+	// falls back to subscription.payment_failed and the pay link. Off (the
+	// default): every such renewal goes to the pay link.
+	RenewalMobileMoneyPrompts bool `envDefault:"false" env:"BILLING_RENEWAL_MOBILE_MONEY_PROMPTS"`
 
 	// InternalAdminToken lets operators call
 	// POST /_internal/billing/subscriptions/{id}/renew and

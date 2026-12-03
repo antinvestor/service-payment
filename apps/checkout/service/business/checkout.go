@@ -1010,6 +1010,14 @@ func (b *CheckoutBusiness) Pay(
 	}
 	session.Metadata["_method"] = in.MethodKey
 	session.Metadata["_route"] = method.Route
+	session.Metadata[MetaPaidMethodType] = method.ResolvedMethodType()
+	// The phone contact this attempt pays from (billing renews a mobile
+	// money subscription on it); a card or guest attempt has none.
+	if resolved.Kind == contactKindPhone && contactID != "" {
+		session.Metadata[MetaPaidContactID] = contactID
+	} else {
+		delete(session.Metadata, MetaPaidContactID)
+	}
 	if contactID != "" {
 		session.Metadata["_contact_id"] = contactID
 	}
@@ -1684,6 +1692,14 @@ func sessionTenancy(ctx context.Context, session *models.CheckoutSession) contex
 // MetaFailureCode is the session metadata key holding the failure_code of
 // the current prompt when it failed.
 const MetaFailureCode = "_failure_code"
+
+// MetaPaidMethodType and MetaPaidContactID record the latest attempt's
+// instrument class and payer phone contact id (CheckoutSession
+// paid_method_type / paid_contact_id).
+const (
+	MetaPaidMethodType = "_method_type"
+	MetaPaidContactID  = "_paid_contact_id"
+)
 
 // FailureCodeProviderUnavailable is the failure_code a rail reports when
 // its provider account is not configured (Fincra CREDENTIALS_ERROR): the

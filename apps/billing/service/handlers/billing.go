@@ -582,7 +582,11 @@ func (s *BillingServer) RecordPayment(
 	ctx context.Context,
 	req *billingv1.RecordPaymentRequest,
 ) (*billingv1.RecordPaymentResponse, error) {
-	inv, err := s.Invoice.RecordPayment(ctx, req.GetId())
+	// The released API carries only the invoice id: the full outstanding
+	// amount, received off-platform.
+	inv, _, err := s.Invoice.RecordPayment(ctx, req.GetId(), business.PaymentEvidence{
+		Kind: models.ReceiptKindRecorded,
+	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}

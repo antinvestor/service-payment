@@ -24,10 +24,12 @@ import (
 // Invoice represents a billing invoice (immutable after issuance).
 type Invoice struct {
 	data.BaseModel
-	BillingRunID    string            `gorm:"type:varchar(50);not null;index"        json:"billing_run_id"`
-	ProfileID       string            `gorm:"type:varchar(100);not null;index"       json:"profile_id"`
-	SubscriptionID  string            `gorm:"type:varchar(50);not null;index"        json:"subscription_id"`
-	InvoiceNumber   string            `gorm:"type:varchar(100);not null;uniqueIndex" json:"invoice_number"`
+	BillingRunID   string `gorm:"type:varchar(50);not null;index"        json:"billing_run_id"`
+	ProfileID      string `gorm:"type:varchar(100);not null;index"       json:"profile_id"`
+	SubscriptionID string `gorm:"type:varchar(50);not null;index"        json:"subscription_id"`
+	// InvoiceNumber is unique per partition (migration 20261204): drafts
+	// carry a provisional INV-<id>, issued invoices INV-YYYY-NNNNNN.
+	InvoiceNumber   string            `gorm:"type:varchar(100);not null;index"       json:"invoice_number"`
 	State           string            `gorm:"type:varchar(50);not null"              json:"state"`
 	Currency        string            `gorm:"type:varchar(10);not null"              json:"currency"`
 	SubtotalAmount  *decimalx.Decimal `gorm:"type:numeric(29,9);not null"            json:"subtotal_amount"`
@@ -43,6 +45,36 @@ type Invoice struct {
 	CatalogSnapshot data.JSONMap      `gorm:"type:jsonb"                             json:"catalog_snapshot"`
 	Data            data.JSONMap      `gorm:"type:jsonb;index:,gin:jsonb_path_ops"   json:"data"`
 	Lines           []*InvoiceLine    `gorm:"foreignKey:InvoiceID"                   json:"lines,omitempty"`
+
+	// Customer contact (profile service) the documents are delivered to.
+	ContactID string `gorm:"type:varchar(100);index" json:"contact_id"`
+	// SourceType / SourceRef: the calling product's reference for a product
+	// invoice (an order, a purchase). Empty for subscription invoices.
+	// Unique per partition when set (migration 20261204).
+	SourceType string `gorm:"type:varchar(50);not null;default:''"  json:"source_type"`
+	SourceRef  string `gorm:"type:varchar(100);not null;default:''" json:"source_ref"`
+
+	TaxAmount *decimalx.Decimal `gorm:"type:numeric(29,9)" json:"tax_amount"`
+	// AmountPaid / AmountCredited are the sums of the invoice's receipts and
+	// credit notes. They only change by atomic increments in the transaction
+	// that writes the receipt or credit note.
+	AmountPaid     *decimalx.Decimal `gorm:"type:numeric(29,9);not null;default:0" json:"amount_paid"`
+	AmountCredited *decimalx.Decimal `gorm:"type:numeric(29,9);not null;default:0" json:"amount_credited"`
+	// Overpaid marks an invoice that received more than its total (a second
+	// payment of the same invoice); the issuer refunds the excess.
+	Overpaid bool `gorm:"not null;default:false" json:"overpaid"`
+
+	// PaymentTermsDays is the issue-to-due period; nil means the default.
+	PaymentTermsDays *int `gorm:"type:integer" json:"payment_terms_days"`
+
+	// IssuerSnapshot / CustomerSnapshot are frozen at issue so an issued
+	// document always renders the same (see DocumentIssuer).
+	IssuerSnapshot   data.JSONMap `gorm:"type:jsonb" json:"issuer_snapshot"`
+	CustomerSnapshot data.JSONMap `gorm:"type:jsonb" json:"customer_snapshot"`
+
+	// Fiscalisation (e.g. KRA eTIMS) outcome; empty until a fiscaliser runs.
+	FiscalStatus string `gorm:"type:varchar(20);not null;default:''" json:"fiscal_status"`
+	FiscalRef    string `gorm:"type:varchar(100);not null;default:''" json:"fiscal_ref"`
 }
 
 // InvoiceLine represents a line item on an invoice.

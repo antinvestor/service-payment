@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
+	"github.com/antinvestor/service-payments/apps/checkout/service/web"
 )
 
 // Partition colour themes are served as a stylesheet whose URL carries the
@@ -64,7 +65,7 @@ func themePath(p business.Presentation) string {
 	if !themeKeyRe.MatchString(key) {
 		return ""
 	}
-	return "/theme/" + key + ".css"
+	return "/theme/" + key + ".css?v=" + web.AssetVersion
 }
 
 // HandleTheme serves the colour tokens for /theme/{key}.css.

@@ -100,7 +100,7 @@ func TestTenantPage_BrandingIsAppliedAndEscaped(t *testing.T) {
 	assert.NotContains(t, body, "<b>CV</b>")
 	assert.NotContains(t, body, "<script>alert(1)</script>", "item name is escaped")
 	assert.Contains(t, body, `src="https://assets.stawicv.com/logo.svg"`)
-	assert.Contains(t, body, `href="/theme/1d4ed8fde68a.css"`, "partition theme stylesheet is linked")
+	assert.Contains(t, body, `href="/theme/1d4ed8fde68a.css?v=`, "partition theme stylesheet is linked")
 	assert.Contains(t, body, "KES</span> <span class=\"amount-num\">1 500</span>", "whole KES amount, French grouping")
 	assert.Contains(t, body, "mailto:help@stawicv.com")
 	assert.NotContains(t, body, " style=", "no inline styles")
@@ -108,7 +108,8 @@ func TestTenantPage_BrandingIsAppliedAndEscaped(t *testing.T) {
 
 	csp := rec.Header().Get("Content-Security-Policy")
 	assert.Contains(t, csp, "https://assets.stawicv.com")
-	assert.Contains(t, csp, "frame-ancestors 'none'")
+	assert.Contains(t, csp, "frame-ancestors 'self'")
+	assert.Equal(t, "SAMEORIGIN", rec.Header().Get("X-Frame-Options"), "only our own 3-D Secure frame may show the page")
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "strict-origin", rec.Header().Get("Referrer-Policy"))
 }
@@ -160,6 +161,9 @@ func TestPageStates_RenderTheirScreens(t *testing.T) {
 		s.PromptID = "prompt-1"
 		s.Metadata = map[string]any{"_next_action": "requires_otp"}
 	})
+	h.addTenantSession("st-otp-nojs", "", models.SessionStatusProcessing, func(s *models.CheckoutSession) {
+		s.Metadata = map[string]any{"_next_action": "requires_otp"}
+	})
 	h.addTenantSession("st-failed", "", models.SessionStatusFailed, func(s *models.CheckoutSession) {
 		s.Metadata = map[string]any{business.MetaFailureCode: "INSUFFICIENT_BALANCE"}
 	})
@@ -177,6 +181,7 @@ func TestPageStates_RenderTheirScreens(t *testing.T) {
 		{"/c/st-pending", "pay", 200, []string{`id="pay-form"`, "How would you like to pay?", "Pay KES 1,500"}, nil},
 		{"/c/st-pending?cancelled=1", "pay", 200, []string{"banner info", "Payment cancelled"}, nil},
 		{"/c/st-processing", "confirm", 200, []string{`data-poll="/c/st-processing/status"`, `id="auth-otp" class="step auth-step"`, `id="step-waiting"`}, []string{`id="auth-otp" class="step auth-step hidden"`}},
+		{"/c/st-otp-nojs", "confirm", 200, []string{`id="auth-otp"`}, []string{`http-equiv="refresh"`}},
 		{"/c/st-failed", "pay", 200, []string{"Payment failed", "not enough balance", `role="alert"`}, nil},
 		{"/c/st-done", "done", 200, []string{"Payment successful", "INV-2041", "KES 1,500", "Receipt"}, nil},
 		{"/c/st-expired", "gone", 200, []string{"This link has expired"}, []string{"1,500"}},

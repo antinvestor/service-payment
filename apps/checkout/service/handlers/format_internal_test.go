@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,7 +107,7 @@ func TestContentSecurityPolicy_CoversProvidersAndLogo(t *testing.T) {
 		"default-src 'none'",
 		"script-src 'self' https://hosted.paysafe.com",
 		"img-src 'self' data: https://assets.stawicv.com",
-		"frame-ancestors 'none'",
+		"frame-ancestors 'self'",
 		"form-action 'self'",
 		"base-uri 'none'",
 	} {
@@ -114,4 +115,10 @@ func TestContentSecurityPolicy_CoversProvidersAndLogo(t *testing.T) {
 	}
 	assert.NotContains(t, csp, "script-src 'self' 'unsafe-inline'")
 	assert.NotContains(t, contentSecurityPolicy("javascript:alert(1)"), "javascript")
+}
+
+func TestThemePath_PrimaryOnlyPartitionGetsATheme(t *testing.T) {
+	p := business.Presentation{Primary: "#ffd000", Custom: true}
+	assert.Contains(t, themePath(p), "/theme/ffd000ffd000.css?v=")
+	assert.Empty(t, themePath(business.Presentation{Primary: "#0f8534"}), "house colours need no theme")
 }

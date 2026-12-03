@@ -164,6 +164,7 @@ func TestPresentationFromPartition_ValidatesTenantValues(t *testing.T) {
 			check: func(t *testing.T, p business.Presentation) {
 				assert.Equal(t, "#ffd000", p.Primary)
 				assert.Empty(t, p.Accent, "the house accent is not kept for another primary")
+				assert.Equal(t, "ffd000ffd000", p.ThemeKey(), "a primary alone still yields a full theme key")
 			},
 		},
 		{

@@ -59,11 +59,20 @@
   }
 
   // Plain forms (PIN / OTP): one submission per page view.
-  Array.prototype.forEach.call(doc.querySelectorAll('form[data-step-form]'), function (form) {
+  var stepForms = doc.querySelectorAll('form[data-step-form]');
+  Array.prototype.forEach.call(stepForms, function (form) {
     form.addEventListener('submit', function (ev) {
       if (form.dataset.sent === '1') { ev.preventDefault(); return; }
       form.dataset.sent = '1';
       setBusy(form.querySelector('button[type="submit"]'), true);
+    });
+  });
+  // Back/forward cache: a restored page must be usable again.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    Array.prototype.forEach.call(stepForms, function (form) {
+      form.dataset.sent = '';
+      setBusy(form.querySelector('button[type="submit"]'), false);
     });
   });
 
@@ -279,6 +288,17 @@
     authOpened = url;
     if (kind === 'page') {
       // A provider's hosted page: the payer finishes there and returns here.
+      // Once per tab: a payer who comes Back gets a link instead of being
+      // bounced to the provider again (and can still cancel).
+      var key = 'co-left:' + url;
+      var left = false;
+      try { left = sessionStorage.getItem(key) === '1'; sessionStorage.setItem(key, '1'); } catch (e) { /* private mode */ }
+      var link = $('continue-link');
+      if (left && link) {
+        link.href = url;
+        show(link, true);
+        return;
+      }
       leaving = true;
       poller.stop();
       location.assign(url);
@@ -351,7 +371,8 @@
           if (!data) return;
           failures = 0;
           show($('net-status'), false);
-          var sig = JSON.stringify(data);
+          // expires_in ticks down on every poll: it is not a change.
+          var sig = JSON.stringify(Object.assign({}, data, { expires_in: 0 }));
           delay = sig === last ? Math.min(MAX, Math.round(delay * 1.4)) : MIN;
           last = sig;
           apply(data);

@@ -16,7 +16,7 @@
   {{- if .RedirectURL}}
   <meta http-equiv="refresh" content="4;url={{.RedirectURL}}">
   {{- end}}
-  {{- if .PollURL}}
+  {{- if and .PollURL (ne .NextAction "requires_pin") (ne .NextAction "requires_otp")}}
   <noscript><meta http-equiv="refresh" content="6"></noscript>
   {{- end}}
 </head>

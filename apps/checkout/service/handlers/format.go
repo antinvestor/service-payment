@@ -61,6 +61,9 @@ func formatAmount(amount, currency, lang string) (Amount, bool) {
 		return Amount{}, false
 	}
 	cents := (int64(nanos) + nanosPerCent/2) / nanosPerCent
+	const centsPerUnit = 100
+	units += cents / centsPerUnit
+	cents %= centsPerUnit
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	group, decimal := ",", "."
 	if lang == "fr" {

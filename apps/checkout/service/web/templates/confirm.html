@@ -19,6 +19,7 @@
         <div class="pulse" aria-hidden="true"><span></span></div>
         <h2 id="confirm-title" class="step-title">{{t .Lang "waiting_title"}}</h2>
         <p class="step-hint">{{t .Lang "waiting_hint"}}</p>
+        <a class="btn btn-primary btn-block hidden" id="continue-link" href="#"><span class="btn-label">{{t .Lang "continue"}}</span>{{template "icon_arrow"}}</a>
         <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>
       </div>
 

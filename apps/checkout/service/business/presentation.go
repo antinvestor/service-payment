@@ -96,7 +96,12 @@ func (p Presentation) ThemeKey() string {
 	if !p.Custom {
 		return ""
 	}
-	return strings.ToLower(strings.TrimPrefix(p.Primary, "#") + strings.TrimPrefix(p.Accent, "#"))
+	accent := p.Accent
+	if accent == "" {
+		// No accent of its own: the theme derives a readable one.
+		accent = p.Primary
+	}
+	return strings.ToLower(strings.TrimPrefix(p.Primary, "#") + strings.TrimPrefix(accent, "#"))
 }
 
 // ReturnAllowed reports whether rawURL may be used as a return or cancel

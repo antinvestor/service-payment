@@ -83,7 +83,8 @@ func contentSecurityPolicy(logoURL string) string {
 		"frame-src " + joinUnique(frame),
 		"form-action 'self'",
 		"base-uri 'none'",
-		"frame-ancestors 'none'",
+		// Our own 3-D Secure frame comes back to /c/{ref}: only we may frame it.
+		"frame-ancestors 'self'",
 		"manifest-src 'self'",
 	}
 	return strings.Join(directives, "; ")
@@ -106,7 +107,7 @@ func setPageSecurityHeaders(h http.Header, cfg *config.CheckoutConfig, logoURL s
 		h.Set("Content-Security-Policy-Report-Only", contentSecurityPolicy(logoURL))
 	default:
 		h.Set("Content-Security-Policy", contentSecurityPolicy(logoURL))
-		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
 	}
 }
 

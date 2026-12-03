@@ -345,6 +345,7 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .step-waiting { text-align: center; padding: 0.75rem 0 0.25rem; }
 .step-title { font-size: 1.25rem; margin-bottom: 0.5rem; }
 .step-hint { color: var(--ink-3); font-size: 0.95rem; max-width: 34ch; margin: 0 auto; }
+#continue-link { margin-top: 1.25rem; }
 .step-note { margin-top: 1rem; font-size: 0.9rem; color: var(--warn); }
 .pulse { position: relative; width: 76px; height: 76px; margin: 0.5rem auto 1.25rem; }
 .pulse::before, .pulse span {

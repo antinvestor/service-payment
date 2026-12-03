@@ -11,7 +11,9 @@ its **tenancy partition properties** say otherwise. The checkout reads them when
 `TENANCY_SERVICE_URI` is set (its service account needs `partition_view` on
 the partitions it serves); lookups are cached
 (`CHECKOUT_PRESENTATION_CACHE_SECONDS`, default 300) and any failure renders
-the house style. There is no tenant-specific code: set properties instead.
+the house style (and, for up to a minute, no return-origin restriction beyond
+http(s): return URLs come only from authenticated product services). There is
+no tenant-specific code: set properties instead.
 
 | Property | Meaning | Validation |
 |---|---|---|
@@ -55,7 +57,7 @@ origins to `providerCSP` (`handlers/security.go`). Nothing else changes.
 default-src 'none'; script-src 'self' <provider scripts>; style-src 'self' 'unsafe-inline';
 img-src 'self' data: <logo origin> <provider images>; font-src 'self';
 connect-src 'self' <provider APIs>; frame-src 'self' https:; form-action 'self';
-base-uri 'none'; frame-ancestors 'none'; manifest-src 'self'
+base-uri 'none'; frame-ancestors 'self'; manifest-src 'self'
 ```
 
 Our markup has no inline script or style; `'unsafe-inline'` in `style-src` is

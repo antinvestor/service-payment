@@ -632,7 +632,7 @@ func (pb *paymentBusiness) StatusUpdate(
 			if err = checkFeeReport(req, entityType, extras); err != nil {
 				return nil, err
 			}
-			return latest.ToAPI(), pb.recordFeeReport(ctx, req, entityType, owner, extras)
+			return latest.ToAPI(), pb.recordFeeReport(ctx, req, entityType, owner, latest, extras)
 		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
 			logger.WithField("entity_type", entityType).
 				Warn("prompt reported successful after it failed; recording the late success")
@@ -694,8 +694,16 @@ func hasExtra(extras data.JSONMap, key string) bool {
 // posts the fee.
 func (pb *paymentBusiness) recordFeeReport(
 	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
-	owner *data.BaseModel, extras data.JSONMap,
+	owner *data.BaseModel, latest *models.Status, extras data.JSONMap,
 ) error {
+	known, err := pb.feeAlreadyRecorded(ctx, req, entityType, latest, extras)
+	if err != nil {
+		return err
+	}
+	if known {
+		// A statement pulled again, a webhook after the worker: one row per fee.
+		return nil
+	}
 	fee := data.JSONMap{}
 	for k, v := range extras {
 		fee[k] = v
@@ -719,6 +727,38 @@ func (pb *paymentBusiness) recordFeeReport(
 	util.Log(ctx).WithField("entity_id", req.GetId()).WithField("entity_type", entityType).
 		Info("fee reported after settlement; recorded for the ledger")
 	return nil
+}
+
+// feeAlreadyRecorded reports whether the success itself or an earlier fee
+// report already holds this fee (same fee id and amount).
+func (pb *paymentBusiness) feeAlreadyRecorded(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
+	latest *models.Status, extras data.JSONMap,
+) (bool, error) {
+	incoming, ok := events.FeeOf(&models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}, "")
+	if !ok {
+		return false, nil
+	}
+	same := func(st *models.Status) bool {
+		held, found := events.FeeOf(st, "")
+		return found && held.FeeID == incoming.FeeID && held.Amount.Equal(incoming.Amount) &&
+			strings.EqualFold(held.Currency, incoming.Currency)
+	}
+	if latest != nil && same(latest) {
+		return true, nil
+	}
+	reports, err := pb.statusRepo.ListByEntity(ctx, req.GetId(), collection.EntityTypeFee)
+	if err != nil {
+		return false, fmt.Errorf("fee reports of %s %s: %w", entityType, req.GetId(), err)
+	}
+	for _, st := range reports {
+		if st.Extra.GetString(collection.ExtraFeeOf) == entityType && same(st) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkLedgerOnlyEntity refuses status updates the core keeps for itself or

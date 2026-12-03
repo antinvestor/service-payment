@@ -364,12 +364,15 @@ func (s *postingSuite) TestSettlement_RefusesCallersAndReportsThatCannotPost() {
 	s.requireNoTransaction(l, tenantA, partitionA, "settlement/"+bare)
 }
 
-// A fee posted before its receipt, on reports naming no provider, lands in
-// the clearing account the receipt then uses (the prompt's route).
+// A fee posted before its receipt (the success is recorded, its postings
+// have not run), on a report naming no provider, lands in the clearing
+// account the receipt then uses: the provider the success named, not the
+// prompt's route.
 func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(100))
+	prompt := s.newPrompt(env, "card_route", "KES", decimalx.NewFromInt64(100))
+	success := s.saveStatusOnly(env, tenantA, partitionA, prompt.ID, data.JSONMap{collection.ExtraProvider: "fincra"})
 	caller := serviceCaller(env.ctx, tenantA, partitionA)
 	early := &pmodels.Status{
 		EntityID: prompt.ID, EntityType: collection.EntityTypeFee,
@@ -382,8 +385,10 @@ func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, early))
 	fee := s.requireTransaction(l, tenantA, partitionA, prompt.ID+"/fee/collection")
 
-	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		data.JSONMap{"entity_type": "prompt"}))
+	// The success's postings run now.
+	replay := *success
+	replay.Version = 0
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, &replay))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	clearing := s.receiptClearing(l, partitionA, prompt.ID, "KES")
 	s.Equal(s.accountID(partitionA, "clr_fincra", "KES"), clearing)
@@ -393,6 +398,16 @@ func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 	}
 	s.True(accounts[clearing], "the fee credits the receipt's clearing account: %v", accounts)
 	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(96))
+
+	// The same fee reported again adds no fee row.
+	report := fincraSuccess(data.JSONMap{collection.ExtraFeeAmount: "4", collection.ExtraFeeCurrency: "KES"})
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, report))
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, report))
+	s.holds(func() bool {
+		rows, err := env.statuses.ListByEntity(partitionMember(env.ctx, tenantA, partitionA), prompt.ID,
+			collection.EntityTypeFee)
+		return err == nil && len(rows) == 1
+	}, "one fee row per fee")
 
 	// A fee report the ledger could never post is refused when made.
 	err := s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,

@@ -196,6 +196,11 @@ const (
 	// ExtraRefundedAmount is the total refunded so far, a major-units decimal
 	// in the prompt's currency (ExtraRefundCurrency).
 	ExtraRefundedAmount = "refunded_amount"
+	// ExtraRefunds lists each refund counted in the summary, once per
+	// refund id: a list of objects with ExtraRefundID, ExtraRefundAmount,
+	// ExtraRefundCurrency and ExtraRefundReason. Products that document
+	// refunds (billing's credit notes) key them on the refund id.
+	ExtraRefunds = "refunds"
 
 	// RefundStatePartial: part of the payment was returned.
 	RefundStatePartial = "partial"

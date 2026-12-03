@@ -97,6 +97,14 @@ func TestSummarizeRefunds(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, want.Equal(got.Refunded), "refunded %s, want %s", got.Refunded, tt.refunded)
 			require.Equal(t, "USD", got.Currency)
+			ids := map[string]bool{}
+			total := decimalx.Zero()
+			for _, r := range got.Refunds {
+				require.False(t, ids[r.ID], "refund %s listed once", r.ID)
+				ids[r.ID] = true
+				total = total.Add(r.Amount)
+			}
+			require.True(t, total.Equal(got.Refunded), "the listed refunds add up to the total")
 		})
 	}
 }
@@ -136,4 +144,17 @@ func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
 	got = status()
 	s.Equal(collection.RefundStateFull, got[collection.ExtraRefundState])
 	s.Equal("10.00", got[collection.ExtraRefundedAmount])
+	refunds, ok := got[collection.ExtraRefunds].([]any)
+	s.Require().True(ok, "each refund is listed")
+	s.Require().Len(refunds, 2, "a redelivered refund is listed once")
+	byID := map[string]map[string]any{}
+	for _, r := range refunds {
+		m, isMap := r.(map[string]any)
+		s.Require().True(isMap)
+		byID[m[collection.ExtraRefundID].(string)] = m
+	}
+	s.Equal("4.00", byID["refund_1"][collection.ExtraRefundAmount])
+	s.Equal("USD", byID["refund_1"][collection.ExtraRefundCurrency])
+	s.Equal(collection.RefundReasonRefund, byID["refund_1"][collection.ExtraRefundReason])
+	s.Equal("6.00", byID["refund_2"][collection.ExtraRefundAmount])
 }

@@ -121,7 +121,7 @@ type collectionBusiness struct {
 	instruments  InstrumentSource    // optional — pins COF on first settle
 	scheduler    RenewalScheduler    // optional — per-sub Trustage renew
 	settleSched  SettlementScheduler // optional — per-invoice Trustage settle
-	refundWatch  time.Duration       // optional — refund checks on paid subscription invoices
+	refundWatch  time.Duration       // optional — refund checks on paid invoices
 	providerSubs PolarSubscriptionBusiness
 	commands     ProviderCommandPublisher
 	obs          *observability.Metrics
@@ -136,8 +136,8 @@ type CollectionOptions struct {
 	ProviderSubscriptions PolarSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
-	// RefundWatchInterval, when positive, keeps a paid subscription
-	// invoice's settle one-shot firing at this cadence for refund checks
+	// RefundWatchInterval, when positive, keeps a paid invoice's settle
+	// one-shot firing for refund checks (nextRefundCheckAt)
 	// (set it only when the settlement processor has a refund watcher).
 	RefundWatchInterval time.Duration
 }
@@ -428,8 +428,8 @@ func (b *collectionBusiness) ConfirmPayment(
 	}
 
 	if invoice.State == models.InvoiceStatePaid {
-		// Paid → no more settlement polls; a watched subscription invoice
-		// keeps its one-shot for refund checks instead.
+		// Paid → no more settlement polls; a watched invoice keeps its
+		// one-shot for refund checks instead.
 		if b.settleSched != nil {
 			if b.refundWatch > 0 {
 				armRefundWatch(ctx, b.settleSched, b.refundWatch, invoice)

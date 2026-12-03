@@ -29,7 +29,7 @@ which decides who posts money to the ledger.
 | Issue | `DRAFT → ISSUED`, sets `issued_at`, `due_at = issued + 30 days` (fixed). Nothing freezes the row afterwards: `UpdateInvoiceTotals` and `Data` patches can still change an issued invoice. | `IssueInvoice` |
 | Payment | `RecordPayment(id)`: `ISSUED → PAID`, `paid_at`. Called from checkout settlement (`SettleFromCheckout`, which checks the session is completed and the amount matches), the renewal sweeper (saved-card charges) and zero-total invoices. No record of *which* payment paid it, beyond `Data.checkoutSessionRef` / `Data.paymentPromptId`. No partial payments. | `checkout_integration.go`, `collection.go`, `renewal_sweeper.go` |
 | Void | Any state but `PAID` → `VOIDED`. | `VoidInvoice` |
-| Refunds | A paid **subscription** invoice is watched; a full refund reported by the payment service marks `Data.subscriptionRefundedAt` once and emits `subscription.refunded`. No document is produced, partial refunds are ignored. | `subscription_refund.go` |
+| Refunds | Every paid invoice (subscription or product) is watched; each refund the payment service reports becomes one credit note (§3.3). A full refund of a subscription invoice also marks `Data.subscriptionRefundedAt` once and emits `subscription.refunded`. | `subscription_refund.go` |
 | Ledger | `ledger_integration.go` writes AR/cash entries into the billing database. The ledger audit found it double-records, skips partition charts and is off in production; it is being removed. The payment core's deposit (`DR operator / CR suspense`, id derived from `<payment id>/deposit-step1`) and refund reversal (`<payment id>/refund/<refund id>`) are the single ledger record of money. | ledger audit row h |
 | API | `BillingService`: `GetInvoice`, `IssueInvoice`, `VoidInvoice`, `RecordPayment`, `SearchInvoices`. `CollectionService`: `CollectPayment(invoice)`, `StartSubscription`, `ConfirmPayment(session_ref)`. Permissions `invoice_view`, `invoice_manage`, `payment_record`, bound to tenancy roles (owner, admin, operator, viewer, member, service). | `proto/billing/v1/billing.proto`, `proto/billing/collection/v1` |
 | Events | `SubscriptionLifecycleEvent` (`subscription.activated`, `.billed`, `.refunded`, …) fanned out per partition through integration routes or the default queue. Carries `invoice_id`. | `subscription_lifecycle.go` |
@@ -189,18 +189,25 @@ document chain, one numbering scheme per type, and one API for products.
 | `refund_id`, `prompt_id` | the refund the payment core reported; partial unique index `(partition_id, prompt_id, refund_id) WHERE refund_id <> ''` so each refund yields one credit note. |
 | `ledger_transaction_id` | the core's reversal, `ledgerchart.TransactionID(partition, prompt_id + "/refund/" + refund_id)`. Empty for a non-cash adjustment (a credit before payment), which needs no ledger movement. |
 
-**Refund ids are not readable by billing today.** Billing's refund watcher
-reads only the aggregate `refund_state` / `refunded_amount` extras from
-`PaymentService.Status`; individual `refund_id`s reach the core but are not
-exposed, and Polar reports only a cumulative amount. Until the payment
-service exposes a refund list (an additive field on the status extras or
-the payment proto), credit notes are keyed on the **cumulative refunded
-amount**: when the reported cumulative amount exceeds what billing has
-already credited for that payment, one credit note for the difference is
-issued (unique on `(prompt_id, cumulative_amount)`), and its
-`ledger_transaction_id` is left empty and filled by lookup once refund ids
-are available. This is correct for documents (the credited total always
-matches what the core reports) and needs no proto change.
+**Credit notes are keyed by refund id.** The payment service's
+`Status` of a refunded prompt lists each refund it counted
+(`refunds`: `refund_id`, `refund_amount`, `refund_currency`,
+`refund_reason`, once per refund id) next to the `refund_state` /
+`refunded_amount` summary. Billing's refund watcher issues one credit note
+per refund id not yet credited (reference `refund-id:<prompt id>:<refund id>`,
+`refund_id` set, so `ledger_transaction_id` names the core's reversal); a
+chargeback becomes a `CHARGEBACK` credit note. A payment service that
+reports only the summary (and a payment whose refunds were credited before
+refund ids were listed) falls back to the **cumulative refunded amount**:
+one credit note for what the reported total exceeds what billing has
+already credited for that payment (reference
+`refund:<prompt id>:<cumulative amount>`, `ledger_transaction_id` empty).
+
+The watcher runs on the invoice's settle one-shot once it is paid: a
+subscription invoice every `BILLING_REFUND_WATCH_INTERVAL_MINUTES` until
+its period ends; a product invoice (no subscription) at gaps that double
+with the time since payment (at least the interval) for 120 days after
+payment (the card chargeback window), or until it is fully credited.
 
 A credit note is how billing records **every refund**, full or partial,
 subscription or not. `subscription.refunded` keeps working: it fires when

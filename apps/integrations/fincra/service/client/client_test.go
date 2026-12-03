@@ -20,10 +20,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/fincratest"
+	"github.com/antinvestor/service-payments/pkg/useragent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,6 +176,9 @@ func TestRequestHeaders(t *testing.T) {
 	assert.Equal(t, "sk", got.Get("api-key"))
 	assert.Equal(t, "pk", got.Get("x-pub-key"))
 	assert.Equal(t, "biz", got.Get("x-business-id"))
+	assert.Equal(t, useragent.String(), got.Get("User-Agent"),
+		"Fincra's edge refuses Go's default agent; the service names itself")
+	assert.True(t, strings.HasPrefix(got.Get("User-Agent"), "stawi-service-payment/"))
 }
 
 func TestFlexibleDecoding(t *testing.T) {

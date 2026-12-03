@@ -40,7 +40,7 @@ func refundStatus(extra data.JSONMap) *models.Status {
 
 func TestRefundOf_ReadsARefundReportedOnASettledPrompt(t *testing.T) {
 	refund, ok := refundOf(refundStatus(data.JSONMap{
-		collection.ExtraRefundID:       "adj_1",
+		collection.ExtraRefundID:       "refund_1",
 		collection.ExtraRefundAmount:   "4.50",
 		collection.ExtraRefundCurrency: "usd",
 		collection.ExtraRefundReason:   collection.RefundReasonChargeback,
@@ -48,7 +48,7 @@ func TestRefundOf_ReadsARefundReportedOnASettledPrompt(t *testing.T) {
 
 	require.True(t, ok)
 	assert.Equal(t, "prompt-1", refund.PaymentID, "the reversal is of the prompt's own receipt")
-	assert.Equal(t, "adj_1", refund.RefundID)
+	assert.Equal(t, "refund_1", refund.RefundID)
 	assert.True(t, refund.Amount.Equal(decimalx.New(45, -1)), "amount %s", refund.Amount)
 	assert.Equal(t, "USD", refund.Currency)
 	assert.Equal(t, collection.RefundReasonChargeback, refund.Reason)
@@ -59,7 +59,7 @@ func TestRefundOf_ReadsARefundReportedOnASettledPrompt(t *testing.T) {
 }
 
 func TestRefundOf_IgnoresEverythingButARefundOnASuccessfulPrompt(t *testing.T) {
-	withRefund := data.JSONMap{collection.ExtraRefundID: "adj_1", collection.ExtraRefundAmount: "1"}
+	withRefund := data.JSONMap{collection.ExtraRefundID: "refund_1", collection.ExtraRefundAmount: "1"}
 	tests := []struct {
 		name   string
 		status func() *models.Status
@@ -89,14 +89,14 @@ func TestRefundOf_IgnoresEverythingButARefundOnASuccessfulPrompt(t *testing.T) {
 
 func TestRefundOf_UnreadableAmountIsLeftForValidationToDrop(t *testing.T) {
 	refund, ok := refundOf(refundStatus(data.JSONMap{
-		collection.ExtraRefundID: "adj_1", collection.ExtraRefundAmount: "lots", collection.ExtraRefundCurrency: "USD",
+		collection.ExtraRefundID: "refund_1", collection.ExtraRefundAmount: "lots", collection.ExtraRefundCurrency: "USD",
 	}))
 	require.True(t, ok)
 	require.Error(t, refund.Validate(), "an unreadable amount is never posted")
 }
 
 func TestRefundOf_MissingCreatedAtStillDatesTheRefund(t *testing.T) {
-	st := refundStatus(data.JSONMap{collection.ExtraRefundID: "adj_1"})
+	st := refundStatus(data.JSONMap{collection.ExtraRefundID: "refund_1"})
 	st.CreatedAt = time.Time{}
 	refund, ok := refundOf(st)
 	require.True(t, ok)

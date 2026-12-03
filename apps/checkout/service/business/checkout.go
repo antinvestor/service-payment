@@ -1046,9 +1046,8 @@ func (b *CheckoutBusiness) Pay(
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
 	delete(session.Metadata, MetaFailureCode)
-	// The previous prompt's provider checkout is not this prompt's.
+	// The previous prompt's provider client secret is not this prompt's.
 	delete(session.Metadata, "_client_secret")
-	delete(session.Metadata, "_provider")
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1864,7 +1863,6 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{"payment_method_id", "_payment_method_id"},
 		{"customer_id", "_customer_id"},
 		{collection.ExtraClientSecret, "_client_secret"},
-		{collection.ExtraProvider, "_provider"},
 		{collection.ExtraExternalSubscriptionID, "_external_subscription_id"},
 		{"payment_instruction", "_payment_instruction"},
 		{collection.ExtraBankName, "_bank_name"},

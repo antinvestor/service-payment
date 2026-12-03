@@ -13,8 +13,8 @@ Product / Admin UI  (or opportunities SPA)
   Hosted checkout  https://pay.stawi.org/c/{session_ref}
   One-click style:
     • Show name / email / phone already stored
-    • Card first (the deployment's card provider: Paddle's checkout over the
-      page, or Fincra's hosted payment page)
+    • Card first (the deployment's card provider's hosted payment page,
+      e.g. Fincra's)
     • MoMo chips only when locality matches
         │
         ▼
@@ -110,37 +110,6 @@ Docs: [docs.fincra.com](https://docs.fincra.com/docs/getting-started).
 Checkout method key `fincra` (route `fincra`, whole amounts only). Webhook:
 `POST /webhook/fincra?tenant_id=…&partition_id=…`. Production needs Fincra
 IP whitelisting.
-
-### Paddle (`apps/integrations/paddle`) — card provider (Merchant of Record)
-
-A deployment sends the `card` method to Paddle with a `CHECKOUT_METHODS`
-entry `{"key":"card","name":"Card","route":"paddle","redirect":true,"method_type":"card","currencies":["USD"]}`
-and `paddle` in `CHECKOUT_ROUTES` and `INITIATE_PROMPT_ROUTE_URIS`.
-
-The payer stays on the hosted checkout page. The worker opens a Paddle
-transaction for the prompt and answers `IN_PROCESS` with
-`provider=paddle` and `client_secret=txn_…`; the confirm page
-(`/c/{ref}`) loads Paddle.js with the public client-side token and opens
-Paddle's overlay for that transaction. Paddle's signed webhook settles the
-prompt; the page keeps polling and returns to the product once it has.
-
-| Variable | App | Purpose |
-|----------|-----|---------|
-| `PADDLE_API_KEY` | paddle | Server API key (secret) |
-| `PADDLE_WEBHOOK_SECRET` | paddle | Notification destination secret key (`Paddle-Signature`) |
-| `PADDLE_ENVIRONMENT` | paddle, checkout | `sandbox` or `production` (checkout defaults to production) |
-| `PADDLE_CHECKOUT_URL` | paddle | Optional payment link page; empty uses the account's default payment link |
-| `PADDLE_CLIENT_TOKEN` | checkout | Client-side token (public, `live_…`/`test_…`) for Paddle.js on the confirm page |
-| `QUEUE_PADDLE_PROMPT_URI` | paddle | Must be the `paddle` entry in `INITIATE_PROMPT_ROUTE_URIS` |
-
-Paddle dashboard: approve the checkout's domain (`pay.stawi.org`) and set the
-default payment link to the checkout's origin (`https://pay.stawi.org/`).
-Paddle requires a default payment link before it creates transactions;
-payers never use it, the confirm page opens the transaction itself.
-Webhook: `POST /webhook/paddle` for the service's own account
-(`/webhook/paddle/{tenant_id}[/{partition_id}]` for a tenant's own account; events
-`transaction.paid`, `transaction.completed`, `transaction.canceled`,
-`transaction.payment_failed`, `adjustment.created`, `adjustment.updated`).
 
 Flutter UI uses the same return path via `--dart-define=CHECKOUT_RETURN_URL=…`
 and `--dart-define=BILLING_URL=…`.
@@ -314,15 +283,14 @@ which rails a session would be offered. Sessions take a `cancel_url`;
 
 Products never name a provider: they create a checkout session with methods
 `["card"]` and read the session's outcome (`status`, and with
-`?include=refunds` the generic `refund_state` / `refunded_amount`). Which
+`?include=refunds` the generic `refund_state` / `refunded_amount` / `refund_currency`). Which
 provider takes the card is deployment configuration plus one integration
 worker:
 
 1. **Integration worker** under `apps/integrations/<provider>` on the shared
    contract: consume prompts from its route queue, answer with a status
-   (`IN_PROCESS` plus either `checkout_url` for a provider-hosted page, or
-   `provider` + `client_secret` for a checkout that runs over the confirm
-   page), settle only from verified webhooks, and report refunds and
+   (`IN_PROCESS` plus `checkout_url` for the provider-hosted page), settle
+   only from verified webhooks, and report refunds and
    chargebacks as a `SUCCESSFUL` status carrying `refund_id`,
    `refund_amount`, `refund_currency`, `refund_reason`
    (`pkg/collection/provider.go`). Add its descriptor to
@@ -335,13 +303,9 @@ worker:
 3. **Secrets and webhook**: the worker's credentials as a secret, and the
    provider's webhook pointed at the worker's public `/webhook/<provider>`
    route.
-4. **Confirm page** (only for a checkout that runs over our page): one
-   adapter in `apps/checkout/service/web/static/checkout.js`
-   (`providerCheckouts.<provider>`) plus its public settings in the checkout
-   config. Redirect providers need nothing here.
-5. **Refunds** reach products without change: the payment service totals
+4. **Refunds** reach products without change: the payment service totals
    every refund report of a prompt into `refund_state` (`partial` / `full`)
-   and `refunded_amount` on its Status, and posts the ledger reversal.
+   `refunded_amount` and `refund_currency` on its Status, and posts the ledger reversal.
 
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
 each renewal sends the payer to the hosted page. Provider-managed plans

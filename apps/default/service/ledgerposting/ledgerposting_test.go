@@ -688,9 +688,9 @@ func (s *postingSuite) TestPostRefund_ReversesTheReceiptOncePerRefund() {
 	paid.Cleared = true
 	s.Require().NoError(poster.PostDeposit(ctx, partitionA, paid))
 
-	partial := refund(paid.PaymentID, "adj_1", "USD", 4)
+	partial := refund(paid.PaymentID, "refund_1", "USD", 4)
 	s.Require().NoError(poster.PostRefund(ctx, partitionA, partial))
-	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+	s.requireRefund(l, partitionA, paid.PaymentID, "refund_1", "USD", decimalx.NewFromInt64(4))
 
 	// A redelivered refund (another timestamp) posts nothing more.
 	replay := *partial
@@ -698,16 +698,16 @@ func (s *postingSuite) TestPostRefund_ReversesTheReceiptOncePerRefund() {
 	s.Require().NoError(poster.PostRefund(ctx, partitionA, &replay))
 
 	// Another refund of the same payment is its own transaction.
-	s.Require().NoError(poster.PostRefund(ctx, partitionA, refund(paid.PaymentID, "adj_2", "USD", 6)))
-	s.requireRefund(l, partitionA, paid.PaymentID, "adj_2", "USD", decimalx.NewFromInt64(6))
-	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+	s.Require().NoError(poster.PostRefund(ctx, partitionA, refund(paid.PaymentID, "refund_2", "USD", 6)))
+	s.requireRefund(l, partitionA, paid.PaymentID, "refund_2", "USD", decimalx.NewFromInt64(6))
+	s.requireRefund(l, partitionA, paid.PaymentID, "refund_1", "USD", decimalx.NewFromInt64(4))
 
 	// The same refund id reported with another amount is a conflict, never a second posting.
 	changed := *partial
 	changed.Amount = decimalx.NewFromInt64(5)
 	err := poster.PostRefund(ctx, partitionA, &changed)
 	s.Require().ErrorIs(err, ledgerposting.ErrConflict)
-	s.requireRefund(l, partitionA, paid.PaymentID, "adj_1", "USD", decimalx.NewFromInt64(4))
+	s.requireRefund(l, partitionA, paid.PaymentID, "refund_1", "USD", decimalx.NewFromInt64(4))
 }
 
 func (s *postingSuite) TestPostRefund_RefusesWhatNoRetryCanPost() {
@@ -717,16 +717,16 @@ func (s *postingSuite) TestPostRefund_RefusesWhatNoRetryCanPost() {
 
 	for name, r := range map[string]*ledgerposting.Refund{
 		"no refund id":    refund(util.IDString(), "", "USD", 1),
-		"no payment id":   refund("", "adj_1", "USD", 1),
-		"no currency":     refund(util.IDString(), "adj_1", "", 1),
-		"zero amount":     refund(util.IDString(), "adj_1", "USD", 0),
-		"negative amount": refund(util.IDString(), "adj_1", "USD", -1),
+		"no payment id":   refund("", "refund_1", "USD", 1),
+		"no currency":     refund(util.IDString(), "refund_1", "", 1),
+		"zero amount":     refund(util.IDString(), "refund_1", "USD", 0),
+		"negative amount": refund(util.IDString(), "refund_1", "USD", -1),
 	} {
 		s.Require().ErrorIs(poster.PostRefund(ctx, partitionA, r), ledgerposting.ErrPermanent, name)
 	}
 }
 
-// A refund reported on a settled prompt (the Paddle path) reaches the
+// A refund reported on a settled prompt (a card provider's refund) reaches the
 // ledger through the payment service's status events as a cleared reversal;
 // the prompt's payment is not received again.
 func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
@@ -738,7 +738,7 @@ func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
 	account.GenID(owner)
 	s.Require().NoError(env.accounts.Create(owner, account))
 	amount := decimalx.NewFromInt64(10)
-	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "paddle",
+	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "polar",
 		AccountID: account.ID, Extra: data.JSONMap{"currency": "USD", "reference_id": "CHK-2"}}
 	prompt.GenID(owner)
 	prompt.ID = prompt.GetID()
@@ -754,18 +754,18 @@ func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
 		st.GenID(caller)
 		s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
 	}
-	emit(data.JSONMap{"provider": "paddle", "amount": "10", "currency": "USD"})
+	emit(data.JSONMap{"provider": "polar", "amount": "10", "currency": "USD"})
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 
 	refundExtras := data.JSONMap{
-		"provider": "paddle", "refund_id": "adj_full", "refund_amount": "10.00",
+		"provider": "polar", "refund_id": "refund_full", "refund_amount": "10.00",
 		"refund_currency": "USD", "refund_reason": "refund",
 	}
 	emit(refundExtras)
-	s.requireRefund(l, partitionA, prompt.ID, "adj_full", "USD", amount)
+	s.requireRefund(l, partitionA, prompt.ID, "refund_full", "USD", amount)
 
-	// Paddle redelivers the adjustment webhook: still one reversal.
+	// The provider redelivers the refund webhook: still one reversal.
 	emit(refundExtras)
-	s.requireRefund(l, partitionA, prompt.ID, "adj_full", "USD", amount)
+	s.requireRefund(l, partitionA, prompt.ID, "refund_full", "USD", amount)
 	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "USD", amount)
 }

@@ -104,10 +104,6 @@ type PageData struct {
 	BankTransfer *BankTransferDetails
 	// AssetVersion cache-busts /static/* URLs (see web.AssetVersion).
 	AssetVersion string
-	// PaddleClientToken and PaddleEnvironment are the public settings the
-	// confirm page needs to open Paddle's checkout (config.PaddleClientToken).
-	PaddleClientToken string
-	PaddleEnvironment string
 }
 
 // MaskMsisdn masks a phone number for display.

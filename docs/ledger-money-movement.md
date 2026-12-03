@@ -32,16 +32,38 @@ Each partition has its own system ledgers, opened on first use:
 |-----------|------|-------|
 | `<partition>-pay_assets` | asset | What the partition owns from payments. |
 | `<partition>-pay_liabilities` | liability | What the partition owes from payments. |
+| `<partition>-pay_expenses` | expense | What payments cost the partition: provider fees. |
 
-Accounts are `<partition>-<code>-<currency, lower case>`. A code is at most
-8 characters from `[a-z0-9_]`. Each account has one currency, and the
-ledger refuses an entry in another currency.
+Accounts are `<partition>-<code>-<currency, lower case>`. A code is 1 to 15
+characters from `[a-z0-9_]`, and the whole id is at most 40 characters
+(so a 15-character code fits a 3-letter currency). Each account has one
+currency, and the ledger refuses an entry in another currency.
 
 | Code | Ledger | Meaning | Status |
 |------|--------|---------|--------|
-| `operator` | pay_assets | Money a provider (mobile operator, card acquirer, Merchant of Record) holds for the partition. | in use |
-| `suspense` | pay_liabilities | Money received and not yet matched to a member, order or invoice. | in use |
-| `revenue`, `vat_pay`, `fees`, `bank` | to be added | Matched revenue, VAT payable, provider fees (expense), money settled to the partition's bank. | proposed (§5) |
+| `clr_<provider>` | pay_assets | **Provider clearing**: money one provider (its balance, wallet or float) holds for the partition. `<provider>` is the integration's provider name (`collection.ExtraProvider`), lower case, `-` written `_`, 1 to 11 of `[a-z0-9_]`: `clr_fincra`, `clr_pawapay`, `clr_mpesa`. | in use (fees and settlements series) |
+| `operator` | pay_assets | Money a provider holds for the partition when the provider is not known: receipts posted before provider clearing existed, `Receive` payments, and statuses that name no valid provider. It works like a clearing account. | in use |
+| `bank` | pay_assets | Money settled from a provider into the partition's bank account. | in use (fees and settlements series) |
+| `suspense` | pay_liabilities | Money received and not yet matched to a member, order or invoice. Payouts draw it down. | in use |
+| `fees` | pay_expenses | Fees providers took from collections, payouts and settlements. | in use (fees and settlements series) |
+| `revenue`, `vat_pay` | to be added | Matched revenue, VAT payable. | proposed (invoicing design) |
+
+**Which clearing account a posting uses.** A receipt debits
+`clr_<provider>` for the provider its success status names, then the
+prompt's route, else `operator`. Everything later on the same payment (its
+fees and refunds) uses **the account its receipt debited**, read back from
+the ledger, so a payment never moves between clearing accounts: refunds and
+fees of receipts posted to `operator` stay in `operator`. A posting that
+arrives before its receipt uses the provider rule. A payout uses the
+provider of its status, then the payment's route, else `operator`.
+
+**Balances these accounts give.**
+- What provider P holds for the partition now: `clr_P` balance (receipts −
+  fees − refunds − payouts − settlements).
+- Gross collected: the sum of receipt debits to `clr_P`. Net collected:
+  gross − the `fees` debits keyed to those payments.
+- What reached our bank: `bank` balance.
+- What payments cost: `fees` balance.
 
 A ledger, account or transaction id that starts with a partition is
 reserved for that partition. The ledger refuses it when another partition
@@ -51,12 +73,24 @@ holds the id (`ErrReservedIDHeldElsewhere`).
 
 A transaction id is `ledgerchart.TransactionID(partition, key)`, which is
 `<partition>-<first 18 hex of sha256(key)>`. Its entry ids are derived
-from it with the suffixes `/dr` and `/cr`.
+from it with the suffixes `/dr` and `/cr` (and `/fee` for a settlement's
+fee entry).
+
+"clearing" below is the clearing account chosen as above (`clr_<provider>`
+or `operator`).
 
 | Movement | Key | Entries | Posted as |
 |----------|-----|---------|-----------|
-| Receipt of a payment (prompt or `Receive`) | `<payment id>/deposit-step1`. For a prompt, the payment id is the prompt id. | DR operator / CR suspense | Cleared for a prompt success; pending for `Receive`. |
-| Refund, chargeback or reversal | `<payment id>/refund/<refund id>`. Paysafe settlement failures use the refund id `settlement:<id>`. | DR suspense / CR operator | Cleared. |
+| Receipt of a payment (prompt or `Receive`) | `<payment id>/deposit-step1`. For a prompt, the payment id is the prompt id. | DR clearing / CR suspense | Cleared for a prompt success; pending for `Receive`. |
+| Refund, chargeback or reversal | `<payment id>/refund/<refund id>`. Paysafe settlement failures use the refund id `settlement:<id>`. | DR suspense / CR clearing | Cleared. |
+| Provider fee on a payment | `<payment id>/fee/<fee id>`. The fee id is the provider's, else `collection` on a prompt and `payout` on a payout. | DR fees / CR clearing | Cleared. |
+| Payout (`Send`) that succeeded | `<payment id>/payout` | DR suspense / CR clearing | Cleared. |
+| Settlement: provider balance to our bank | `settlement/<provider>/<settlement id>` | DR bank (amount − fee), DR fees (fee, when any) / CR `clr_<provider>` (amount) | Cleared, one transaction. |
+
+**Ids other services may store.** Billing credit notes and commerce
+refunds that are paid out reference the payout's transaction id,
+`ledgerchart.TransactionID(<partition>, "<payment id>/payout")`, where the
+payment id is the id `Send` returned.
 
 **Replaying a transaction.**
 - Replaying identical entries returns the stored transaction. A pending one
@@ -70,7 +104,9 @@ which is the status time. Balances use `transacted_at`. `cleared_at` and
 
 **Data on every posting:** `payment_id`, `payment_type`, `external_ref`
 (the payment id), `source=service_payment`, and on a refund, `refund_id`
-and `reason`.
+and `reason`. Fees add `fee_id` and `provider`; payouts add `provider`;
+settlements carry `settlement_id`, `provider`, `fee` and
+`settlement_reference` instead of a payment id.
 
 ### Who posts
 
@@ -81,8 +117,71 @@ movements, from generic prompt statuses:
 - A `SUCCESSFUL` status carrying `refund_id`, `refund_amount`,
   `refund_currency` and `refund_reason` (`refund`, `chargeback` or
   `reversal`) posts a reversal.
+- A `SUCCESSFUL` prompt or payout status carrying `fee_amount` posts the
+  fee (below).
+- A `SUCCESSFUL` status of an outbound payment (`entity_type=payment`, a
+  `Send`) posts the payout.
+- A `SUCCESSFUL` status with `entity_type=settlement` posts a settlement.
 
 Integrations parse their providers and send only these generic extras.
+
+### Generic extras contract (for every integration)
+
+Constants live in `pkg/collection`. All amounts are major-unit decimals
+written as strings (`"1500.50"`); currencies are ISO 4217. Integrations
+parse their provider and send only these; the core never reads a
+provider's own fields.
+
+**On every status that moves money:** `provider` (`ExtraProvider`), the
+integration's provider name. It picks the clearing account.
+
+**Fees** (`ExtraFeeAmount`, `ExtraFeeCurrency`, `ExtraFeeID`), on a
+`SUCCESSFUL` prompt or payout status:
+
+| Extra | Required | Meaning |
+|-------|----------|---------|
+| `fee_amount` | yes | The fee the provider took from money it holds for us. Positive. |
+| `fee_currency` | yes | The fee's currency. Normally the payment's; another currency posts in that currency's clearing account and the reconciler reports it. |
+| `fee_id` | no | The provider's id for the fee. Absent: `collection` on a prompt, `payout` on a payout. Any second fee on one payment must carry its own id. |
+
+- Report only fees **the partition bears**. A fee the payer paid on top of
+  the amount asked (Fincra `feeBearer=customer`) is not ours: do not send
+  it.
+- The receipt stays gross (the amount the payer paid toward what was
+  asked). Net = gross − fee.
+- A fee can come on the success status itself or later, on a second
+  `SUCCESSFUL` report of the same prompt or payout (for example from a
+  provider statement). A later fee-only report is posted but does not add
+  a status row, so it never replaces the first success's extras.
+- Each fee posts once per `<payment id>/fee/<fee id>`. The same fee id with
+  another amount is a counted conflict.
+
+**Payouts.** No new extras. A `SUCCESSFUL` status of an outbound payment
+posts the payment's own amount and currency, plus a fee when `fee_amount`
+is present. `FAILED` posts nothing: nothing was posted before success.
+
+**Settlements** (provider balance → our bank). Report with
+`StatusUpdate` (or the `paymentStatus.update` queue event):
+
+| Field | Value |
+|-------|-------|
+| `id` | The provider's settlement (withdrawal, transfer) id. At most 50 characters. |
+| `status` | `SUCCESSFUL` once the money has left the provider for our bank. Other statuses are recorded and post nothing. |
+| `entity_type` | `settlement` |
+| `provider` | Required. The clearing account it draws down. |
+| `settlement_amount` | Required. Everything that left the provider balance, fee included. Positive. |
+| `settlement_currency` | Required. |
+| `settlement_fee` | Optional. The provider's fee for the transfer, in the settlement currency. The bank receives amount − fee. |
+| `settled_at` | Optional RFC 3339 time the money left; the status time otherwise. It dates the posting. |
+| `settlement_reference` | Optional bank or transfer reference, stored on the posting. |
+
+- **Tenancy.** A settlement has no prompt or payment record, so it posts in
+  the tenancy of the call: the integration sends the partition that owns
+  the provider account (`X-Tenant-Id` / `X-Partition-Id`, as webhooks do).
+  An account that collects for several partitions settles into one
+  partition (the integration's configured owner); see §7.
+- A settlement already reported `SUCCESSFUL` is not recorded again; the
+  posting key makes repeats harmless anyway.
 Postings run from durable queue events. A transient failure is retried; a
 permanent one is counted in `payment_ledger_postings_total{outcome}` as
 `dropped`, `conflict` or `not_queued`.
@@ -117,9 +216,9 @@ Status values:
 | c2 | Refunds via Polar, pawaPay, Yellow Card | Nothing | — | GAP | Polar ignores `refund.*`. pawaPay acknowledges its refund callback without reporting it. Yellow Card maps `refunded` to `FAILED`, which is ignored after success. Each integration must report the generic `refund_*` extras. Polar's order webhooks carry a cumulative refunded amount, not refund ids. |
 | d | Chargeback / dispute, lost | Reversal (`refund_reason=chargeback`) | DR suspense / CR operator | OPEN | Supported by the core. No integration receives dispute events yet. |
 | d2 | Dispute won (reinstatement) | Nothing | — | OPEN | Needs a reinstatement posting (DR operator / CR suspense, key `<payment>/reinstate/<id>`). |
-| e | Provider fees | Nothing | — | OPEN | Gross is posted. Fees are never recorded: Jenga `charge`, Yellow Card fees, Fincra fees, Polar MoR fees and tax. Needs a `fees` expense account and a generic `fee_amount` extra. |
-| f | Provider settlement to our bank | Nothing | — | OPEN | `operator` is never drawn down, so it equals cumulative net collections, not the float the provider holds now. Needs settlement reports per provider (DR bank / CR operator). |
-| g | Outbound payouts (M-Pesa B2C, Airtel/MTN/pawaPay/Yellow Card disbursements, Fincra payouts) | Nothing | — | GAP | Payout statuses are `payment`-entity statuses, which the core does not post. Needs DR (payable) / CR operator on payout success, keyed `<payment id>/payout`. |
+| e | Provider fees | DR fees / CR clearing, per `<payment>/fee/<fee id>` | `fees` (pay_expenses), clearing | IN PROGRESS | Generic `fee_*` extras (§1). Fincra reports its fees (§7). Jenga `charge`, Yellow Card fees, Polar MoR fees and tax, pawaPay: each integration must send `fee_*`; pawaPay is being done in parallel. |
+| f | Provider settlement to our bank | DR bank + DR fees / CR `clr_<provider>`, per `settlement/<provider>/<id>` | `bank`, `fees`, clearing | IN PROGRESS | Generic `settlement` status (§1). Fincra: pulled from its wallet statement (§7). Other providers: §7. |
+| g | Outbound payouts (M-Pesa B2C, Airtel/MTN/pawaPay/Yellow Card disbursements, Fincra payouts; commerce refunds paid back through `Send`) | DR suspense / CR clearing, per `<payment>/payout`; fee per `<payment>/fee/payout` | suspense, clearing, `fees` | IN PROGRESS | Posted from the payout's `SUCCESSFUL` status. Until it is deployed each commerce refund paid out leaves its credit in suspense; the reconciler reports `missing_payout` and re-posts it. A payout the provider reverses after success is not posted yet (needs a reversal extra on payouts). |
 | h | Billing invoice → payment | Core receipt only | as a1 | FIXED #375 | Billing also posted DR cash / CR AR through ledger repositories opened on billing's own database, which has no ledger tables. It posted outside the partition charts, never debited AR, and would have recorded the money twice if configured. Removed. |
 | h2 | One invoice paid twice (two checkout sessions, or a saved card plus hosted checkout) | Two receipts | as a1 | OK for the ledger | Both charges really happened. Fixing the double charge belongs to billing and checkout (§4). |
 | i | Currency | One account per currency; the transaction currency must match the accounts' | — | OK | No FX path exists. A provider that reports another currency posts in it, flagged. |
@@ -307,3 +406,47 @@ other read, ledger call and re-post runs in the record owner's tenancy.
   prompt never settles.
 - **Webhooks.** Handlers set claims without `util.SetTenancy`, so the
   tenancy they derive is not forwarded to the core.
+
+## 7. Fees and settlements per provider
+
+Where each provider's fees and settlements come from. "Statement pull"
+means the integration reads the provider's own balance history on a timer
+and reports what it finds with the generic extras (§1); postings are keyed,
+so reading the same period again posts nothing twice.
+
+| Provider | Fees on collections | Fees on payouts | Settlement to our bank | Provider balance check | Status |
+|----------|--------------------|-----------------|------------------------|------------------------|--------|
+| Fincra | Direct charges: `fee` on the verified charge (`GET /checkout/charges/merchant-reference/{ref}`), sent with the success when the business bears fees. Hosted checkout: the verify API carries no fee, so the fee comes from the wallet statement (`GET /wallets/logs/statement`, collection credits carry `fee` and our merchant reference), reported as a later fee-only success. | `fee` on the verified payout. | Collections settle into the Fincra wallet (`settlementDestination=wallet`). Money reaches our bank as a wallet debit to one of our own bank accounts (dashboard withdrawal or balance transfer). Statement pull: a debit whose recipient account is a configured settlement account is a settlement; amount = ledger balance before − after, fee = `fee`. No settlement webhook exists. | `GET /wallets` ledger balance against `clr_fincra` (later: needs the integration to read the ledger, or the core to receive the provider balance). | implemented in this series |
+| pawaPay | Per its docs, being added by the pawaPay agent with the same extras. | same | pawaPay statements / wallet balances API | wallet balances API | in progress (parallel) |
+| M-Pesa (Daraja) | Not in callbacks; account balance and transaction status APIs only. | B2C result carries charges in some responses. | Org-account withdrawals to bank are made in the M-Pesa portal; pull via the account balance + statement report (no API for the statement; CSV import). | Account Balance API (async result). | later |
+| Airtel, MTN | Not reported per transaction. | — | Settlement by the operator to our bank under contract; statement files. | Balance APIs exist (MTN `account/balance`). | later |
+| Jenga | `charge` on the callback/query. | — | Jenga is our bank: money lands in our Equity account, so `clr_jenga_api` would settle by itself. Needs a decision: post receipts straight to `bank`. | Account balance API. | later |
+| Yellow Card | Fee fields on collections/payments. | Fee on payments. | Settlement to bank via their dashboard; API settlement list (to check). | Balance API. | later |
+| Paysafe | Interchange and scheme fees on settlement reports, not per transaction. | — | Settlement reports (batch) per merchant account. | — | later |
+| Polar | MoR: fees and tax are netted in payouts. | — | Polar payouts to our bank; payouts API. | — | later |
+
+**Accounts that collect for several partitions.** Fincra's service account
+(and any shared provider account) collects for every partition that uses
+it, so its wallet holds money for many `clr_fincra` accounts at once while a
+withdrawal is one sum. Settlements of such an account are posted to the
+partition the integration is configured to settle into
+(`FINCRA_SETTLEMENT_TENANT_ID` / `FINCRA_SETTLEMENT_PARTITION_ID`). Other
+partitions' `clr_fincra` then keep growing. Splitting a shared settlement
+across partitions needs inter-partition due-to/due-from accounts, an owner
+decision not made here. A tenant's own Fincra connection settles into its
+own partition once the integration can list connections; until then only
+the service account is pulled.
+
+### Reconciliation added by this series
+
+| Kind | Meaning | Action |
+|------|---------|--------|
+| `missing_fee` | A success reports a fee with no fee posting. | Re-post. |
+| `fee_mismatch` | A fee posting differs from the reported fee. | Report. |
+| `fee_currency_mismatch` | A fee is in another currency than its payment. | Report. |
+| `missing_payout` | A successful payout has no payout posting (its money still credits suspense). | Re-post. |
+| `payout_mismatch` | The payout posting differs from the payment. | Report. |
+| `missing_settlement` | A successful settlement status has no posting. | Re-post. |
+| `settlement_mismatch` | The settlement posting differs from the report. | Report. |
+| `negative_clearing` | A clearing account (`clr_*`, `operator`) is below zero: more left the provider than was recorded arriving. | Report. |
+

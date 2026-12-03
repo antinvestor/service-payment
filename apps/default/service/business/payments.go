@@ -596,7 +596,7 @@ func (pb *paymentBusiness) StatusUpdate(
 	if latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil && latest != nil &&
 		isTerminal(commonv1.STATUS(latest.Status)) {
 		switch {
-		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus()):
+		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
 			logger.WithField("entity_type", entityType).
 				Warn("prompt reported successful after it failed; recording the late success")
 			pb.obs.RecordLateSuccess(ctx)
@@ -634,9 +634,11 @@ func (pb *paymentBusiness) StatusUpdate(
 
 // lateSuccess reports a prompt reported successful after it had failed:
 // the one settled outcome a later report may change, because money moved.
-func lateSuccess(entityType string, settled, update commonv1.STATUS) bool {
+// A refund report is not one: it returns money, it never collects it.
+func lateSuccess(entityType string, settled, update commonv1.STATUS, extras data.JSONMap) bool {
 	return entityType == entityTypePrompt &&
-		settled == commonv1.STATUS_FAILED && update == commonv1.STATUS_SUCCESSFUL
+		settled == commonv1.STATUS_FAILED && update == commonv1.STATUS_SUCCESSFUL &&
+		extras.GetString(collection.ExtraRefundID) == ""
 }
 
 // Status entity types whose record a status update must find.

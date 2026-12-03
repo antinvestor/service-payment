@@ -131,12 +131,16 @@ func (s *postingSuite) TestSuccessfulPrompt_WithoutFundsPostsNothing() {
 	s.Require().NoError(err)
 	s.Equal("false", p.Extra.GetString(collection.ExtraFundsCollected), "the record says no money moved")
 
-	// A later receipt proves the queue ran; the trial's receipt never appears.
+	// The payment is saved by the same handler that would queue the
+	// receipt; with that done, the receipt must never appear, while a
+	// receipt queued after it does.
 	marker := s.newPrompt(env, "polar", "USD", decimalx.NewFromInt64(1))
 	s.updatePrompt(env, marker.ID, commonv1.STATUS_SUCCESSFUL, nil)
 	s.requireStatus(l, marker.ID, ledgerv1.TransactionStatus_POSTED)
-	_, err = l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, prompt.ID))
-	s.Require().Error(err, "a success that moved no money must not be posted")
+	s.Never(func() bool {
+		_, getErr := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, prompt.ID))
+		return getErr == nil
+	}, 3*time.Second, 100*time.Millisecond, "a success that moved no money must not be posted")
 }
 
 // A prompt that failed (a timeout, an expiry) and is then reported

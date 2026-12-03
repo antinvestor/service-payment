@@ -121,6 +121,18 @@ func (f *fakeRefundPayments) Status(
 		extras[collection.ExtraRefundedAmount] = r.Amount
 		extras[collection.ExtraRefundCurrency] = r.Currency
 	}
+	if len(r.Refunds) > 0 {
+		list := make([]any, 0, len(r.Refunds))
+		for _, rf := range r.Refunds {
+			list = append(list, map[string]any{
+				collection.ExtraRefundID:       rf.ID,
+				collection.ExtraRefundAmount:   rf.Amount,
+				collection.ExtraRefundCurrency: rf.Currency,
+				collection.ExtraRefundReason:   rf.Reason,
+			})
+		}
+		extras[collection.ExtraRefunds] = list
+	}
 	st, _ := structpb.NewStruct(extras)
 	return &commonv1.StatusResponse{Id: req.GetId(), Status: commonv1.STATUS_SUCCESSFUL, Extras: st}, nil
 }
@@ -372,13 +384,14 @@ func (ts *SubscriptionRefundSuite) TestCheckInvoice_IgnoresInvoicesNotWatched() 
 		assert.Equal(t, "not_paid", res.Reason)
 		assert.False(t, res.Refunded)
 
-		// A paid invoice that belongs to no subscription.
+		// A paid invoice of no subscription that names no payment: nothing
+		// to ask the payment service about.
 		standalone := makeIssuedInvoice(t, env.ctx, env.resources, util.IDString(), "10.00")
 		standalone.SubscriptionID = ""
 		standalone.State = models.InvoiceStatePaid
 		res, err = env.watcher.CheckInvoice(env.ctx, standalone)
-		require.NoError(t, err)
-		assert.Equal(t, "no_subscription", res.Reason)
+		require.ErrorIs(t, err, business.ErrNoPaymentReferenceForTest)
+		assert.False(t, res.Refunded)
 
 		// A paid subscription invoice whose period is over is no longer
 		// watched: the fire archives the one-shot and checks nothing.
@@ -618,6 +631,16 @@ func TestClampRefundWatchInterval(t *testing.T) {
 func TestNextRefundCheckAt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	product := func(paidAt time.Time, total, credited string) *models.Invoice {
+		tot, err := decimalx.NewFromString(total)
+		require.NoError(t, err)
+		cred, err := decimalx.NewFromString(credited)
+		require.NoError(t, err)
+		return &models.Invoice{
+			State: models.InvoiceStatePaid, PaidAt: &paidAt,
+			TotalAmount: tot.Ptr(), AmountCredited: cred.Ptr(),
+		}
+	}
 	paid := func(periodEnd time.Time, data map[string]any) *models.Invoice {
 		inv := &models.Invoice{
 			SubscriptionID: "sub-1", State: models.InvoiceStatePaid,
@@ -642,8 +665,19 @@ func TestNextRefundCheckAt(t *testing.T) {
 			paid(now.AddDate(0, 1, 0), map[string]any{business.InvoiceDataSubscriptionRefundedAt: "x"}), time.Time{}, false},
 		{"not paid", time.Hour, &models.Invoice{SubscriptionID: "s", State: models.InvoiceStateIssued,
 			PeriodEnd: now.AddDate(0, 1, 0)}, time.Time{}, false},
-		{"no subscription", time.Hour, &models.Invoice{State: models.InvoiceStatePaid,
-			PeriodEnd: now.AddDate(0, 1, 0)}, time.Time{}, false},
+		{"product invoice just paid: interval from now", 6 * time.Hour,
+			product(now.Add(-time.Hour), "10", "0"), now.Add(6 * time.Hour), true},
+		{"product invoice: the gap doubles with the time since payment", 24 * time.Hour,
+			product(now.AddDate(0, 0, -10), "10", "0"), now.AddDate(0, 0, 10), true},
+		{"product invoice: capped at the end of the chargeback window", 24 * time.Hour,
+			product(now.Add(-business.ProductRefundWatchWindow+2*time.Hour), "10", "0"), now.Add(2 * time.Hour), true},
+		{"product invoice past the chargeback window", time.Hour,
+			product(now.Add(-business.ProductRefundWatchWindow), "10", "0"), time.Time{}, false},
+		{"product invoice partly credited is still watched", time.Hour,
+			product(now.Add(-time.Hour), "10", "4"), now.Add(time.Hour), true},
+		{"product invoice fully credited", time.Hour,
+			product(now.Add(-time.Hour), "10", "10"), time.Time{}, false},
+		{"product invoice not paid", time.Hour, &models.Invoice{State: models.InvoiceStateIssued}, time.Time{}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

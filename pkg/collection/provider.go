@@ -93,6 +93,11 @@ const (
 	ExtraProvider           = "provider"
 	ExtraAPIVersion         = "api_version"
 	ExtraMode               = "mode"
+	// ExtraPayerName is the payer's name as the provider itself reported it
+	// on a collection status (never the name we submitted). It is a
+	// name-consistency signal only: integrations neither log nor store it.
+	// Set it with SetPayerName.
+	ExtraPayerName = "payer_name"
 
 	// Bank transfer instructions returned by adapters when the payer must
 	// push money to an account (checkout renders these on the confirm page).
@@ -241,6 +246,11 @@ const (
 	// ExtraRefundedAmount is the total refunded so far, a major-units decimal
 	// in the prompt's currency (ExtraRefundCurrency).
 	ExtraRefundedAmount = "refunded_amount"
+	// ExtraRefunds lists each refund counted in the summary, once per
+	// refund id: a list of objects with ExtraRefundID, ExtraRefundAmount,
+	// ExtraRefundCurrency and ExtraRefundReason. Products that document
+	// refunds (billing's credit notes) key them on the refund id.
+	ExtraRefunds = "refunds"
 
 	// RefundStatePartial: part of the payment was returned.
 	RefundStatePartial = "partial"

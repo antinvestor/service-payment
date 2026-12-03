@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/observability"
@@ -152,7 +153,7 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		return nil, ErrInvoiceIDRequired
 	}
 
-	invoice, err := c.invoiceRepo.GetByID(ctx, invoiceID)
+	invoice, err := c.invoiceWithLines(ctx, invoiceID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,12 +178,14 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		metadata["source"] = opts.Source
 	}
 
+	name, description := invoiceSessionName(invoice)
 	req := &checkoutv1.CreateCheckoutSessionRequest{
-		Name:     "Invoice " + invoice.InvoiceNumber,
-		OrderRef: invoice.GetID(),
-		Amount:   money,
-		Metadata: metadata,
-		Methods:  opts.Methods,
+		Name:        name,
+		Description: description,
+		OrderRef:    invoice.GetID(),
+		Amount:      money,
+		Metadata:    metadata,
+		Methods:     opts.Methods,
 	}
 
 	if invoice.ProfileID != "" {
@@ -217,6 +220,53 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		PageURL:    data.GetPageUrl(),
 	}, nil
 }
+
+// invoiceWithLines loads the invoice with its lines (the session is named
+// from them).
+func (c *checkoutIntegration) invoiceWithLines(ctx context.Context, invoiceID string) (*models.Invoice, error) {
+	if c.invoiceEng != nil {
+		return c.invoiceEng.GetInvoice(ctx, invoiceID)
+	}
+	return c.invoiceRepo.GetByID(ctx, invoiceID)
+}
+
+// sessionNameMaxLines is how many line descriptions name a session; the
+// rest are counted ("CV report, Job post and 2 more").
+const sessionNameMaxLines = 2
+
+// invoiceSessionName names the checkout session of an invoice after what
+// the payer buys (its lines' descriptions; checkout shows the name as the
+// item), with the invoice number as the description. An invoice without
+// line descriptions is named by its number.
+func invoiceSessionName(invoice *models.Invoice) (name, description string) {
+	number := "Invoice " + invoice.InvoiceNumber
+	seen := make(map[string]bool, len(invoice.Lines))
+	items := make([]string, 0, len(invoice.Lines))
+	for _, line := range invoice.Lines {
+		d := strings.TrimSpace(line.Description)
+		if d == "" || seen[strings.ToLower(d)] {
+			continue
+		}
+		seen[strings.ToLower(d)] = true
+		items = append(items, d)
+	}
+	switch {
+	case len(items) == 0:
+		return number, ""
+	case len(items) <= sessionNameMaxLines:
+		name = strings.Join(items, ", ")
+	default:
+		name = fmt.Sprintf("%s and %d more", strings.Join(items[:sessionNameMaxLines], ", "),
+			len(items)-sessionNameMaxLines)
+	}
+	if utf8.RuneCountInString(name) > sessionNameMaxRunes {
+		name = strings.TrimSpace(truncateRunes(name, sessionNameMaxRunes-1)) + "…"
+	}
+	return name, number
+}
+
+// sessionNameMaxRunes is the longest session name checkout stores.
+const sessionNameMaxRunes = 100
 
 // CreateSubscriptionCheckout opens hosted checkout restricted to the
 // provider's rail. The session carries product_id so the provider adapter

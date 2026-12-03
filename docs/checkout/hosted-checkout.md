@@ -32,6 +32,30 @@ privacy and terms URLs. `CHECKOUT_LOGO_HOSTS` (default `stawi.org,stawi.dev`).
 Partition colours are served as `/theme/{primary}{accent}.css` (immutable), so
 pages carry no inline styles.
 
+## Payer identity
+
+A signed-in payer (the session has a `profile_id`) pays only from contacts on their profile.
+
+- **Source of contacts.** The contacts come from `ProfileService.GetById`, never from the product's `payer.email` or `payer.contacts`.
+- **Order.** The last-used contacts come first, then contacts the profile has verified, then the rest. Contacts the profile marks inactive or deleted are never offered.
+- **Mobile money.** A mobile money payment uses the selected contact's phone.
+- **One-off numbers.** A payer may type another mobile money number. It is used for that payment only. The page says so, and the number is never added to the profile or remembered on the device.
+  - Why it is not saved: the page is reachable by anyone holding the link, so saving and verifying a number here would let a link holder attach their own number to someone else's profile. People add numbers through their account settings, which use the profile service's add-contact and verification flow.
+  - What is kept: the profile service's standalone `contact_id` for the number (`CreateContact`, never linked to a profile), and only for payer-name signals.
+- **Profile outage.** When the profile cannot be read at session creation, the page re-reads it on the next visit.
+- **Language.** The page language follows the profile's `preferred_language`, then the product's language, then the browser.
+
+Guests (no `profile_id`) keep the plain form.
+
+### Payer name signal
+
+When the payment service reports a successful payment, checkout records the provider-verified payer name in the status extra `payer_name` against the payer's profile. Checkout sends it to service-profile as the `payment_name_observation` command, together with the provider, the `contact_id` and the time. Service-profile compares names and flags profiles for admin review.
+
+- **What checkout keeps.** Nothing: it never stores or logs the name.
+- **Metrics:**
+  - `service_payment_checkout/payer_name/signals{provider}`
+  - `service_payment_checkout/payer_name/failures`
+
 ## Session contract (provider boundary)
 
 The confirm page polls `GET /c/{ref}/status`:

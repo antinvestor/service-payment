@@ -183,6 +183,7 @@ func TestPrompt_OpensATransactionForExactlyTheAmountAsked(t *testing.T) {
 	assert.True(t, strings.HasPrefix(st.GetExternalId(), "txn_"))
 	extras := st.GetExtras().AsMap()
 	assert.Equal(t, paddletest.PaymentLink+"?_ptxn="+st.GetExternalId(), extras[collection.ExtraCheckoutURL])
+	assert.Equal(t, st.GetExternalId(), extras[collection.ExtraClientSecret], "the hosted checkout page opens the transaction by its id")
 	assert.Equal(t, collection.NextActionRedirectURL, extras[collection.ExtraNextAction])
 	assert.Equal(t, st.GetExternalId(), extras[queue.ExtraTransactionID])
 	assert.Equal(t, "paddle", extras[collection.ExtraProvider])

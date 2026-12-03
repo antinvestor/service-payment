@@ -151,8 +151,8 @@ const (
 // refund or a chargeback. The payment service posts the reversal of that
 // prompt's receipt to the ledger, once per refund id.
 const (
-	// ExtraRefundID is the provider's id for the money returned (Paddle
-	// adjustment id); it keys the ledger reversal, so a replay posts nothing.
+	// ExtraRefundID is the provider's id for the money returned (its
+	// refund or adjustment id); it keys the ledger reversal, so a replay posts nothing.
 	ExtraRefundID = "refund_id"
 	// ExtraRefundAmount is the amount returned, a major-units decimal.
 	ExtraRefundAmount = "refund_amount"
@@ -163,6 +163,24 @@ const (
 
 	RefundReasonRefund     = "refund"
 	RefundReasonChargeback = "chargeback"
+)
+
+// Refund summary extras. The payment service's Status of a settled prompt
+// that has been refunded adds the running total of every refund reported
+// for it, whichever provider reported them, so products can act on refunds
+// without knowing the provider (end an entitlement on a full refund).
+const (
+	// ExtraRefundState is RefundStatePartial or RefundStateFull; absent when
+	// nothing was refunded.
+	ExtraRefundState = "refund_state"
+	// ExtraRefundedAmount is the total refunded so far, a major-units decimal
+	// in the prompt's currency (ExtraRefundCurrency).
+	ExtraRefundedAmount = "refunded_amount"
+
+	// RefundStatePartial: part of the payment was returned.
+	RefundStatePartial = "partial"
+	// RefundStateFull: the whole payment was returned, or charged back.
+	RefundStateFull = "full"
 )
 
 // Item extras: what the payer is buying, for hosted pages that show a line

@@ -13,6 +13,7 @@
     <div><dt>{{t .Lang "bank_expires"}}</dt><dd id="bt-expires">{{with .BankTransfer}}{{.ExpiresAt}}{{end}}</dd></div>
   </dl>
 </div>
+<div id="provider-unavailable" class="banner error hidden" role="alert">{{t .Lang "provider_unavailable"}}</div>
 <p class="hint redirect-hint">{{t .Lang "redirect_hint"}}</p>
 <div class="spinner" aria-label="loading"></div>
 

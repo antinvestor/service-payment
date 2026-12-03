@@ -179,8 +179,11 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	err = h.emitter.Emit(ctx, events.EntityTypePrompt, promptID, txn.ID, commonv1.STATUS_IN_PROCESS, map[string]any{
-		collection.ExtraProvider:       providerName,
-		collection.ExtraCheckoutURL:    checkoutURL,
+		collection.ExtraProvider:    providerName,
+		collection.ExtraCheckoutURL: checkoutURL,
+		// The hosted checkout page opens Paddle's overlay for this
+		// transaction with Paddle.js (provider "paddle").
+		collection.ExtraClientSecret:   txn.ID,
 		collection.ExtraNextAction:     collection.NextActionRedirectURL,
 		collection.ExtraNextActionType: collection.NextActionRedirectURL,
 		ExtraTransactionID:             txn.ID,

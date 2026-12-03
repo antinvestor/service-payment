@@ -73,6 +73,15 @@ type CheckoutConfig struct {
 	// Served to the browser for client-side encryption — raw PAN never hits
 	// our servers. Unused while card payments go to a hosted page.
 	CardEncryptionKey string `env:"CHECKOUT_CARD_ENCRYPTION_KEY"`
+
+	// PaddleClientToken is Paddle's client-side token (public by design:
+	// "live_…" or "test_…"). With it the confirm page opens Paddle's
+	// checkout over this page for a prompt the paddle integration answered
+	// with a transaction (provider "paddle", client_secret txn_…). Empty:
+	// card prompts routed to Paddle cannot be paid here.
+	PaddleClientToken string `env:"PADDLE_CLIENT_TOKEN"`
+	// PaddleEnvironment is "production" or "sandbox"; it must match the token.
+	PaddleEnvironment string `env:"PADDLE_ENVIRONMENT" envDefault:"production"`
 }
 
 // ResolvedCardEncryptionKey returns the encryption key for client-side AES-GCM.

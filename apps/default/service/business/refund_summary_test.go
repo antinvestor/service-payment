@@ -1,0 +1,139 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package business
+
+import (
+	"testing"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/util/decimalx"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	"github.com/antinvestor/service-payments/apps/default/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
+)
+
+func refundStatus(id, amount, reason string) *models.Status {
+	return &models.Status{
+		EntityType: "prompt",
+		Status:     int32(commonv1.STATUS_SUCCESSFUL.Number()),
+		Extra: data.JSONMap{
+			collection.ExtraRefundID:       id,
+			collection.ExtraRefundAmount:   amount,
+			collection.ExtraRefundCurrency: "usd",
+			collection.ExtraRefundReason:   reason,
+		},
+	}
+}
+
+func TestSummarizeRefunds(t *testing.T) {
+	ten := decimalx.NewFromInt64(10)
+	for _, tt := range []struct {
+		name     string
+		refunds  []*models.Status
+		paid     *decimalx.Decimal
+		state    string
+		refunded string
+	}{
+		{
+			name:    "part of the payment returned is partial",
+			refunds: []*models.Status{refundStatus("adj_1", "4.00", collection.RefundReasonRefund)},
+			paid:    &ten, state: collection.RefundStatePartial, refunded: "4.00",
+		},
+		{
+			name: "refunds adding up to the payment are full",
+			refunds: []*models.Status{
+				refundStatus("adj_1", "4.00", collection.RefundReasonRefund),
+				refundStatus("adj_2", "6.00", collection.RefundReasonRefund),
+			},
+			paid: &ten, state: collection.RefundStateFull, refunded: "10.00",
+		},
+		{
+			name: "a refund reported twice counts once",
+			refunds: []*models.Status{
+				refundStatus("adj_1", "6.00", collection.RefundReasonRefund),
+				refundStatus("adj_1", "6.00", collection.RefundReasonRefund),
+			},
+			paid: &ten, state: collection.RefundStatePartial, refunded: "6.00",
+		},
+		{
+			name:    "a chargeback is full whatever its amount",
+			refunds: []*models.Status{refundStatus("adj_1", "1.00", collection.RefundReasonChargeback)},
+			paid:    &ten, state: collection.RefundStateFull, refunded: "1.00",
+		},
+		{
+			name:    "without the paid amount a refund is partial",
+			refunds: []*models.Status{refundStatus("adj_1", "10.00", collection.RefundReasonRefund)},
+			state:   collection.RefundStatePartial, refunded: "10.00",
+		},
+		{
+			name: "unreadable and empty-id reports add nothing",
+			refunds: []*models.Status{
+				refundStatus("adj_1", "x", collection.RefundReasonRefund),
+				refundStatus("", "9.00", collection.RefundReasonRefund),
+				refundStatus("adj_2", "-3", collection.RefundReasonRefund),
+			},
+			paid: &ten, state: collection.RefundStatePartial, refunded: "0",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SummarizeRefunds(tt.refunds, tt.paid)
+			require.Equal(t, tt.state, got.State)
+			want, err := decimalx.NewFromString(tt.refunded)
+			require.NoError(t, err)
+			require.True(t, want.Equal(got.Refunded), "refunded %s, want %s", got.Refunded, tt.refunded)
+			require.Equal(t, "USD", got.Currency)
+		})
+	}
+}
+
+// TestStatusAddsTheRefundSummary: the Status of a refunded prompt carries
+// the refund total and state across every refund reported for it, read
+// from real Postgres under RLS.
+func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
+	f := s.fixture()
+	owner := userCaller(f.ctx, tenantA, partitionA)
+	status := func() map[string]any {
+		extras, err := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+		s.Require().NoError(err)
+		resp, err := f.pb.Status(owner, &commonv1.StatusRequest{Id: f.prompt.ID, Extras: extras})
+		s.Require().NoError(err)
+		return resp.GetExtras().AsMap()
+	}
+	save := func(st *models.Status) {
+		st.EntityID = f.prompt.ID
+		st.State = int32(commonv1.STATE_ACTIVE.Number())
+		s.Require().NoError(f.pb.statusRepo.Create(owner, st))
+	}
+
+	save(&models.Status{Status: int32(commonv1.STATUS_SUCCESSFUL.Number()), EntityType: "prompt",
+		Extra: data.JSONMap{"provider": "card-provider"}})
+	got := status()
+	s.NotContains(got, collection.ExtraRefundState, "a paid prompt with no refund has no refund state")
+
+	save(refundStatus("adj_1", "4.00", collection.RefundReasonRefund))
+	got = status()
+	s.Equal(collection.RefundStatePartial, got[collection.ExtraRefundState])
+	s.Equal("4.00", got[collection.ExtraRefundedAmount])
+	s.Equal("USD", got[collection.ExtraRefundCurrency])
+
+	save(refundStatus("adj_1", "4.00", collection.RefundReasonRefund)) // redelivered
+	save(refundStatus("adj_2", "6.00", collection.RefundReasonRefund))
+	got = status()
+	s.Equal(collection.RefundStateFull, got[collection.ExtraRefundState])
+	s.Equal("10.00", got[collection.ExtraRefundedAmount])
+}

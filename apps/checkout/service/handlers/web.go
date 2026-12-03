@@ -688,6 +688,10 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		data := s.pageDataFor(session, r)
 		data.PollURL = "/c/" + ref + "/status"
 		data.ReturnURL = buildReturnURL(session.ReturnURL, ref, "completed")
+		if s.cfg != nil {
+			data.PaddleClientToken = strings.TrimSpace(s.cfg.PaddleClientToken)
+			data.PaddleEnvironment = strings.ToLower(strings.TrimSpace(s.cfg.PaddleEnvironment))
+		}
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
@@ -920,6 +924,14 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if note, ok := session.Metadata["_payment_instruction"].(string); ok && note != "" {
 			payload["payment_instruction"] = note
+		}
+		// A provider whose checkout runs over this page (its JS opens it for
+		// the provider's payment id) names itself and the id.
+		provider, _ := session.Metadata["_provider"].(string)
+		secret, _ := session.Metadata["_client_secret"].(string)
+		if provider != "" && secret != "" {
+			payload["provider"] = provider
+			payload["client_secret"] = secret
 		}
 		if bt := bankTransferFromMetadata(session.Metadata); bt != nil {
 			payload["bank_transfer"] = map[string]string{

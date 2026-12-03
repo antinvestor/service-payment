@@ -36,6 +36,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/data"
 	fevents "github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/frame/v3/queue"
@@ -47,6 +48,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	"gorm.io/gorm"
 )
 
@@ -468,7 +470,91 @@ func (pb *paymentBusiness) Status(
 	if err != nil {
 		return nil, err
 	}
-	return status.ToAPI(), nil
+	resp := status.ToAPI()
+	if entityType == entityTypePrompt {
+		if err = pb.addRefundSummary(ctx, statusReq.GetId(), resp); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// addRefundSummary adds the prompt's refund total and state to its status
+// (collection.ExtraRefundState / ExtraRefundedAmount) when any refund was
+// reported for it. A prompt nothing was refunded on is left unchanged.
+func (pb *paymentBusiness) addRefundSummary(ctx context.Context, promptID string, resp *commonv1.StatusResponse) error {
+	refunds, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
+	if err != nil {
+		return fmt.Errorf("refunds of prompt %s: %w", promptID, err)
+	}
+	if len(refunds) == 0 {
+		return nil
+	}
+	var paid *decimalx.Decimal
+	if pb.promptRepo != nil {
+		prompt, getErr := pb.promptRepo.GetByID(ctx, promptID)
+		if getErr != nil {
+			return fmt.Errorf("refunds of prompt %s: %w", promptID, getErr)
+		}
+		paid = prompt.Amount
+	}
+	summary := SummarizeRefunds(refunds, paid)
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	fields[collection.ExtraRefundState] = summary.State
+	fields[collection.ExtraRefundedAmount] = summary.Refunded.String()
+	if summary.Currency != "" {
+		fields[collection.ExtraRefundCurrency] = summary.Currency
+	}
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("refund summary of prompt %s: %w", promptID, err)
+	}
+	resp.Extras = extras
+	return nil
+}
+
+// RefundSummary is the running total of a payment's refunds.
+type RefundSummary struct {
+	// State is collection.RefundStatePartial or RefundStateFull.
+	State    string
+	Refunded decimalx.Decimal
+	Currency string
+}
+
+// SummarizeRefunds totals refund reports, once per refund id (a provider
+// may report one refund several times). The refund is full when the total
+// reaches the amount paid, or when any report is a chargeback (the whole
+// payment is disputed); otherwise partial. Without a known paid amount any
+// refund counts as full only if it is a chargeback.
+func SummarizeRefunds(refunds []*models.Status, paid *decimalx.Decimal) RefundSummary {
+	summary := RefundSummary{State: collection.RefundStatePartial, Refunded: decimalx.Zero()}
+	seen := map[string]bool{}
+	chargeback := false
+	for _, r := range refunds {
+		id := strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if strings.EqualFold(r.Extra.GetString(collection.ExtraRefundReason), collection.RefundReasonChargeback) {
+			chargeback = true
+		}
+		if currency := strings.ToUpper(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundCurrency))); currency != "" {
+			summary.Currency = currency
+		}
+		amount, err := decimalx.NewFromString(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundAmount)))
+		if err != nil || !amount.IsPositive() {
+			continue
+		}
+		summary.Refunded = summary.Refunded.Add(amount)
+	}
+	if chargeback || (paid != nil && paid.IsPositive() && summary.Refunded.GreaterThanOrEqual(*paid)) {
+		summary.State = collection.RefundStateFull
+	}
+	return summary
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure

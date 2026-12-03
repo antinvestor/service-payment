@@ -106,6 +106,9 @@ func TestPay_ProcessingSession_SettlesPreviousPromptFirst(t *testing.T) {
 			payCli := &fakePaymentClient{statusByID: statusByID}
 			b := newBusiness(cfg, defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
 			sessionRepo.sessions["sess-p"] = processingSession("sess-p", "prompt-old", fixedNow().Add(-tt.sentAgo), "prompt-old")
+			// The previous prompt's provider checkout (opened over the page).
+			sessionRepo.sessions["sess-p"].Metadata["_provider"] = "paddle"
+			sessionRepo.sessions["sess-p"].Metadata["_client_secret"] = "txn_old"
 
 			updated, err := b.Pay(context.Background(), "sess-p", business.PayInput{MethodKey: "mpesa", PhoneNumber: "254700000001"})
 
@@ -122,6 +125,8 @@ func TestPay_ProcessingSession_SettlesPreviousPromptFirst(t *testing.T) {
 			require.NotNil(t, payCli.lastPrompt)
 			assert.Equal(t, "prompt-123", updated.PromptID)
 			assert.Equal(t, []any{"prompt-old", "prompt-123"}, updated.Metadata["_prompt_ids"])
+			assert.NotContains(t, updated.Metadata, "_client_secret", "a new prompt never reopens the old provider checkout")
+			assert.NotContains(t, updated.Metadata, "_provider")
 		})
 	}
 }

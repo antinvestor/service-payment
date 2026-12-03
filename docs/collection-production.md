@@ -134,7 +134,14 @@ Flow:
    `https://hosted.paysafe.com/js/v1/latest/paysafe.min.js` (Paysafe
    publishes no pinned version), mounts the fields and on submit calls
    `tokenize` — which runs 3-D Secure 2 (frictionless or challenge) itself
-   and returns a PAYABLE single-use payment handle token.
+   and returns a PAYABLE single-use payment handle token. When the payer
+   ticked the card-on-file consent (read at submit), 3-D Secure asks for a
+   mandated challenge (`requestorChallengePreference` `CHALLENGE_MANDATED`);
+   `authenticationPurpose` stays `PAYMENT_TRANSACTION`, since Paysafe.js
+   permits only that and `INSTALMENT_TRANSACTION`
+   ([tokenize](https://developer.paysafe.com/en/api-docs/paysafe-js/tokenize/)).
+   Once the token is posted the session stops offering the card fields for
+   that prompt (a reload does not mount them again).
 3. The page posts the token to `POST /c/{ref}/authorize`
    (`auth_type=payment_method`, `payment_method_id`, `recurring=true` when the
    payer ticked the card-on-file consent): the existing authorization step,
@@ -145,28 +152,45 @@ Flow:
    `SUCCESSFUL` (receipt to the ledger); `FAILED`/`CANCELLED` or a decline →
    `FAILED` (`failure_code` `CARD_DECLINED`); `PENDING`/`HELD` wait for the
    webhook. An outcome Paysafe did not answer is looked up by
-   `merchantRefNum`, else redelivered.
+   `merchantRefNum`, else redelivered. A duplicate refusal with no payment
+   listed is left `IN_PROCESS` for the webhook (logged for reconciliation),
+   not redelivered. A settings-service outage while resolving a connection
+   redelivers; only a missing or unusable account fails the prompt.
 5. Webhooks (`Signature` = base64 HMAC-SHA256 of the body, `eventDate` within
    `PAYSAFE_WEBHOOK_MAX_AGE_HOURS`) only name a resource: the payment or
-   refund is read back from the API. `PAYMENT_*` settle the prompt;
-   `REFUND_COMPLETED` reports a refund (ledger reversal keyed by the refund
-   id); `SETTLEMENT_FAILED`/`_CANCELLED` are logged for reconciliation.
+   refund is read back from the API. Both documented bodies are read: the
+   event envelope (`eventName`, `resourceId`/`payload.id`) and the bare
+   resource (`id`, `type`, `status`). `PAYMENT_*` settle the prompt unless
+   it is already settled (the worker answered first: nothing is written
+   again). A `…_COMPLETED`/`_FAILED`/`_CANCELLED` event whose read-back is not
+   final yet answers 503 so Paysafe delivers it again. `REFUND_COMPLETED`
+   reports a refund (its settlement's `merchantRefNum` names the payment;
+   ledger reversal keyed by the refund id); `SETTLEMENT_FAILED`/`_CANCELLED`
+   are logged for reconciliation.
    Paysafe webhooks carry no tenancy: register
    `/webhook/paysafe/{tenant_id}/{partition_id}`.
 
 Recurring (card on file): on a prompt that pays a subscription
 (`subscription_id` extra, i.e. billing's invoice checkout) and with
 `PAYSAFE_SAVE_CARDS`, the page asks for consent. With it the first payment is
-`storedCredential` RECURRING/INITIAL, and after it completes the worker
-creates a Paysafe customer and turns the single-use handle into a multi-use
-handle. The success status carries `payment_method_id` =
+`storedCredential` RECURRING/INITIAL, and after it completes the worker (or,
+for a payment that completed later, its webhook) creates the Paysafe
+customer named after the prompt (`merchantCustomerId` = prompt id, so a
+redelivery finds it and its saved card) and turns the single-use handle
+into a multi-use handle. `paysafe_card_on_file` records `saved`, `pending`
+or `failed` (with `paysafe_card_on_file_error`: e.g. the single-use handle
+expired, 15 minutes after Paysafe.js issued it). The success status carries `payment_method_id` =
 `<multi-use token>:<initial payment id>` and `customer_id`, which checkout
 keeps on the payer's profile clues and billing pins on the subscription.
 With `BILLING_RENEWAL_DEFAULT_ROUTE=paysafe` billing's renewal
 (`CollectCOF`: `payment_method_id`, `customer_id`, `recurring=true`) is
 charged as RECURRING/SUBSEQUENT with the initial payment id, no payer
-present. Without a kept card, renewals fall back to the reminder and pay
-link.
+present. Billing names each attempt's prompt before raising it
+(`lastRenewPromptID` on the subscription); a retry on the same invoice first
+reads that prompt: paid → the renewal is recorded from it, still charging →
+no new charge, never raised → raised under the same id, declined → a new
+charge. A last attempt still charging is checked hourly until it ends.
+Without a kept card, renewals fall back to the reminder and pay link.
 
 | Variable | Purpose |
 |----------|---------|

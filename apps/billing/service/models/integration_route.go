@@ -64,6 +64,10 @@ const (
 	SubDataLastRenewInvoiceID = "lastRenewInvoiceID"
 	SubDataRenewPeriodKey     = "renewPeriodKey" // idempotency: subscription:periodStart
 	SubDataLastRenewError     = "lastRenewError" // reason of the last failed renewal attempt
+	// SubDataLastRenewPromptID is the payment prompt of the last saved-card
+	// attempt on SubDataLastRenewInvoiceID: the next attempt on that
+	// invoice first finds out how it ended.
+	SubDataLastRenewPromptID = "lastRenewPromptID"
 	// Next Trustage reminder fire time (RFC3339). Derived from period + dunning.
 	SubDataNextRenewAt = "nextRenewAt"
 	// Trustage workflow name for this subscription's renew reminder.

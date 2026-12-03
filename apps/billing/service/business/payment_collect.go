@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -46,8 +47,10 @@ type InstrumentSource interface {
 // PaymentCollector charges an issued invoice off-session (no hosted page).
 // Implementation uses payment InitiatePrompt with payment_method_id on the configured route.
 type PaymentCollector interface {
-	// CollectCOF starts a token charge for the invoice. Returns prompt id for polling.
-	CollectCOF(ctx context.Context, invoice *models.Invoice, inst *SavedInstrument, route string) (promptID string, err error)
+	// CollectCOF starts a token charge for the invoice as prompt promptID
+	// (chosen by the caller, so an attempt is known before it is raised and
+	// raising it again does not charge twice).
+	CollectCOF(ctx context.Context, invoice *models.Invoice, inst *SavedInstrument, route, promptID string) error
 	// PollPromptStatus returns SUCCESSFUL/FAILED/IN_PROCESS for a collection prompt.
 	PollPromptStatus(ctx context.Context, promptID string) (commonv1.STATUS, error)
 }
@@ -65,25 +68,28 @@ func (c *paymentCollector) CollectCOF(
 	ctx context.Context,
 	invoice *models.Invoice,
 	inst *SavedInstrument,
-	route string,
-) (string, error) {
+	route, promptID string,
+) error {
 	if c == nil || c.pay == nil {
-		return "", fmt.Errorf("payment client not configured for COF collection")
+		return fmt.Errorf("payment client not configured for COF collection")
 	}
 	if invoice == nil {
-		return "", ErrInvoiceIDRequired
+		return ErrInvoiceIDRequired
 	}
 	if inst == nil || strings.TrimSpace(inst.PaymentMethodID) == "" || strings.TrimSpace(inst.CustomerID) == "" {
-		return "", fmt.Errorf("saved instrument requires payment_method_id and customer_id")
+		return fmt.Errorf("saved instrument requires payment_method_id and customer_id")
 	}
 	route = strings.TrimSpace(route)
 	if route == "" {
-		return "", fmt.Errorf("no payment route charges saved cards")
+		return fmt.Errorf("no payment route charges saved cards")
+	}
+	if strings.TrimSpace(promptID) == "" {
+		return fmt.Errorf("cof charge needs its prompt id")
 	}
 
 	money, err := moneyFromDecimal(invoice.TotalAmount, invoice.Currency)
 	if err != nil {
-		return nilErr(err)
+		return err
 	}
 
 	extraMap := map[string]any{
@@ -100,26 +106,17 @@ func (c *paymentCollector) CollectCOF(
 	}
 	extras, _ := structpb.NewStruct(extraMap)
 
-	resp, err := c.pay.InitiatePrompt(ctx, &paymentv1.InitiatePromptRequest{
+	// A prompt id the payment service already holds is not raised again.
+	if _, err = c.pay.InitiatePrompt(ctx, &paymentv1.InitiatePromptRequest{
+		Id:     promptID,
 		Route:  route,
 		Amount: money,
-		// Profile id as party when available — payment service uses it for tenancy.
-		Extra: extras,
-	})
-	if err != nil {
-		return "", fmt.Errorf("initiate cof prompt: %w", err)
+		Extra:  extras,
+	}); err != nil {
+		return fmt.Errorf("initiate cof prompt: %w", err)
 	}
-	id := ""
-	if data := resp.GetData(); data != nil {
-		id = data.GetId()
-	}
-	if id == "" {
-		return "", fmt.Errorf("initiate cof prompt: empty prompt id")
-	}
-	return id, nil
+	return nil
 }
-
-func nilErr(err error) (string, error) { return "", err }
 
 func (c *paymentCollector) PollPromptStatus(ctx context.Context, promptID string) (commonv1.STATUS, error) {
 	if c == nil || c.pay == nil {
@@ -231,20 +228,24 @@ func WaitCOF(
 	deadline := time.Now().Add(timeout)
 	var last commonv1.STATUS
 	for time.Now().Before(deadline) {
-		if err := ctx.Err(); err != nil {
-			return last, err
-		}
 		st, err := col.PollPromptStatus(ctx, promptID)
 		if err != nil {
 			util.Log(ctx).WithError(err).Debug("cof status poll error")
-			time.Sleep(interval)
-			continue
+		} else {
+			last = st
+			if st == commonv1.STATUS_SUCCESSFUL || st == commonv1.STATUS_FAILED {
+				return st, nil
+			}
 		}
-		last = st
-		if st == commonv1.STATUS_SUCCESSFUL || st == commonv1.STATUS_FAILED {
-			return st, nil
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(interval):
 		}
-		time.Sleep(interval)
 	}
-	return last, fmt.Errorf("cof charge still pending after %s", timeout)
+	return last, fmt.Errorf("%w after %s", ErrCOFChargePending, timeout)
 }
+
+// ErrCOFChargePending: the saved-card charge has not ended yet. The next
+// renewal run on the invoice finds out how it ended before charging again.
+var ErrCOFChargePending = errors.New("cof charge still pending")

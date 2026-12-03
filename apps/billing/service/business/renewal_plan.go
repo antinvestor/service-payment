@@ -86,6 +86,16 @@ func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.T
 	}
 
 	attempts := renewAttemptCount(sub.Data)
+	if attempts >= cfg.MaxAttempts && lastAttemptAwaited(sub.Data) {
+		// The last attempt's charge has not ended: come back to record it
+		// if it is paid, or to declare the subscription past due.
+		return RenewalPlan{
+			Action: ReminderEnsure,
+			NextAt: now.Add(awaitAttemptInterval),
+			Reason: "await_last_attempt",
+			Kind:   "renew",
+		}
+	}
 	if attempts >= cfg.MaxAttempts {
 		return RenewalPlan{Action: ReminderCancel, Reason: fmt.Sprintf("max_attempts:%d", attempts)}
 	}
@@ -105,6 +115,9 @@ func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.T
 		Kind:   "renew",
 	}
 }
+
+// awaitAttemptInterval spaces the checks on a last attempt still charging.
+const awaitAttemptInterval = time.Hour
 
 // CronForOneShot encodes a UTC instant as a yearly cron "M H D M *" so Trustage
 // fires once on that calendar minute. After fire, billing re-plans and replaces

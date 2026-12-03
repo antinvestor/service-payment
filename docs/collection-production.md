@@ -248,24 +248,27 @@ enabled in production yet: each option needs its provider's secrets first
 `INITIATE_PROMPT_ROUTE_URIS`, and the worker deployed.
 
 **Fincra for card and mobile money.** `CHECKOUT_ROUTES` includes `fincra`, and
-`CHECKOUT_METHODS` maps both keys to it:
+`CHECKOUT_METHODS` maps both keys to it, as in
+[Locality pricing](#locality-pricing-local-currency-mobile-money-card-in-usd):
 
 ```json
 [
-  {"key":"card","name":"Card","route":"fincra","redirect":true,
-   "method_type":"card","currencies":["USD"]},
-  {"key":"mobile_money","name":"M-PESA","route":"fincra","redirect":true,
-   "method_type":"mobile_money","currencies":["KES"],"countries":["KE"],"prefixes":["254"]}
+  {"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",
+   "currencies":["KES","GHS","UGX"],"redirect":true},
+  {"key":"card","name":"Card","route":"fincra","method_type":"card",
+   "currencies":["USD","NGN","ZAR"],"redirect":true}
 ]
 ```
 
-- Card: Fincra's hosted checkout in USD (no card is tokenized or kept, so a
-  card payer renews through the pay link every period).
-- Mobile money: the payer's local currency (M-Pesa is KES only); the payer
-  picks a phone contact on our page and, with `FINCRA_COLLECTION_MODE=checkout`
-  (default), confirms on Fincra's hosted page; with `direct` the PIN request
-  goes straight to the phone. Add a currency/country/prefix set per corridor
-  Fincra enables (e.g. UGX/UG/256), one entry each or one entry listing all.
+- Card: Fincra's hosted checkout (USD where local cards are not taken; no
+  card is tokenized or kept, so a card payer renews through the pay link
+  every period).
+- Mobile money: the payer's local currency (M-Pesa is KES only); a payer
+  with a profile picks a phone contact on our page and, with
+  `FINCRA_COLLECTION_MODE=checkout` (default), confirms on Fincra's hosted
+  page; with `direct` the PIN request goes straight to the phone. A payer
+  known only by email enters the phone on Fincra's page and has no saved
+  number for renewals.
 - The checkout session records the paid method type and the payer's phone
   contact id (`paid_method_type`, `paid_contact_id` on `CheckoutSession`),
   which billing keeps for mobile money renewals.

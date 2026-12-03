@@ -201,6 +201,11 @@ func main() {
 	}
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)
+	// Renewal charges are only raised (and read) with a payment client.
+	var renewalChargeReader business.PaymentCollector
+	if paymentCli != nil {
+		renewalChargeReader = paymentCollector
+	}
 	renewalCfg := business.NewRenewalConfigFromEnv(
 		cfg.RenewalLeadHours,
 		cfg.RenewalMaxAttempts,
@@ -208,6 +213,7 @@ func main() {
 		cfg.RenewalDefaultRoute,
 	)
 	renewalCfg.MobileMoneyPrompts = cfg.RenewalMobileMoneyPrompts
+	renewalCfg.SuspendedExpiry = time.Duration(cfg.SuspendedExpiryDays) * 24 * time.Hour
 	if renewalCfg.MobileMoneyPrompts {
 		log.Info("renewals push a PIN request to the payer's saved mobile money number (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS)")
 	}
@@ -269,6 +275,7 @@ func main() {
 			ProviderSubscriptions: providerSubs,
 			ProviderCommands:      providerCommands,
 			RefundWatchInterval:   settlementCfg.RefundWatchInterval,
+			Collector:             renewalChargeReader,
 		},
 	)
 	settlementProcessor := business.NewSettlementProcessor(
@@ -279,6 +286,7 @@ func main() {
 		billingRunRepo, invoiceRepo, invoiceEng,
 		instrumentSrc, paymentCollector, renewalCfg, renewalScheduler,
 		business.RenewalRefundWatch{Scheduler: settlementScheduler, Interval: settlementCfg.RefundWatchInterval},
+		business.CheckoutSessionReader(checkoutInteg),
 	)
 
 	// Create handlers with injected business layer

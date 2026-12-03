@@ -124,7 +124,10 @@ type collectionBusiness struct {
 	refundWatch  time.Duration       // optional — refund checks on paid invoices
 	providerSubs PolarSubscriptionBusiness
 	commands     ProviderCommandPublisher
-	obs          *observability.Metrics
+	// collector reads a renewal's saved-instrument charge (optional): a
+	// pay link is not opened while that charge awaits the payer.
+	collector PaymentCollector
+	obs       *observability.Metrics
 }
 
 // CollectionOptions are optional deps for NewCollectionBusiness.
@@ -136,6 +139,10 @@ type CollectionOptions struct {
 	ProviderSubscriptions PolarSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
+	// Collector reads renewal charges (PIN prompts, saved cards): while
+	// one on an invoice awaits the payer, CollectPayment opens no second
+	// way to pay it. nil: no such check.
+	Collector PaymentCollector
 	// RefundWatchInterval, when positive, keeps a paid invoice's settle
 	// one-shot firing for refund checks (nextRefundCheckAt)
 	// (set it only when the settlement processor has a refund watcher).
@@ -163,6 +170,7 @@ func NewCollectionBusiness(
 	var settleSched SettlementScheduler = NoopSettlementScheduler{}
 	var providerSubs PolarSubscriptionBusiness
 	var refundWatch time.Duration
+	var collector PaymentCollector
 	commands := NoopProviderCommandPublisher()
 	for _, o := range optional {
 		switch v := o.(type) {
@@ -195,6 +203,7 @@ func NewCollectionBusiness(
 				commands = v.ProviderCommands
 			}
 			refundWatch = v.RefundWatchInterval
+			collector = v.Collector
 		}
 	}
 	return &collectionBusiness{
@@ -213,6 +222,7 @@ func NewCollectionBusiness(
 		compRepo:     compRepo,
 		runRepo:      runRepo,
 		pricing:      pricing,
+		collector:    collector,
 		obs:          observability.NewMetrics(),
 	}
 }
@@ -266,6 +276,12 @@ func (b *collectionBusiness) CollectPayment(
 			SubscriptionID:  invoice.SubscriptionID,
 			AlreadyComplete: true,
 		}, nil
+	}
+
+	// A renewal charge raised on this invoice (a PIN request on the payer's
+	// phone) may still be approved: a second way to pay it is not opened.
+	if done, guardErr := b.guardRenewalCharge(ctx, invoice); guardErr != nil || done != nil {
+		return done, guardErr
 	}
 
 	checkout, err := b.checkout.CreateInvoiceCheckout(ctx, invoice.GetID(), CheckoutOptions{
@@ -882,6 +898,7 @@ func (b *collectionBusiness) persistCheckoutSession(
 //   - PENDING: hard cancel + void open signup invoice
 //   - ACTIVE: soft cancel (cancel_at_period_end) — access until period end;
 //     RenewalSweeper hard-cancels after period end and emits cancelled
+//   - SUSPENDED: hard cancel + void the unpaid renewal invoice
 //
 //nolint:nonamedreturns // named err captured by deferred span-end closure
 func (b *collectionBusiness) CancelSubscription(
@@ -963,11 +980,53 @@ func (b *collectionBusiness) CancelSubscription(
 			SubscriptionState: patched.State,
 			VoidedInvoiceID:   voidedInvoiceID,
 		}, nil
+	case models.SubscriptionStateSuspended:
+		// No service is given while suspended: it ends now, and its unpaid
+		// renewal invoice is voided so no pay link reactivates it.
+		if invID, voidErr := b.voidOpenRenewalInvoice(ctx, sub); voidErr != nil {
+			util.Log(ctx).WithError(voidErr).WithField("subscription_id", sub.GetID()).
+				Warn("could not void the renewal invoice of a cancelled suspended subscription")
+		} else if invID != "" {
+			voidedInvoiceID = invID
+		}
+		cancelled, cErr := b.subBiz.CancelSubscription(ctx, subscriptionID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if b.scheduler != nil {
+			_ = b.scheduler.CancelReminder(ctx, cancelled.GetID())
+		}
+		return &CancelSubscriptionResult{
+			SubscriptionID:    cancelled.GetID(),
+			SubscriptionState: cancelled.State,
+			VoidedInvoiceID:   voidedInvoiceID,
+		}, nil
 	default:
 		return nil, apperrors.ErrSubscriptionNotActive.Extend(
 			fmt.Sprintf("cannot cancel subscription in state %s", sub.State),
 		)
 	}
+}
+
+// voidOpenRenewalInvoice voids the unpaid renewal invoice of a suspended
+// subscription (SubDataLastRenewInvoiceID), returning its id when voided.
+func (b *collectionBusiness) voidOpenRenewalInvoice(ctx context.Context, sub *models.Subscription) (string, error) {
+	invID, _ := sub.Data[models.SubDataLastRenewInvoiceID].(string)
+	if invID == "" {
+		return "", nil
+	}
+	inv, err := b.invoiceRepo.GetByID(ctx, invID)
+	if err != nil {
+		return "", err
+	}
+	if inv.State != models.InvoiceStateIssued && inv.State != models.InvoiceStateDraft {
+		return "", nil
+	}
+	voided, err := b.invoiceEng.VoidInvoice(ctx, invID)
+	if err != nil {
+		return "", err
+	}
+	return voided.GetID(), nil
 }
 
 func (b *collectionBusiness) syncRenewalReminder(ctx context.Context, sub *models.Subscription) {

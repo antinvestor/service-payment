@@ -92,15 +92,22 @@ class SubscriptionState extends $pb.ProtobufEnum {
   static const SubscriptionState SUBSCRIPTION_PENDING =
       SubscriptionState._(3, _omitEnumNames ? '' : 'SUBSCRIPTION_PENDING');
 
+  /// The paid period ended without a paid renewal: no service until the
+  /// renewal is paid, which reactivates it for a full period from the
+  /// payment. Expires (SUBSCRIPTION_EXPIRED) when left unpaid.
+  static const SubscriptionState SUBSCRIPTION_SUSPENDED =
+      SubscriptionState._(4, _omitEnumNames ? '' : 'SUBSCRIPTION_SUSPENDED');
+
   static const $core.List<SubscriptionState> values = <SubscriptionState>[
     SUBSCRIPTION_ACTIVE,
     SUBSCRIPTION_CANCELLED,
     SUBSCRIPTION_EXPIRED,
     SUBSCRIPTION_PENDING,
+    SUBSCRIPTION_SUSPENDED,
   ];
 
   static final $core.List<SubscriptionState?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 3);
+      $pb.ProtobufEnum.$_initByValueList(values, 4);
   static SubscriptionState? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 

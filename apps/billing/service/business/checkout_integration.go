@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -94,6 +95,14 @@ type CheckoutSessionState struct {
 	// PromptID is the payment prompt that paid the session (empty until
 	// paid); its payment-service status carries the refund summary.
 	PromptID string
+	// ExpiresAt is when an unpaid session stops taking payment (zero: no
+	// expiry given).
+	ExpiresAt time.Time
+}
+
+// CheckoutSessionReader reads checkout sessions (CheckoutIntegration).
+type CheckoutSessionReader interface {
+	SessionState(ctx context.Context, sessionRef string) (*CheckoutSessionState, error)
 }
 
 type CheckoutIntegration interface {
@@ -377,7 +386,21 @@ func (c *checkoutIntegration) SessionState(ctx context.Context, sessionRef strin
 		PaidMethodType: session.GetPaidMethodType(),
 		PaidContactID:  session.GetPaidContactId(),
 		PromptID:       session.GetPromptId(),
+		ExpiresAt:      parseSessionExpiry(session.GetExpiresAt()),
 	}, nil
+}
+
+// parseSessionExpiry reads a session's RFC3339 expiry (zero when absent
+// or malformed).
+func parseSessionExpiry(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
 // sessionStatusName maps the proto enum to the checkout status names.

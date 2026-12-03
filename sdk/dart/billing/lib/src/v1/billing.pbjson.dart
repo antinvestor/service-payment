@@ -67,6 +67,7 @@ const SubscriptionState$json = {
     {'1': 'SUBSCRIPTION_CANCELLED', '2': 1},
     {'1': 'SUBSCRIPTION_EXPIRED', '2': 2},
     {'1': 'SUBSCRIPTION_PENDING', '2': 3},
+    {'1': 'SUBSCRIPTION_SUSPENDED', '2': 4},
   ],
 };
 
@@ -74,7 +75,7 @@ const SubscriptionState$json = {
 final $typed_data.Uint8List subscriptionStateDescriptor = $convert.base64Decode(
     'ChFTdWJzY3JpcHRpb25TdGF0ZRIXChNTVUJTQ1JJUFRJT05fQUNUSVZFEAASGgoWU1VCU0NSSV'
     'BUSU9OX0NBTkNFTExFRBABEhgKFFNVQlNDUklQVElPTl9FWFBJUkVEEAISGAoUU1VCU0NSSVBU'
-    'SU9OX1BFTkRJTkcQAw==');
+    'SU9OX1BFTkRJTkcQAxIaChZTVUJTQ1JJUFRJT05fU1VTUEVOREVEEAQ=');
 
 @$core.Deprecated('Use invoiceStateDescriptor instead')
 const InvoiceState$json = {

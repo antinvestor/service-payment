@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -52,6 +53,12 @@ type paidInvoiceApplier struct {
 // subscription.billed once for the invoice and re-plans the renewal
 // reminder. Replays and a later renewal run find the period already
 // advanced and the invoice already billed, so nothing happens twice.
+//
+// A renewal paid after its period ended (the subscription is SUSPENDED,
+// or not yet suspended by the period-end run) reactivates it for a full
+// period from the payment: [paid at, paid at + 1 month). The unpaid days
+// in between are never charged, and subscription.activated goes out
+// before billed so the product restores service at once.
 func (a paidInvoiceApplier) applyRenewalPaid(
 	ctx context.Context,
 	subscriptionID string,
@@ -59,23 +66,45 @@ func (a paidInvoiceApplier) applyRenewalPaid(
 	periodEnd time.Time,
 ) (*models.Subscription, error) {
 	target := periodEnd.UTC().Truncate(time.Second)
-	sub, advanced, err := a.subBiz.UpdateSubscriptionData(ctx, subscriptionID,
-		func(sub *models.Subscription) map[string]any {
-			// A subscription cancelled meanwhile keeps its period; the
-			// payment still happened, so billed is still sent below.
-			if sub.State != models.SubscriptionStateActive {
-				return nil
+	paidAt := a.paidAt(ctx, invoice)
+	reactivated := false
+	sub, advanced, err := a.subBiz.UpdateSubscription(ctx, subscriptionID,
+		func(sub *models.Subscription) bool {
+			reactivated = false
+			end, lapsed := renewalTarget(sub, invoice, target, paidAt)
+			switch sub.State {
+			case models.SubscriptionStateActive:
+			case models.SubscriptionStateSuspended:
+				if !lapsed {
+					return false // not the renewal of the suspended period
+				}
+			default:
+				// A subscription cancelled or expired meanwhile keeps its
+				// period; the payment still happened, so billed is still
+				// sent below.
+				return false
 			}
-			if !currentPeriodEnd(sub).Before(target) {
-				return nil // an earlier settle of this invoice advanced it
+			if !currentPeriodEnd(sub).Before(end) {
+				return false // an earlier settle of this invoice advanced it
 			}
-			return map[string]any{
-				models.SubDataCurrentPeriodEnd:   target.Format(time.RFC3339),
+			if sub.Data == nil {
+				sub.Data = map[string]any{}
+			}
+			maps.Copy(sub.Data, map[string]any{
+				models.SubDataCurrentPeriodEnd:   end.Format(time.RFC3339),
 				models.SubDataRenewAttemptCount:  0,
 				models.SubDataLastRenewAttemptAt: "",
 				models.SubDataLastRenewError:     "",
 				models.SubDataLastRenewInvoiceID: invoice.GetID(),
+			})
+			if lapsed {
+				reactivated = sub.State == models.SubscriptionStateSuspended
+				sub.State = models.SubscriptionStateActive
+				sub.Data[models.SubDataSuspendedAt] = ""
+				sub.Data[models.SubDataReactivatedAt] = paidAt.Format(time.RFC3339)
 			}
+			target = end
+			return true
 		})
 	if err != nil {
 		return nil, fmt.Errorf("advance subscription period: %w", err)
@@ -85,13 +114,51 @@ func (a paidInvoiceApplier) applyRenewalPaid(
 			WithField("subscription_id", subscriptionID).
 			WithField("invoice_id", invoice.GetID()).
 			WithField("current_period_end", target.Format(time.RFC3339)).
+			WithField("reactivated", reactivated).
 			Info("renewal paid: subscription period advanced")
+	}
+	if reactivated {
+		a.subBiz.NotifyLifecycle(ctx, models.SubscriptionEventActivated, sub, invoice.GetID())
 	}
 	billed := a.notifyBilledOnce(ctx, sub, invoice.GetID())
 	if advanced || billed {
 		a.syncReminder(ctx, sub)
 	}
 	return sub, nil
+}
+
+// renewalTarget is the period end a paid renewal invoice moves the
+// subscription to, and whether the payment came after the paid period
+// ended (lapsed). The renewal of the current period (the invoice starts
+// at the current period end) paid on time advances it to the invoice's
+// end (periodEnd); paid after the period ended, it opens a full period
+// from the payment. Any other invoice only advances to periodEnd.
+func renewalTarget(sub *models.Subscription, invoice *models.Invoice, periodEnd, paidAt time.Time) (time.Time, bool) {
+	current := currentPeriodEnd(sub)
+	ofCurrent := invoice != nil && !current.IsZero() &&
+		invoice.PeriodStart.UTC().Truncate(time.Second).Equal(current.Truncate(time.Second))
+	if !ofCurrent || !paidAt.After(current) {
+		return periodEnd, false
+	}
+	end := paidAt.AddDate(0, 1, 0)
+	if end.Before(periodEnd) {
+		end = periodEnd
+	}
+	return end, true
+}
+
+// paidAt is when the invoice was paid (now when it does not say), to the
+// second, so a replay computes the same period.
+func (a paidInvoiceApplier) paidAt(ctx context.Context, invoice *models.Invoice) time.Time {
+	if invoice != nil && invoice.PaidAt == nil && a.invoiceRepo != nil && invoice.GetID() != "" {
+		if fresh, err := a.invoiceRepo.GetByID(ctx, invoice.GetID()); err == nil {
+			invoice = fresh
+		}
+	}
+	if invoice != nil && invoice.PaidAt != nil && !invoice.PaidAt.IsZero() {
+		return invoice.PaidAt.UTC().Truncate(time.Second)
+	}
+	return time.Now().UTC().Truncate(time.Second)
 }
 
 // notifyBilledOnce sends subscription.billed when this call is the first

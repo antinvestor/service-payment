@@ -82,6 +82,15 @@ const (
 	// attempt on SubDataLastRenewInvoiceID: the next attempt on that
 	// invoice first finds out how it ended.
 	SubDataLastRenewPromptID = "lastRenewPromptID"
+	// SubDataSuspendedAt is when the subscription was suspended at the end
+	// of its unpaid period (RFC3339; "" once reactivated).
+	SubDataSuspendedAt = "suspendedAt"
+	// SubDataReactivatedAt is when a payment last reactivated a suspended
+	// (or lapsed) subscription (RFC3339): its new period starts then.
+	SubDataReactivatedAt = "reactivatedAt"
+	// SubDataRenewHeldUntil holds the renewal charge back until the
+	// renewal invoice's open checkout session closes (RFC3339).
+	SubDataRenewHeldUntil = "renewHeldUntil"
 	// Next Trustage reminder fire time (RFC3339). Derived from period + dunning.
 	SubDataNextRenewAt = "nextRenewAt"
 	// Trustage workflow name for this subscription's renew reminder.

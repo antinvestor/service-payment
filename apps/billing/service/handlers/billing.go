@@ -75,6 +75,7 @@ func toConnectError(err error) error {
 		apperrors.ErrorCodeInvoiceNotIssuable,
 		apperrors.ErrorCodeInvoiceNotVoidable,
 		apperrors.ErrorCodeInvoiceNotPayable,
+		apperrors.ErrorCodeInvoicePaymentInFlight,
 		apperrors.ErrorCodeCreditExpired:
 		return connect.NewError(connect.CodeFailedPrecondition, appErr.Error()).WithCause(appErr)
 

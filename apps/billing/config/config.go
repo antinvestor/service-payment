@@ -110,6 +110,10 @@ type BillingConfig struct {
 	// falls back to subscription.payment_failed and the pay link. Off (the
 	// default): every such renewal goes to the pay link.
 	RenewalMobileMoneyPrompts bool `envDefault:"false" env:"BILLING_RENEWAL_MOBILE_MONEY_PROMPTS"`
+	// SuspendedExpiryDays is how long a subscription stays SUSPENDED (its
+	// period ended unpaid; renewal reminders and pay links continue) before
+	// it expires: the renewal invoice is voided and reminders stop.
+	SuspendedExpiryDays int `envDefault:"60" env:"BILLING_SUSPENDED_EXPIRY_DAYS"`
 
 	// InternalAdminToken lets operators call
 	// POST /_internal/billing/subscriptions/{id}/renew and

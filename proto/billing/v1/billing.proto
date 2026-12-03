@@ -106,6 +106,10 @@ enum SubscriptionState {
   SUBSCRIPTION_CANCELLED = 1; // Cancelled by customer or system
   SUBSCRIPTION_EXPIRED = 2; // Expired past end date
   SUBSCRIPTION_PENDING = 3; // Awaiting activation
+  // The paid period ended without a paid renewal: no service until the
+  // renewal is paid, which reactivates it for a full period from the
+  // payment. Expires (SUBSCRIPTION_EXPIRED) when left unpaid.
+  SUBSCRIPTION_SUSPENDED = 4;
 }
 
 // InvoiceState defines the lifecycle state of an invoice.

@@ -46,6 +46,10 @@ const (
 	SubscriptionStateCancelled = "CANCELLED"
 	SubscriptionStateExpired   = "EXPIRED"
 	SubscriptionStatePending   = "PENDING"
+	// SubscriptionStateSuspended: the paid period ended without a paid
+	// renewal. The product stops service; paying the renewal invoice
+	// reactivates the subscription for a full period from the payment.
+	SubscriptionStateSuspended = "SUSPENDED"
 )
 
 // DiscountType defines the type of discount.

@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 )
 
@@ -51,10 +52,23 @@ func TestToConnectError_Codes(t *testing.T) {
 		{"wrapped no rows", fmt.Errorf("get subscription zz: %w", gorm.ErrRecordNotFound), connect.CodeNotFound},
 		{"subscription not found", apperrors.ErrSubscriptionNotFound, connect.CodeNotFound},
 		{"subscription not active", apperrors.ErrSubscriptionNotActive, connect.CodeFailedPrecondition},
+		{"renewal charge in flight", apperrors.ErrInvoicePaymentInFlight, connect.CodeFailedPrecondition},
 		{"plain error", errors.New("boom"), connect.CodeInternal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, connect.CodeOf(toConnectError(tc.err)))
 		})
+	}
+}
+
+func TestSubscriptionStateToProto(t *testing.T) {
+	for state, want := range map[string]int32{
+		models.SubscriptionStateActive:    0,
+		models.SubscriptionStateCancelled: 1,
+		models.SubscriptionStateExpired:   2,
+		models.SubscriptionStatePending:   3,
+		models.SubscriptionStateSuspended: 4, // SUBSCRIPTION_SUSPENDED
+	} {
+		require.Equal(t, want, int32(subscriptionStateToProto(state)), state)
 	}
 }

@@ -316,7 +316,11 @@ func (ts *SelfCollectedSubscriptionSuite) TestCOFRenewal_LastAttemptDeclinedLate
 		after := e.run(t)
 		assert.Equal(t, "skipped", after.Action)
 		assert.Equal(t, "max_attempts", after.Reason)
-		assert.Nil(t, e.trustage.activeReminder(e.sub.GetID()))
+		// Attempts are used up: the only reminder left suspends the
+		// subscription at its period end if it is still unpaid then.
+		suspendAt := e.trustage.activeReminder(e.sub.GetID())
+		require.NotNil(t, suspendAt)
+		assert.Equal(t, business.CronForOneShot(periodEndOf(t, e.current(t))), cronOf(suspendAt))
 	})
 }
 

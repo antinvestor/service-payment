@@ -61,6 +61,7 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Polar) | `{"polar":"nats://…/polar.subscriptions.dequeue"}` |
 | `BILLING_RENEWAL_DEFAULT_ROUTE` | Route that charges a card kept on file at renewal; empty = no silent card renewals | empty (`paysafe` when enabled) |
 | `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS` | Renew a subscription last paid by mobile money (pawaPay or Fincra) with a PIN request on the payer's phone ([below](#renewal-by-mobile-money-fincra)) | `false` |
+| `BILLING_SUSPENDED_EXPIRY_DAYS` | Days a subscription stays `SUSPENDED` (period ended unpaid) before it expires ([below](#suspension-at-period-end)) | `60` |
 
 ### Yellow Card (`apps/integrations/yellowcard`) — dormant
 
@@ -493,10 +494,48 @@ route messages to provider integrations.
 | Event | When |
 |-------|------|
 | `subscription.created` | Subscription row created (PENDING or ACTIVE) |
-| `subscription.activated` | Free plan create, or PENDING→ACTIVE after pay |
-| `subscription.cancelled` | Active or pending cancel |
+| `subscription.activated` | Free plan create, PENDING→ACTIVE after pay, or SUSPENDED→ACTIVE when the renewal is paid |
+| `subscription.cancelled` | Active, pending or suspended cancel; a suspended subscription expiring (state `EXPIRED`) |
 | `subscription.billed` | Linked invoice marked PAID (signup or renew) |
+| `subscription.payment_failed` | A renewal attempt was not paid (`data.lastRenewError` says why) |
+| `subscription.past_due` | The period ended unpaid and the subscription is now `SUSPENDED`; or renewal attempts ran out |
 | `subscription.refunded` | The payment of a PAID subscription invoice was fully refunded (or charged back); once per invoice |
+
+#### Suspension at period end
+
+A self-collected subscription whose period ends without a paid renewal
+stops at the period end, with no free days:
+
+1. The renewal run at `data.currentPeriodEnd` (Trustage plans a reminder
+   there whatever the retry slots are) finds the renewal unpaid, moves the
+   subscription to `SUSPENDED` (`data.suspendedAt`, `data.lastRenewInvoiceID`
+   = the renewal invoice) and sends `subscription.past_due` with state
+   `SUSPENDED`. Products stop service on it.
+2. While suspended, the remaining renewal attempts (saved card, PIN
+   request), `payment_failed` reminders and the pay link carry on against
+   the same renewal invoice.
+3. Paying it (pay link, approved PIN request, saved card) reactivates the
+   subscription at once for a full period from the payment:
+   `currentPeriodEnd` = paid at + 1 month (`data.reactivatedAt` = paid at).
+   The suspended days are never charged. `subscription.activated` then
+   `subscription.billed` go out; products restore service. A renewal paid
+   after the period end but before the suspension run counts the same.
+4. Left unpaid for `BILLING_SUSPENDED_EXPIRY_DAYS` (default 60), the
+   renewal invoice is voided, the subscription becomes `EXPIRED`,
+   reminders stop and `subscription.cancelled` (state `EXPIRED`) goes out.
+   Cancelling a suspended subscription ends it at once (`CANCELLED`, invoice
+   voided). Cancelling an active one still means at the period end.
+
+`GetSubscription` reports `SUBSCRIPTION_SUSPENDED` (enum value 4; clients
+on older stubs see the number, and can read `data.suspendedAt`).
+
+**One payment per period.** While a renewal PIN request (or saved-card
+charge) on the invoice may still be approved (up to 15 minutes from when
+it was raised), `CollectPayment` opens no checkout and answers
+`FailedPrecondition`; an approved request settles the invoice and
+`CollectPayment` answers `already_complete`. While the invoice's checkout
+session is open (pending, not expired) or completed, the renewal run
+raises no charge (`checkout_open`).
 
 #### `subscription.refunded`
 

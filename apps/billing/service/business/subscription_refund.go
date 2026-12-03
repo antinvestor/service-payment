@@ -247,8 +247,10 @@ func (w *subscriptionRefundWatcher) paymentPromptID(ctx context.Context, invoice
 
 // nextRefundCheckAt is when a paid subscription invoice's payment is next
 // checked for a refund: interval from now, at the latest at the end of the
-// invoice's period (a refund after the period no longer ends any access).
-// ok is false when the invoice is not watched.
+// invoice's period rounded up to the minute (Trustage one-shots have minute
+// resolution; the fire at or after the end is the last check). A refund
+// after the period no longer ends any access. ok is false when the invoice
+// is not watched.
 func nextRefundCheckAt(now time.Time, interval time.Duration, invoice *models.Invoice) (time.Time, bool) {
 	if interval <= 0 || invoice == nil || invoice.State != models.InvoiceStatePaid || invoice.SubscriptionID == "" {
 		return time.Time{}, false
@@ -261,36 +263,47 @@ func nextRefundCheckAt(now time.Time, interval time.Duration, invoice *models.In
 	if !now.Before(end) {
 		return time.Time{}, false
 	}
+	last := end.Truncate(time.Minute)
+	if last.Before(end) {
+		last = last.Add(time.Minute)
+	}
 	next := now.Add(interval)
-	if next.After(end) {
-		next = end
+	if next.After(last) {
+		next = last
 	}
 	return next, true
 }
 
 // watchRefundOrStop keeps the invoice's Trustage one-shot for the next
 // refund check, or archives it when the invoice is no longer watched.
-// It reports whether a check is scheduled.
+// watching reports whether a check is scheduled; err means the one-shot
+// could not be re-armed and the caller should let the fire be retried.
 func watchRefundOrStop(
 	ctx context.Context,
 	sched SettlementScheduler,
 	interval time.Duration,
 	invoice *models.Invoice,
-) (time.Time, bool) {
+) (next time.Time, watching bool, err error) {
 	if sched == nil || invoice == nil {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	next, ok := nextRefundCheckAt(time.Now(), interval, invoice)
 	if !ok {
 		_ = sched.CancelReminder(ctx, invoice.GetID())
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	if err := sched.EnsureAt(ctx, invoice.GetID(), next); err != nil {
-		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
-			Warn("could not schedule refund check for paid invoice")
-		return time.Time{}, false
+		return time.Time{}, false, fmt.Errorf("schedule refund check for invoice %s: %w", invoice.GetID(), err)
 	}
-	return next, true
+	return next, true, nil
+}
+
+// armRefundWatch is watchRefundOrStop for callers that cannot retry: a
+// failure is logged.
+func armRefundWatch(ctx context.Context, sched SettlementScheduler, interval time.Duration, invoice *models.Invoice) {
+	if _, _, err := watchRefundOrStop(ctx, sched, interval, invoice); err != nil {
+		util.Log(ctx).WithError(err).Warn("could not schedule refund check for paid invoice")
+	}
 }
 
 // claimInvoiceMarker sets key (now, RFC3339) and extra on the invoice's

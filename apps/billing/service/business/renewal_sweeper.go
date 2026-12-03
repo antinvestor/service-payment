@@ -803,6 +803,6 @@ func (s *renewalProcessor) watchCOFRefund(ctx context.Context, invoice *models.I
 		return
 	}
 	if s.refundWatch.Scheduler != nil && s.refundWatch.Interval > 0 {
-		watchRefundOrStop(ctx, s.refundWatch.Scheduler, s.refundWatch.Interval, paid)
+		armRefundWatch(ctx, s.refundWatch.Scheduler, s.refundWatch.Interval, paid)
 	}
 }

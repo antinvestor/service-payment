@@ -131,7 +131,7 @@ func (s *settlementProcessor) ProcessInvoice(
 
 	// Paid → check for a refund while watched, else drop the reminder.
 	if inv.State == models.InvoiceStatePaid {
-		return s.checkPaidInvoice(ctx, inv, out), nil
+		return s.checkPaidInvoice(ctx, inv, out)
 	}
 	if inv.State != models.InvoiceStateIssued {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
@@ -200,29 +200,36 @@ func (s *settlementProcessor) refundWatchInterval() time.Duration {
 // afterSettled moves a just-paid invoice's one-shot from settle polls to
 // refund checks, or drops it when the invoice is not watched.
 func (s *settlementProcessor) afterSettled(ctx context.Context, invoiceID string) {
-	paid, err := s.invoiceRepo.GetByID(ctx, invoiceID)
-	if err != nil || s.refundWatchInterval() <= 0 {
+	if s.refundWatchInterval() <= 0 {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		return
 	}
-	watchRefundOrStop(ctx, s.scheduler, s.refundWatchInterval(), paid)
+	paid, err := s.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		// ConfirmPayment has already armed the refund check; keep it.
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoiceID).
+			Warn("settlement: could not re-read the paid invoice to arm its refund check")
+		return
+	}
+	armRefundWatch(ctx, s.scheduler, s.refundWatchInterval(), paid)
 }
 
 // checkPaidInvoice handles a fire on a paid invoice: one refund check, then
 // the next one is armed until the invoice's period ends. A check that
-// cannot reach the payment service is retried at the next fire.
+// cannot reach the payment service is retried at the next fire; a fire
+// that cannot re-arm the one-shot returns the error so Trustage retries it.
 func (s *settlementProcessor) checkPaidInvoice(
 	ctx context.Context,
 	inv *models.Invoice,
 	out *InvoiceSettleResult,
-) *InvoiceSettleResult {
+) (*InvoiceSettleResult, error) {
 	out.Paid = true
 	interval := s.refundWatchInterval()
 	if interval <= 0 {
 		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
 		out.Action = "skipped"
 		out.Reason = "already_paid"
-		return out
+		return out, nil
 	}
 
 	check, err := s.refunds.CheckInvoice(ctx, inv)
@@ -232,7 +239,7 @@ func (s *settlementProcessor) checkPaidInvoice(
 		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
 		out.Action = "skipped"
 		out.Reason = "no_payment_reference"
-		return out
+		return out, nil
 	case err != nil:
 		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
 			Warn("refund check: could not read the invoice payment's refunds")
@@ -241,22 +248,27 @@ func (s *settlementProcessor) checkPaidInvoice(
 		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
 		out.Action = RefundCheckRefunded
 		out.Reason = "refund_state:full"
-		return out
+		return out, nil
 	case check.RefundState != "":
 		out.Reason = "refund_state:" + check.RefundState
 	}
 
-	next, watching := watchRefundOrStop(ctx, s.scheduler, interval, inv)
+	next, watching, armErr := watchRefundOrStop(ctx, s.scheduler, interval, inv)
+	if armErr != nil {
+		out.Action = "error"
+		out.Reason = armErr.Error()
+		return out, armErr
+	}
 	if !watching {
 		out.Action = "skipped"
 		if out.Reason == "" {
 			out.Reason = "already_paid"
 		}
-		return out
+		return out, nil
 	}
 	out.Action = RefundCheckWatching
 	out.NextSettleAt = next.Format(time.RFC3339)
-	return out
+	return out, nil
 }
 
 func (s *settlementProcessor) rearmPending(

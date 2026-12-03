@@ -441,7 +441,7 @@ func (b *collectionBusiness) ConfirmPayment(
 		// keeps its one-shot for refund checks instead.
 		if b.settleSched != nil {
 			if b.refundWatch > 0 {
-				watchRefundOrStop(ctx, b.settleSched, b.refundWatch, invoice)
+				armRefundWatch(ctx, b.settleSched, b.refundWatch, invoice)
 			} else {
 				_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
 			}

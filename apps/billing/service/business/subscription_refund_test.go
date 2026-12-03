@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -433,6 +434,31 @@ func (ts *SubscriptionRefundSuite) TestSavedCardRenewal_FullRefundSendsRefunded(
 	})
 }
 
+// unarmableScheduler is Trustage refusing to (re)create one-shots.
+type unarmableScheduler struct {
+	business.NoopSettlementScheduler
+}
+
+func (unarmableScheduler) EnsureAt(context.Context, string, time.Time) error {
+	return errors.New("trustage unavailable")
+}
+
+func (ts *SubscriptionRefundSuite) TestPaidInvoice_RearmFailureIsRetried() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep)
+		_, inv := env.paidSignup(t, "prompt-"+util.IDString())
+
+		cfg := business.NewSettlementConfigFromEnv(6, "")
+		cfg.RefundWatchInterval = refundWatchInterval
+		settler := business.NewSettlementProcessor(env.resources.InvoiceRepo, env.collection, cfg,
+			unarmableScheduler{}, env.watcher)
+		res, err := settler.ProcessInvoice(env.ctx, inv.GetID())
+		require.Error(t, err, "a fire that cannot re-arm must fail so Trustage retries it")
+		assert.Equal(t, "error", res.Action)
+		assert.True(t, res.Paid)
+	})
+}
+
 func TestNextRefundCheckAt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
@@ -452,6 +478,8 @@ func TestNextRefundCheckAt(t *testing.T) {
 	}{
 		{"interval from now", time.Hour, paid(now.AddDate(0, 1, 0), nil), now.Add(time.Hour), true},
 		{"capped at period end", 6 * time.Hour, paid(now.Add(2*time.Hour), nil), now.Add(2 * time.Hour), true},
+		{"period end rounded up to the minute", 6 * time.Hour,
+			paid(now.Add(2*time.Hour+15*time.Second), nil), now.Add(2*time.Hour + time.Minute), true},
 		{"period over", time.Hour, paid(now, nil), time.Time{}, false},
 		{"disabled", 0, paid(now.AddDate(0, 1, 0), nil), time.Time{}, false},
 		{"already refunded", time.Hour,

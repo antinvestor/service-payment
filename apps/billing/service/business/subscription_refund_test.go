@@ -31,8 +31,10 @@ import (
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -180,7 +182,7 @@ func (ts *SubscriptionRefundSuite) newEnvWith(
 	ch := newCheckoutTestHarnessWithRoutes(t, "fincra,mpesa", "")
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
 	watcher := business.NewSubscriptionRefundWatcher(
-		resources.InvoiceRepo, subBiz, integ, business.NewPaymentRefundSource(paymentCli))
+		resources.InvoiceRepo, subBiz, integ, business.NewPaymentRefundSource(paymentCli), resources.InvoiceEngine)
 	if watcher != nil {
 		settleCfg.RefundWatchInterval = refundWatchInterval
 	}
@@ -380,12 +382,22 @@ func (ts *SubscriptionRefundSuite) TestCheckInvoice_IgnoresInvoicesNotWatched() 
 
 		// A paid subscription invoice whose period is over is no longer
 		// watched: the fire archives the one-shot and checks nothing.
+		// (An issued invoice cannot be changed, so the past period is set
+		// on the draft.)
 		promptID := "prompt-" + util.IDString()
-		_, inv := env.paidSignup(t, promptID)
-		env.payments.setRefund(promptID, full)
-		inv.PeriodEnd = time.Now().Add(-time.Hour).UTC()
-		_, err = env.resources.InvoiceRepo.Update(env.ctx, inv)
+		sub, _ := env.startAndActivate(t)
+		inv := makeIssuedInvoiceWith(t, env.ctx, env.resources, sub.ProfileID, "10.00", func(d *models.Invoice) {
+			d.SubscriptionID = sub.GetID()
+			d.Currency = "USD"
+			d.PeriodStart = time.Now().Add(-31 * 24 * time.Hour).UTC()
+			d.PeriodEnd = time.Now().Add(-time.Hour).UTC()
+			d.Data = data.JSONMap{business.InvoiceDataPaymentPromptID: promptID}
+		})
+		_, _, err = env.resources.InvoiceEngine.RecordPayment(env.ctx, inv.GetID(), business.PaymentEvidence{
+			Kind: models.ReceiptKindPayment, PromptID: promptID,
+		})
 		require.NoError(t, err)
+		env.payments.setRefund(promptID, full)
 		out, err := env.settler.ProcessInvoice(env.ctx, inv.GetID())
 		require.NoError(t, err)
 		// The last check still runs and reports the refund it finds.
@@ -641,4 +653,57 @@ func TestNextRefundCheckAt(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// TestRefunds_BecomeCreditNotesOnce follows a subscription signup paid
+// through checkout: the payment is receipted, and each refund the payment
+// service reports (partial, then the rest) is documented by one credit
+// note, however often the refund is observed.
+func (ts *SubscriptionRefundSuite) TestRefunds_BecomeCreditNotesOnce() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep)
+		promptID := "prompt-" + util.IDString()
+		_, inv := env.paidSignup(t, promptID)
+
+		receipts, err := env.resources.InvoiceEngine.ListReceipts(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		require.Len(t, receipts, 1, "the checkout payment is receipted")
+		assert.Equal(t, models.ReceiptKindPayment, receipts[0].Kind)
+		assert.NotEmpty(t, receipts[0].ReceiptNumber)
+		assert.NotEmpty(t, receipts[0].CheckoutSessionRef)
+
+		creditNotes := func() []*models.CreditNote {
+			notes, listErr := env.resources.InvoiceEngine.ListCreditNotes(env.ctx, inv.GetID())
+			require.NoError(t, listErr)
+			return notes
+		}
+
+		env.payments.setRefund(promptID, business.PaymentRefund{
+			State: collection.RefundStatePartial, Amount: "4.00", Currency: "USD"})
+		for range 2 {
+			_, err = env.settler.ProcessInvoice(env.ctx, inv.GetID())
+			require.NoError(t, err)
+		}
+		notes := creditNotes()
+		require.Len(t, notes, 1, "a partial refund is credited once")
+		assert.Equal(t, models.CreditNoteReasonRefund, notes[0].Reason)
+		assert.Equal(t, promptID, notes[0].PromptID)
+		assert.True(t, money(t, "4").Equal(decimalx.DerefOr(notes[0].Amount, decimalx.Zero())))
+
+		env.payments.setRefund(promptID, business.PaymentRefund{
+			State: collection.RefundStateFull, Amount: "10.00", Currency: "USD"})
+		for range 2 {
+			_, err = env.settler.ProcessInvoice(env.ctx, inv.GetID())
+			require.NoError(t, err)
+		}
+		notes = creditNotes()
+		require.Len(t, notes, 2, "the rest of the refund is credited once")
+		assert.True(t, money(t, "6").Equal(decimalx.DerefOr(notes[1].Amount, decimalx.Zero())))
+
+		after, err := env.resources.InvoiceRepo.GetByID(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, models.InvoiceStatePaid, after.State, "a refunded invoice stays paid")
+		assert.True(t, money(t, "10").Equal(decimalx.DerefOr(after.AmountCredited, decimalx.Zero())))
+		assertEventCount(t, env.events, models.SubscriptionEventRefunded, 1)
+	})
 }

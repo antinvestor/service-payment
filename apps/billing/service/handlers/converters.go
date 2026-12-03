@@ -21,6 +21,7 @@ import (
 	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/cockroachdb/apd/v3"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
@@ -171,6 +172,10 @@ func invoiceStateToProto(state string) billingv1.InvoiceState {
 		return billingv1.InvoiceState_INVOICE_VOIDED
 	case models.InvoiceStateOverdue:
 		return billingv1.InvoiceState_INVOICE_OVERDUE
+	case models.InvoiceStatePartiallyPaid:
+		return billingv1.InvoiceState_INVOICE_PARTIALLY_PAID
+	case models.InvoiceStateCredited:
+		return billingv1.InvoiceState_INVOICE_CREDITED
 	default:
 		return billingv1.InvoiceState_INVOICE_DRAFT
 	}
@@ -373,6 +378,18 @@ func invoiceToProto(inv *models.Invoice) *billingv1.Invoice {
 		PaidAt:         timePtrToTimestamp(inv.PaidAt),
 		LedgerTxnId:    inv.LedgerTxnID,
 		Data:           jsonMapToStruct(inv.Data),
+		ContactId:      inv.ContactID,
+		SourceType:     inv.SourceType,
+		SourceRef:      inv.SourceRef,
+		TaxAmount:      decPtrToMoney(inv.TaxAmount, inv.Currency),
+		AmountPaid:     decPtrToMoney(inv.AmountPaid, inv.Currency),
+		AmountCredited: decPtrToMoney(inv.AmountCredited, inv.Currency),
+		FiscalStatus:   inv.FiscalStatus,
+		FiscalRef:      inv.FiscalRef,
+		Overpaid:       inv.Overpaid,
+	}
+	if inv.PaymentTermsDays != nil {
+		proto.PaymentTermsDays = int32(*inv.PaymentTermsDays) //nolint:gosec // G115: validated 0..365
 	}
 
 	if inv.Lines != nil {
@@ -407,6 +424,111 @@ func invoiceLineToProto(l *models.InvoiceLine, currency string) *billingv1.Invoi
 		Currency:       l.Currency,
 		LineType:       invoiceLineTypeToProto(l.LineType),
 		Data:           jsonMapToStruct(l.Data),
+		ItemType:       l.ItemType,
+		ItemRef:        l.ItemRef,
+		TaxCode:        l.TaxCode,
+		TaxRate:        decPtrString(l.TaxRate),
+		TaxAmount:      decPtrToMoney(l.TaxAmount, currency),
+	}
+}
+
+func decPtrString(p *decimalx.Decimal) string {
+	if p == nil || p.IsZero() {
+		return ""
+	}
+	return canonicalDecimal(*p)
+}
+
+// canonicalDecimal formats d without trailing zeros ("16.0000" -> "16").
+func canonicalDecimal(d decimalx.Decimal) string {
+	var reduced apd.Decimal
+	reduced.Reduce(d.Inner())
+	return reduced.Text('f')
+}
+
+func receiptKindToProto(kind string) billingv1.ReceiptKind {
+	switch kind {
+	case models.ReceiptKindPayment:
+		return billingv1.ReceiptKind_RECEIPT_KIND_PAYMENT
+	case models.ReceiptKindRecorded:
+		return billingv1.ReceiptKind_RECEIPT_KIND_RECORDED
+	default:
+		return billingv1.ReceiptKind_RECEIPT_KIND_UNSPECIFIED
+	}
+}
+
+func creditNoteReasonToProto(reason string) billingv1.CreditNoteReason {
+	switch reason {
+	case models.CreditNoteReasonRefund:
+		return billingv1.CreditNoteReason_CREDIT_NOTE_REASON_REFUND
+	case models.CreditNoteReasonChargeback:
+		return billingv1.CreditNoteReason_CREDIT_NOTE_REASON_CHARGEBACK
+	case models.CreditNoteReasonAdjustment:
+		return billingv1.CreditNoteReason_CREDIT_NOTE_REASON_ADJUSTMENT
+	case models.CreditNoteReasonCancellation:
+		return billingv1.CreditNoteReason_CREDIT_NOTE_REASON_CANCELLATION
+	default:
+		return billingv1.CreditNoteReason_CREDIT_NOTE_REASON_UNSPECIFIED
+	}
+}
+
+func creditNoteReasonFromProto(reason billingv1.CreditNoteReason) string {
+	switch reason {
+	case billingv1.CreditNoteReason_CREDIT_NOTE_REASON_REFUND:
+		return models.CreditNoteReasonRefund
+	case billingv1.CreditNoteReason_CREDIT_NOTE_REASON_CHARGEBACK:
+		return models.CreditNoteReasonChargeback
+	case billingv1.CreditNoteReason_CREDIT_NOTE_REASON_ADJUSTMENT:
+		return models.CreditNoteReasonAdjustment
+	case billingv1.CreditNoteReason_CREDIT_NOTE_REASON_CANCELLATION:
+		return models.CreditNoteReasonCancellation
+	default:
+		return ""
+	}
+}
+
+func receiptToProto(r *models.Receipt, invoiceNumber string) *billingv1.Receipt {
+	if r == nil {
+		return nil
+	}
+	return &billingv1.Receipt{
+		Id:                  r.GetID(),
+		ReceiptNumber:       r.ReceiptNumber,
+		InvoiceId:           r.InvoiceID,
+		InvoiceNumber:       invoiceNumber,
+		Kind:                receiptKindToProto(r.Kind),
+		Amount:              decPtrToMoney(r.Amount, r.Currency),
+		PaidAt:              timeToTimestamp(r.PaidAt),
+		PromptId:            r.PromptID,
+		CheckoutSessionRef:  r.CheckoutSessionRef,
+		Reference:           r.Reference,
+		PaymentMethod:       r.PaymentMethod,
+		PaymentRoute:        r.PaymentRoute,
+		LedgerTransactionId: r.LedgerTxnID,
+		ProfileId:           r.ProfileID,
+		ContactId:           r.ContactID,
+		CreatedAt:           timeToTimestamp(r.CreatedAt),
+	}
+}
+
+func creditNoteToProto(cn *models.CreditNote, invoiceNumber string) *billingv1.CreditNote {
+	if cn == nil {
+		return nil
+	}
+	return &billingv1.CreditNote{
+		Id:                  cn.GetID(),
+		CreditNoteNumber:    cn.CreditNoteNumber,
+		InvoiceId:           cn.InvoiceID,
+		InvoiceNumber:       invoiceNumber,
+		ReceiptId:           cn.ReceiptID,
+		Reason:              creditNoteReasonToProto(cn.Reason),
+		Amount:              decPtrToMoney(cn.Amount, cn.Currency),
+		TaxAmount:           decPtrToMoney(cn.TaxAmount, cn.Currency),
+		Description:         cn.Description,
+		PromptId:            cn.PromptID,
+		RefundId:            cn.RefundID,
+		LedgerTransactionId: cn.LedgerTxnID,
+		IssuedAt:            timeToTimestamp(cn.IssuedAt),
 	}
 }
 

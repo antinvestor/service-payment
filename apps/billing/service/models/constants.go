@@ -69,6 +69,10 @@ const (
 	InvoiceStatePaid    = "PAID"
 	InvoiceStateVoided  = "VOIDED"
 	InvoiceStateOverdue = "OVERDUE"
+	// InvoiceStatePartiallyPaid: part of the total received (issuer allows part payments).
+	InvoiceStatePartiallyPaid = "PARTIALLY_PAID"
+	// InvoiceStateCredited: credit notes cover the whole total.
+	InvoiceStateCredited = "CREDITED"
 )
 
 // InvoiceLineType defines the type of invoice line item.

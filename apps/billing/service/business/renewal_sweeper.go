@@ -382,7 +382,7 @@ func (s *renewalProcessor) processOne(
 	promptID, prior := s.priorAttempt(ctx, sub, invoice)
 	switch prior {
 	case priorPaid:
-		paidInv, payErr := s.invoiceEng.RecordPayment(ctx, invoice.GetID())
+		paidInv, _, payErr := s.invoiceEng.RecordPayment(ctx, invoice.GetID(), s.cofEvidence(promptID))
 		if payErr != nil {
 			return payErr
 		}
@@ -545,7 +545,7 @@ func (s *renewalProcessor) processOne(
 		return nil
 	}
 
-	paidInv, payErr := s.invoiceEng.RecordPayment(ctx, invoice.GetID())
+	paidInv, _, payErr := s.invoiceEng.RecordPayment(ctx, invoice.GetID(), s.cofEvidence(promptID))
 	if payErr != nil {
 		return payErr
 	}
@@ -928,5 +928,15 @@ func (s *renewalProcessor) watchCOFRefund(ctx context.Context, invoice *models.I
 	}
 	if s.refundWatch.Scheduler != nil && s.refundWatch.Interval > 0 {
 		armRefundWatch(ctx, s.refundWatch.Scheduler, s.refundWatch.Interval, paid)
+	}
+}
+
+// cofEvidence is the receipt evidence of a saved-card renewal charge.
+func (s *renewalProcessor) cofEvidence(promptID string) PaymentEvidence {
+	return PaymentEvidence{
+		Kind:          models.ReceiptKindPayment,
+		PromptID:      promptID,
+		PaymentMethod: "card",
+		PaymentRoute:  s.cfg.DefaultRoute,
 	}
 }

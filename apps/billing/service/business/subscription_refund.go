@@ -27,8 +27,10 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/cockroachdb/apd/v3"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -149,6 +151,7 @@ type subscriptionRefundWatcher struct {
 	subBiz      SubscriptionBusiness
 	checkout    CheckoutIntegration
 	refunds     PaymentRefundSource
+	invoiceEng  InvoiceEngine
 }
 
 // NewSubscriptionRefundWatcher returns nil when refunds cannot be read
@@ -158,6 +161,7 @@ func NewSubscriptionRefundWatcher(
 	subBiz SubscriptionBusiness,
 	checkout CheckoutIntegration,
 	refunds PaymentRefundSource,
+	invoiceEng InvoiceEngine,
 ) SubscriptionRefundWatcher {
 	if invoiceRepo == nil || subBiz == nil || refunds == nil {
 		return nil
@@ -167,6 +171,7 @@ func NewSubscriptionRefundWatcher(
 		subBiz:      subBiz,
 		checkout:    checkout,
 		refunds:     refunds,
+		invoiceEng:  invoiceEng,
 	}
 }
 
@@ -205,6 +210,10 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 			Warn("refund check: payment service has no such prompt (or not in this tenancy); treated as not refunded")
 	}
 	out.RefundState = refund.State
+	// Every refund, full or partial, is documented by a credit note.
+	if err = w.creditRefund(ctx, invoice, promptID, refund); err != nil {
+		return out, err
+	}
 	if refund.State != collection.RefundStateFull {
 		return out, nil // none or partial: the period stays paid
 	}
@@ -393,4 +402,81 @@ func patchInvoiceData(
 		}
 	}
 	return nil, fmt.Errorf("invoice %s changed concurrently; data not updated", invoiceID)
+}
+
+// creditRefund issues a credit note for what the payment service reports
+// refunded on promptID beyond what is already credited for it. The
+// reference carries the cumulative refunded amount, so a replayed report
+// returns the same credit note. The payment service does not expose
+// individual refund ids yet, so the credit note's ledger reversal id stays
+// empty (docs/invoicing-and-receipts.md, section 3.3).
+func (w *subscriptionRefundWatcher) creditRefund(
+	ctx context.Context,
+	invoice *models.Invoice,
+	promptID string,
+	refund PaymentRefund,
+) error {
+	if w.invoiceEng == nil || refund.State == "" || refund.PromptNotFound {
+		return nil
+	}
+	if refund.Currency != "" && !strings.EqualFold(refund.Currency, invoice.Currency) {
+		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("refund_currency", refund.Currency).
+			Warn("refund reported in another currency than the invoice; no credit note issued")
+		return nil
+	}
+	cumulative, err := reportedRefundAmount(invoice, refund)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Warn("refund amount unreadable; no credit note issued")
+		return nil
+	}
+	notes, err := w.invoiceEng.ListCreditNotes(ctx, invoice.GetID())
+	if err != nil {
+		return fmt.Errorf("list credit notes of invoice %s: %w", invoice.GetID(), err)
+	}
+	refunded := decimalx.Zero()
+	for _, cn := range notes {
+		if cn.PromptID == promptID &&
+			(cn.Reason == models.CreditNoteReasonRefund || cn.Reason == models.CreditNoteReasonChargeback) {
+			refunded = refunded.Add(dec(cn.Amount))
+		}
+	}
+	delta := cumulative.Sub(refunded)
+	room := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
+	if delta.GreaterThan(room) {
+		delta = room
+	}
+	if !delta.IsPositive() {
+		return nil
+	}
+	_, _, err = w.invoiceEng.IssueCreditNote(ctx, invoice.GetID(), CreditNoteInput{
+		Reason:      models.CreditNoteReasonRefund,
+		Amount:      delta,
+		Description: "Refund",
+		Reference:   "refund:" + promptID + ":" + canonicalDecimal(cumulative),
+		PromptID:    promptID,
+	})
+	if err != nil {
+		return fmt.Errorf("credit note for refund of invoice %s: %w", invoice.GetID(), err)
+	}
+	return nil
+}
+
+// reportedRefundAmount is the cumulative refunded amount the payment
+// service reports; a full refund without an amount is the invoice total.
+func reportedRefundAmount(invoice *models.Invoice, refund PaymentRefund) (decimalx.Decimal, error) {
+	if strings.TrimSpace(refund.Amount) == "" {
+		if refund.State == collection.RefundStateFull {
+			return dec(invoice.TotalAmount), nil
+		}
+		return decimalx.Zero(), errors.New("partial refund reported without an amount")
+	}
+	return decimalx.NewFromString(refund.Amount)
+}
+
+// canonicalDecimal formats d without trailing zeros ("10.00" -> "10").
+func canonicalDecimal(d decimalx.Decimal) string {
+	var reduced apd.Decimal
+	reduced.Reduce(d.Inner())
+	return reduced.Text('f')
 }

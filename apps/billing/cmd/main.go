@@ -242,7 +242,7 @@ func main() {
 	}
 	collectionBiz := business.NewCollectionBusiness(
 		checkoutInteg, invoiceEng, invoiceRepo, subscriptionBus,
-		planRepo, componentRepo, billingRunRepo, pricingEng,
+		planRepo, catalogVersionRepo, componentRepo, billingRunRepo, pricingEng,
 		ledgerInteg, ledgerAccounts,
 		business.CollectionOptions{
 			Instruments:           instrumentSrc,

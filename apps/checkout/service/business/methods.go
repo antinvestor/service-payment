@@ -150,12 +150,14 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 				return nil, errors.New("CHECKOUT_METHODS: every method needs a key and a route")
 			}
 			if p, ok := collection.ProviderByRoute(o.Route); ok {
-				// Inherit what the override leaves unset.
-				if o.Name == "" {
-					o.Name = p.Name
-				}
+				// Inherit what the override leaves unset. The descriptor's
+				// name labels its own instrument class ("Card" for fincra),
+				// so a method of another class on that route does not take it.
 				if o.MethodType == "" {
 					o.MethodType = p.MethodType
+				}
+				if o.Name == "" && strings.EqualFold(o.MethodType, p.MethodType) {
+					o.Name = p.Name
 				}
 				o.WholeAmounts = o.WholeAmounts || p.WholeAmounts
 				o.RequiresProductID = o.RequiresProductID || p.RequiresProductID
@@ -169,10 +171,30 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 			methods = append(methods, o)
 		}
 	}
+	for i := range methods {
+		if methods[i].Name == "" {
+			methods[i].Name = defaultMethodName(methods[i])
+		}
+	}
 	if len(methods) == 0 {
 		return nil, errors.New("method registry is empty: set CHECKOUT_ROUTES or CHECKOUT_METHODS")
 	}
 	return &MethodRegistry{Methods: methods}, nil
+}
+
+// defaultMethodName labels a method configured without a name by its
+// instrument class, or by its key when the class has no common name.
+func defaultMethodName(m Method) string {
+	switch m.ResolvedMethodType() {
+	case collection.PaymentMethodTypeCard:
+		return "Card"
+	case collection.PaymentMethodTypeMobileMoney:
+		return "Mobile Money"
+	case collection.PaymentMethodTypeBankTransfer:
+		return "Bank transfer"
+	default:
+		return m.Key
+	}
 }
 
 // MethodFilter is the Link-style context used to decide which methods appear

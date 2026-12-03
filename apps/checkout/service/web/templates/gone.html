@@ -1,11 +1,19 @@
 {{template "layout_top" .}}
 
-<h2>{{t .Lang "gone_title"}}</h2>
-<p class="hint">{{t .Lang "gone_hint"}}</p>
-{{if .ReturnURL}}
-<a href="{{.ReturnURL}}" class="btn-primary return-link">{{t .Lang "gone_return"}}</a>
-{{else}}
-<p class="hint">{{t .Lang "gone_return_hint"}}</p>
-{{end}}
+    <section class="panel panel-result" aria-labelledby="gone-title">
+      <div class="result-icon result-muted" aria-hidden="true">
+        <svg viewBox="0 0 52 52" width="56" height="56" fill="none" stroke-width="3" stroke-linecap="round" focusable="false"><circle cx="26" cy="26" r="24"/><path d="M26 14v13l8 5"/></svg>
+      </div>
+      <h1 id="gone-title" class="result-title">{{if .GoneTitle}}{{.GoneTitle}}{{else}}{{t .Lang "gone_title"}}{{end}}</h1>
+      <p class="result-hint">{{if .GoneHint}}{{.GoneHint}}{{else}}{{t .Lang "gone_hint"}}{{end}}</p>
+      {{- if .ReturnURL}}
+      <a href="{{.ReturnURL}}" class="btn btn-primary btn-block return-link"><span class="btn-label">{{t .Lang "gone_return"}}</span>{{template "icon_arrow"}}</a>
+      {{- else}}
+      <p class="result-note">{{t .Lang "gone_return_hint"}}</p>
+      {{- end}}
+      {{- with .Brand.SupportEmail}}
+      <p class="result-note"><a href="mailto:{{.}}" class="link-quiet">{{.}}</a></p>
+      {{- end}}
+    </section>
 
 {{template "layout_bottom" .}}

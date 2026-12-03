@@ -2,18 +2,75 @@
 <html lang="{{.Lang}}">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{block "title" .}}Checkout{{end}}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="{{if .Brand.Primary}}{{.Brand.Primary}}{{else}}#0f8534{{end}}">
+  <title>{{t .Lang "page_title"}}{{with .Brand.DisplayName}} · {{.}}{{end}}</title>
+  <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/checkout.css?v={{.AssetVersion}}">
-  {{if .RedirectURL}}<meta http-equiv="refresh" content="2;url={{.RedirectURL}}">{{end}}
-  {{block "head_extra" .}}{{end}}
+  {{- if .ThemeCSS}}
+  <link rel="stylesheet" href="{{.ThemeCSS}}">
+  {{- end}}
+  <link rel="icon" href="/static/brand/stawi-mark.svg" type="image/svg+xml">
+  {{- if .RedirectURL}}
+  <meta http-equiv="refresh" content="4;url={{.RedirectURL}}">
+  {{- end}}
+  {{- if and .PollURL (ne .NextAction "requires_pin") (ne .NextAction "requires_otp")}}
+  <noscript><meta http-equiv="refresh" content="6"></noscript>
+  {{- end}}
 </head>
-<body{{if .PollURL}} data-poll="{{.PollURL}}" data-return="{{.ReturnURL}}" data-session="{{.SessionRef}}"{{end}}>
-<div class="card">
+<body class="page-{{.Page}}"{{if .PollURL}} data-poll="{{.PollURL}}" data-return="{{.ReturnURL}}" data-session="{{.SessionRef}}"{{end}}>
+<a class="skip-link" href="#main">{{t .Lang "skip_to_payment"}}</a>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      {{- if .Brand.LogoURL}}
+      <img class="brand-logo" src="{{.Brand.LogoURL}}" alt="" width="32" height="32" decoding="async">
+      {{- else}}
+      <span class="brand-monogram" aria-hidden="true">{{monogram .Brand.DisplayName}}</span>
+      {{- end}}
+      <span class="brand-name">{{.Brand.DisplayName}}</span>
+    </div>
+    <span class="secure-pill">{{template "icon_lock"}}<span>{{t .Lang "secure_checkout"}}</span></span>
+  </header>
+  <main id="main" class="layout" tabindex="-1">
 {{end}}
 
 {{define "layout_bottom"}}
+  </main>
+  <footer class="foot">
+    <p class="foot-secure">{{template "icon_shield"}}<span>{{t .Lang "secured_by"}}</span></p>
+    <nav class="foot-links" aria-label="{{t .Lang "support"}}">
+      {{- with .Brand.SupportURL}}<a href="{{.}}" rel="noopener" target="_blank">{{t $.Lang "support"}}</a>{{else}}{{with .Brand.SupportEmail}}<a href="mailto:{{.}}">{{t $.Lang "support"}}</a>{{end}}{{end}}
+      {{- with .Brand.PrivacyURL}}<a href="{{.}}" rel="noopener" target="_blank">{{t $.Lang "privacy"}}</a>{{end}}
+      {{- with .Brand.TermsURL}}<a href="{{.}}" rel="noopener" target="_blank">{{t $.Lang "terms"}}</a>{{end}}
+    </nav>
+  </footer>
 </div>
+<div id="co-live" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+<script type="application/json" id="co-config">{{.ClientConfig}}</script>
 <script src="/static/checkout.js?v={{.AssetVersion}}" defer></script>
 </body>
 </html>{{end}}
+
+{{define "summary"}}
+    <section class="summary" aria-labelledby="summary-title">
+      <p class="eyebrow">{{t .Lang "paying_to"}} {{.Brand.DisplayName}}</p>
+      <h1 id="summary-title" class="summary-item">{{if .ItemName}}{{.ItemName}}{{else}}{{t .Lang "order_summary"}}{{end}}</h1>
+      {{- if .Description}}
+      <p class="summary-desc">{{.Description}}</p>
+      {{- end}}
+      {{- if .Amount.Number}}
+      <p class="amount amount-display" aria-label="{{t .Lang "total"}}: {{.Amount.String}}"><span class="amount-cur">{{.Amount.Currency}}</span> <span class="amount-num">{{.Amount.Number}}</span></p>
+      {{- end}}
+    </section>
+{{end}}
+
+{{define "icon_lock"}}<svg class="ico" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>{{end}}
+{{define "icon_shield"}}<svg class="ico" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 2.5 4 5v4.5c0 3.6 2.5 6.6 6 8 3.5-1.4 6-4.4 6-8V5z"/><path d="m7.5 10 1.8 1.8L12.8 8"/></svg>{{end}}
+{{define "icon_arrow"}}<span class="btn-ico" aria-hidden="true"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M6 14 14 6M7.5 6H14v6.5"/></svg></span>{{end}}
+{{define "icon_card"}}<svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/></svg>{{end}}
+{{define "icon_phone"}}<svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>{{end}}
+{{define "icon_alert"}}<svg class="ico" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7.5"/><path d="M10 6.2v4.6M10 13.6v.2"/></svg>{{end}}
+{{define "icon_info"}}<svg class="ico" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v4.8M10 6.3v.2"/></svg>{{end}}

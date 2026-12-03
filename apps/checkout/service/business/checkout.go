@@ -196,7 +196,7 @@ type PayInput struct {
 
 // AuthorizeInput completes PIN / OTP / AVS on a processing charge.
 type AuthorizeInput struct {
-	// pin | otp | avs
+	// pin | otp | avs | payment_method
 	Type string
 	// PIN: either clear (server encrypts) or pre-encrypted.
 	PIN          string
@@ -211,6 +211,11 @@ type AuthorizeInput struct {
 	Line2      string
 	PostalCode string
 	State      string
+	// PaymentMethodID is the token a provider's JS issued on this page
+	// (payment_method); SaveForRecurring is the payer's consent to keep the
+	// card on file for this subscription's renewals.
+	PaymentMethodID  string
+	SaveForRecurring bool
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,8 +1051,10 @@ func (b *CheckoutBusiness) Pay(
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
 	delete(session.Metadata, MetaFailureCode)
-	// The previous prompt's provider client secret is not this prompt's.
+	// The previous prompt's provider checkout is not this prompt's.
 	delete(session.Metadata, "_client_secret")
+	delete(session.Metadata, "_client_options")
+	delete(session.Metadata, "_provider")
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1277,6 +1284,14 @@ func (b *CheckoutBusiness) Authorize(
 		extraMap["avs_line2"] = in.Line2
 		extraMap["avs_postal_code"] = in.PostalCode
 		extraMap["avs_state"] = in.State
+	case collection.AuthorizationTypePaymentMethod:
+		if strings.TrimSpace(in.PaymentMethodID) == "" {
+			return nil, fmt.Errorf("%w: payment method token required", ErrUnknownMethod)
+		}
+		extraMap[collection.ExtraPaymentMethodID] = strings.TrimSpace(in.PaymentMethodID)
+		if in.SaveForRecurring {
+			extraMap[collection.ExtraRecurring] = "true"
+		}
 	default:
 		return nil, fmt.Errorf("%w: authorization type", ErrUnknownMethod)
 	}
@@ -1863,6 +1878,8 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{"payment_method_id", "_payment_method_id"},
 		{"customer_id", "_customer_id"},
 		{collection.ExtraClientSecret, "_client_secret"},
+		{collection.ExtraClientOptions, "_client_options"},
+		{collection.ExtraProvider, "_provider"},
 		{collection.ExtraExternalSubscriptionID, "_external_subscription_id"},
 		{"payment_instruction", "_payment_instruction"},
 		{collection.ExtraBankName, "_bank_name"},

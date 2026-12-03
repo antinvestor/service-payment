@@ -194,6 +194,31 @@ func TestAuthorizeStepFillsTheReportedCharge(t *testing.T) {
 	require.Equal(t, "123456", extras["otp"])
 }
 
+// A provider whose JS tokenizes the card on the checkout page continues its
+// prompt with the token and the payer's card-on-file consent; nothing else
+// the caller sends reaches the provider.
+func TestAuthorizeStepCarriesTheTokenizedInstrument(t *testing.T) {
+	f := newContinuationFixture(commonv1.STATUS_IN_PROCESS, map[string]any{
+		"charge_id": "prompt-1", "provider": "paysafe", "client_secret": "public-key",
+	})
+
+	_, err := f.pb.InitiatePrompt(context.Background(), authorizeRequest(t, "prompt-1", map[string]any{
+		"authorization_type": "payment_method",
+		"payment_method_id":  "SCy4pkbhbV6cGGk",
+		"recurring":          "true",
+		"customer_id":        "someone-else",
+	}))
+	require.NoError(t, err)
+
+	extras := f.queue.last(t).GetExtra().AsMap()
+	require.Equal(t, "payment_method", extras["authorization_type"])
+	require.Equal(t, "SCy4pkbhbV6cGGk", extras["payment_method_id"])
+	require.Equal(t, "true", extras["recurring"])
+	require.Equal(t, "prompt-1", extras["charge_id"], "the charge is the one the provider reported")
+	require.NotContains(t, extras, "customer_id", "a continuation names no provider customer")
+	require.NotContains(t, f.prompt.Extra, "payment_method_id", "the token is never stored on the prompt")
+}
+
 func TestAuthorizeStepIsRefused(t *testing.T) {
 	tests := []struct {
 		name     string

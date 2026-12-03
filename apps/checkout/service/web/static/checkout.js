@@ -19,6 +19,13 @@
           }
           showInstruction(data.payment_instruction);
           showBankTransfer(data.bank_transfer);
+          // A provider whose JS collects the card on this page. Keep
+          // polling: the provider's answer (or signed webhook) settles it.
+          if (data.client_secret) {
+            if (openProviderCheckout(data.provider, data.client_secret, data.client_options || {})) return;
+            showProviderUnavailable();
+            return;
+          }
           if (data.next_action === 'requires_pin') {
             showAuthStep('auth-pin');
             return;
@@ -66,6 +73,152 @@
     } else {
       location.reload();
     }
+  }
+
+  // --- provider checkouts on this page ---
+  // Each adapter mounts its provider's card fields for the client-side key
+  // and public options the provider's integration reported, and posts the
+  // provider's token to the authorize step. Returns false when it cannot.
+  var providerCheckouts = {
+    paysafe: openPaysafeFields
+  };
+  var providerCheckoutOpened = '';
+
+  function openProviderCheckout(provider, secret, options) {
+    if (providerCheckoutOpened === secret) return true;
+    var open = providerCheckouts[provider];
+    if (!open || !open(secret, options)) return false;
+    providerCheckoutOpened = secret;
+    return true;
+  }
+
+  function loadScript(src, done) {
+    var existing = document.querySelector('script[data-provider-src="' + src + '"]');
+    if (existing && existing.dataset.loaded === 'true') { done(null); return; }
+    var s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.dataset.providerSrc = src;
+    s.onload = function () { s.dataset.loaded = 'true'; done(null); };
+    s.onerror = function () { done(new Error('load failed')); };
+    document.head.appendChild(s);
+  }
+
+  function showProviderUnavailable() {
+    var el = document.getElementById('provider-unavailable');
+    if (el) el.classList.remove('hidden');
+    var card = document.getElementById('provider-card');
+    if (card) card.classList.add('hidden');
+    var spin = document.querySelector('.spinner');
+    if (spin) spin.classList.add('hidden');
+  }
+
+  function showSpinner(on) {
+    var spin = document.querySelector('.spinner');
+    if (spin) spin.classList.toggle('hidden', !on);
+  }
+
+  // Posts the provider's token to the authorize step (the same route as
+  // PIN / OTP). The payment completes server side; polling picks it up.
+  function submitProviderToken(form, token, done) {
+    form.elements.payment_method_id.value = token;
+    var body = new URLSearchParams(new FormData(form));
+    fetch(form.action, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      credentials: 'same-origin'
+    }).then(function (res) { done(res.ok ? null : new Error('authorize ' + res.status)); })
+      .catch(function (err) { done(err); });
+  }
+
+  // Paysafe (Paysafe.js hosted fields, https://developer.paysafe.com/en/paysafe-js/):
+  // the single-use token key is public by design; tokenize runs 3-D Secure
+  // and returns a payment handle token the integration charges.
+  var PAYSAFE_JS = 'https://hosted.paysafe.com/js/v1/latest/paysafe.min.js';
+  var paysafeAttempt = 0;
+
+  function openPaysafeFields(apiKey, opts) {
+    var wrap = document.getElementById('provider-card');
+    var form = document.getElementById('provider-card-form');
+    if (!wrap || !form || !opts.currencyCode || !(opts.amount > 0) || !opts.merchantRefNum) return false;
+    var submit = document.getElementById('pc-submit');
+    var errorEl = document.getElementById('pc-error');
+    var save = document.getElementById('pc-save');
+    var holder = document.getElementById('pc-holder');
+    if (holder && opts.holderName && !holder.value) holder.value = opts.holderName;
+    if (save) save.classList.toggle('hidden', !opts.saveCard);
+
+    function showError(message) {
+      if (!errorEl) return;
+      errorEl.textContent = message || errorEl.dataset.declined || '';
+      errorEl.classList.toggle('hidden', !errorEl.textContent);
+    }
+
+    loadScript(PAYSAFE_JS, function (err) {
+      if (err || !window.paysafe || !window.paysafe.fields) { showProviderUnavailable(); return; }
+      var setup = {
+        currencyCode: opts.currencyCode,
+        environment: opts.environment === 'LIVE' ? 'LIVE' : 'TEST',
+        fields: {
+          cardNumber: { selector: '#pc-card-number', placeholder: '•••• •••• •••• ••••', separator: ' ' },
+          expiryDate: { selector: '#pc-expiry', placeholder: 'MM / YY' },
+          cvv: { selector: '#pc-cvv', placeholder: 'CVV', optional: false }
+        },
+        style: { input: { 'font-size': '16px', 'font-family': 'inherit' } }
+      };
+      if (opts.accountId) setup.accounts = { default: Number(opts.accountId) };
+      window.paysafe.fields.setup(apiKey, setup).then(function (instance) {
+        return instance.show().then(function (methods) {
+          if (!methods || !methods.card || methods.card.error) throw new Error('card unavailable');
+          showSpinner(false);
+          wrap.classList.remove('hidden');
+          if (submit) submit.disabled = false;
+          form.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            if (submit) submit.disabled = true;
+            showError('');
+            paysafeAttempt++;
+            var name = holder ? holder.value.trim() : '';
+            var tokenizeOpts = {
+              amount: opts.amount,
+              transactionType: 'PAYMENT',
+              paymentType: 'CARD',
+              // One handle per attempt; the payment's merchantRefNum is the prompt.
+              merchantRefNum: opts.merchantRefNum + '-' + paysafeAttempt + '-' + Date.now(),
+              customerDetails: { holderName: name || opts.holderName || '' }
+            };
+            if (opts.email) tokenizeOpts.customerDetails.profile = { email: opts.email };
+            if (opts.accountId) tokenizeOpts.accountId = Number(opts.accountId);
+            if (opts.threeDs) {
+              tokenizeOpts.threeDs = {
+                merchantUrl: window.location.origin + window.location.pathname,
+                deviceChannel: 'BROWSER',
+                messageCategory: 'PAYMENT',
+                authenticationPurpose: 'PAYMENT_TRANSACTION',
+                transactionIntent: 'GOODS_OR_SERVICE_PURCHASE',
+                useThreeDSecureVersion2: true
+              };
+            }
+            instance.tokenize(tokenizeOpts).then(function (result) {
+              submitProviderToken(form, result.token, function (postErr) {
+                if (postErr) {
+                  if (submit) submit.disabled = false;
+                  showError();
+                  return;
+                }
+                wrap.classList.add('hidden');
+                showSpinner(true);
+              });
+            }).catch(function (tokErr) {
+              if (submit) submit.disabled = false;
+              showError(tokErr && tokErr.displayMessage);
+            });
+          });
+        });
+      }).catch(function () { showProviderUnavailable(); });
+    });
+    return true;
   }
 
   // Ignore redirects back to this checkout host (providers echo success_url).

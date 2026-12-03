@@ -114,6 +114,82 @@ IP whitelisting.
 Flutter UI uses the same return path via `--dart-define=CHECKOUT_RETURN_URL=…`
 and `--dart-define=BILLING_URL=…`.
 
+### Paysafe (`apps/integrations/paysafe`) — card fields on the checkout page
+
+Cards are entered on our own confirm page (`pay.<zone>/c/{ref}`) in
+Paysafe.js hosted fields (iframes from `hosted.paysafe.com`); the card never
+reaches our servers. Docs: [Payments API](https://developer.paysafe.com/en/payments-api/),
+[Paysafe.js](https://developer.paysafe.com/en/api-docs/paysafe-js/overview/).
+
+Flow:
+
+1. Checkout raises the card prompt on route `paysafe`. The worker charges
+   nothing yet: it answers `IN_PROCESS` with `provider` `paysafe`,
+   `client_secret` = the **single-use token key** (public; it can only
+   tokenize), `client_options` (environment, account id for the currency,
+   amount in minor units, `merchantRefNum` = prompt id, holder name, whether
+   to ask for card-on-file consent, 3-D Secure on) and `charge_id` = prompt id.
+2. The confirm page's status poll names the provider checkout; the
+   `paysafe` adapter in `checkout.js` loads
+   `https://hosted.paysafe.com/js/v1/latest/paysafe.min.js` (Paysafe
+   publishes no pinned version), mounts the fields and on submit calls
+   `tokenize` — which runs 3-D Secure 2 (frictionless or challenge) itself
+   and returns a PAYABLE single-use payment handle token.
+3. The page posts the token to `POST /c/{ref}/authorize`
+   (`auth_type=payment_method`, `payment_method_id`, `recurring=true` when the
+   payer ticked the card-on-file consent): the existing authorization step,
+   which continues the prompt on its route (`action=authorize`).
+4. The worker creates the payment server side: `merchantRefNum` = prompt id
+   with `dupCheck` (a redelivery or double submit is refused by Paysafe and
+   the first payment is reported), `settleWithAuth` true. `COMPLETED` →
+   `SUCCESSFUL` (receipt to the ledger); `FAILED`/`CANCELLED` or a decline →
+   `FAILED` (`failure_code` `CARD_DECLINED`); `PENDING`/`HELD` wait for the
+   webhook. An outcome Paysafe did not answer is looked up by
+   `merchantRefNum`, else redelivered.
+5. Webhooks (`Signature` = base64 HMAC-SHA256 of the body, `eventDate` within
+   `PAYSAFE_WEBHOOK_MAX_AGE_HOURS`) only name a resource: the payment or
+   refund is read back from the API. `PAYMENT_*` settle the prompt;
+   `REFUND_COMPLETED` reports a refund (ledger reversal keyed by the refund
+   id); `SETTLEMENT_FAILED`/`_CANCELLED` are logged for reconciliation.
+   Paysafe webhooks carry no tenancy: register
+   `/webhook/paysafe/{tenant_id}/{partition_id}`.
+
+Recurring (card on file): on a prompt that pays a subscription
+(`subscription_id` extra, i.e. billing's invoice checkout) and with
+`PAYSAFE_SAVE_CARDS`, the page asks for consent. With it the first payment is
+`storedCredential` RECURRING/INITIAL, and after it completes the worker
+creates a Paysafe customer and turns the single-use handle into a multi-use
+handle. The success status carries `payment_method_id` =
+`<multi-use token>:<initial payment id>` and `customer_id`, which checkout
+keeps on the payer's profile clues and billing pins on the subscription.
+With `BILLING_RENEWAL_DEFAULT_ROUTE=paysafe` billing's renewal
+(`CollectCOF`: `payment_method_id`, `customer_id`, `recurring=true`) is
+charged as RECURRING/SUBSEQUENT with the initial payment id, no payer
+present. Without a kept card, renewals fall back to the reminder and pay
+link.
+
+| Variable | Purpose |
+|----------|---------|
+| `PAYSAFE_API_KEY` | Server-to-server API key, Base64 `user:password` (secret) |
+| `PAYSAFE_SINGLE_USE_TOKEN_KEY` | Paysafe.js single-use token key, Base64 (public) |
+| `PAYSAFE_WEBHOOK_HMAC_KEY` | Webhook HMAC key (secret) |
+| `PAYSAFE_ACCOUNT_IDS` | JSON currency → card account id, e.g. `{"USD":"1001234567"}` |
+| `PAYSAFE_ENVIRONMENT` | `test` (default, api.test.paysafe.com) or `live` |
+| `PAYSAFE_SAVE_CARDS` | Card on file for subscriptions (default `true`) |
+| `PAYSAFE_THREE_DS` | 3-D Secure 2 in Paysafe.js (default `true`) |
+| `PAYSAFE_WEBHOOK_MAX_AGE_HOURS` | Oldest `eventDate` accepted (default 72) |
+| `QUEUE_PAYSAFE_PROMPT_URI` | Must be the `paysafe` entry in `INITIATE_PROMPT_ROUTE_URIS` |
+| `QUEUE_PAYSAFE_PAYMENT_URI` | Payouts: refused |
+
+Card to Paysafe: `CHECKOUT_ROUTES` includes `paysafe` and
+`CHECKOUT_METHODS` has
+`{"key":"card","name":"Card","route":"paysafe","redirect":true,"method_type":"card","currencies":["USD"]}`.
+Checkout sends no Content-Security-Policy; a future CSP must allow
+`script-src`/`frame-src` `https://hosted.paysafe.com` (and
+`hosted.test.paysafe.com` in test) and `connect-src` the matching
+`api(.test).paysafe.com` (Paysafe publishes no CSP list; these come from
+Paysafe.js itself).
+
 ## Subscription external-entity integration
 
 Subscriptions fan out lifecycle events the same way payment **Send/Receive**
@@ -289,7 +365,10 @@ worker:
 
 1. **Integration worker** under `apps/integrations/<provider>` on the shared
    contract: consume prompts from its route queue, answer with a status
-   (`IN_PROCESS` plus `checkout_url` for the provider-hosted page), settle
+   (`IN_PROCESS` plus `checkout_url` for a provider-hosted page, or
+   `provider` + `client_secret` + `client_options` for card fields the
+   provider's JS shows on our confirm page — then a `checkout.js` adapter
+   for the provider posts its token to the authorize step), settle
    only from verified webhooks, and report refunds and
    chargebacks as a `SUCCESSFUL` status carrying `refund_id`,
    `refund_amount`, `refund_currency`, `refund_reason`
@@ -308,7 +387,9 @@ worker:
    `refunded_amount` and `refund_currency` on its Status, and posts the ledger reversal.
 
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
-each renewal sends the payer to the hosted page. Provider-managed plans
+each renewal sends the payer to the hosted page. A provider that keeps cards
+on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
+`BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Provider-managed plans
 (Polar) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 

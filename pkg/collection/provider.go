@@ -75,7 +75,8 @@ const (
 	ExtraCustomerID      = "customer_id"
 	ExtraRecurring       = "recurring"
 
-	// Authorization continuation (PIN / OTP / AVS).
+	// Authorization continuation (PIN / OTP / AVS, or the instrument
+	// the provider's JS tokenized on our page).
 	ExtraAction            = "action" // "authorize"
 	ExtraAuthorizationType = "authorization_type"
 	ExtraChargeID          = "charge_id"
@@ -112,6 +113,12 @@ const (
 // ActionAuthorize is the portable action value for charge authorization prompts.
 const ActionAuthorize = "authorize"
 
+// AuthorizationTypePaymentMethod is the authorization step of a provider
+// whose JS collects the instrument on our page: it carries the token the
+// provider issued (ExtraPaymentMethodID) and, when the payer agreed to card
+// on file for later charges, ExtraRecurring "true".
+const AuthorizationTypePaymentMethod = "payment_method"
+
 // NextAction types (normalized across providers).
 const (
 	NextActionRedirectURL  = "redirect_url"
@@ -135,6 +142,10 @@ const (
 	// ExtraClientSecret is returned by adapters whose instrument is collected
 	// by provider JS on our page.
 	ExtraClientSecret = "client_secret"
+	// ExtraClientOptions goes with ExtraClientSecret: a JSON object of the
+	// public settings the provider JS needs on our page (environment,
+	// account, amount in minor units, …). Never anything secret.
+	ExtraClientOptions = "client_options"
 	// ExtraCustomerExternalID is our stable payer id passed to the provider
 	// so provider customers map back to profiles.
 	ExtraCustomerExternalID = "customer_external_id"

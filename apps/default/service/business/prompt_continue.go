@@ -42,6 +42,10 @@ var continuationExtras = []string{
 	collection.ExtraEncryptedPIN,
 	collection.ExtraNonce,
 	collection.ExtraOTP,
+	// The instrument a provider's JS tokenized on our page, and whether
+	// the payer agreed to keep it on file (AuthorizationTypePaymentMethod).
+	collection.ExtraPaymentMethodID,
+	collection.ExtraRecurring,
 	"avs_city",
 	"avs_country",
 	"avs_line1",
@@ -69,8 +73,8 @@ var transientExtras = []string{
 }
 
 // isContinuation reports whether a prompt request asks the provider to
-// complete a charge it already started (PIN / OTP / AVS) rather than
-// start one.
+// complete a charge it already started (PIN / OTP / AVS, or a tokenized
+// instrument) rather than start one.
 func isContinuation(req *paymentv1.InitiatePromptRequest) bool {
 	action := req.GetExtra().GetFields()[collection.ExtraAction].GetStringValue()
 	return strings.EqualFold(strings.TrimSpace(action), collection.ActionAuthorize)

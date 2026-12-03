@@ -503,6 +503,22 @@ func TestRefunds(t *testing.T) {
 		assert.Empty(t, h.payment.recorded())
 	})
 
+	t.Run("a refund of a transaction unknown to the account is 404", func(t *testing.T) {
+		h := newHarness(t)
+		body := adjustmentEvent("evt_adj", "refund", "approved", "1000")
+		assert.Equal(t, http.StatusNotFound, h.post(t, "/webhook/paddle", body, h.signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
+
+	t.Run("a refund is not lost to a Paddle outage", func(t *testing.T) {
+		h := newHarness(t)
+		h.transaction("completed", nil)
+		h.srv.Fail(http.StatusTooManyRequests)
+		body := adjustmentEvent("evt_adj", "refund", "approved", "1000")
+		assert.Equal(t, http.StatusBadGateway, h.post(t, "/webhook/paddle", body, h.signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
+
 	t.Run("a refund with an unreadable total is refused", func(t *testing.T) {
 		h := newHarness(t)
 		h.transaction("completed", nil)

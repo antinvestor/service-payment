@@ -63,7 +63,9 @@ const (
 const (
 	AdjustmentActionRefund     = "refund"
 	AdjustmentActionChargeback = "chargeback"
-	AdjustmentStatusApproved   = "approved"
+	// AdjustmentActionChargebackReverse is a dispute won: the money comes back.
+	AdjustmentActionChargebackReverse = "chargeback_reverse"
+	AdjustmentStatusApproved          = "approved"
 )
 
 // UnitPrice is an amount in the currency's lowest denomination ("1000" = USD 10).

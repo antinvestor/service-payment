@@ -327,15 +327,19 @@ func TestPrompt_FailuresTellCheckoutWhy(t *testing.T) {
 }
 
 func TestPrompt_UnknownOutcomeIsRedelivered(t *testing.T) {
-	h := newHarness(t)
-	h.srv.Fail(http.StatusBadGateway)
+	for _, status := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			h := newHarness(t)
+			h.srv.Fail(status)
 
-	err := h.handle(t, tenancyHeaders, checkoutPrompt(t, nil))
+			err := h.handle(t, tenancyHeaders, checkoutPrompt(t, nil))
 
-	require.Error(t, err, "Paddle may hold a transaction: the message comes back")
-	h.events.mu.Lock()
-	defer h.events.mu.Unlock()
-	assert.Empty(t, h.events.emitted)
+			require.Error(t, err, "Paddle may hold a transaction: the message comes back")
+			h.events.mu.Lock()
+			defer h.events.mu.Unlock()
+			assert.Empty(t, h.events.emitted)
+		})
+	}
 }
 
 func TestPrompt_RedeliveryAfterReportDoesNotOpenASecondTransaction(t *testing.T) {

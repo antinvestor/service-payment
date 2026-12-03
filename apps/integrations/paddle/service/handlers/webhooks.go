@@ -347,6 +347,14 @@ func (s *WebhookServer) verifyAdjustment(ctx context.Context, creds *client.Cred
 		WithField("adjustment_id", adj.ID).WithField("action", adj.Action).WithField("status", adj.Status)
 	defer logger.Release()
 
+	if adj.Action == client.AdjustmentActionChargebackReverse && adj.Status == client.AdjustmentStatusApproved {
+		// A won dispute returns the money, but the ledger has no posting that
+		// undoes a chargeback's reversal yet: flag it for reconciliation.
+		logger.WithField("transaction_id", adj.TransactionID).
+			Error("chargeback reversed (dispute won): the ledger still shows the chargeback; reconcile manually")
+		s.metrics.WebhookRejected(ctx, kindAdjustment, "chargeback_reverse_unposted")
+		return nil, http.StatusOK
+	}
 	if adj.Action != client.AdjustmentActionRefund && adj.Action != client.AdjustmentActionChargeback {
 		logger.Debug("adjustment moves no money back; acknowledged")
 		return nil, http.StatusOK

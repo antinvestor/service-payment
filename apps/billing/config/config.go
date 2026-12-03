@@ -35,6 +35,11 @@ type BillingConfig struct {
 	SettlementRetryDelaysMinutesCSV string `envDefault:"2,5,15,30,60,120" env:"BILLING_SETTLEMENT_RETRY_DELAYS_MINUTES"`
 	// SettlementMaxAttempts caps settle polls; then the Trustage reminder is archived.
 	SettlementMaxAttempts int `envDefault:"6" env:"BILLING_SETTLEMENT_MAX_ATTEMPTS"`
+	// RefundWatchIntervalMinutes: after a subscription invoice is paid, its
+	// settle one-shot keeps firing at this cadence until the invoice's
+	// period ends, checking the payment for a full refund
+	// (subscription.refunded). 0 turns refund checks off.
+	RefundWatchIntervalMinutes int `envDefault:"360" env:"BILLING_REFUND_WATCH_INTERVAL_MINUTES"`
 
 	// Ledger account IDs used when posting invoice issue and payment capture.
 	// Empty values skip the corresponding ledger posts (safe for local dev).

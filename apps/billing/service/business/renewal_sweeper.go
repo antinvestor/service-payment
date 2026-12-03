@@ -70,12 +70,22 @@ type renewalProcessor struct {
 	instruments InstrumentSource
 	collector   PaymentCollector
 	scheduler   RenewalScheduler
+	refundWatch RenewalRefundWatch
 	cfg         RenewalConfig
 	obs         *observability.Metrics
 }
 
+// RenewalRefundWatch arms refund checks on a renewal invoice paid by a
+// saved-card charge, through the invoice's settle one-shot (the hosted
+// checkout path arms it in ConfirmPayment).
+type RenewalRefundWatch struct {
+	Scheduler SettlementScheduler
+	Interval  time.Duration
+}
+
 // NewRenewalSweeper constructs the single-subscription rebill worker.
-// scheduler may be nil → NoopRenewalScheduler.
+// Optional trailing args: a RenewalScheduler (nil → NoopRenewalScheduler)
+// and/or a RenewalRefundWatch.
 // There is no bulk subscription list — only ProcessSubscription(id).
 func NewRenewalSweeper(
 	subBiz SubscriptionBusiness,
@@ -87,11 +97,19 @@ func NewRenewalSweeper(
 	instruments InstrumentSource,
 	collector PaymentCollector,
 	cfg RenewalConfig,
-	scheduler ...RenewalScheduler,
+	optional ...any,
 ) RenewalProcessor {
 	var sched RenewalScheduler = NoopRenewalScheduler{}
-	if len(scheduler) > 0 && scheduler[0] != nil {
-		sched = scheduler[0]
+	var refundWatch RenewalRefundWatch
+	for _, o := range optional {
+		switch v := o.(type) {
+		case RenewalScheduler:
+			if v != nil {
+				sched = v
+			}
+		case RenewalRefundWatch:
+			refundWatch = v
+		}
 	}
 	return &renewalProcessor{
 		subBiz:      subBiz,
@@ -103,6 +121,7 @@ func NewRenewalSweeper(
 		instruments: instruments,
 		collector:   collector,
 		scheduler:   sched,
+		refundWatch: refundWatch,
 		cfg:         cfg,
 		obs:         observability.NewMetrics(),
 	}
@@ -371,6 +390,7 @@ func (s *renewalProcessor) processOne(
 	if payErr != nil {
 		return payErr
 	}
+	s.watchCOFRefund(ctx, paidInv, promptID)
 	if markErr := s.markPeriodPaid(ctx, sub, paidInv, nextEnd); markErr != nil {
 		return markErr
 	}
@@ -601,3 +621,23 @@ func lastRenewAttemptAt(d data.JSONMap) *time.Time {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// watchCOFRefund records the saved-card prompt that paid the invoice (its
+// payment-service status carries the refund summary) and arms the refund
+// checks. Best-effort: the payment is already recorded.
+func (s *renewalProcessor) watchCOFRefund(ctx context.Context, invoice *models.Invoice, promptID string) {
+	if invoice == nil || promptID == "" {
+		return
+	}
+	paid, err := patchInvoiceData(ctx, s.invoiceRepo, invoice.GetID(), map[string]any{
+		InvoiceDataPaymentPromptID: promptID,
+	})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Warn("could not record the saved-card prompt on the paid invoice")
+		return
+	}
+	if s.refundWatch.Scheduler != nil && s.refundWatch.Interval > 0 {
+		watchRefundOrStop(ctx, s.refundWatch.Scheduler, s.refundWatch.Interval, paid)
+	}
+}

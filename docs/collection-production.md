@@ -51,6 +51,7 @@ Product / Admin UI  (or opportunities SPA)
 | `CHECKOUT_INVOICE_RETURN_URL` | Browser landing after pay | `https://admin.stawi.org/billing/payment/return` |
 | `BILLING_SETTLEMENT_SWEEP_INTERVAL_SECONDS` | Auto-confirm open sessions | `60` (0 disables) |
 | `BILLING_SETTLEMENT_SWEEP_BATCH_SIZE` | Invoices per tick | `50` |
+| `BILLING_REFUND_WATCH_INTERVAL_MINUTES` | Refund check cadence for paid subscription invoices until period end (`subscription.refunded`) | `360` (0 disables) |
 | `BILLING_LEDGER_AR_ACCOUNT_ID` | AR account for cash post | ledger account id |
 | `BILLING_LEDGER_CASH_ACCOUNT_ID` | Cash account for capture | ledger account id |
 | `BILLING_LEDGER_REVENUE_ACCOUNT_ID` | Revenue on invoice issue | ledger account id |
@@ -127,6 +128,39 @@ route messages to provider integrations.
 | `subscription.activated` | Free plan create, or PENDING→ACTIVE after pay |
 | `subscription.cancelled` | Active or pending cancel |
 | `subscription.billed` | Linked invoice marked PAID (signup or renew) |
+| `subscription.refunded` | The payment of a PAID subscription invoice was fully refunded (or charged back); once per invoice |
+
+#### `subscription.refunded`
+
+Sent once per invoice when the payment service reports `refund_state=full`
+for the prompt that paid a subscription invoice (the paid checkout
+session's prompt, or the saved-card prompt recorded on the invoice as
+`data.paymentPromptId`). `invoice_id` is the refunded invoice and `data`
+carries the subscription's data plus:
+
+| Key | Value |
+|-----|-------|
+| `period_start` / `period_end` | The refunded invoice's period (RFC3339, UTC) |
+| `refund_state` | `full` |
+| `refunded_amount` | Total refunded, major-units decimal string (e.g. `"10.00"`) |
+| `currency` | ISO 4217 of the refund (e.g. `USD`) |
+
+Partial refunds send nothing. Billing does **not** cancel the subscription:
+the product ends the refunded period's access and calls
+`CancelSubscription` (same split as `subscription.past_due`). The claim
+marker `data.subscriptionRefundedAt` on the invoice is set before
+publishing, so repeat checks never resend; like every lifecycle event,
+delivery is best-effort.
+
+**How refunds are observed.** No new infrastructure: the invoice's
+per-invoice Trustage settle one-shot (`billing.invoice.settle.{id}`,
+`POST /_internal/billing/invoices/{id}/settle`) is not archived when a
+subscription invoice is paid. It is re-armed every
+`BILLING_REFUND_WATCH_INTERVAL_MINUTES` (default 360) until the invoice's
+`period_end` (the last check lands on it); each fire reads the prompt's
+status from the payment service and sends `subscription.refunded` on a
+full refund, then stops. A refund after the period ends no longer ends any
+access, so it is not watched. `0`, or no payment client, turns the checks off.
 
 ### Binding a product entity
 

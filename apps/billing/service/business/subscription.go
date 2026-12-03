@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -55,6 +56,15 @@ type SubscriptionBusiness interface {
 	NotifyBilled(ctx context.Context, sub *models.Subscription, invoiceID string)
 	// NotifyLifecycle emits an arbitrary lifecycle event (payment_failed, past_due, …).
 	NotifyLifecycle(ctx context.Context, eventType string, sub *models.Subscription, invoiceID string)
+	// NotifyLifecycleData emits a lifecycle event whose data carries the
+	// subscription's data overlaid with extra (extra wins on a shared key).
+	NotifyLifecycleData(
+		ctx context.Context,
+		eventType string,
+		sub *models.Subscription,
+		invoiceID string,
+		extra map[string]any,
+	)
 }
 
 type subscriptionBusiness struct {
@@ -311,6 +321,29 @@ func (b *subscriptionBusiness) NotifyLifecycle(
 	invoiceID string,
 ) {
 	b.notifyLifecycle(ctx, eventType, sub, invoiceID)
+}
+
+// NotifyLifecycleData publishes a named lifecycle event with event-specific
+// data on top of the subscription's data (best-effort).
+func (b *subscriptionBusiness) NotifyLifecycleData(
+	ctx context.Context,
+	eventType string,
+	sub *models.Subscription,
+	invoiceID string,
+	extra map[string]any,
+) {
+	if b.notifier == nil || sub == nil {
+		return
+	}
+	evt := EventFromSubscription(eventType, sub, invoiceID)
+	maps.Copy(evt.Data, extra)
+	if err := b.notifier.Notify(ctx, evt); err != nil {
+		util.Log(ctx).
+			WithError(err).
+			WithField("event", eventType).
+			WithField("subscription_id", sub.GetID()).
+			Warn("subscription lifecycle notify failed")
+	}
 }
 
 // PatchSubscriptionData merges patch keys into subscription.Data and saves.

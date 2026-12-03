@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	//nolint:gosec // G108: Profiling endpoint deliberately exposed for monitoring and debugging purposes
 	_ "net/http/pprof"
@@ -191,6 +192,15 @@ func main() {
 		cfg.SettlementMaxAttempts,
 		cfg.SettlementRetryDelaysMinutesCSV,
 	)
+	// Full refunds of paid subscription invoices → subscription.refunded,
+	// checked on the invoice's settle one-shot (no payment client → off).
+	refundWatcher := business.NewSubscriptionRefundWatcher(
+		invoiceRepo, subscriptionBus, checkoutInteg, business.NewPaymentRefundSource(paymentCli),
+	)
+	settlementCfg.RefundWatchInterval = 0
+	if refundWatcher != nil && cfg.RefundWatchIntervalMinutes > 0 {
+		settlementCfg.RefundWatchInterval = time.Duration(cfg.RefundWatchIntervalMinutes) * time.Minute
+	}
 	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
 	if trustageErr != nil {
 		log.WithError(trustageErr).Warn("trustage client unavailable — per-entity schedules disabled")
@@ -231,15 +241,17 @@ func main() {
 			SettlementScheduler:   settlementScheduler,
 			ProviderSubscriptions: providerSubs,
 			ProviderCommands:      providerCommands,
+			RefundWatchInterval:   settlementCfg.RefundWatchInterval,
 		},
 	)
 	settlementProcessor := business.NewSettlementProcessor(
-		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler,
+		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler, refundWatcher,
 	)
 	renewalSweeper := business.NewRenewalSweeper(
 		subscriptionBus, planRepo, componentRepo,
 		billingRunRepo, invoiceRepo, invoiceEng,
 		instrumentSrc, paymentCollector, renewalCfg, renewalScheduler,
+		business.RenewalRefundWatch{Scheduler: settlementScheduler, Interval: settlementCfg.RefundWatchInterval},
 	)
 
 	// Create handlers with injected business layer

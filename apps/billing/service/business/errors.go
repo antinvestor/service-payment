@@ -34,6 +34,12 @@ var (
 	ErrSubscriptionProfileRequired  = errors.New("subscription profile ID is required")
 	ErrSubscriptionPlanRequired     = errors.New("subscription plan ID is required")
 	ErrSubscriptionCurrencyRequired = errors.New("subscription currency is required")
+	// ErrSubscriptionCurrencyMismatch rejects a subscription whose currency
+	// differs from its plan's catalog version: tier fees carry no currency
+	// of their own, so the catalog version's currency is the plan's price
+	// currency.
+	ErrSubscriptionCurrencyMismatch = errors.New(
+		"invalid subscription currency: it must match the plan's catalog version currency")
 
 	// Usage errors.
 	ErrUsageEventIDRequired        = errors.New("usage event ID is required")

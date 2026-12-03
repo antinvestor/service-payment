@@ -1069,6 +1069,8 @@ func TestPay_HappyPath(t *testing.T) {
 		Currency:     "KES",
 		AmountOption: models.AmountOptionFixed,
 		OrderRef:     "ORD-42",
+		Name:         "Stawi CV Starter",
+		Description:  "One month of job matches",
 		Metadata:     map[string]any{"invoice": "INV-99"},
 	}
 	sessionRepo.sessions["sess-pay"] = s
@@ -1100,6 +1102,8 @@ func TestPay_HappyPath(t *testing.T) {
 	assert.Equal(t, "ORD-42", extraMap["order_ref"])
 	assert.Equal(t, "mpesa", extraMap["provider"])
 	assert.Equal(t, "INV-99", extraMap["meta_invoice"])
+	assert.Equal(t, "Stawi CV Starter", extraMap["item_name"], "hosted pages show what is bought")
+	assert.Equal(t, "One month of job matches", extraMap["item_description"])
 }
 
 // The prompt is raised, and polled, in the session's tenancy: the hosted

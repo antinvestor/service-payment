@@ -40,7 +40,9 @@ func (sr *statusRepository) GetByEntity(ctx context.Context, entityID, entityTyp
 	status := &models.Status{}
 	err := sr.Pool().DB(ctx, true).
 		Where("entity_id = ? AND entity_type = ?", entityID, entityType).
-		Order("created_at DESC").
+		// created_at comes from the xid and has one-second resolution; the
+		// id (time, then a counter) orders statuses saved within a second.
+		Order("created_at DESC").Order("id DESC").
 		First(status).Error
 	return status, err
 }
@@ -53,7 +55,7 @@ func (sr *statusRepository) GetByEntityIDList(
 	var statusList []*models.Status
 	err := sr.Pool().DB(ctx, true).
 		Where("entity_id IN ? AND entity_type = ?", entityIDs, entityType).
-		Order("created_at DESC").
+		Order("created_at DESC").Order("id DESC").
 		Find(&statusList).Error
 	if err != nil {
 		return nil, err

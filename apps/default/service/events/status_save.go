@@ -110,6 +110,9 @@ func (e *StatusSave) Execute(ctx context.Context, payload any) error {
 		e.recordPaymentMetrics(ctx, status)
 	}
 
+	if refund, isRefund := refundOf(status); isRefund {
+		return e.postRefund(ctx, refund)
+	}
 	return e.receivePrompt(ctx, status)
 }
 

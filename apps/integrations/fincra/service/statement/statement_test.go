@@ -16,6 +16,7 @@ package statement_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,15 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/statement"
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
+
+func debit(ref, account string, extra map[string]any) map[string]any {
+	e := map[string]any{"reference": ref, "action": "debit", "sourceCurrency": "KES",
+		"recipientDetails": map[string]any{"bankAccountNumber": account}}
+	for k, v := range extra {
+		e[k] = v
+	}
+	return e
+}
 
 // payments stands in for the payment service: prompts it knows and their
 // status, and the updates it receives with the tenancy they named.
@@ -151,7 +161,7 @@ func TestReporter_ReportsWithdrawalsToOurBankAsSettlements(t *testing.T) {
 	require.Equal(t, "fincra:wd-1", first.GetId())
 	extras := first.GetExtras().AsMap()
 	require.Equal(t, collection.EntityTypeSettlement, extras["entity_type"])
-	require.Equal(t, "5000.00", extras[collection.ExtraSettlementAmount], "the ledger balance drop, fee included")
+	require.Equal(t, "5000", extras[collection.ExtraSettlementAmount], "sent plus fee, agreeing with the balance drop")
 	require.Equal(t, "10", extras[collection.ExtraSettlementFee])
 	require.Equal(t, "KES", extras[collection.ExtraSettlementCurrency])
 	require.Equal(t, "2026-12-03T09:30:00Z", extras[collection.ExtraSettledAt])
@@ -192,4 +202,66 @@ func TestReporter_Enabled(t *testing.T) {
 	require.False(t, off.Enabled())
 	_, _, zero := setup(t, func(c *config.FincraConfig) { c.StatementIntervalSeconds = 0 })
 	require.False(t, zero.Enabled())
+}
+
+func TestReporter_LeavesWhatIsNotASettlementOrCannotBeTrusted(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	// A fee logged apart: the balance dropped by the amount only.
+	fake.AddStatementEntry("KES", debit("wd-split", "0011", map[string]any{
+		"sourceAmount": 1000, "fee": 10, "ledgerBalanceBefore": 5000, "ledgerBalanceAfter": 4000,
+	}))
+	// A payout we sent to our own account is a payout, not a settlement.
+	fake.AddStatementEntry("KES", debit("po-own", "0011", map[string]any{
+		"sourceAmount": 300, "merchantReference": "payment-1",
+	}))
+	// Money back from our bank (a reversed withdrawal).
+	fake.AddStatementEntry("KES", map[string]any{"reference": "wd-back", "action": "credit",
+		"transactionType": "deposit", "sourceAmount": 100,
+		"senderDetails": map[string]any{"bankAccountNumber": "2233"}})
+	// A settlement id longer than the payment service accepts.
+	fake.AddStatementEntry("KES", debit("wd-"+strings.Repeat("x", 60), "0011", map[string]any{"sourceAmount": 5}))
+
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, report.Settlements)
+	require.Equal(t, 3, report.Skipped, "the split fee, the return and the long id")
+	require.Empty(t, p.updates)
+}
+
+func TestReporter_FeesAreInTheWalletCurrencyAndFailedPromptsAreQuiet(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	p.statuses["prompt-failed"] = commonv1.STATUS_FAILED
+	cross := collectionEntry("prompt-paid", 20)
+	cross["sourceCurrency"], cross["destinationCurrency"] = "USD", "KES"
+	fake.AddStatementEntry("KES", cross)
+	fake.AddStatementEntry("KES", collectionEntry("prompt-failed", 5))
+
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Fees)
+	require.Zero(t, report.Skipped, "a failed prompt is not read again as pending")
+	require.Equal(t, "KES", p.updates[0].GetExtras().AsMap()[collection.ExtraFeeCurrency])
+}
+
+func TestReporter_ReadsEveryPageWhenTheAPICapsThePageSize(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	fake.StatementPageCap = 25
+	for range 60 {
+		fake.AddStatementEntry("KES", collectionEntry("prompt-paid", 1))
+	}
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 60, report.Entries)
+	require.Len(t, p.updates, 60)
+}
+
+func TestPayoutFeeExtras_AreTheGenericFeeExtras(t *testing.T) {
+	t.Parallel()
+	p := &client.Payout{Fee: 12.5, SourceCurrency: "kes", DestinationCurrency: "KES"}
+	require.Equal(t, map[string]any{collection.ExtraFeeAmount: "12.5", collection.ExtraFeeCurrency: "KES"},
+		p.FeeExtras(), "no fee_id: every report of the payout fee keys it alike")
+	require.Nil(t, (&client.Payout{}).FeeExtras())
 }

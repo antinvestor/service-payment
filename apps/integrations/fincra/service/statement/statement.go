@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -55,6 +56,13 @@ const (
 	maxPages = 50
 	day      = 24 * time.Hour
 )
+
+// ErrStatementTooLong reports a statement one pull cannot read to its end;
+// a shorter lookback or a more frequent pull reads it all.
+var ErrStatementTooLong = errors.New("fincra wallet statement too long for one pull")
+
+// maxIDLength is the payment service's status id limit.
+const maxIDLength = 50
 
 // PaymentStatuses is the part of the payment service the reporter calls.
 type PaymentStatuses interface {
@@ -85,6 +93,7 @@ type Reporter struct {
 	payments PaymentStatuses
 	cfg      *config.FincraConfig
 	clock    func() time.Time
+	running  sync.Mutex
 }
 
 // NewReporter returns a Reporter. clock may be nil (the system clock).
@@ -125,8 +134,14 @@ func splitList(raw string, norm func(string) string) []string {
 	return out
 }
 
-// Run reads the lookback window of every configured currency once.
+// Run reads the lookback window of every configured currency once. A run
+// that finds another still going in this process returns at once.
 func (r *Reporter) Run(ctx context.Context) (*Report, error) {
+	if !r.running.TryLock() {
+		util.Log(ctx).Info("Fincra wallet statement pull still running; this one is skipped")
+		return &Report{}, nil
+	}
+	defer r.running.Unlock()
 	creds, err := r.creds.Default()
 	if err != nil {
 		return nil, fmt.Errorf("fincra service account: %w", err)
@@ -150,6 +165,8 @@ func (r *Reporter) runCurrency(
 	ctx context.Context, creds *client.Credentials, currency string, from, to time.Time, report *Report,
 ) error {
 	accounts := r.settlementAccounts()
+	// The bearer is today's setting; a change within the lookback window
+	// applies to the older entries read again.
 	businessBearsFees := creds.ResolveFeeBearer() == client.FeeBearerBusiness
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -165,22 +182,35 @@ func (r *Reporter) runCurrency(
 			switch {
 			case isSettlement(entry, accounts):
 				r.reportSettlement(ctx, entry, currency, report)
+			case isSettlementReturn(entry, accounts):
+				util.Log(ctx).WithField("reference", entry.Reference).
+					Error("money came back from our bank account to the Fincra wallet; reconcile the settlement by hand")
+				report.Skipped++
 			case businessBearsFees && isCollectionFee(entry):
 				r.reportFee(ctx, entry, currency, report)
 			}
 		}
-		if len(got.Results) < perPage || page >= got.Pagination.TotalPages {
+		if len(got.Results) == 0 || (got.Pagination.TotalPages > 0 && page >= got.Pagination.TotalPages) {
 			return nil
 		}
 	}
-	util.Log(ctx).WithField("currency", currency).Warn("Fincra statement has more pages than one pull reads")
-	return nil
+	return fmt.Errorf("%w: more than %d pages", ErrStatementTooLong, maxPages)
 }
 
-// isSettlement: money leaving the wallet for one of our own bank accounts.
+// isSettlement: money leaving the wallet for one of our own bank accounts
+// that is not a payout we sent (ours carry our reference as the merchant
+// reference and are posted as payouts).
 func isSettlement(e *client.StatementEntry, accounts map[string]bool) bool {
 	return strings.EqualFold(e.Action, client.StatementActionDebit) &&
-		accounts[strings.TrimSpace(e.RecipientDetails.BankAccountNumber)]
+		accounts[strings.TrimSpace(e.RecipientDetails.BankAccountNumber)] &&
+		strings.TrimSpace(e.MerchantReference) == ""
+}
+
+// isSettlementReturn: money coming back from one of our bank accounts (a
+// withdrawal reversed). Not modelled yet: logged for an operator.
+func isSettlementReturn(e *client.StatementEntry, accounts map[string]bool) bool {
+	return strings.EqualFold(e.Action, client.StatementActionCredit) &&
+		accounts[strings.TrimSpace(e.SenderDetails.BankAccountNumber)]
 }
 
 // isCollectionFee: a collection credited to the wallet net of a fee, with
@@ -191,22 +221,29 @@ func isCollectionFee(e *client.StatementEntry) bool {
 		strings.TrimSpace(e.MerchantReference) != "" && e.Fee.IsPositive()
 }
 
-// settledAmount is everything that left the wallet: the ledger balance
-// drop, else the amount sent plus the fee.
-func settledAmount(e *client.StatementEntry) decimalx.Decimal {
-	if drop := e.LedgerBalanceBefore.Sub(e.LedgerBalanceAfter.Decimal); drop.IsPositive() {
-		return drop
+// settledAmount is everything that left the wallet: the amount sent plus
+// the fee. When the entry also states its ledger balances, their drop must
+// agree (a fee logged as a separate debit would not): false when they
+// disagree, so the entry is not guessed at.
+func settledAmount(e *client.StatementEntry) (decimalx.Decimal, bool) {
+	sent := e.SourceAmount.Add(e.Fee.Decimal)
+	drop := e.LedgerBalanceBefore.Sub(e.LedgerBalanceAfter.Decimal)
+	switch {
+	case !e.SourceAmount.IsPositive():
+		return drop, drop.IsPositive()
+	case drop.IsZero():
+		return sent, true
+	default:
+		return sent, drop.Equal(sent)
 	}
-	return e.SourceAmount.Add(e.Fee.Decimal)
 }
 
-func entryCurrency(e *client.StatementEntry, fallback string) string {
-	for _, c := range []string{e.SourceCurrency, e.DestinationCurrency, fallback} {
-		if c = strings.ToUpper(strings.TrimSpace(c)); c != "" {
-			return c
-		}
+// settlementCurrency is the currency that left the wallet.
+func settlementCurrency(e *client.StatementEntry, wallet string) string {
+	if c := strings.ToUpper(strings.TrimSpace(e.SourceCurrency)); c != "" {
+		return c
 	}
-	return ""
+	return strings.ToUpper(wallet)
 }
 
 func (r *Reporter) reportSettlement(ctx context.Context, e *client.StatementEntry, currency string, report *Report) {
@@ -217,8 +254,16 @@ func (r *Reporter) reportSettlement(ctx context.Context, e *client.StatementEntr
 		return
 	}
 	ref := strings.TrimSpace(e.Reference)
-	amount := settledAmount(e)
-	if ref == "" || !amount.IsPositive() || !e.Fee.LessThan(amount) {
+	amount, consistent := settledAmount(e)
+	if !consistent {
+		logger.WithFields(map[string]any{
+			"sent": e.SourceAmount.String(), "fee": e.Fee.String(),
+			"balance_before": e.LedgerBalanceBefore.String(), "balance_after": e.LedgerBalanceAfter.String(),
+		}).Error("Fincra settlement amounts disagree with the wallet balance; not reported, reconcile by hand")
+		report.Skipped++
+		return
+	}
+	if ref == "" || len(providerName)+1+len(ref) > maxIDLength || !amount.IsPositive() || !e.Fee.LessThan(amount) {
 		logger.WithField("amount", amount.String()).Error("Fincra settlement entry cannot be reported")
 		report.Skipped++
 		return
@@ -227,7 +272,7 @@ func (r *Reporter) reportSettlement(ctx context.Context, e *client.StatementEntr
 		"entity_type":                       collection.EntityTypeSettlement,
 		collection.ExtraProvider:            providerName,
 		collection.ExtraSettlementAmount:    amount.String(),
-		collection.ExtraSettlementCurrency:  entryCurrency(e, currency),
+		collection.ExtraSettlementCurrency:  settlementCurrency(e, currency),
 		collection.ExtraSettlementReference: ref,
 	}
 	if e.Fee.IsPositive() {
@@ -269,15 +314,23 @@ func (r *Reporter) reportFee(ctx context.Context, e *client.StatementEntry, curr
 		report.Skipped++
 		return
 	}
-	if st.GetStatus() != commonv1.STATUS_SUCCESSFUL {
+	switch st.GetStatus() {
+	case commonv1.STATUS_SUCCESSFUL:
+	case commonv1.STATUS_FAILED:
+		// Fincra kept a fee on a collection we failed (an underpayment it
+		// returns): nothing of ours to post.
+		return
+	default:
 		report.Skipped++
 		return
 	}
 	extras := data.JSONMap{
-		"entity_type":               "prompt",
-		collection.ExtraProvider:    providerName,
-		collection.ExtraFeeAmount:   e.Fee.String(),
-		collection.ExtraFeeCurrency: entryCurrency(e, currency),
+		"entity_type":             "prompt",
+		collection.ExtraProvider:  providerName,
+		collection.ExtraFeeAmount: e.Fee.String(),
+		// The fee is taken in the wallet's currency (the one read), whatever
+		// the payer paid in.
+		collection.ExtraFeeCurrency: strings.ToUpper(currency),
 	}
 	_, err = r.payments.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
 		Id: promptID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL,

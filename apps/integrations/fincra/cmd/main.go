@@ -116,6 +116,20 @@ func runStatementPull(
 		util.Log(ctx).Info("Fincra wallet statement pull is turned off")
 		return
 	}
+	submit := func() {
+		job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+			if _, err := reporter.Run(jobCtx); err != nil {
+				util.Log(jobCtx).WithError(err).Warn("Fincra wallet statement pull failed")
+			}
+			return nil
+		})
+		if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+			util.Log(ctx).WithError(err).Warn("could not submit Fincra wallet statement pull")
+		}
+	}
+	// Once at start, so a deploy does not delay reports by an interval;
+	// Run skips itself while a previous pull is still going.
+	submit()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -123,15 +137,7 @@ func runStatementPull(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
-				if _, err := reporter.Run(jobCtx); err != nil {
-					util.Log(jobCtx).WithError(err).Warn("Fincra wallet statement pull failed")
-				}
-				return nil
-			})
-			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
-				util.Log(ctx).WithError(err).Warn("could not submit Fincra wallet statement pull")
-			}
+			submit()
 		}
 	}
 }

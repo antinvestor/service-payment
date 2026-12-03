@@ -60,6 +60,9 @@ type Server struct {
 	// LoseResponse makes the next requests to a path prefix succeed at
 	// Fincra but answer with this status, as when a response is lost.
 	LoseResponse map[string][]int
+	// StatementPageCap, when set, caps the statement page size below what
+	// the client asks for, as an API with its own maximum does.
+	StatementPageCap int
 	// PayoutError makes payout creation fail with this Fincra errorType.
 	PayoutError string
 
@@ -162,6 +165,9 @@ func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(q.Get("page"))
 	if perPage <= 0 {
 		perPage = 20
+	}
+	if s.StatementPageCap > 0 {
+		perPage = min(perPage, s.StatementPageCap)
 	}
 	if page <= 0 {
 		page = 1

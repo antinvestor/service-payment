@@ -531,6 +531,11 @@ func (s *FincraWebhookServer) verifyPayout(
 	if p.TraceID != "" {
 		extras["trace_id"] = p.TraceID
 	}
+	if status == commonv1.STATUS_SUCCESSFUL {
+		for k, v := range p.FeeExtras() {
+			extras[k] = v
+		}
+	}
 	if status == commonv1.STATUS_FAILED {
 		reason := firstNonEmpty(p.Reason, p.Message, "The payout failed")
 		extras["failure_code"] = "PAYOUT_FAILED"

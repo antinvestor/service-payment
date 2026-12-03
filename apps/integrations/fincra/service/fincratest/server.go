@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,9 @@ type Server struct {
 	checkouts map[string]*client.CheckoutPayment
 	charges   map[string]*client.Charge
 	payouts   map[string]*client.Payout
+	// statement holds wallet movements by currency, in the documented
+	// JSON shape of GET /wallets/logs/statement results.
+	statement map[string][]map[string]any
 
 	// Providers answers GET /core/banks, keyed by "CURRENCY|destination".
 	Providers map[string][]client.Provider
@@ -74,6 +78,7 @@ func New(t *testing.T) *Server {
 		checkouts: map[string]*client.CheckoutPayment{},
 		charges:   map[string]*client.Charge{},
 		payouts:   map[string]*client.Payout{},
+		statement: map[string][]map[string]any{},
 		Providers: map[string][]client.Provider{},
 		FailNext:  map[string][]int{},
 
@@ -136,6 +141,43 @@ func (s *Server) PutPayout(p *client.Payout) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.payouts[p.CustomerReference] = p
+}
+
+// AddStatementEntry appends a wallet movement in currency.
+func (s *Server) AddStatementEntry(currency string, entry map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statement[currency] = append(s.statement[currency], entry)
+}
+
+// statementPage answers GET /wallets/logs/statement, paged by perPage.
+func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("dateFrom") == "" || q.Get("dateTo") == "" || q.Get("currency") == "" || q.Get("perPage") == "" {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "dateFrom, dateTo, currency and perPage are required")
+		return
+	}
+	entries := s.statement[q.Get("currency")]
+	perPage, _ := strconv.Atoi(q.Get("perPage"))
+	page, _ := strconv.Atoi(q.Get("page"))
+	if perPage <= 0 {
+		perPage = 20
+	}
+	if page <= 0 {
+		page = 1
+	}
+	start := min((page-1)*perPage, len(entries))
+	end := min(start+perPage, len(entries))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true, "message": "Wallet Log Statement fetched successfully",
+		"data": map[string]any{
+			"results": entries[start:end],
+			"pagination": map[string]any{
+				"current_page": page, "page_size": perPage, "count": end - start,
+				"total_count": len(entries), "total_pages": (len(entries) + perPage - 1) / perPage,
+			},
+		},
+	})
 }
 
 // SetCheckout changes a stored checkout's outcome.
@@ -235,6 +277,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/disbursements/payouts/customer-reference/"):
 		ref := strings.TrimPrefix(path, "/disbursements/payouts/customer-reference/")
 		s.lookup(w, r, s.payouts[ref] != nil, func() any { return s.payouts[ref] })
+	case r.Method == http.MethodGet && path == "/wallets/logs/statement":
+		s.statementPage(w, r)
 	case r.Method == http.MethodGet && path == "/core/banks":
 		q := r.URL.Query()
 		writeJSON(w, http.StatusOK, map[string]any{

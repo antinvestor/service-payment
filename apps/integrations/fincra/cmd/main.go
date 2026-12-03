@@ -29,9 +29,11 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
+	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
 
@@ -94,10 +96,43 @@ func main() {
 
 	svc.Init(ctx, serviceOptions...)
 
+	reporter := statement.NewReporter(fincraCli, credsResolver, paymentCli, &cfg, nil)
+	go runStatementPull(ctx, time.Duration(cfg.StatementIntervalSeconds)*time.Second, reporter, svc.WorkManager())
+
 	logger.Info("Initiating Fincra integration server operations")
 	err = svc.Run(ctx, "")
 	if err != nil {
 		logger.WithError(err).Error("could not run Server")
+	}
+}
+
+// runStatementPull ticks every interval and submits a wallet statement pull
+// to the frame worker pool, as the payment service's reconciliation does;
+// it exits when ctx is cancelled. Every pod pulls: reports are idempotent.
+func runStatementPull(
+	ctx context.Context, interval time.Duration, reporter *statement.Reporter, workMan workerpool.Manager,
+) {
+	if !reporter.Enabled() {
+		util.Log(ctx).Info("Fincra wallet statement pull is turned off")
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+				if _, err := reporter.Run(jobCtx); err != nil {
+					util.Log(jobCtx).WithError(err).Warn("Fincra wallet statement pull failed")
+				}
+				return nil
+			})
+			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+				util.Log(ctx).WithError(err).Warn("could not submit Fincra wallet statement pull")
+			}
+		}
 	}
 }
 

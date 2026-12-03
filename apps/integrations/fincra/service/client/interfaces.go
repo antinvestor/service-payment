@@ -14,7 +14,10 @@
 
 package client
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // FincraClient is the subset of the Fincra API the integration uses.
 type FincraClient interface {
@@ -34,6 +37,12 @@ type FincraClient interface {
 	CreatePayout(ctx context.Context, creds *Credentials, req *PayoutRequest) (*Payout, error)
 	// GetPayout fetches a payout by our reference.
 	GetPayout(ctx context.Context, creds *Credentials, customerReference string) (*Payout, error)
+
+	// GetWalletStatement reads one page of the wallet's movements in currency
+	// between two dates (inclusive), oldest first as Fincra returns them.
+	GetWalletStatement(
+		ctx context.Context, creds *Credentials, currency string, from, to time.Time, page, perPage int,
+	) (*StatementPage, error)
 
 	// ListProviders lists banks or mobile money operators for a corridor.
 	ListProviders(ctx context.Context, creds *Credentials, country, currency, destination string) ([]Provider, error)

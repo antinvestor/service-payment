@@ -46,7 +46,7 @@ func (ts *DocumentsSuite) newAPIEnv(t *testing.T, dep *definition.DependencyOpti
 	env := ts.newEnv(t, dep, issuer)
 	ch := newCheckoutTestHarness(t)
 	integ := business.NewCheckoutIntegration(ch.client, env.resources.InvoiceRepo, env.engine, "")
-	server := handlers.NewBillingServer(nil, nil, nil, nil, nil, nil, nil, env.engine, nil, nil,
+	server := handlers.NewBillingServer(nil, nil, nil, nil, nil, nil, nil, env.engine, nil,
 		nil, nil, env.resources.InvoiceRepo, nil, nil,
 		handlers.WithDocuments(integ,
 			repository.NewReceiptRepository(env.ctx, env.dbPool, nil),

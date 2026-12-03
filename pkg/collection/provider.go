@@ -174,7 +174,16 @@ const (
 
 	RefundReasonRefund     = "refund"
 	RefundReasonChargeback = "chargeback"
+	// RefundReasonReversal: the provider reversed money it had reported
+	// collected (a failed or cancelled settlement, a reversed transaction).
+	RefundReasonReversal = "reversal"
 )
+
+// ExtraFundsCollected, set to "false" on a successful prompt status, says the
+// prompt succeeded without moving money (a free trial started, a card saved
+// or verified). The prompt settles, but nothing is posted to the ledger.
+// Absent, a successful prompt collected its amount.
+const ExtraFundsCollected = "funds_collected"
 
 // Refund summary extras. The payment service's Status of a settled prompt
 // that has been refunded adds the running total of every refund reported

@@ -200,8 +200,13 @@ func (s *PolarWebhookServer) handleCheckoutUpdated(ctx context.Context, event *c
 	if status == commonv1.STATUS_SUCCESSFUL {
 		// Checkout reports what it charged; the session verifies it.
 		if amt, cur, ok := checkoutAmount(event.Data); ok {
-			extras["Amount"] = collection.DecimalString(amt)
-			extras["Currency"] = cur
+			extras[extraAmount] = collection.DecimalString(amt)
+			extras[extraCurrency] = cur
+			if isZero(amt) {
+				// A free trial or a 100% discount: the checkout settles,
+				// no money moves.
+				extras[collection.ExtraFundsCollected] = "false"
+			}
 		}
 		if subID := getStringField(event.Data, "subscription_id"); subID != "" {
 			extras[collection.ExtraExternalSubscriptionID] = subID
@@ -272,13 +277,19 @@ func (s *PolarWebhookServer) handleSubscriptionEvent(ctx context.Context, event 
 	// Activation also settles the prompt that opened it (idempotent).
 	if promptID := metadata["prompt_id"]; promptID != "" &&
 		(status == collection.SubscriptionStatusActive || status == collection.SubscriptionStatusTrialing) {
-		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+		extras := data.JSONMap{
 			"polar_event_type":                     event.Type,
 			"subscription_status":                  status,
 			collection.ExtraExternalSubscriptionID: subID,
 			collection.ExtraCustomerID:             getStringField(event.Data, "customer_id"),
 			"current_period_end":                   getStringField(event.Data, "current_period_end"),
-		})
+		}
+		if status == collection.SubscriptionStatusTrialing {
+			// A trial starts without a charge: the first payment is a
+			// renewal order.
+			extras[collection.ExtraFundsCollected] = "false"
+		}
+		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, extras)
 	}
 	return nil
 }
@@ -329,8 +340,11 @@ func (s *PolarWebhookServer) handleOrderEvent(ctx context.Context, event *client
 	if promptID := metadata["prompt_id"]; promptID != "" && subID == "" {
 		extras := data.JSONMap{"polar_event_type": event.Type, "order_id": orderID}
 		if hasAmount {
-			extras["Amount"] = collection.DecimalString(amount)
-			extras["Currency"] = currency
+			extras[extraAmount] = collection.DecimalString(amount)
+			extras[extraCurrency] = currency
+			if isZero(amount) {
+				extras[collection.ExtraFundsCollected] = "false"
+			}
 		}
 		return s.updatePrompt(ctx, promptID, orderID, commonv1.STATUS_SUCCESSFUL, extras)
 	}
@@ -375,6 +389,17 @@ func normalizeSubscriptionStatus(status string) string {
 	default:
 		return s
 	}
+}
+
+// Keys the payment service reads a collected amount and currency from.
+const (
+	extraAmount   = "amount"
+	extraCurrency = "currency"
+)
+
+// isZero reports a charge of nothing.
+func isZero(m *commonv1.Money) bool {
+	return m.GetUnits() == 0 && m.GetNanos() == 0
 }
 
 func checkoutAmount(d map[string]any) (*commonv1.Money, string, bool) {

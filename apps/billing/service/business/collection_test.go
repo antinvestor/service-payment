@@ -60,8 +60,6 @@ func newCollectionBiz(
 		resources.ComponentRepo,
 		resources.BillingRunRepo,
 		resources.PricingEngine,
-		nil,
-		business.CollectionLedgerAccounts{},
 	)
 }
 
@@ -413,7 +411,7 @@ func (ts *CollectionSuite) TestCreateSubscriptionRPC_RefusesOtherCurrency() {
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
 		cvID, planID := seedFlatPlanInCurrency(t, ctx, resources, "1300", "KES")
 		server := handlers.NewBillingServer(nil, resources.SubscriptionBusiness, nil, nil, nil, nil, nil, nil,
-			nil, nil, resources.CatalogVersionRepo, nil, nil, nil, nil)
+			nil, resources.CatalogVersionRepo, nil, nil, nil, nil)
 
 		_, err := server.CreateSubscription(ctx, &billingv1.CreateSubscriptionRequest{
 			ProfileId: profileID, PlanId: planID, CatalogVersionId: cvID, Currency: "USD",

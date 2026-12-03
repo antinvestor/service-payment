@@ -190,7 +190,6 @@ func (ts *SubscriptionRefundSuite) newEnvWith(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,
 		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
 		resources.PricingEngine,
-		nil, business.CollectionLedgerAccounts{},
 		business.CollectionOptions{SettlementScheduler: settleSched, RefundWatchInterval: settleCfg.RefundWatchInterval},
 	)
 	require.Equal(t, withPaymentClient, watcher != nil, "refund watcher exists only with a payment client")

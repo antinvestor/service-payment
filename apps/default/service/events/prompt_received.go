@@ -28,6 +28,7 @@ import (
 
 	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 const (
@@ -68,15 +69,39 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 			Error("prompt collected a different amount or currency than it asked for; payment flagged for review")
 		flagMismatch(payment, prompt, status, mismatch)
 	}
+	collected := FundsCollected(status)
+	if !collected {
+		payment.Extra[collection.ExtraFundsCollected] = "false"
+	}
 	if err = e.eventMan.Emit(ctx, EventNamePaymentSave, payment); err != nil {
 		return fmt.Errorf("receive payment for prompt %s: %w", status.EntityID, err)
 	}
-	return e.postPromptReceipt(ctx, payment)
+	if !collected {
+		// The prompt succeeded without moving money (a trial started, a card
+		// saved): nothing reaches the ledger.
+		util.Log(ctx).WithField("prompt_id", status.EntityID).
+			Info("prompt succeeded without collecting funds; nothing posted to the ledger")
+		return nil
+	}
+	return e.postPromptReceipt(ctx, payment, status)
+}
+
+// FundsCollected reports whether a successful prompt status moved money:
+// true unless the provider said otherwise (collection.ExtraFundsCollected).
+func FundsCollected(status *models.Status) bool {
+	switch v := status.Extra[collection.ExtraFundsCollected].(type) {
+	case bool:
+		return v
+	case string:
+		return !strings.EqualFold(strings.TrimSpace(v), "false")
+	default:
+		return true
+	}
 }
 
 // postPromptReceipt queues the ledger receipt of money a prompt collected.
 // The provider reported the collection successful, so it posts cleared.
-func (e *StatusSave) postPromptReceipt(ctx context.Context, payment *models.Payment) error {
+func (e *StatusSave) postPromptReceipt(ctx context.Context, payment *models.Payment, status *models.Status) error {
 	if !e.postLedger {
 		return nil
 	}
@@ -87,6 +112,11 @@ func (e *StatusSave) postPromptReceipt(ctx context.Context, payment *models.Paym
 		return nil
 	}
 	deposit.Cleared = true
+	// The money moved when the provider's success was recorded, not when
+	// this event happens to run (a redelivery can come hours later).
+	if !status.CreatedAt.IsZero() {
+		deposit.TransactedAt = status.CreatedAt.UTC()
+	}
 	if err := e.eventMan.Emit(ctx, EventNameLedgerDeposit, deposit); err != nil {
 		return fmt.Errorf("queue ledger receipt of prompt payment %s: %w", payment.GetID(), err)
 	}

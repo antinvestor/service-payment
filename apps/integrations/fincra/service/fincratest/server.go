@@ -173,7 +173,9 @@ func (s *Server) LastAuthorizeRequest() *client.AuthorizeRequest {
 func (s *Server) SetCharge(ref, status string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.charges[ref].Status = status
+	if ch, ok := s.charges[ref]; ok {
+		ch.Status = status
+	}
 }
 
 // SetPayoutStatus changes a stored payout's status.

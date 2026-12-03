@@ -634,14 +634,27 @@ func (b *collectionBusiness) postCashIfNeeded(ctx context.Context, invoice *mode
 	}
 }
 
-// planCurrency returns the catalog version's currency when requested names
-// it (case-insensitively). Tier fees are plain decimals priced in that
-// currency, so any other currency would bill the same figure in the wrong
-// money; the catalog's spelling is what the subscription keeps.
+// planCurrency is SubscriptionCurrency for StartSubscription.
 func (b *collectionBusiness) planCurrency(ctx context.Context, catalogVersionID, requested string) (string, error) {
-	version, err := b.versionRepo.GetByID(ctx, catalogVersionID)
+	return SubscriptionCurrency(ctx, b.versionRepo, catalogVersionID, requested)
+}
+
+// SubscriptionCurrency returns the catalog version's currency when requested
+// names it (case-insensitively). Tier fees are plain decimals priced in that
+// currency, so any other currency would bill the same figure in the wrong
+// money; the catalog's spelling is what the subscription keeps. Every path
+// that creates a subscription checks its currency with it.
+func SubscriptionCurrency(
+	ctx context.Context,
+	versions repository.CatalogVersionRepository,
+	catalogVersionID, requested string,
+) (string, error) {
+	version, err := versions.GetByID(ctx, catalogVersionID)
 	if err != nil {
-		return "", err
+		if data.ErrorIsNoRows(err) {
+			return "", apperrors.ErrCatalogVersionNotFound.Extend(catalogVersionID)
+		}
+		return "", fmt.Errorf("load catalog version %s: %w", catalogVersionID, err)
 	}
 	if !strings.EqualFold(version.Currency, requested) {
 		return "", fmt.Errorf("%w: requested %s, catalog version %s is priced in %s",

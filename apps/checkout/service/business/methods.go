@@ -173,7 +173,7 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 	}
 	for i := range methods {
 		if methods[i].Name == "" {
-			methods[i].Name = defaultMethodName(methods[i].ResolvedMethodType())
+			methods[i].Name = defaultMethodName(methods[i])
 		}
 	}
 	if len(methods) == 0 {
@@ -182,15 +182,18 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 	return &MethodRegistry{Methods: methods}, nil
 }
 
-// defaultMethodName labels a method configured without a name.
-func defaultMethodName(methodType string) string {
-	switch methodType {
+// defaultMethodName labels a method configured without a name by its
+// instrument class, or by its key when the class has no common name.
+func defaultMethodName(m Method) string {
+	switch m.ResolvedMethodType() {
 	case collection.PaymentMethodTypeCard:
 		return "Card"
+	case collection.PaymentMethodTypeMobileMoney:
+		return "Mobile Money"
 	case collection.PaymentMethodTypeBankTransfer:
 		return "Bank transfer"
 	default:
-		return "Mobile Money"
+		return m.Key
 	}
 }
 

@@ -39,6 +39,7 @@ import (
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
+	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/types/known/structpb"
 	"gorm.io/gorm"
 
@@ -296,11 +297,12 @@ func (s *postingSuite) promptStatus(env *chainEnv, promptID string) *commonv1.St
 }
 
 func (s *postingSuite) awaitPromptStatus(env *chainEnv, promptID string, want commonv1.STATUS) *commonv1.StatusResponse {
-	var got *commonv1.StatusResponse
-	s.Require().Eventually(func() bool {
-		got = s.promptStatus(env, promptID)
+	reached := assert.Eventually(s.T(), func() bool {
+		got := s.promptStatus(env, promptID)
 		return got != nil && got.GetStatus() == want
-	}, 30*time.Second, 100*time.Millisecond, "prompt %s must reach %s (is %v)", promptID, want, got.GetStatus())
+	}, 30*time.Second, 100*time.Millisecond)
+	got := s.promptStatus(env, promptID)
+	s.Require().True(reached, "prompt %s must reach %s (is %v)", promptID, want, got.GetStatus())
 	return got
 }
 

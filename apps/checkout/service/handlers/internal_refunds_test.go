@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -73,6 +74,11 @@ func TestInternalGetSession_IncludeRefunds(t *testing.T) {
 			name: "the payment service is unreachable", status: models.SessionStatusCompleted, query: "?include=refunds",
 			statusErr: errors.New("unavailable"), code: http.StatusServiceUnavailable,
 			want: map[string]string{"error": "refund_status_unavailable"},
+		},
+		{
+			name: "the payment service has no such prompt", status: models.SessionStatusCompleted, query: "?include=refunds",
+			statusErr: connect.NewError(connect.CodeNotFound, "no prompt"), code: http.StatusOK,
+			want: map[string]string{"status": "completed"}, absent: []string{"refund_state"},
 		},
 		{
 			name: "a failed session has nothing refunded", status: models.SessionStatusFailed, query: "?include=refunds",

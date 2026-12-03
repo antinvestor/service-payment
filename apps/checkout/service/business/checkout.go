@@ -29,6 +29,7 @@ import (
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/checkout/config"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/observability"
@@ -1526,9 +1527,15 @@ func (b *CheckoutBusiness) RefundOf(ctx context.Context, session *models.Checkou
 	if session == nil || session.Status != models.SessionStatusCompleted || session.PromptID == "" {
 		return Refund{}, nil
 	}
-	resp, ok := b.pollPrompt(sessionTenancy(ctx, session), session.PromptID)
-	if !ok {
-		return Refund{}, ErrRefundUnknown
+	statusExtras, _ := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	resp, err := b.paymentCli.Status(sessionTenancy(ctx, session),
+		&commonv1.StatusRequest{Id: session.PromptID, Extras: statusExtras})
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		// The payment service has no such prompt: nothing to refund.
+		return Refund{}, nil
+	}
+	if err != nil {
+		return Refund{}, fmt.Errorf("%w: %w", ErrRefundUnknown, err)
 	}
 	fields := resp.GetExtras().GetFields()
 	return Refund{

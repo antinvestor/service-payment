@@ -118,7 +118,10 @@
         window.Paddle.Initialize({
           token: token,
           eventCallback: function (event) {
-            if (event && event.name === 'checkout.error') showProviderUnavailable();
+            if (!event) return;
+            if (event.name === 'checkout.error') showProviderUnavailable();
+            // Closed without paying: "Try again" reopens it (page reload).
+            if (event.name === 'checkout.closed') showProviderClosed();
           }
         });
         paddleReady = true;
@@ -126,6 +129,13 @@
       window.Paddle.Checkout.open({ transactionId: transactionId, settings: settings });
     });
     return true;
+  }
+
+  function showProviderClosed() {
+    var spin = document.querySelector('.spinner');
+    if (spin) spin.classList.add('hidden');
+    var retry = document.querySelector('.retry-link');
+    if (retry) retry.classList.add('btn-primary');
   }
 
   function showProviderUnavailable() {

@@ -17,6 +17,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -44,8 +45,9 @@ type ClientOptions struct {
 	CurrencyCode   string `json:"currencyCode"`
 	Amount         int64  `json:"amount"`
 	MerchantRefNum string `json:"merchantRefNum"`
-	HolderName     string `json:"holderName,omitempty"`
-	Email          string `json:"email,omitempty"`
+	// HolderName pre-fills the name on card. The options reach the
+	// unauthenticated status poll, so they carry nothing more personal.
+	HolderName string `json:"holderName,omitempty"`
 	// SaveCard asks the page for the payer's consent to keep the card on
 	// file for the subscription the prompt pays.
 	SaveCard bool `json:"saveCard,omitempty"`
@@ -104,7 +106,7 @@ type charge struct {
 
 func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
 	logger := util.Log(ctx).WithField("type", "paysafe.prompt")
-	defer logger.Release()
+	defer func() { logger.Release() }()
 
 	prompt := &paymentv1.InitiatePromptRequest{}
 	if err := proto.Unmarshal(payload, prompt); err != nil {
@@ -123,6 +125,13 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	creds, err := h.credsResolver.FromHeaders(ctx, headers)
+	if errors.Is(err, credentials.ErrSettingsUnavailable) {
+		// The settings service could not answer: the account may well be
+		// there, so ask again rather than fail the payer's prompt.
+		logger.WithError(err).Warn("Paysafe credentials unavailable for now; redelivering")
+		h.metrics.QueueFailed(ctx, "prompt", "credentials_unavailable")
+		return err
+	}
 	if err != nil {
 		logger.WithError(err).Error("failed to resolve Paysafe credentials")
 		return h.fail(ctx, promptID, "credentials_error", failureExtras(FailureCredentials, ""))
@@ -160,7 +169,6 @@ func (h *promptHandler) openCardFields(ctx context.Context, c *charge) error {
 		Amount:         c.minor,
 		MerchantRefNum: c.promptID,
 		HolderName:     firstNonEmpty(c.extras[collection.ExtraCustomerName], c.extras[collection.ExtraDisplayName]),
-		Email:          firstNonEmpty(c.extras[collection.ExtraCustomerEmail], c.extras[collection.ExtraEmail]),
 		SaveCard:       h.mayKeepCard(c),
 		ThreeDS:        h.cfg.ThreeDS,
 	}
@@ -221,8 +229,19 @@ func (h *promptHandler) chargeToken(ctx context.Context, c *charge) error {
 	if err != nil {
 		return err
 	}
-	if keep && payment != nil && outcome.Status == commonv1.STATUS_SUCCESSFUL {
-		h.keepCard(ctx, c, token, payment.ID, outcome.Extras)
+	if keep {
+		switch {
+		case outcome.Status == commonv1.STATUS_SUCCESSFUL && payment != nil:
+			KeepCard(ctx, h.cli, c.creds, KeepCardRequest{
+				PromptID: c.promptID, Token: token, PaymentID: payment.ID,
+				Name:  c.extras[collection.ExtraCustomerName],
+				Email: firstNonEmpty(c.extras[collection.ExtraCustomerEmail], c.extras[collection.ExtraEmail]),
+			}, outcome.Extras)
+		case outcome.Status == commonv1.STATUS_IN_PROCESS:
+			// The webhook that completes the payment keeps the card.
+			outcome.Extras[ExtraCardOnFile] = CardOnFilePending
+		default:
+		}
 	}
 	return h.report(ctx, c.promptID, payment, outcome)
 }
@@ -278,42 +297,21 @@ func (h *promptHandler) pay(
 		return PaymentOutcome(found), found, nil
 	}
 	if findErr == nil && client.IsDuplicate(err) {
-		// Paysafe says it was processed yet lists nothing: ask again later.
-		logger.WithError(err).Warn("duplicate payment not visible yet; redelivering")
-	} else {
-		logger.WithError(err).Warn("payment outcome unknown; redelivering")
+		// Paysafe says the prompt was charged yet lists no payment. Asking
+		// again would loop for as long as that lasts: leave the prompt in
+		// process for the payment's webhook to settle.
+		logger.WithError(err).Error("Paysafe reports the prompt already charged but lists no payment; " +
+			"left to its webhook, reconcile if none arrives")
+		h.metrics.QueueFailed(ctx, "prompt", "duplicate_unlisted")
+		return Outcome{Status: commonv1.STATUS_IN_PROCESS, Extras: map[string]any{
+			events.ExtraEntityType:   events.EntityTypePrompt,
+			collection.ExtraProvider: ProviderName,
+			ExtraPaymentStatus:       StatusDuplicateUnlisted,
+		}}, nil, nil
 	}
+	logger.WithError(err).Warn("payment outcome unknown; redelivering")
 	h.metrics.QueueFailed(ctx, "prompt", "provider_error")
 	return Outcome{}, nil, err
-}
-
-// keepCard saves the paid card on a new Paysafe customer and adds the
-// card-on-file reference to the outcome (payment_method_id + customer_id,
-// which checkout keeps on the payer's profile and billing pins on the
-// subscription). Best effort: the payment stands either way, and without
-// a saved card renewals are paid on the hosted page.
-func (h *promptHandler) keepCard(ctx context.Context, c *charge, token, paymentID string, extras map[string]any) {
-	logger := util.Log(ctx).WithField("prompt_id", c.promptID).WithField("type", "paysafe.prompt.save_card")
-	defer logger.Release()
-
-	first, last := splitName(c.extras[collection.ExtraCustomerName])
-	customer, err := h.cli.CreateCustomer(ctx, c.creds, &client.CreateCustomerRequest{
-		MerchantCustomerID: c.promptID + "-" + strings.ToLower(util.RandomAlphaNumericString(6)),
-		FirstName:          first,
-		LastName:           last,
-		Email:              firstNonEmpty(c.extras[collection.ExtraCustomerEmail], c.extras[collection.ExtraEmail]),
-	})
-	if err != nil {
-		logger.WithError(err).Warn("could not create the Paysafe customer; renewals use the payment link")
-		return
-	}
-	handle, err := h.cli.SaveCard(ctx, c.creds, customer.ID, token)
-	if err != nil {
-		logger.WithError(err).Warn("could not keep the card on file; renewals use the payment link")
-		return
-	}
-	extras[collection.ExtraPaymentMethodID] = SavedCardRef(handle.PaymentHandleToken, paymentID)
-	extras[collection.ExtraCustomerID] = customer.ID
 }
 
 func (h *promptHandler) report(ctx context.Context, promptID string, payment *client.Payment, o Outcome) error {

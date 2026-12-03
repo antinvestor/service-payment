@@ -45,6 +45,9 @@ const (
 	CodeDuplicate = "5031"
 	// CodeDuplicateRequest: "You have submitted a duplicate request".
 	CodeDuplicateRequest = "3044"
+	// CodeCustomerExists: the merchantCustomerId is already used by
+	// another customer.
+	CodeCustomerExists = "7505"
 )
 
 // PaysafeClient is the part of the Paysafe Payments API the integration uses.
@@ -61,6 +64,9 @@ type PaysafeClient interface {
 	GetRefund(ctx context.Context, creds *Credentials, refundID string) (*Refund, error)
 	// CreateCustomer creates a vault customer.
 	CreateCustomer(ctx context.Context, creds *Credentials, req *CreateCustomerRequest) (*Customer, error)
+	// FindCustomer returns the customer created with merchantCustomerID
+	// and its payment handles, or nil.
+	FindCustomer(ctx context.Context, creds *Credentials, merchantCustomerID string) (*Customer, error)
 	// SaveCard turns a single-use payment handle into a multi-use handle on
 	// the customer (card on file).
 	SaveCard(ctx context.Context, creds *Credentials, customerID, singleUseToken string) (*PaymentHandle, error)
@@ -81,6 +87,12 @@ func (e *APIError) Error() string {
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
+// IsConflict reports a 409: the resource (a merchantCustomerId, …) exists.
+func IsConflict(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.Code == CodeCustomerExists)
 }
 
 // IsDuplicate reports that the merchantRefNum was already charged.
@@ -258,6 +270,28 @@ func (c *paysafeClient) CreateCustomer(
 	}
 	if out.ID == "" {
 		return nil, errors.New("paysafe customer response has no id")
+	}
+	return &out, nil
+}
+
+func (c *paysafeClient) FindCustomer(
+	ctx context.Context, creds *Credentials, merchantCustomerID string,
+) (_ *Customer, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "find_customer")
+	defer func() { done(retErr) }()
+	if merchantCustomerID == "" {
+		return nil, errors.New("paysafe merchantCustomerId is empty")
+	}
+	var out Customer
+	q := url.Values{"merchantCustomerId": {merchantCustomerID}, "fields": {"paymentHandles"}}
+	if err := c.do(ctx, creds, http.MethodGet, "/customers?"+q.Encode(), nil, &out); err != nil {
+		if IsNotFound(err) {
+			return nil, nil //nolint:nilnil // no such customer is not an error
+		}
+		return nil, err
+	}
+	if out.ID == "" {
+		return nil, nil //nolint:nilnil // no such customer is not an error
 	}
 	return &out, nil
 }

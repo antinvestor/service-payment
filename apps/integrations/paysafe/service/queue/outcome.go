@@ -37,6 +37,9 @@ const (
 	ExtraPaymentStatus = "paysafe_status"
 	// ExtraSettlementID is the settlement refunds are made against.
 	ExtraSettlementID = "paysafe_settlement_id"
+	// StatusDuplicateUnlisted is reported as the payment status when
+	// Paysafe refused a second charge of the prompt but lists no payment.
+	StatusDuplicateUnlisted = "DUPLICATE_UNLISTED"
 )
 
 // Failure codes reported on prompts (checkout reads failure_code).

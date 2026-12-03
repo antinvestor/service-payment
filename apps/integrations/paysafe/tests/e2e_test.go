@@ -550,7 +550,12 @@ func (s *paysafeSuite) TestCardPaymentWebhookRefundAndRenewal() {
 	s.Equal(http.StatusOK, s.post(w, tenantA, partitionA, redelivery))
 	s.Equal(http.StatusOK, s.postTo(w.replica, w, tenantA, partitionA, redelivery), "another pod records it again")
 	s.requirePosted(w, receipt, ten)
-	s.Equal(commonv1.STATUS_SUCCESSFUL, commonv1.STATUS(s.latest(w, promptID).Status))
+	afterWebhook := s.latest(w, promptID)
+	s.Equal(commonv1.STATUS_SUCCESSFUL, commonv1.STATUS(afterWebhook.Status))
+	s.Equal(paid.GetID(), afterWebhook.GetID(), "the worker's status stands: no second row")
+	s.Equal(cardRef, afterWebhook.Extra.GetString(collection.ExtraPaymentMethodID),
+		"the kept card survives the webhook and its redeliveries")
+	s.Equal(customerID, afterWebhook.Extra.GetString(collection.ExtraCustomerID))
 
 	// A full refund made in the Business Portal reverses the receipt, once.
 	refund := w.paysafe.Refund(1000, "COMPLETED")
@@ -594,6 +599,48 @@ func (s *paysafeSuite) TestCardPaymentWebhookRefundAndRenewal() {
 	s.Equal("SUBSEQUENT", created[1].StoredCredential.Occurrence)
 	s.Equal(payment.ID, created[1].StoredCredential.InitialTransactionID)
 	s.requirePosted(w, s.txID(renewalID+"/deposit-step1"), ten)
+}
+
+// A first payment that waits (PENDING) when the worker answers completes
+// by webhook: the prompt settles then, with the card the payer agreed to
+// keep, and a redelivery to another pod leaves it as it is.
+func (s *paysafeSuite) TestPendingPaymentCompletedByWebhookKeepsTheCard() {
+	w := s.start()
+	promptID := s.raise(w, map[string]any{
+		"item_name": "Stawi CV Starter", "customer_name": "Achieng Otieno", "subscription_id": "sub-1",
+		"session_ref": "sess-2",
+	})
+	s.deliver(w)
+	s.Require().Eventually(func() bool {
+		st := s.latest(w, promptID)
+		return st != nil && st.Extra.GetString(collection.ExtraClientSecret) != ""
+	}, 45*time.Second, 200*time.Millisecond)
+
+	s.Require().NoError(s.authorize(w, promptID, paysafetest.TokenPending, true))
+	s.deliver(w)
+	s.Require().Eventually(func() bool {
+		st := s.latest(w, promptID)
+		return st != nil && st.Extra.GetString(queue.ExtraCardOnFile) == queue.CardOnFilePending
+	}, 45*time.Second, 200*time.Millisecond, "the worker leaves the payment to its webhook")
+	s.Zero(w.paysafe.SavedHandles())
+
+	payment := w.paysafe.PaymentFor(promptID)
+	s.Require().NotNil(payment)
+	w.paysafe.SetPaymentStatus(payment.ID, "COMPLETED")
+	completed := paysafetest.PaymentEvent("PAYMENT_COMPLETED", payment.ID, time.Now())
+	s.Equal(http.StatusOK, s.post(w, tenantA, partitionA, completed))
+
+	paid := s.waitStatus(w, promptID, commonv1.STATUS_SUCCESSFUL, "the webhook settles it")
+	cardRef := paid.Extra.GetString(collection.ExtraPaymentMethodID)
+	s.NotEmpty(cardRef, "the card is kept when the payment completes")
+	s.Equal(queue.CardOnFileSaved, paid.Extra.GetString(queue.ExtraCardOnFile))
+	s.requirePosted(w, s.txID(promptID+"/deposit-step1"), decimalx.NewFromInt64(10))
+
+	s.Equal(http.StatusOK, s.postTo(w.replica, w, tenantA, partitionA, completed))
+	again := s.latest(w, promptID)
+	s.Equal(paid.GetID(), again.GetID(), "the redelivery records nothing")
+	s.Equal(cardRef, again.Extra.GetString(collection.ExtraPaymentMethodID))
+	s.Equal(1, w.paysafe.SavedHandles(), "kept once")
 }
 
 // A declined card fails the prompt and posts nothing.

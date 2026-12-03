@@ -53,12 +53,15 @@ type Server struct {
 	refunds   map[string]*client.Refund
 	customers map[string]*client.Customer
 	handles   map[string]string // multi-use token -> customer id
-	created   []client.CreatePaymentRequest
-	nextID    int
+	// usedHandles are single-use tokens already saved as a card.
+	usedHandles map[string]bool
+	created     []client.CreatePaymentRequest
+	nextID      int
 
 	failCreate     int  // answer POST /payments with this status
 	chargeThenFail bool // charge, then answer 500 (an uncertain outcome)
 	failSaveCard   bool
+	hideList       bool // list no payments (an index lagging behind dupCheck)
 }
 
 // New starts a fake Paysafe API, closed with the test.
@@ -67,6 +70,7 @@ func New(t *testing.T) *Server {
 	s := &Server{
 		payments: map[string]*client.Payment{}, refunds: map[string]*client.Refund{},
 		customers: map[string]*client.Customer{}, handles: map[string]string{},
+		usedHandles: map[string]bool{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /paymenthub/v1/payments", s.createPayment)
@@ -75,6 +79,7 @@ func New(t *testing.T) *Server {
 	mux.HandleFunc("GET /paymenthub/v1/settlements/{id}", s.getSettlement)
 	mux.HandleFunc("GET /paymenthub/v1/refunds/{id}", s.getRefund)
 	mux.HandleFunc("POST /paymenthub/v1/customers", s.createCustomer)
+	mux.HandleFunc("GET /paymenthub/v1/customers", s.findCustomer)
 	mux.HandleFunc("POST /paymenthub/v1/customers/{id}/paymenthandles", s.saveCard)
 	s.Server = httptest.NewServer(s.authorize(mux))
 	t.Cleanup(s.Close)
@@ -101,6 +106,13 @@ func (s *Server) ChargeThenFail(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.chargeThenFail = on
+}
+
+// HideFromList makes GET /payments?merchantRefNum list nothing.
+func (s *Server) HideFromList(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hideList = on
 }
 
 // FailSaveCard refuses to keep cards on file.
@@ -224,7 +236,8 @@ func (s *Server) createPayment(w http.ResponseWriter, r *http.Request) {
 		ID: id, MerchantRefNum: req.MerchantRefNum, Status: status, Amount: req.Amount,
 		CurrencyCode: req.CurrencyCode, PaymentHandleToken: req.PaymentHandleToken,
 		SettleWithAuth: req.SettleWithAuth, TxnTime: time.Now().UTC().Format(time.RFC3339),
-		Card: &client.Card{CardType: "VI", LastDigits: "2503", CardBin: "400000"},
+		Card:             &client.Card{CardType: "VI", LastDigits: "2503", CardBin: "400000"},
+		StoredCredential: req.StoredCredential,
 	}
 	if req.SettleWithAuth {
 		p.Settlements = []client.Settlement{{
@@ -246,7 +259,7 @@ func (s *Server) listPayments(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	out := []client.Payment{}
 	for _, p := range s.payments {
-		if p.MerchantRefNum == ref {
+		if p.MerchantRefNum == ref && !s.hideList {
 			out = append(out, *p)
 		}
 	}
@@ -306,6 +319,30 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, c)
 }
 
+func (s *Server) findCustomer(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("merchantCustomerId")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.customers {
+		if c.MerchantCustomerID == ref {
+			cp := *c
+			if r.URL.Query().Get("fields") != "paymentHandles" {
+				cp.PaymentHandles = nil
+			}
+			writeJSON(w, http.StatusOK, cp)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "5269", "The entity you requested could not be found")
+}
+
+// Customers is the number of vault customers.
+func (s *Server) Customers() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.customers)
+}
+
 func (s *Server) saveCard(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PaymentHandleTokenFrom string `json:"paymentHandleTokenFrom"`
@@ -317,23 +354,39 @@ func (s *Server) saveCard(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	customerID := r.PathValue("id")
-	if _, ok := s.customers[customerID]; !ok || s.failSaveCard {
+	customer, ok := s.customers[customerID]
+	if !ok || s.failSaveCard {
 		writeError(w, http.StatusBadRequest, "7503", "The customer could not be found")
 		return
 	}
+	if s.usedHandles[req.PaymentHandleTokenFrom] {
+		// A single-use handle becomes a saved card once.
+		writeError(w, http.StatusBadRequest, "5283", "The payment handle is not PAYABLE")
+		return
+	}
+	s.usedHandles[req.PaymentHandleTokenFrom] = true
 	s.nextID++
 	token := fmt.Sprintf("MU%013d", s.nextID)
 	s.handles[token] = customerID
-	writeJSON(w, http.StatusCreated, client.PaymentHandle{
+	handle := client.PaymentHandle{
 		ID: fmt.Sprintf("ph-%d", s.nextID), PaymentHandleToken: token, Status: "PAYABLE",
 		Usage: client.PaymentHandleUsageMultiUse, PaymentType: "CARD", CustomerID: customerID,
-	})
+	}
+	customer.PaymentHandles = append(customer.PaymentHandles, handle)
+	writeJSON(w, http.StatusCreated, handle)
 }
 
 // PaymentEvent is a signed-ready webhook body for a payment event.
 func PaymentEvent(eventName, paymentID string, at time.Time) string {
 	return fmt.Sprintf(`{"attemptNumber":"1","type":"PAYMENT","eventName":%q,"resourceId":%q,`+
 		`"eventDate":%q,"mode":"test","payload":{"id":%q}}`, eventName, paymentID, at.UTC().Format(time.RFC3339), paymentID)
+}
+
+// FlatPaymentEvent is a webhook body that is the payment resource itself
+// (no envelope), the shape the configure-webhooks page shows.
+func FlatPaymentEvent(p *client.Payment) string {
+	return fmt.Sprintf(`{"id":%q,"merchantRefNum":%q,"amount":%d,"currencyCode":%q,"type":"PAYMENT","status":%q,`+
+		`"paymentType":"CARD"}`, p.ID, p.MerchantRefNum, p.Amount, p.CurrencyCode, p.Status)
 }
 
 // RefundEvent is a webhook body for a refund event of a settlement.

@@ -17,7 +17,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -129,6 +128,8 @@ type outcome struct {
 	extras     data.JSONMap
 	// refund marks a refund report: recorded only on a settled prompt.
 	refund bool
+	// payment is the completed payment, kept on file when it asks to be.
+	payment *client.Payment
 }
 
 // urlTenancy is the tenancy the webhook URL names.
@@ -140,7 +141,7 @@ type urlTenancy struct {
 func (s *WebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	logger := util.Log(ctx).WithField("type", "paysafe.webhook")
-	defer logger.Release()
+	defer func() { logger.Release() }()
 
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -177,8 +178,8 @@ func (s *WebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var event client.Event
-	if err = json.Unmarshal(body, &event); err != nil || event.ResourceID == "" || event.EventName == "" {
+	event, err := client.ParseEvent(body)
+	if err != nil {
 		s.metrics.WebhookRejected(ctx, "unknown", "decode_error")
 		http.Error(w, "invalid event", http.StatusBadRequest)
 		return
@@ -197,7 +198,7 @@ func (s *WebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, code := s.verify(ctx, creds, &event)
+	res, code := s.verify(ctx, creds, event)
 	if res == nil {
 		if code == http.StatusOK {
 			s.remember(ctx, seenKey)
@@ -228,7 +229,7 @@ func (s *WebhookServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if code = s.record(ctx, tenantID, partitionID, res); code != http.StatusOK {
+	if code = s.record(ctx, creds, tenantID, partitionID, res); code != http.StatusOK {
 		http.Error(w, http.StatusText(code), code)
 		return
 	}
@@ -243,7 +244,7 @@ func (s *WebhookServer) verify(ctx context.Context, creds *client.Credentials, e
 	switch event.Kind() {
 	case client.EventTypePayment:
 		s.metrics.WebhookReceived(ctx, kindPayment)
-		return s.verifyPayment(ctx, creds, event.ResourceID)
+		return s.verifyPayment(ctx, creds, event)
 	case client.EventTypeSettlement:
 		s.metrics.WebhookReceived(ctx, kindSettlement)
 		if name == "SETTLEMENT_FAILED" || name == "SETTLEMENT_CANCELLED" {
@@ -267,7 +268,8 @@ func (s *WebhookServer) verify(ctx context.Context, creds *client.Credentials, e
 }
 
 // verifyPayment reads the payment from the Paysafe API.
-func (s *WebhookServer) verifyPayment(ctx context.Context, creds *client.Credentials, paymentID string) (*outcome, int) {
+func (s *WebhookServer) verifyPayment(ctx context.Context, creds *client.Credentials, event *client.Event) (*outcome, int) {
+	paymentID := event.ResourceID
 	payment, code := s.readPayment(ctx, creds, kindPayment, paymentID)
 	if payment == nil {
 		return nil, code
@@ -278,12 +280,20 @@ func (s *WebhookServer) verifyPayment(ctx context.Context, creds *client.Credent
 	}
 	o := queue.PaymentOutcome(payment)
 	if !o.Final {
+		if event.Final() {
+			// The event announces an outcome the API does not show yet:
+			// acknowledging it would lose the outcome, so ask for it again.
+			util.Log(ctx).WithField("payment_id", paymentID).WithField("status", payment.Status).
+				Warn("payment not final at Paysafe yet; asking for redelivery")
+			s.metrics.WebhookRejected(ctx, kindPayment, "not_final")
+			return nil, http.StatusServiceUnavailable
+		}
 		// Still processing or held: the completing event follows.
 		return nil, http.StatusOK
 	}
 	return &outcome{
 		kind: kindPayment, entityID: payment.MerchantRefNum, externalID: payment.ID,
-		status: o.Status, extras: data.JSONMap(o.Extras),
+		status: o.Status, extras: data.JSONMap(o.Extras), payment: payment,
 	}, http.StatusOK
 }
 
@@ -308,9 +318,7 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 		s.metrics.WebhookRejected(ctx, kindRefund, "unknown_payment")
 		return nil, http.StatusUnprocessableEntity
 	}
-	// With settleWithAuth the settlement is created with the payment,
-	// under the same id.
-	payment, code := s.readPayment(ctx, creds, kindRefund, settlementID)
+	payment, code := s.paymentOfSettlement(ctx, creds, settlementID)
 	if payment == nil {
 		return nil, code
 	}
@@ -339,6 +347,36 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 	}, http.StatusOK
 }
 
+// paymentOfSettlement finds the payment a settlement captured: the
+// settlement names its merchantRefNum (the prompt), under which the payment
+// is listed. A settlement without one is read as the payment of the same id
+// (settleWithAuth creates both under one id).
+func (s *WebhookServer) paymentOfSettlement(
+	ctx context.Context, creds *client.Credentials, settlementID string,
+) (*client.Payment, int) {
+	settlement, err := s.cli.GetSettlement(ctx, creds, settlementID)
+	if err != nil {
+		return nil, s.readFailed(ctx, kindRefund, "settlement", settlementID, err)
+	}
+	if settlement.MerchantRefNum == "" {
+		return s.readPayment(ctx, creds, kindRefund, settlementID)
+	}
+	if !isXID(settlement.MerchantRefNum) {
+		util.Log(ctx).WithField("settlement_id", settlementID).Debug("refund of a payment not made by this service; acknowledged")
+		return nil, http.StatusOK
+	}
+	payment, err := s.cli.FindPayment(ctx, creds, settlement.MerchantRefNum)
+	if err != nil {
+		return nil, s.readFailed(ctx, kindRefund, "payment", settlement.MerchantRefNum, err)
+	}
+	if payment == nil {
+		util.Log(ctx).WithField("settlement_id", settlementID).Error("settlement's payment unknown to the account, rejecting")
+		s.metrics.WebhookRejected(ctx, kindRefund, "unknown_payment")
+		return nil, http.StatusNotFound
+	}
+	return payment, http.StatusOK
+}
+
 func (s *WebhookServer) readPayment(
 	ctx context.Context, creds *client.Credentials, kind, paymentID string,
 ) (*client.Payment, int) {
@@ -361,24 +399,37 @@ func (s *WebhookServer) readFailed(ctx context.Context, kind, what, id string, e
 }
 
 // record stores a verified outcome under its tenancy.
-func (s *WebhookServer) record(ctx context.Context, tenantID, partitionID string, res *outcome) int {
+func (s *WebhookServer) record(
+	ctx context.Context, creds *client.Credentials, tenantID, partitionID string, res *outcome,
+) int {
 	logger := util.Log(ctx).WithField("type", "paysafe.webhook."+res.kind).
 		WithField("entity_id", res.entityID).WithField("status", res.status.String())
 	defer logger.Release()
 
 	ctx = tenantContext(ctx, tenantID, partitionID)
-	if res.refund {
+	current, code := s.promptStatus(ctx, res.entityID)
+	if code != http.StatusOK {
+		return code
+	}
+	switch {
+	case res.refund && current.GetStatus() != commonv1.STATUS_SUCCESSFUL:
 		// A refund is the reversal of a settled receipt: wait for the
 		// payment itself to be recorded first.
-		settled, code := s.settled(ctx, res.entityID)
-		if code != http.StatusOK {
-			return code
-		}
-		if !settled {
-			logger.Warn("refund before the prompt settled; asking for redelivery")
-			s.metrics.WebhookRejected(ctx, res.kind, "not_final")
-			return http.StatusServiceUnavailable
-		}
+		logger.Warn("refund before the prompt settled; asking for redelivery")
+		s.metrics.WebhookRejected(ctx, res.kind, "not_final")
+		return http.StatusServiceUnavailable
+	case !res.refund && isTerminal(current.GetStatus()):
+		// The worker (or an earlier delivery, on any pod) already recorded
+		// the outcome; recording it again could only drop what it holds.
+		logger.Debug("prompt already settled; acknowledged")
+		return http.StatusOK
+	case !res.refund && res.status == commonv1.STATUS_SUCCESSFUL && wantsCardKept(res.payment, current):
+		// A payment that completed after the worker answered (PENDING,
+		// HELD): the card the payer agreed to keep is kept now.
+		queue.KeepCard(ctx, s.cli, creds, queue.KeepCardRequest{
+			PromptID: res.entityID, Token: res.payment.PaymentHandleToken, PaymentID: res.payment.ID,
+		}, res.extras)
+	default:
 	}
 
 	_, err := s.paymentCli.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
@@ -403,18 +454,33 @@ func (s *WebhookServer) record(ctx context.Context, tenantID, partitionID string
 	return http.StatusOK
 }
 
-// settled reports whether the prompt's recorded status is SUCCESSFUL.
-func (s *WebhookServer) settled(ctx context.Context, promptID string) (bool, int) {
+// promptStatus is the prompt's recorded status.
+func (s *WebhookServer) promptStatus(ctx context.Context, promptID string) (*commonv1.StatusResponse, int) {
 	extras, _ := structpb.NewStruct(map[string]any{events.ExtraEntityType: events.EntityTypePrompt})
 	resp, err := s.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: extras})
 	if connect.CodeOf(err) == connect.CodeNotFound {
-		return false, http.StatusNotFound
+		util.Log(ctx).WithField("prompt_id", promptID).Error("no such prompt in the webhook's tenancy, rejecting")
+		return nil, http.StatusNotFound
 	}
 	if err != nil {
 		util.Log(ctx).WithError(err).WithField("prompt_id", promptID).Error("could not read the prompt status")
-		return false, http.StatusInternalServerError
+		return nil, http.StatusInternalServerError
 	}
-	return resp.GetStatus() == commonv1.STATUS_SUCCESSFUL, http.StatusOK
+	return resp, http.StatusOK
+}
+
+func isTerminal(status commonv1.STATUS) bool {
+	return status == commonv1.STATUS_SUCCESSFUL || status == commonv1.STATUS_FAILED
+}
+
+// wantsCardKept: the payment was made to keep its card (its stored
+// credential, or the worker's note that it waits to keep it).
+func wantsCardKept(payment *client.Payment, current *commonv1.StatusResponse) bool {
+	if payment == nil {
+		return false
+	}
+	return payment.KeepsCard() ||
+		current.GetExtras().GetFields()[queue.ExtraCardOnFile].GetStringValue() == queue.CardOnFilePending
 }
 
 func (s *WebhookServer) alreadyRecorded(ctx context.Context, key string) bool {

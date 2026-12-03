@@ -162,6 +162,16 @@ type Payment struct {
 	Card               *Card        `json:"card,omitempty"`
 	Settlements        []Settlement `json:"settlements,omitempty"`
 	Error              *ErrorBody   `json:"error,omitempty"`
+	// StoredCredential is echoed as sent: an INITIAL recurring payment is
+	// one whose card the payer agreed to keep on file.
+	StoredCredential *StoredCredential `json:"storedCredential,omitempty"`
+}
+
+// KeepsCard reports whether p is the first payment of a card kept on file.
+func (p *Payment) KeepsCard() bool {
+	sc := p.StoredCredential
+	return sc != nil && strings.EqualFold(sc.Type, StoredCredentialRecurring) &&
+		strings.EqualFold(sc.Occurrence, OccurrenceInitial) && p.PaymentHandleToken != ""
 }
 
 // Refund returns money of a settlement.
@@ -184,9 +194,22 @@ type CreateCustomerRequest struct {
 
 // Customer is a vault customer.
 type Customer struct {
-	ID                 string `json:"id"`
-	MerchantCustomerID string `json:"merchantCustomerId"`
-	Status             string `json:"status"`
+	ID                 string          `json:"id"`
+	MerchantCustomerID string          `json:"merchantCustomerId"`
+	Status             string          `json:"status"`
+	PaymentHandles     []PaymentHandle `json:"paymentHandles,omitempty"`
+}
+
+// SavedCard is the customer's multi-use card handle, or nil.
+func (c *Customer) SavedCard() *PaymentHandle {
+	for i := range c.PaymentHandles {
+		h := &c.PaymentHandles[i]
+		if h.PaymentHandleToken != "" && strings.EqualFold(h.Usage, PaymentHandleUsageMultiUse) &&
+			(h.PaymentType == "" || strings.EqualFold(h.PaymentType, "CARD")) {
+			return h
+		}
+	}
+	return nil
 }
 
 // PaymentHandle is a (multi-use) payment handle saved on a customer.

@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -77,7 +78,15 @@ type Link struct {
 
 // Event is a webhook notification. Only resourceId and the event name are
 // trusted (after the signature): every outcome is read back from the API.
+//
+// Paysafe documents two shapes: an envelope ({eventName, resourceId,
+// eventDate, payload, links, …}, the per-event examples) and the resource
+// itself ({id, type, status, merchantRefNum, …}, the configure-webhooks
+// page). ParseEvent reads both.
 type Event struct {
+	// ID and Status are set on a bare resource body.
+	ID            string          `json:"id"`
+	Status        string          `json:"status"`
 	Type          string          `json:"type"`
 	EventName     string          `json:"eventName"`
 	ResourceID    string          `json:"resourceId"`
@@ -86,6 +95,51 @@ type Event struct {
 	AttemptNumber json.RawMessage `json:"attemptNumber"`
 	Payload       json.RawMessage `json:"payload"`
 	Links         []Link          `json:"links"`
+}
+
+// ErrEventUnreadable means a webhook body names no resource or event.
+var ErrEventUnreadable = errors.New("paysafe webhook names no resource or event")
+
+// ParseEvent reads a webhook body in either shape. The resource id is the
+// envelope's resourceId, else its payload's id, else the bare resource's
+// id; a bare resource's event name is its type and status
+// (PAYMENT_COMPLETED).
+func ParseEvent(body []byte) (*Event, error) {
+	var e Event
+	if err := json.Unmarshal(body, &e); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrEventUnreadable, err)
+	}
+	if e.ResourceID == "" {
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if len(e.Payload) > 0 && json.Unmarshal(e.Payload, &payload) == nil && payload.ID != "" {
+			e.ResourceID = payload.ID
+		} else {
+			e.ResourceID = e.ID
+		}
+	}
+	if e.EventName == "" && e.Type != "" && e.Status != "" {
+		e.EventName = strings.ToUpper(strings.TrimSpace(e.Type)) + "_" + strings.ToUpper(strings.TrimSpace(e.Status))
+	}
+	e.ResourceID = strings.TrimSpace(e.ResourceID)
+	if e.ResourceID == "" || strings.TrimSpace(e.EventName) == "" {
+		return nil, ErrEventUnreadable
+	}
+	return &e, nil
+}
+
+// Final reports an event that announces a settled resource (…_COMPLETED,
+// …_FAILED, …_CANCELLED, …_DECLINED, …_EXPIRED): its read-back must be
+// settled too, or the outcome is not known yet.
+func (e *Event) Final() bool {
+	name := strings.ToUpper(e.EventName)
+	for _, suffix := range []string{"_COMPLETED", "_FAILED", "_CANCELLED", "_DECLINED", "_EXPIRED"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Kind is the resource the event is about: PAYMENT, SETTLEMENT, REFUND, …

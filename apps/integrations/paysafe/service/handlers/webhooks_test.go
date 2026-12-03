@@ -38,6 +38,7 @@ import (
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const (
@@ -47,7 +48,9 @@ const (
 	target     = "/webhook/paysafe/" + tenantA + "/" + partitionA
 )
 
-// fakePayment records StatusUpdate calls and answers Status.
+// fakePayment records StatusUpdate calls and answers Status with the
+// latest recorded status (settled until one is recorded), as the payment
+// service does: one store every webhook pod reads.
 type fakePayment struct {
 	paymentv1connect.PaymentServiceClient
 
@@ -56,6 +59,7 @@ type fakePayment struct {
 	named     util.TenancyInfo
 	err       error
 	settled   commonv1.STATUS
+	extras    map[string]any
 	statusErr error
 }
 
@@ -76,7 +80,14 @@ func (f *fakePayment) Status(_ context.Context, _ *commonv1.StatusRequest) (*com
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
-	return &commonv1.StatusResponse{Status: f.settled}, nil
+	if n := len(f.updates); n > 0 {
+		return &commonv1.StatusResponse{Status: f.updates[n-1].GetStatus(), Extras: f.updates[n-1].GetExtras()}, nil
+	}
+	extras, err := structpb.NewStruct(f.extras)
+	if err != nil {
+		return nil, err
+	}
+	return &commonv1.StatusResponse{Status: f.settled, Extras: extras}, nil
 }
 
 func (f *fakePayment) recorded() []*commonv1.StatusUpdateRequest {
@@ -99,7 +110,7 @@ func newHarness(t *testing.T) *harness {
 	srv := paysafetest.New(t)
 	return &harness{
 		srv:     srv,
-		payment: &fakePayment{settled: commonv1.STATUS_SUCCESSFUL},
+		payment: &fakePayment{settled: commonv1.STATUS_IN_PROCESS},
 		now:     time.Now(),
 		cfg: &config.PaysafeConfig{
 			APIKey: paysafetest.APIKey, WebhookHMACKey: paysafetest.HMACKey, Environment: "test",
@@ -135,13 +146,33 @@ func signed(body string) string { return client.Sign(paysafetest.HMACKey, []byte
 // pay makes a payment at the fake Paysafe for the prompt.
 func (h *harness) pay(t *testing.T, ref, token string) *client.Payment {
 	t.Helper()
-	p, err := client.NewClient(context.Background()).CreatePayment(context.Background(), h.srv.Credentials(),
-		&client.CreatePaymentRequest{
-			MerchantRefNum: ref, Amount: 1000, CurrencyCode: "USD", DupCheck: true, SettleWithAuth: true,
-			PaymentHandleToken: token,
-		})
+	return h.payWith(t, &client.CreatePaymentRequest{
+		MerchantRefNum: ref, Amount: 1000, CurrencyCode: "USD", DupCheck: true, SettleWithAuth: true,
+		PaymentHandleToken: token,
+	})
+}
+
+func (h *harness) payWith(t *testing.T, req *client.CreatePaymentRequest) *client.Payment {
+	t.Helper()
+	p, err := client.NewClient(context.Background()).CreatePayment(context.Background(), h.srv.Credentials(), req)
 	require.NoError(t, err)
 	return p
+}
+
+// payKeepingCard makes the first payment of a card the payer agreed to
+// keep on file; with paysafetest.TokenPending it waits.
+func (h *harness) payKeepingCard(t *testing.T, token string) *client.Payment {
+	t.Helper()
+	return h.payWith(t, &client.CreatePaymentRequest{
+		MerchantRefNum: promptID, Amount: 1000, CurrencyCode: "USD", DupCheck: true, SettleWithAuth: true,
+		PaymentHandleToken: token,
+		StoredCredential:   &client.StoredCredential{Type: client.StoredCredentialRecurring, Occurrence: client.OccurrenceInitial},
+	})
+}
+
+// freshPod is the webhook server of another pod: nothing remembered.
+func (h *harness) freshPod() {
+	h.server = nil
 }
 
 func TestPaymentEvents(t *testing.T) {
@@ -156,7 +187,7 @@ func TestPaymentEvents(t *testing.T) {
 		{name: "failed fails it", status: "FAILED", event: "PAYMENT_FAILED", wantStatus: commonv1.STATUS_FAILED, record: true},
 		{name: "cancelled fails it", status: "CANCELLED", event: "PAYMENT_CANCELLED", wantStatus: commonv1.STATUS_FAILED, record: true},
 		{name: "held waits", status: "HELD", event: "PAYMENT_HELD"},
-		{name: "the API decides, not the event name", status: "PENDING", event: "PAYMENT_COMPLETED"},
+		{name: "processing waits", status: "PROCESSING", event: "PAYMENT_PROCESSING"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -250,6 +281,30 @@ func TestPromptOutsideTheURLTenancyIs404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, h.post(t, target, body, signed(body)).Code)
 }
 
+// TestFinalEventAheadOfTheAPI: an event announcing an outcome the API does
+// not show yet is asked for again (503) and not remembered, so the
+// redelivery that finds it final records it.
+func TestFinalEventAheadOfTheAPI(t *testing.T) {
+	for _, event := range []string{"PAYMENT_COMPLETED", "PAYMENT_FAILED", "PAYMENT_CANCELLED"} {
+		t.Run(event, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.pay(t, promptID, "SCtok0000000001")
+			h.srv.SetPaymentStatus(p.ID, client.PaymentStatusProcessing)
+			body := paysafetest.PaymentEvent(event, p.ID, h.now)
+
+			require.Equal(t, http.StatusServiceUnavailable, h.post(t, target, body, signed(body)).Code)
+			require.Empty(t, h.payment.recorded())
+
+			h.srv.SetPaymentStatus(p.ID, strings.TrimPrefix(event, "PAYMENT_"))
+			require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code, "the same pod asks the API again")
+			require.Len(t, h.payment.recorded(), 1)
+		})
+	}
+}
+
+// TestRedeliveredEventIsRecordedOnce: on the pod that recorded it, and on
+// another pod that remembers nothing, a redelivery finds the prompt settled
+// and records nothing more.
 func TestRedeliveredEventIsRecordedOnce(t *testing.T) {
 	h := newHarness(t)
 	p := h.pay(t, promptID, "SCtok0000000001")
@@ -258,7 +313,32 @@ func TestRedeliveredEventIsRecordedOnce(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
 	require.Equal(t, http.StatusOK, h.post(t, target, retry, signed(retry)).Code)
+	h.freshPod()
+	require.Equal(t, http.StatusOK, h.post(t, target, retry, signed(retry)).Code)
 	assert.Len(t, h.payment.recorded(), 1)
+}
+
+// TestSettledPromptIsNotRecordedAgain: the worker answered first; the
+// webhook's outcome (even a different one) leaves the prompt as it is.
+func TestSettledPromptIsNotRecordedAgain(t *testing.T) {
+	for _, settled := range []commonv1.STATUS{commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED} {
+		t.Run(settled.String(), func(t *testing.T) {
+			h := newHarness(t)
+			h.payment.settled = settled
+			p := h.pay(t, promptID, "SCtok0000000001")
+			body := paysafetest.PaymentEvent("PAYMENT_COMPLETED", p.ID, h.now)
+			require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+			assert.Empty(t, h.payment.recorded())
+		})
+	}
+	t.Run("an unreadable prompt status is retried", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.statusErr = errors.New("payment service down")
+		p := h.pay(t, promptID, "SCtok0000000001")
+		body := paysafetest.PaymentEvent("PAYMENT_COMPLETED", p.ID, h.now)
+		require.Equal(t, http.StatusInternalServerError, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
 }
 
 func TestFailedRecordIsNotRemembered(t *testing.T) {
@@ -270,6 +350,69 @@ func TestFailedRecordIsNotRemembered(t *testing.T) {
 	h.payment.err = nil
 	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
 	assert.Len(t, h.payment.recorded(), 1, "the retry is recorded")
+}
+
+// TestFlatResourceBody: the configure-webhooks page shows the resource as
+// the whole body; it is verified like an envelope.
+func TestFlatResourceBody(t *testing.T) {
+	h := newHarness(t)
+	p := h.pay(t, promptID, "SCtok0000000001")
+	body := paysafetest.FlatPaymentEvent(p)
+
+	rr := h.post(t, target, body, signed(body))
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	updates := h.payment.recorded()
+	require.Len(t, updates, 1)
+	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, updates[0].GetStatus())
+	assert.Equal(t, p.ID, updates[0].GetExternalId())
+}
+
+// TestCompletedLaterKeepsTheCard: a first payment that was PENDING when
+// the worker answered completes by webhook; the card the payer agreed to
+// keep is kept then, once, whichever pod gets the redeliveries.
+func TestCompletedLaterKeepsTheCard(t *testing.T) {
+	h := newHarness(t)
+	h.payment.extras = map[string]any{"paysafe_card_on_file": "pending"}
+	p := h.payKeepingCard(t, paysafetest.TokenPending)
+	h.srv.SetPaymentStatus(p.ID, client.PaymentStatusCompleted)
+	body := paysafetest.PaymentEvent("PAYMENT_COMPLETED", p.ID, h.now)
+
+	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+	h.freshPod()
+	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+
+	updates := h.payment.recorded()
+	require.Len(t, updates, 1)
+	ex := updates[0].GetExtras().AsMap()
+	assert.Equal(t, "saved", ex["paysafe_card_on_file"])
+	require.NotEmpty(t, ex[collection.ExtraPaymentMethodID], "the card-on-file reference reaches checkout and billing")
+	assert.True(t, strings.HasSuffix(ex[collection.ExtraPaymentMethodID].(string), ":"+p.ID),
+		"renewals name the first payment")
+	assert.NotEmpty(t, ex[collection.ExtraCustomerID])
+	assert.Equal(t, 1, h.srv.Customers())
+	assert.Equal(t, 1, h.srv.SavedHandles())
+}
+
+// TestCompletedLaterCannotKeepTheCard: the single-use handle expired (or
+// the vault refused): the payment is recorded with the failure stated.
+func TestCompletedLaterCannotKeepTheCard(t *testing.T) {
+	h := newHarness(t)
+	p := h.payKeepingCard(t, paysafetest.TokenPending)
+	h.srv.SetPaymentStatus(p.ID, client.PaymentStatusCompleted)
+	h.srv.FailSaveCard()
+	body := paysafetest.PaymentEvent("PAYMENT_COMPLETED", p.ID, h.now)
+
+	require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+
+	updates := h.payment.recorded()
+	require.Len(t, updates, 1)
+	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, updates[0].GetStatus(), "the payment stands")
+	ex := updates[0].GetExtras().AsMap()
+	assert.Equal(t, "failed", ex["paysafe_card_on_file"])
+	assert.NotEmpty(t, ex["paysafe_card_on_file_error"])
+	assert.NotContains(t, ex, collection.ExtraPaymentMethodID)
+	assert.Equal(t, 0, h.srv.SavedHandles())
 }
 
 func TestPaymentsNotMadeHereAreAcknowledged(t *testing.T) {
@@ -305,7 +448,9 @@ func TestIgnoredEvents(t *testing.T) {
 
 func TestMalformedEvents(t *testing.T) {
 	h := newHarness(t)
-	for _, body := range []string{`not json`, `{"eventName":"PAYMENT_COMPLETED"}`, `{"resourceId":"p-1"}`} {
+	for _, body := range []string{
+		`not json`, `{"eventName":"PAYMENT_COMPLETED"}`, `{"resourceId":"p-1"}`, `{"id":"p-1","type":"PAYMENT"}`,
+	} {
 		assert.Equal(t, http.StatusBadRequest, h.post(t, target, body, signed(body)).Code, body)
 	}
 	rr := httptest.NewRecorder()
@@ -316,6 +461,7 @@ func TestMalformedEvents(t *testing.T) {
 func TestRefunds(t *testing.T) {
 	t.Run("a completed refund reports the money returned", func(t *testing.T) {
 		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
 		p := h.pay(t, promptID, "SCtok0000000001")
 		rf := h.srv.Refund(400, client.TxnStatusCompleted)
 		body := paysafetest.RefundEvent("REFUND_COMPLETED", rf.ID, p.ID, h.now)
@@ -332,6 +478,22 @@ func TestRefunds(t *testing.T) {
 		assert.Equal(t, "4.00", ex[collection.ExtraRefundAmount])
 		assert.Equal(t, "USD", ex[collection.ExtraRefundCurrency])
 		assert.Equal(t, collection.RefundReasonRefund, ex[collection.ExtraRefundReason])
+	})
+	t.Run("a refund of a payment not made here is acknowledged", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
+		p := h.pay(t, "portal-order-17", "SCtok0000000001")
+		rf := h.srv.Refund(400, client.TxnStatusCompleted)
+		body := paysafetest.RefundEvent("REFUND_COMPLETED", rf.ID, p.ID, h.now)
+		assert.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
+	t.Run("a refund of an unknown settlement is refused", func(t *testing.T) {
+		h := newHarness(t)
+		rf := h.srv.Refund(400, client.TxnStatusCompleted)
+		body := paysafetest.RefundEvent("REFUND_COMPLETED", rf.ID, "no-such-settlement", h.now)
+		assert.Equal(t, http.StatusNotFound, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
 	})
 	t.Run("before the payment settled it is retried", func(t *testing.T) {
 		h := newHarness(t)

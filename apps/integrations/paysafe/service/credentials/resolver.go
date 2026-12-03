@@ -100,8 +100,13 @@ func (r *Resolver) FromConnection(ctx context.Context, connection string) (*clie
 			Module:   r.cfg.SettingsIntegrationName,
 		},
 	})
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		return nil, fmt.Errorf("%s: %w: %w", connection, ErrConnectionNotFound, err)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("settings lookup failed: %w", err)
+		// Unreachable, overloaded or refusing for now: not an answer about
+		// the connection.
+		return nil, fmt.Errorf("%w: %w", ErrSettingsUnavailable, err)
 	}
 
 	value := settingResp.GetData().GetValue()
@@ -184,6 +189,10 @@ func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string)
 
 // ErrConnectionNotFound means the settings service holds no such connection.
 var ErrConnectionNotFound = errors.New("no such Paysafe connection")
+
+// ErrSettingsUnavailable means the settings service could not answer a
+// connection lookup: a transient failure, retried later.
+var ErrSettingsUnavailable = errors.New("settings service unavailable for a Paysafe connection lookup")
 
 // ErrConnectionBinding means a tenancy's connection is bound to another tenancy.
 var ErrConnectionBinding = errors.New("connection is bound to another tenancy")

@@ -24,6 +24,9 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
+	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
+	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/config"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/service/credentials"
@@ -172,9 +175,11 @@ func TestNewPrompt_AnswersWithPaysafeJSSettings(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(extras["client_options"].(string)), &opts))
 			require.Equal(t, queue.ClientOptions{
 				Environment: "TEST", AccountID: "1001234567", CurrencyCode: "USD", Amount: 1000,
-				MerchantRefNum: promptID, HolderName: "Achieng Otieno", Email: "achieng@example.com",
+				MerchantRefNum: promptID, HolderName: "Achieng Otieno",
 				SaveCard: tt.saveCard, ThreeDS: true,
 			}, opts)
+			require.NotContains(t, extras["client_options"], "achieng@example.com",
+				"the options reach the unauthenticated status poll: no email")
 			require.NotContains(t, extras["client_options"], paysafetest.APIKey, "the server key never reaches the page")
 			require.Empty(t, h.srv.Created(), "nothing is charged before the card is entered")
 		})
@@ -239,6 +244,8 @@ func TestToken_PendingWaitsForTheWebhook(t *testing.T) {
 	got := h.events.last(t)
 	require.Equal(t, commonv1.STATUS_IN_PROCESS, got.GetStatus())
 	require.Equal(t, "PENDING", extrasOf(got)[queue.ExtraPaymentStatus])
+	require.Equal(t, queue.CardOnFilePending, extrasOf(got)[queue.ExtraCardOnFile],
+		"the webhook that completes it keeps the card")
 	require.Zero(t, h.srv.SavedHandles(), "a card is kept only once the payment completed")
 }
 
@@ -312,6 +319,90 @@ func TestToken_PaidEvenWhenTheCardCannotBeKept(t *testing.T) {
 	got := h.events.last(t)
 	require.Equal(t, commonv1.STATUS_SUCCESSFUL, got.GetStatus(), "the payment stands")
 	require.NotContains(t, extrasOf(got), collection.ExtraPaymentMethodID, "renewals fall back to the pay link")
+	require.Equal(t, queue.CardOnFileFailed, extrasOf(got)[queue.ExtraCardOnFile])
+	require.NotEmpty(t, extrasOf(got)[queue.ExtraCardOnFileError], "why the card was not kept")
+}
+
+// TestToken_RedeliveryAfterKeepingTheCard: the card was kept but the report
+// was lost; the redelivery finds the payment and the customer named after
+// the prompt, and reports the same card without keeping it again.
+func TestToken_RedeliveryAfterKeepingTheCard(t *testing.T) {
+	h := newHarness(t)
+	payload := prompt(t, tokenStep("SCtok0000000001", true, map[string]any{"subscription_id": "sub-1"}))
+	require.NoError(t, h.handle(t, payload))
+	first := extrasOf(h.events.last(t))
+
+	require.NoError(t, h.handle(t, payload))
+	again := extrasOf(h.events.last(t))
+
+	require.Equal(t, queue.CardOnFileSaved, again[queue.ExtraCardOnFile])
+	require.Equal(t, first[collection.ExtraPaymentMethodID], again[collection.ExtraPaymentMethodID])
+	require.Equal(t, first[collection.ExtraCustomerID], again[collection.ExtraCustomerID])
+	require.Equal(t, 1, h.srv.Customers(), "one customer per prompt")
+	require.Equal(t, 1, h.srv.SavedHandles(), "the card is kept once")
+}
+
+// TestToken_DuplicateNotListedIsParked: Paysafe refuses a second charge of
+// the prompt yet lists no payment; the prompt is left in process for the
+// payment's webhook instead of being redelivered forever.
+func TestToken_DuplicateNotListedIsParked(t *testing.T) {
+	h := newHarness(t)
+	_, err := client.NewClient(context.Background()).CreatePayment(context.Background(), h.srv.Credentials(),
+		&client.CreatePaymentRequest{
+			MerchantRefNum: promptID, Amount: 1000, CurrencyCode: "USD", DupCheck: true, SettleWithAuth: true,
+			PaymentHandleToken: "SCtok0000000001",
+		})
+	require.NoError(t, err)
+	h.srv.HideFromList(true)
+
+	require.NoError(t, h.handle(t, prompt(t, tokenStep("SCtok0000000002", false, nil))), "not redelivered")
+
+	got := h.events.last(t)
+	require.Equal(t, commonv1.STATUS_IN_PROCESS, got.GetStatus())
+	require.Equal(t, queue.StatusDuplicateUnlisted, extrasOf(got)[queue.ExtraPaymentStatus])
+	require.Len(t, h.srv.Created(), 2)
+}
+
+// connectionSettings answers the connection lookup with err.
+type connectionSettings struct {
+	settingsv1connect.SettingsServiceClient
+	err error
+}
+
+func (f *connectionSettings) Get(context.Context, *settingsv1.GetRequest) (*settingsv1.GetResponse, error) {
+	return nil, f.err
+}
+
+// TestCredentials_TransientSettingsErrorsRedeliver: a settings outage is
+// no answer about the account; only a missing account fails the prompt.
+func TestCredentials_TransientSettingsErrorsRedeliver(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		redeliver bool
+	}{
+		{name: "settings unavailable", err: connect.NewError(connect.CodeUnavailable, "down"), redeliver: true},
+		{name: "settings timed out", err: connect.NewError(connect.CodeDeadlineExceeded, "slow"), redeliver: true},
+		{name: "no such connection", err: connect.NewError(connect.CodeNotFound, "no setting")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			worker := queue.NewPromptHandler(h.events, client.NewClient(context.Background()),
+				credentials.NewResolver(&connectionSettings{err: tt.err}, h.cfg), h.status, h.cfg)
+			headers := map[string]string{config.HeaderConnectionCredentials: "tenant-account"}
+
+			err := worker.Handle(t.Context(), headers, prompt(t, nil))
+
+			if tt.redeliver {
+				require.Error(t, err, "the queue redelivers")
+				require.Empty(t, h.events.all(), "the prompt is not failed")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, queue.FailureCredentials, extrasOf(h.events.last(t))["failure_code"])
+		})
+	}
 }
 
 func TestRenewal_ChargesTheSavedCard(t *testing.T) {

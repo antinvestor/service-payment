@@ -117,3 +117,49 @@ func TestEventKindAndSettlement(t *testing.T) {
 		})
 	}
 }
+
+func TestParseEvent(t *testing.T) {
+	tests := []struct {
+		name, body, resource, event, kind string
+		final                             bool
+		err                               bool
+	}{
+		{
+			name:     "envelope",
+			body:     `{"type":"PAYMENT","eventName":"PAYMENT_COMPLETED","resourceId":"p-1","payload":{"id":"p-1"}}`,
+			resource: "p-1", event: "PAYMENT_COMPLETED", kind: "PAYMENT", final: true,
+		},
+		{
+			name:     "envelope without resourceId: the payload's id",
+			body:     `{"attemptNumber":"1","type":"PAYMENT","eventName":"PAYMENT_HELD","payload":{"id":"p-2","status":"HELD"}}`,
+			resource: "p-2", event: "PAYMENT_HELD", kind: "PAYMENT",
+		},
+		{
+			name:     "bare resource: its id, type and status",
+			body:     `{"id":"p-3","merchantRefNum":"d7gi6lkpf2t67dlsqrf0","type":"PAYMENT","status":"FAILED","amount":500}`,
+			resource: "p-3", event: "PAYMENT_FAILED", kind: "PAYMENT", final: true,
+		},
+		{
+			name:     "bare payment handle",
+			body:     `{"id":"h-1","type":"PAYMENT_HANDLE","status":"COMPLETED","usage":"SINGLE_USE"}`,
+			resource: "h-1", event: "PAYMENT_HANDLE_COMPLETED", kind: "PAYMENT_HANDLE", final: true,
+		},
+		{name: "no resource", body: `{"eventName":"PAYMENT_COMPLETED"}`, err: true},
+		{name: "no event", body: `{"id":"p-4","type":"PAYMENT"}`, err: true},
+		{name: "not json", body: `nope`, err: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, err := client.ParseEvent([]byte(tt.body))
+			if tt.err {
+				require.ErrorIs(t, err, client.ErrEventUnreadable)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.resource, e.ResourceID)
+			require.Equal(t, tt.event, e.EventName)
+			require.Equal(t, tt.kind, e.Kind())
+			require.Equal(t, tt.final, e.Final())
+		})
+	}
+}

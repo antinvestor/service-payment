@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
 )
 
@@ -273,17 +274,30 @@ func ContactKindFromString(s string) contactKind {
 	return parseContactKind(s)
 }
 
+// contactReachable reports whether a profile contact can still be used:
+// contacts the profile marks inactive or deleted are never offered.
+func contactReachable(c *profilev1.ContactObject) bool {
+	switch c.GetState() {
+	case commonv1.STATE_INACTIVE, commonv1.STATE_DELETED:
+		return false
+	default:
+		return true
+	}
+}
+
 // unifiedProfileContacts builds the pay UI contact list from profile contacts
-// only (email + phone). preferredIDs order preferred chips first.
+// only (email + phone). Order: the preferred (last used) contacts, then
+// verified contacts, then the rest, keeping the profile's order within each
+// group. Unreachable contacts are left out.
 // Products must not inject free-text payers when a profile is attached —
 // only these contacts may charge.
 func unifiedProfileContacts(
 	contacts []*profilev1.ContactObject,
 	preferredEmailID, preferredPhoneID, preferredAnyID string,
 ) []map[string]any {
-	var preferred, rest []map[string]any
+	var preferred, verified, rest []map[string]any
 	for _, c := range contacts {
-		if c == nil {
+		if c == nil || !contactReachable(c) {
 			continue
 		}
 		kind := classifyProfileContact(c)
@@ -299,28 +313,25 @@ func unifiedProfileContacts(
 			"contactId": id,
 			"detail":    detail,
 			"kind":      contactKindString(kind),
+			"verified":  c.GetVerified(),
 		}
 		if kind == contactKindPhone {
 			m["msisdn"] = detail
 		}
-		isPref := false
-		if kind == contactKindEmail && preferredEmailID != "" && id == preferredEmailID {
-			isPref = true
-		}
-		if kind == contactKindPhone && preferredPhoneID != "" && id == preferredPhoneID {
-			isPref = true
-		}
-		if preferredAnyID != "" && id == preferredAnyID {
-			isPref = true
-		}
-		if isPref {
+		isPref := (kind == contactKindEmail && preferredEmailID != "" && id == preferredEmailID) ||
+			(kind == contactKindPhone && preferredPhoneID != "" && id == preferredPhoneID) ||
+			(preferredAnyID != "" && id == preferredAnyID)
+		switch {
+		case isPref:
 			m["preferred"] = true
 			preferred = append(preferred, m)
-			continue
+		case c.GetVerified():
+			verified = append(verified, m)
+		default:
+			rest = append(rest, m)
 		}
-		rest = append(rest, m)
 	}
-	return append(preferred, rest...)
+	return append(append(preferred, verified...), rest...)
 }
 
 // prefillContact is a resolved entry from session prefill contacts[].

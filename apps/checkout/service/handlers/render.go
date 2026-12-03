@@ -37,6 +37,8 @@ type ContactChoice struct {
 	Kind string
 	// Preferred is true for the last successfully used payment contact.
 	Preferred bool
+	// Verified is true when the profile has verified the contact.
+	Verified bool
 }
 
 // MethodChoice represents a payment method option.
@@ -87,6 +89,8 @@ type PageData struct {
 	NeedName bool
 	// RequireProfileContacts: hide free-text email/phone; only contact chips pay.
 	RequireProfileContacts bool
+	// ProfileUnavailable: the payer's profile could not be read (yet).
+	ProfileUnavailable bool
 	// SelectedContactKind is the default selected contact kind (email|phone).
 	SelectedContactKind string
 	// HasSavedCard enables Link-style "pay with saved card" one-click.
@@ -255,7 +259,11 @@ var translations = map[string]map[string]string{
 		"contact_kind_email":   "Email",
 		"contact_kind_phone":   "Phone",
 		"select_contact":       "Pay with",
-		"no_profile_contacts":  "Add an email or phone to your profile before paying.",
+		"no_profile_contacts":  "Your profile has no phone or email yet. You can still pay by card, or with a mobile money number below.",
+		"profile_unavailable":  "We could not load your saved contacts just now. Reload the page to try again, or pay with a number below.",
+		"one_off_option":       "Use another number",
+		"one_off_hint":         "Used for this payment only. It is not saved to your profile; add it in your account settings to keep it.",
+		"contact_verified":     "Verified",
 		"cancel_return":        "Cancel and go back",
 		"cancelled_title":      "Payment cancelled — you can try again",
 		// Confirm page
@@ -367,7 +375,11 @@ var translations = map[string]map[string]string{
 		"contact_kind_email":         "E-mail",
 		"contact_kind_phone":         "Téléphone",
 		"select_contact":             "Payer avec",
-		"no_profile_contacts":        "Ajoutez un e-mail ou un téléphone à votre profil avant de payer.",
+		"no_profile_contacts":        "Votre profil n’a pas encore de téléphone ni d’e-mail. Vous pouvez payer par carte, ou avec un numéro mobile money ci-dessous.",
+		"profile_unavailable":        "Impossible de charger vos contacts pour le moment. Rechargez la page, ou payez avec un numéro ci-dessous.",
+		"one_off_option":             "Utiliser un autre numéro",
+		"one_off_hint":               "Utilisé pour ce paiement uniquement. Il n’est pas enregistré dans votre profil ; ajoutez-le dans les paramètres de votre compte pour le garder.",
+		"contact_verified":           "Vérifié",
 		"cancel_return":              "Annuler et revenir",
 		"cancelled_title":            "Paiement annulé — vous pouvez réessayer",
 		"confirm_title":              "Confirmer le paiement",

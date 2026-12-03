@@ -32,3 +32,11 @@ func MoneyFromDecimalForTest(d *decimalx.Decimal, currency string) (*commonv1.Mo
 func NextRefundCheckAtForTest(now time.Time, interval time.Duration, invoice *models.Invoice) (time.Time, bool) {
 	return nextRefundCheckAt(now, interval, invoice)
 }
+
+// InvoiceSessionNameForTest exposes invoiceSessionName for black-box testing.
+func InvoiceSessionNameForTest(invoice *models.Invoice) (name, description string) {
+	return invoiceSessionName(invoice)
+}
+
+// ErrNoPaymentReferenceForTest is errNoPaymentReference.
+var ErrNoPaymentReferenceForTest = errNoPaymentReference

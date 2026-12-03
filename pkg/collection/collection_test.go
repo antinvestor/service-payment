@@ -114,9 +114,10 @@ func TestProviderRegistry(t *testing.T) {
 	require.Equal(t, "fincra", card.Route)
 	require.True(t, collection.RouteRequiresWholeAmount("fincra"))
 	require.False(t, collection.RouteRequiresWholeAmount("pawapay"))
-	// Only Fincra pushes a saved mobile money number off-session.
+	// Fincra and pawaPay push a saved mobile money number off-session.
 	require.True(t, collection.RouteChargesRecurringPush("FINCRA"))
-	for _, route := range []string{"mpesa", "mtn", "pawapay", "paysafe", "nope", ""} {
+	require.True(t, collection.RouteChargesRecurringPush("pawapay"))
+	for _, route := range []string{"mpesa", "mtn", "paysafe", "nope", ""} {
 		require.False(t, collection.RouteChargesRecurringPush(route), route)
 	}
 	// Retired rails are unknown: they cannot be configured or selected, while

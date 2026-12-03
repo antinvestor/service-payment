@@ -46,6 +46,9 @@ type StatusRepository interface {
 	datastore.BaseRepository[*models.Status]
 	GetByEntity(ctx context.Context, entityID string, entityType string) (*models.Status, error)
 	GetByEntityIDList(ctx context.Context, entityIDs []string, entityType string) (map[string]*models.Status, error)
+	// ListRefunds returns the entity's refund reports (statuses carrying a
+	// refund id), oldest first.
+	ListRefunds(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
 }
 
 type PromptRepository interface {

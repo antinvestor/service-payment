@@ -74,6 +74,7 @@ import (
 	lhandlers "github.com/antinvestor/service-payments/apps/ledger/service/handlers"
 	lrepository "github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	pkgevents "github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 )
@@ -491,6 +492,21 @@ func (s *paddleSuite) TestCardPaymentAndRefundReachTheLedger() {
 	reversal := s.requirePosted(w, s.txID(p.ID+"/refund/adj_full"), ten)
 	s.Equal(p.ID, reversal.GetExternalRef())
 	s.requirePosted(w, receipt, ten)
+
+	// The prompt's status, as checkout and products read it, reports the
+	// full refund without naming the provider.
+	statusExtras, err := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	s.Require().NoError(err)
+	st, err := w.payment.client.Status(serviceCaller(w.payment.ctx, tenantA, partitionA),
+		&commonv1.StatusRequest{Id: p.ID, Extras: statusExtras})
+	s.Require().NoError(err)
+	s.Equal(commonv1.STATUS_SUCCESSFUL, st.GetStatus())
+	got := st.GetExtras().AsMap()
+	s.Equal(collection.RefundStateFull, got[collection.ExtraRefundState])
+	s.Equal("USD", got[collection.ExtraRefundCurrency])
+	refunded, err := decimalx.NewFromString(fmt.Sprint(got[collection.ExtraRefundedAmount]))
+	s.Require().NoError(err)
+	s.True(refunded.Equal(ten), "refunded %s", refunded)
 
 	assets, err := ledgerchart.AccountID(partitionA, ledgerposting.AccountMobileOperator, "USD")
 	s.Require().NoError(err)

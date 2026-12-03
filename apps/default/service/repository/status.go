@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/frame/v3/datastore/pool"
 	"github.com/pitabwire/frame/v3/workerpool"
@@ -70,4 +71,17 @@ func (sr *statusRepository) GetByEntityIDList(
 	}
 
 	return statusMap, err
+}
+
+func (sr *statusRepository) ListRefunds(ctx context.Context, entityID, entityType string) ([]*models.Status, error) {
+	var refunds []*models.Status
+	err := sr.Pool().DB(ctx, true).
+		Where("entity_id = ? AND entity_type = ?", entityID, entityType).
+		Where("COALESCE(extra->>?, '') <> ''", collection.ExtraRefundID).
+		Order("created_at ASC").Order("id ASC").
+		Find(&refunds).Error
+	if err != nil {
+		return nil, err
+	}
+	return refunds, nil
 }

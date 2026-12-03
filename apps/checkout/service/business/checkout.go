@@ -29,6 +29,7 @@ import (
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/checkout/config"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/observability"
@@ -1045,6 +1046,9 @@ func (b *CheckoutBusiness) Pay(
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
 	delete(session.Metadata, MetaFailureCode)
+	// The previous prompt's provider checkout is not this prompt's.
+	delete(session.Metadata, "_client_secret")
+	delete(session.Metadata, "_provider")
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1501,6 +1505,46 @@ func (b *CheckoutBusiness) RefreshStatus(
 	return session, nil
 }
 
+// Refund is what the payment service reports refunded on a completed
+// session's payment, whichever provider took it.
+type Refund struct {
+	// State is collection.RefundStatePartial or RefundStateFull, or "" when
+	// nothing was refunded.
+	State string
+	// Amount is the total refunded, a major-units decimal.
+	Amount   string
+	Currency string
+}
+
+// ErrRefundUnknown means the payment service could not be asked about the
+// session's refunds; the caller should ask again later.
+var ErrRefundUnknown = errors.New("refund status unavailable")
+
+// RefundOf reports the refunds on a completed session's payment from the
+// payment service's status of its prompt. Sessions that are not completed
+// have no payment to refund.
+func (b *CheckoutBusiness) RefundOf(ctx context.Context, session *models.CheckoutSession) (Refund, error) {
+	if session == nil || session.Status != models.SessionStatusCompleted || session.PromptID == "" {
+		return Refund{}, nil
+	}
+	statusExtras, _ := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	resp, err := b.paymentCli.Status(sessionTenancy(ctx, session),
+		&commonv1.StatusRequest{Id: session.PromptID, Extras: statusExtras})
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		// The payment service has no such prompt: nothing to refund.
+		return Refund{}, nil
+	}
+	if err != nil {
+		return Refund{}, fmt.Errorf("%w: %w", ErrRefundUnknown, err)
+	}
+	fields := resp.GetExtras().GetFields()
+	return Refund{
+		State:    firstStringField(fields, collection.ExtraRefundState),
+		Amount:   firstStringField(fields, collection.ExtraRefundedAmount),
+		Currency: firstStringField(fields, collection.ExtraRefundCurrency),
+	}, nil
+}
+
 // pollPrompt reads a prompt's latest status. Status rows are keyed by
 // (entity_id, entity_type); InitiatePrompt writes entity_type=prompt, and
 // omitting it queries entity_type=” and always 404s.
@@ -1820,6 +1864,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{"payment_method_id", "_payment_method_id"},
 		{"customer_id", "_customer_id"},
 		{collection.ExtraClientSecret, "_client_secret"},
+		{collection.ExtraProvider, "_provider"},
 		{collection.ExtraExternalSubscriptionID, "_external_subscription_id"},
 		{"payment_instruction", "_payment_instruction"},
 		{collection.ExtraBankName, "_bank_name"},

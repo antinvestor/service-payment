@@ -71,9 +71,11 @@ type PaddleConfig struct {
 	// BaseURL overrides the environment's API host (tests, proxies).
 	BaseURL string `env:"PADDLE_BASE_URL"`
 
-	// CheckoutURL is the approved page that loads Paddle.js and opens the
-	// checkout for the ?_ptxn= transaction Paddle appends. Empty uses the
-	// account's default payment link (Paddle > Checkout settings).
+	// CheckoutURL is the transaction's payment link page (an approved
+	// domain; Paddle appends ?_ptxn=). Empty uses the account's default
+	// payment link (Paddle > Checkout settings), which Paddle requires
+	// anyway. Payers never need it: the hosted checkout page opens the
+	// transaction itself (client_secret) with Paddle.js.
 	CheckoutURL string `env:"PADDLE_CHECKOUT_URL"`
 
 	// TaxMode of the prices the worker creates. "internal" (the default):

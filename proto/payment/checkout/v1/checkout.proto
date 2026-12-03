@@ -93,6 +93,13 @@ message CheckoutSession {
   // was paid on the rail they expected.
   string paid_method = 16;
   string paid_route = 17;
+  // Portable instrument class of the latest payment attempt (card,
+  // mobile_money, bank_transfer; empty before the payer pays).
+  string paid_method_type = 18;
+  // The payer's profile contact (a phone contact id, never the number)
+  // the latest attempt was paid from; empty for card / guest payments.
+  // Billing keeps it to renew a subscription by mobile money.
+  string paid_contact_id = 19;
 }
 
 message CheckoutLink {

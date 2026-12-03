@@ -420,30 +420,45 @@ func TestASettledStatusIsFinal(t *testing.T) {
 	}
 }
 
-// TestRaisingAgain_RepublishesOnlyAnUnansweredSavedCardCharge: a prompt id
-// asked for again is sent to its integration again only when it charges a
-// card on file and its integration never answered (the first publish
-// failed). Every other prompt is answered with where it stands.
-func TestRaisingAgain_RepublishesOnlyAnUnansweredSavedCardCharge(t *testing.T) {
+// TestRaisingAgain_RepublishesOnlyAnUnansweredOffSessionCharge: a prompt
+// id asked for again is sent to its integration again only when it charges
+// a saved instrument with no payer present (a card on file, or a mobile
+// money number on a route that pushes it off-session) and its integration
+// never answered (the first publish failed). Every other prompt is answered
+// with where it stands: sending it again could push the payer twice.
+func TestRaisingAgain_RepublishesOnlyAnUnansweredOffSessionCharge(t *testing.T) {
 	savedCard := data.JSONMap{
 		collection.ExtraRecurring: "true", collection.ExtraPaymentMethodID: "MU0000000000042:pay-initial",
 	}
+	savedNumber := data.JSONMap{
+		collection.ExtraRecurring:         "true",
+		collection.ExtraPaymentMethodType: collection.PaymentMethodTypeMobileMoney,
+	}
+	payerPush := data.JSONMap{collection.ExtraPaymentMethodType: collection.PaymentMethodTypeMobileMoney}
 	for _, tt := range []struct {
 		name      string
+		route     string
 		extra     data.JSONMap
 		status    commonv1.STATUS
 		published bool
 	}{
-		{"saved-card charge never answered", savedCard, commonv1.STATUS_UNKNOWN, true},
-		{"saved-card charge queued", savedCard, commonv1.STATUS_QUEUED, true},
-		{"saved-card charge in process", savedCard, commonv1.STATUS_IN_PROCESS, false},
-		{"saved-card charge paid", savedCard, commonv1.STATUS_SUCCESSFUL, false},
-		{"a payer prompt never answered", data.JSONMap{"currency": "KES"}, commonv1.STATUS_UNKNOWN, false},
+		{"saved-card charge never answered", "paysafe", savedCard, commonv1.STATUS_UNKNOWN, true},
+		{"saved-card charge queued", "paysafe", savedCard, commonv1.STATUS_QUEUED, true},
+		{"saved-card charge in process", "paysafe", savedCard, commonv1.STATUS_IN_PROCESS, false},
+		{"saved-card charge paid", "paysafe", savedCard, commonv1.STATUS_SUCCESSFUL, false},
+		{"saved number on fincra queued", "fincra", savedNumber, commonv1.STATUS_QUEUED, true},
+		{"saved number on fincra in process", "fincra", savedNumber, commonv1.STATUS_IN_PROCESS, false},
+		// A route whose provider does not key a push by the prompt id
+		// could push the phone twice.
+		{"saved number on mpesa queued", "mpesa", savedNumber, commonv1.STATUS_QUEUED, false},
+		{"a payer's mobile money prompt queued", "fincra", payerPush, commonv1.STATUS_QUEUED, false},
+		{"a payer prompt never answered", "paysafe", data.JSONMap{"currency": "KES"}, commonv1.STATUS_UNKNOWN, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newContinuationFixture(tt.status, nil)
 			f.prompt.Extra = tt.extra
-			req := &paymentv1.InitiatePromptRequest{Id: "prompt-1", Route: "paysafe"}
+			f.prompt.Route = tt.route
+			req := &paymentv1.InitiatePromptRequest{Id: "prompt-1", Route: tt.route}
 
 			_, err := f.pb.InitiatePrompt(context.Background(), req)
 

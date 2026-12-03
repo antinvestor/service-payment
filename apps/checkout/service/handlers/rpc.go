@@ -279,6 +279,8 @@ func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.Check
 	if s.Metadata != nil {
 		proto.PaidMethod, _ = s.Metadata["_method"].(string)
 		proto.PaidRoute, _ = s.Metadata["_route"].(string)
+		proto.PaidMethodType, _ = s.Metadata[business.MetaPaidMethodType].(string)
+		proto.PaidContactId, _ = s.Metadata[business.MetaPaidContactID].(string)
 	}
 
 	// Amount

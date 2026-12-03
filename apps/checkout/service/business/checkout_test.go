@@ -2414,3 +2414,67 @@ func TestRefreshStatus_CheckoutURL_Unsafe_Ignored(t *testing.T) {
 		assert.Empty(t, updated.Metadata["_redirect_url"])
 	}
 }
+
+// TestPay_RecordsInstrumentClassAndPhoneContact: an attempt records its
+// instrument class and, for a phone contact, the contact id it pays from
+// (never the number), which billing keeps to renew a subscription by
+// mobile money. A card attempt clears an earlier attempt's phone contact.
+func TestPay_RecordsInstrumentClassAndPhoneContact(t *testing.T) {
+	reg, err := business.ParseMethodRegistry(`[` +
+		`{"key":"card","name":"Card","route":"fincra","redirect":true,"method_type":"card"},` +
+		`{"key":"mobile_money","name":"Mobile money","route":"fincra","redirect":true,` +
+		`"method_type":"mobile_money","prefixes":["254"],"currencies":["KES"]}]`)
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name        string
+		method      string
+		contactID   string
+		staleMeta   map[string]any
+		wantType    string
+		wantContact string
+	}{
+		{"mobile money from a phone contact", "mobile_money", "ph1", nil, "mobile_money", "ph1"},
+		{"card from an email contact", "card", "em1", nil, "card", ""},
+		{
+			"card after a mobile money attempt", "card", "em1",
+			map[string]any{business.MetaPaidContactID: "ph1", business.MetaPaidMethodType: "mobile_money"},
+			"card", "",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sessionRepo := newFakeSessionRepo()
+			payCli := &fakePaymentClient{}
+			b := newBusiness(defaultConfig(), reg, sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+			sessionRepo.sessions["sess-1"] = &models.CheckoutSession{
+				Ref:            "sess-1",
+				Status:         models.SessionStatusPending,
+				ExpiresAt:      fixedNow().Add(20 * time.Minute),
+				Amount:         "1300",
+				Currency:       "KES",
+				AmountOption:   models.AmountOptionFixed,
+				PayerProfileID: "profile-xyz",
+				Metadata:       tt.staleMeta,
+				Prefill: map[string]any{
+					"requireProfileContacts": true,
+					"contacts": []any{
+						map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email"},
+						map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone"},
+					},
+				},
+			}
+
+			_, err := b.Pay(context.Background(), "sess-1", business.PayInput{MethodKey: tt.method, ContactID: tt.contactID})
+
+			require.NoError(t, err)
+			require.NotNil(t, payCli.lastPrompt)
+			assert.Equal(t, "fincra", payCli.lastPrompt.GetRoute())
+			meta := sessionRepo.sessions["sess-1"].Metadata
+			assert.Equal(t, tt.wantType, meta[business.MetaPaidMethodType])
+			if tt.wantContact == "" {
+				assert.NotContains(t, meta, business.MetaPaidContactID)
+				return
+			}
+			assert.Equal(t, tt.wantContact, meta[business.MetaPaidContactID])
+		})
+	}
+}

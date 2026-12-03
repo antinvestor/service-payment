@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/rs/xid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -342,4 +343,63 @@ func (ts *SelfCollectedSubscriptionSuite) TestCOFRenewal_LostPublishIsRaisedAgai
 		assert.Equal(t, []string{recorded}, e.rail.charges(), "the same prompt, charged once")
 		e.requirePaidOnce(t, periodStart)
 	})
+}
+
+// TestCOFRenewal_NeverAnsweredEndsPastDue: the card integration never
+// picks the prompt up. Raising it again is the same attempt for an hour;
+// after that each raise counts, and the last attempt ends past due instead
+// of being awaited forever.
+func (ts *SelfCollectedSubscriptionSuite) TestCOFRenewal_NeverAnsweredEndsPastDue() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newCOFEnv(t, dep, 2, commonv1.STATUS_QUEUED)
+
+		first := e.run(t)
+		assert.Equal(t, "previous_attempt_in_flight", first.Reason)
+		for range 3 {
+			e.retryDue(t)
+			e.run(t)
+		}
+		assert.Equal(t, 1, attemptsOf(t, e.current(t)), "the same prompt is the same attempt")
+
+		e.ageLastPrompt(t)
+		e.retryDue(t)
+		e.run(t)
+		assert.Equal(t, 2, attemptsOf(t, e.current(t)), "an unanswered prompt's raise counts after an hour")
+
+		last := e.run(t)
+		assert.Equal(t, "past_due", last.Action)
+		e.events.waitFor(t, models.SubscriptionEventPastDue, 1)
+		after := e.run(t)
+		assert.Equal(t, "max_attempts", after.Reason)
+		assert.Len(t, uniq(e.rail.charges()), 1, "one prompt, only ever raised again")
+	})
+}
+
+// ageLastPrompt makes the last attempt's prompt two hours old.
+func (e *cofEnv) ageLastPrompt(t *testing.T) {
+	t.Helper()
+	old, _ := e.current(t).Data[models.SubDataLastRenewPromptID].(string)
+	require.NotEmpty(t, old)
+	aged := xid.NewWithTime(time.Now().Add(-2 * time.Hour)).String()
+	e.rail.mu.Lock()
+	e.rail.prompts[aged] = e.rail.prompts[old]
+	delete(e.rail.prompts, old)
+	for i, id := range e.rail.raised {
+		if id == old {
+			e.rail.raised[i] = aged
+		}
+	}
+	e.rail.mu.Unlock()
+	_, err := e.subBiz.PatchSubscriptionData(e.ctx, e.sub.GetID(), map[string]any{
+		models.SubDataLastRenewPromptID: aged,
+	})
+	require.NoError(t, err)
+}
+
+func uniq(ids []string) map[string]bool {
+	out := map[string]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
 }

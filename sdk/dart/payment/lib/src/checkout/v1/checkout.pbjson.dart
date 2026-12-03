@@ -178,6 +178,8 @@ const CheckoutSession$json = {
     {'1': 'cancel_url', '3': 15, '4': 1, '5': 9, '10': 'cancelUrl'},
     {'1': 'paid_method', '3': 16, '4': 1, '5': 9, '10': 'paidMethod'},
     {'1': 'paid_route', '3': 17, '4': 1, '5': 9, '10': 'paidRoute'},
+    {'1': 'paid_method_type', '3': 18, '4': 1, '5': 9, '10': 'paidMethodType'},
+    {'1': 'paid_contact_id', '3': 19, '4': 1, '5': 9, '10': 'paidContactId'},
   ],
   '3': [CheckoutSession_MetadataEntry$json],
 };
@@ -205,8 +207,10 @@ final $typed_data.Uint8List checkoutSessionDescriptor = $convert.base64Decode(
     'ASgJUghwcm9tcHRJZBIZCghwYWdlX3VybBgMIAEoCVIHcGFnZVVybBIdCgpleHBpcmVzX2F0GA'
     '0gASgJUglleHBpcmVzQXQSHQoKcGF5bWVudF9pZBgOIAEoCVIJcGF5bWVudElkEh0KCmNhbmNl'
     'bF91cmwYDyABKAlSCWNhbmNlbFVybBIfCgtwYWlkX21ldGhvZBgQIAEoCVIKcGFpZE1ldGhvZB'
-    'IdCgpwYWlkX3JvdXRlGBEgASgJUglwYWlkUm91dGUaOwoNTWV0YWRhdGFFbnRyeRIQCgNrZXkY'
-    'ASABKAlSA2tleRIUCgV2YWx1ZRgCIAEoCVIFdmFsdWU6AjgB');
+    'IdCgpwYWlkX3JvdXRlGBEgASgJUglwYWlkUm91dGUSKAoQcGFpZF9tZXRob2RfdHlwZRgSIAEo'
+    'CVIOcGFpZE1ldGhvZFR5cGUSJgoPcGFpZF9jb250YWN0X2lkGBMgASgJUg1wYWlkQ29udGFjdE'
+    'lkGjsKDU1ldGFkYXRhRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZh'
+    'bHVlOgI4AQ==');
 
 @$core.Deprecated('Use checkoutLinkDescriptor instead')
 const CheckoutLink$json = {

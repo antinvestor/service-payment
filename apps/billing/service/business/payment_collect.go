@@ -32,11 +32,24 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// SavedInstrument is a portable card-on-file reference.
+// SavedInstrument is what a renewal charges with no payer present: a card
+// kept on file (PaymentMethodID + CustomerID), or a mobile money number
+// (MethodType mobile_money: the payer's phone ContactID on their profile,
+// the Route that pushes it, and the Currency it was paid in).
 type SavedInstrument struct {
 	PaymentMethodID string
 	CustomerID      string
 	Provider        string // the provider that saved it, when known
+
+	MethodType string // empty = card on file
+	ContactID  string
+	Route      string
+	Currency   string
+}
+
+// IsMobileMoney reports a saved mobile money number.
+func (i *SavedInstrument) IsMobileMoney() bool {
+	return i != nil && i.MethodType == collection.PaymentMethodTypeMobileMoney
 }
 
 // InstrumentSource resolves COF credentials for silent renewals.
@@ -44,13 +57,14 @@ type InstrumentSource interface {
 	ResolveInstrument(ctx context.Context, sub *models.Subscription) (*SavedInstrument, error)
 }
 
-// PaymentCollector charges an issued invoice off-session (no hosted page).
-// Implementation uses payment InitiatePrompt with payment_method_id on the configured route.
+// PaymentCollector charges an issued invoice off-session (no hosted page)
+// through payment InitiatePrompt on the instrument's route: a card on file
+// (payment_method_id) or a mobile money number (the payer's phone contact).
 type PaymentCollector interface {
-	// CollectCOF starts a token charge for the invoice as prompt promptID
-	// (chosen by the caller, so an attempt is known before it is raised and
-	// raising it again does not charge twice).
-	CollectCOF(ctx context.Context, invoice *models.Invoice, inst *SavedInstrument, route, promptID string) error
+	// CollectSaved starts a charge of the saved instrument for the invoice
+	// as prompt promptID (chosen by the caller, so an attempt is known
+	// before it is raised and raising it again does not charge twice).
+	CollectSaved(ctx context.Context, invoice *models.Invoice, inst *SavedInstrument, route, promptID string) error
 	// PollPromptStatus returns SUCCESSFUL/FAILED/IN_PROCESS for a collection prompt.
 	PollPromptStatus(ctx context.Context, promptID string) (commonv1.STATUS, error)
 }
@@ -64,27 +78,27 @@ func NewPaymentCollector(pay paymentv1connect.PaymentServiceClient) PaymentColle
 	return &paymentCollector{pay: pay}
 }
 
-func (c *paymentCollector) CollectCOF(
+func (c *paymentCollector) CollectSaved(
 	ctx context.Context,
 	invoice *models.Invoice,
 	inst *SavedInstrument,
 	route, promptID string,
 ) error {
 	if c == nil || c.pay == nil {
-		return fmt.Errorf("payment client not configured for COF collection")
+		return fmt.Errorf("payment client not configured for saved-instrument collection")
 	}
 	if invoice == nil {
 		return ErrInvoiceIDRequired
 	}
-	if inst == nil || strings.TrimSpace(inst.PaymentMethodID) == "" || strings.TrimSpace(inst.CustomerID) == "" {
-		return fmt.Errorf("saved instrument requires payment_method_id and customer_id")
+	if inst == nil {
+		return fmt.Errorf("no saved instrument to charge")
 	}
 	route = strings.TrimSpace(route)
 	if route == "" {
-		return fmt.Errorf("no payment route charges saved cards")
+		return fmt.Errorf("no payment route charges the saved instrument")
 	}
 	if strings.TrimSpace(promptID) == "" {
-		return fmt.Errorf("cof charge needs its prompt id")
+		return fmt.Errorf("saved-instrument charge needs its prompt id")
 	}
 
 	money, err := moneyFromDecimal(invoice.TotalAmount, invoice.Currency)
@@ -93,27 +107,38 @@ func (c *paymentCollector) CollectCOF(
 	}
 
 	extraMap := map[string]any{
-		collection.ExtraPaymentMethodID: inst.PaymentMethodID,
-		collection.ExtraCustomerID:      inst.CustomerID,
-		collection.ExtraRecurring:       "true",
-		collection.ExtraInvoiceID:       invoice.GetID(),
-		collection.ExtraSubscriptionID:  invoice.SubscriptionID,
-		"collection_mode":               "cof",
-		collection.ExtraTxRef:           "inv-" + sanitizeRef(invoice.GetID()),
+		collection.ExtraRecurring:      "true",
+		collection.ExtraInvoiceID:      invoice.GetID(),
+		collection.ExtraSubscriptionID: invoice.SubscriptionID,
+		collection.ExtraTxRef:          "inv-" + sanitizeRef(invoice.GetID()),
+	}
+	req := &paymentv1.InitiatePromptRequest{Id: promptID, Route: route, Amount: money}
+	if inst.IsMobileMoney() {
+		if strings.TrimSpace(inst.ContactID) == "" || strings.TrimSpace(invoice.ProfileID) == "" {
+			return fmt.Errorf("saved mobile money number requires the payer's profile and phone contact")
+		}
+		// The payer is named by profile and contact id; the payment service
+		// reads the number from the profile as the prompt leaves.
+		payer := &commonv1.ContactLink{ProfileId: invoice.ProfileID, ContactId: inst.ContactID}
+		req.Source, req.Recipient = payer, payer
+		extraMap[collection.ExtraPaymentMethodType] = collection.PaymentMethodTypeMobileMoney
+		extraMap["collection_mode"] = "recurring_push"
+	} else {
+		if strings.TrimSpace(inst.PaymentMethodID) == "" || strings.TrimSpace(inst.CustomerID) == "" {
+			return fmt.Errorf("saved instrument requires payment_method_id and customer_id")
+		}
+		extraMap[collection.ExtraPaymentMethodID] = inst.PaymentMethodID
+		extraMap[collection.ExtraCustomerID] = inst.CustomerID
+		extraMap["collection_mode"] = "cof"
 	}
 	if inst.Provider != "" {
 		extraMap["provider"] = inst.Provider
 	}
-	extras, _ := structpb.NewStruct(extraMap)
+	req.Extra, _ = structpb.NewStruct(extraMap)
 
 	// A prompt id the payment service already holds is not raised again.
-	if _, err = c.pay.InitiatePrompt(ctx, &paymentv1.InitiatePromptRequest{
-		Id:     promptID,
-		Route:  route,
-		Amount: money,
-		Extra:  extras,
-	}); err != nil {
-		return fmt.Errorf("initiate cof prompt: %w", err)
+	if _, err = c.pay.InitiatePrompt(ctx, req); err != nil {
+		return fmt.Errorf("initiate saved-instrument prompt: %w", err)
 	}
 	return nil
 }
@@ -195,6 +220,64 @@ func instrumentFromData(d map[string]any) *SavedInstrument {
 	}
 	prov, _ := d[models.SubDataPaymentProvider].(string)
 	return &SavedInstrument{PaymentMethodID: pmd, CustomerID: cus, Provider: prov}
+}
+
+// mobileMoneyInstrumentFromData reads the mobile money renewal instrument
+// kept on a subscription, or nil.
+func mobileMoneyInstrumentFromData(d map[string]any) *SavedInstrument {
+	if d == nil {
+		return nil
+	}
+	read := func(key string) string {
+		v, _ := d[key].(string)
+		return strings.TrimSpace(v)
+	}
+	inst := &SavedInstrument{
+		MethodType: read(models.SubDataRenewalMethodType),
+		ContactID:  read(models.SubDataRenewalContactID),
+		Route:      read(models.SubDataRenewalRoute),
+		Currency:   read(models.SubDataRenewalCurrency),
+	}
+	if !inst.IsMobileMoney() || inst.ContactID == "" || inst.Route == "" || inst.Currency == "" {
+		return nil
+	}
+	inst.Provider = inst.Route
+	return inst
+}
+
+// mobileMoneyInstrumentData is the Subscription.Data patch that keeps inst.
+func mobileMoneyInstrumentData(inst *SavedInstrument) map[string]any {
+	return map[string]any{
+		models.SubDataRenewalMethodType: inst.MethodType,
+		models.SubDataRenewalContactID:  inst.ContactID,
+		models.SubDataRenewalRoute:      inst.Route,
+		models.SubDataRenewalCurrency:   inst.Currency,
+	}
+}
+
+// mobileMoneyInstrumentFromSession is the instrument a completed checkout
+// session paid the invoice with, when it can renew it: mobile money from
+// the payer's phone contact on a route that pushes a saved number
+// off-session. Anything else (card, a guest's typed number, another rail)
+// keeps nothing.
+func mobileMoneyInstrumentFromSession(state *CheckoutSessionState, invoice *models.Invoice) *SavedInstrument {
+	if state == nil || invoice == nil || !state.Completed || state.OrderRef != invoice.GetID() {
+		return nil
+	}
+	route := strings.ToLower(strings.TrimSpace(state.PaidRoute))
+	contactID := strings.TrimSpace(state.PaidContactID)
+	currency := strings.ToUpper(strings.TrimSpace(invoice.Currency))
+	if !strings.EqualFold(strings.TrimSpace(state.PaidMethodType), collection.PaymentMethodTypeMobileMoney) ||
+		contactID == "" || currency == "" || !collection.RouteChargesRecurringPush(route) {
+		return nil
+	}
+	return &SavedInstrument{
+		MethodType: collection.PaymentMethodTypeMobileMoney,
+		ContactID:  contactID,
+		Route:      route,
+		Currency:   currency,
+		Provider:   route,
+	}
 }
 
 func sanitizeRef(s string) string {

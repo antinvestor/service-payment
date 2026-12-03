@@ -375,6 +375,8 @@ class CheckoutSession extends $pb.GeneratedMessage {
     $core.String? cancelUrl,
     $core.String? paidMethod,
     $core.String? paidRoute,
+    $core.String? paidMethodType,
+    $core.String? paidContactId,
   }) {
     final result = CheckoutSession._();
     if (ref != null) result.ref = ref;
@@ -394,6 +396,8 @@ class CheckoutSession extends $pb.GeneratedMessage {
     if (cancelUrl != null) result.cancelUrl = cancelUrl;
     if (paidMethod != null) result.paidMethod = paidMethod;
     if (paidRoute != null) result.paidRoute = paidRoute;
+    if (paidMethodType != null) result.paidMethodType = paidMethodType;
+    if (paidContactId != null) result.paidContactId = paidContactId;
     return result;
   }
 
@@ -435,6 +439,8 @@ class CheckoutSession extends $pb.GeneratedMessage {
     ..aOS(15, _omitFieldNames ? '' : 'cancelUrl')
     ..aOS(16, _omitFieldNames ? '' : 'paidMethod')
     ..aOS(17, _omitFieldNames ? '' : 'paidRoute')
+    ..aOS(18, _omitFieldNames ? '' : 'paidMethodType')
+    ..aOS(19, _omitFieldNames ? '' : 'paidContactId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -613,6 +619,29 @@ class CheckoutSession extends $pb.GeneratedMessage {
   $core.bool hasPaidRoute() => $_has(16);
   @$pb.TagNumber(17)
   void clearPaidRoute() => $_clearField(17);
+
+  /// Portable instrument class of the latest payment attempt (card,
+  /// mobile_money, bank_transfer; empty before the payer pays).
+  @$pb.TagNumber(18)
+  $core.String get paidMethodType => $_getSZ(17);
+  @$pb.TagNumber(18)
+  set paidMethodType($core.String value) => $_setString(17, value);
+  @$pb.TagNumber(18)
+  $core.bool hasPaidMethodType() => $_has(17);
+  @$pb.TagNumber(18)
+  void clearPaidMethodType() => $_clearField(18);
+
+  /// The payer's profile contact (a phone contact id, never the number)
+  /// the latest attempt was paid from; empty for card / guest payments.
+  /// Billing keeps it to renew a subscription by mobile money.
+  @$pb.TagNumber(19)
+  $core.String get paidContactId => $_getSZ(18);
+  @$pb.TagNumber(19)
+  set paidContactId($core.String value) => $_setString(18, value);
+  @$pb.TagNumber(19)
+  $core.bool hasPaidContactId() => $_has(18);
+  @$pb.TagNumber(19)
+  void clearPaidContactId() => $_clearField(19);
 }
 
 class CheckoutLink extends $pb.GeneratedMessage {

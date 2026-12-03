@@ -919,7 +919,7 @@ func (pb *paymentBusiness) InitiatePrompt(
 				return pb.continuePrompt(ctx, existing, req)
 			}
 			current := pb.promptStatus(ctx, existing)
-			if current.GetStatus() == commonv1.STATUS_QUEUED && isSavedCardCharge(existing) {
+			if current.GetStatus() == commonv1.STATUS_QUEUED && isOffSessionCharge(existing) {
 				return pb.republishPrompt(ctx, existing, current)
 			}
 			logger.WithField("prompt_id", req.GetId()).Debug("prompt already raised; not sent again")

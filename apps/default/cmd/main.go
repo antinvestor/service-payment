@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
@@ -40,6 +41,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/handlers"
 	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
+	"github.com/antinvestor/service-payments/apps/default/service/reconcile"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3"
@@ -49,6 +51,7 @@ import (
 	"github.com/pitabwire/frame/v3/security/authorizer"
 	connectInterceptors "github.com/pitabwire/frame/v3/security/interceptors/connect"
 	"github.com/pitabwire/frame/v3/setup"
+	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
 
@@ -76,6 +79,9 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	ctx, svc := frame.NewServiceWithContext(
 		ctx,
 		frame.WithConfig(&cfg),
+		// The ledger reconciliation job reads successful prompts across
+		// partitions as this service's SystemPrincipal.
+		frame.WithSystemPrincipalAllowGlobal(cfg.Name()),
 		frame.WithDatastore(),
 	)
 
@@ -198,10 +204,51 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	// Initialize the service with all options
 	svc.Init(ctx, serviceOptions...)
 
+	reconciler := reconcile.New(reconcile.Config{
+		ServiceName: cfg.Name(),
+		Lookback:    time.Duration(cfg.LedgerReconcileLookbackHours) * time.Hour,
+	}, statusRepo, paymentRepo, ledgerPoster, evtsMan, ledgerMetrics)
+	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler, workMan)
+
 	// Start the service
 	err = svc.Run(ctx, "")
 	if err != nil {
 		log.WithError(err).Fatal("could not run Server")
+	}
+}
+
+// runLedgerReconcile ticks every interval and submits a reconciliation run
+// to the frame worker pool; it exits when ctx is cancelled. Frame has no
+// periodic-job primitive, so the ticker loop is the scheduler (as in
+// checkout's sweeper); the work itself runs on the managed pool. Each pod
+// runs it: a run only reads and re-queues idempotent postings.
+func runLedgerReconcile(
+	ctx context.Context,
+	interval time.Duration,
+	reconciler *reconcile.Reconciler,
+	workMan workerpool.Manager,
+) {
+	if interval <= 0 {
+		util.Log(ctx).Info("ledger reconciliation is turned off")
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+				if _, err := reconciler.Run(jobCtx); err != nil {
+					util.Log(jobCtx).WithError(err).Warn("ledger reconciliation run failed")
+				}
+				return nil
+			})
+			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+				util.Log(ctx).WithError(err).Warn("could not submit ledger reconciliation run")
+			}
+		}
 	}
 }
 

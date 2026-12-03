@@ -395,3 +395,48 @@ func byIDQuery(id string) (string, error) {
 	}
 	return string(raw), nil
 }
+
+// FindTransaction returns the ledger transaction id holds in the caller's
+// partition, or nil when the ledger holds none.
+func (p *Poster) FindTransaction(ctx context.Context, id string) (*ledgerv1.Transaction, error) {
+	query, err := byIDQuery(id)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := p.ledgerCli.SearchTransactions(ctx, &commonv1.SearchRequest{Query: query})
+	if err != nil {
+		return nil, fmt.Errorf("search transaction %s: %w", id, err)
+	}
+	defer util.CloseAndLogOnError(ctx, stream, "close transaction search stream")
+
+	for {
+		msg, recvErr := stream.Receive()
+		if errors.Is(recvErr, io.EOF) {
+			return nil, nil
+		}
+		if recvErr != nil {
+			return nil, fmt.Errorf("search transaction %s: %w", id, recvErr)
+		}
+		for _, txn := range msg.GetData() {
+			if txn.GetId() == id {
+				return txn, nil
+			}
+		}
+	}
+}
+
+// UnbalancedCurrencies returns the currencies in which the caller's
+// partition's ledgers do not balance (total debits differ from credits).
+func (p *Poster) UnbalancedCurrencies(ctx context.Context) ([]string, error) {
+	resp, err := p.ledgerCli.GetTrialBalance(ctx, &ledgerv1.GetTrialBalanceRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("trial balance: %w", err)
+	}
+	var unbalanced []string
+	for _, total := range resp.GetTotals() {
+		if !total.GetIsBalanced() {
+			unbalanced = append(unbalanced, total.GetCurrency())
+		}
+	}
+	return unbalanced, nil
+}

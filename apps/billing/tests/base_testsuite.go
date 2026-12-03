@@ -22,7 +22,6 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 
-	// Ledger integration.
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
 
 	// Register PostgreSQL driver for database connections.

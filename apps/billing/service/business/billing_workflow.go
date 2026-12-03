@@ -375,9 +375,9 @@ func (w *billingWorkflow) stepPosting(
 		return run, err
 	}
 
-	// NOTE: Ledger posting will be implemented when AR/Revenue account IDs
-	// are available from configuration. The invoice is generated and can be
-	// posted retroactively.
+	// Billing posts nothing to the ledger: the money is posted by the
+	// payment service from the prompt that collects it
+	// (docs/ledger-money-movement.md).
 
 	// Step 7: Complete
 	run.State = models.BillingRunStateCompleted

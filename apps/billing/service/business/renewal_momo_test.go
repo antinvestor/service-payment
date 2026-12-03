@@ -41,6 +41,7 @@ import (
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/frame/v3/queue"
 	"github.com/pitabwire/util"
+	"github.com/rs/xid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -99,9 +100,14 @@ type fincraRail struct {
 	mu      sync.Mutex
 	prompts map[string]*paymentv1.InitiatePromptRequest
 	status  map[string]commonv1.STATUS
+	// republished counts unanswered prompts sent on again.
+	republished int
 	// dropPublish stores a new prompt (QUEUED) but fails to hand it to
 	// the worker, and answers with an error.
 	dropPublish bool
+	// workerDown accepts prompts (QUEUED) that no worker ever picks up:
+	// the Fincra worker is down or its queue misrouted.
+	workerDown bool
 }
 
 func newFincraRail(t *testing.T) *fincraRail {
@@ -139,6 +145,10 @@ func (r *fincraRail) InitiatePrompt(
 		offSession := extra[collection.ExtraRecurring] == "true" &&
 			extra[collection.ExtraPaymentMethodType] == collection.PaymentMethodTypeMobileMoney
 		if r.status[id] == commonv1.STATUS_QUEUED && offSession {
+			r.republished++
+			if r.workerDown {
+				return &paymentv1.InitiatePromptResponse{}, nil
+			}
 			return &paymentv1.InitiatePromptResponse{}, r.publish(ctx, stored)
 		}
 		return &paymentv1.InitiatePromptResponse{}, nil
@@ -150,6 +160,9 @@ func (r *fincraRail) InitiatePrompt(
 	r.status[id] = commonv1.STATUS_QUEUED
 	if r.dropPublish {
 		return nil, connect.NewError(connect.CodeUnavailable, "queue unavailable")
+	}
+	if r.workerDown {
+		return &paymentv1.InitiatePromptResponse{}, nil
 	}
 	return &paymentv1.InitiatePromptResponse{}, r.publish(ctx, req)
 }
@@ -222,6 +235,32 @@ func (r *fincraRail) chargeCalls() int {
 	return n
 }
 
+func (r *fincraRail) setWorkerDown(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.workerDown = on
+}
+
+func (r *fincraRail) raised() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.prompts)
+}
+
+// age makes prompt id look raised two hours ago (billing reads a prompt's
+// age from its xid), returning the new id.
+func (r *fincraRail) age(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	aged := xid.NewWithTime(time.Now().Add(-2 * time.Hour)).String()
+	req := r.prompts[id]
+	req.Id = aged
+	r.prompts[aged], r.status[aged] = req, r.status[id]
+	delete(r.prompts, id)
+	delete(r.status, id)
+	return aged
+}
+
 func (r *fincraRail) setDropPublish(on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -231,9 +270,23 @@ func (r *fincraRail) setDropPublish(on bool) {
 // momoEnv is a KES subscription first paid by M-Pesa through Fincra.
 type momoEnv struct {
 	*selfCollectedEnv
-	rail     *fincraRail
-	renewals business.RenewalProcessor
-	sub      *models.Subscription
+	rail      *fincraRail
+	renewals  business.RenewalProcessor
+	sub       *models.Subscription
+	cfg       business.RenewalConfig
+	scheduler business.RenewalScheduler
+}
+
+// withPrompts is the renewal processor of this deployment with mobile
+// money prompts switched on or off.
+func (e *momoEnv) withPrompts(on bool) business.RenewalProcessor {
+	cfg := e.cfg
+	cfg.MobileMoneyPrompts = on
+	return business.NewRenewalSweeper(
+		e.subBiz, e.resources.PlanRepo, e.resources.ComponentRepo, e.resources.BillingRunRepo,
+		e.resources.InvoiceRepo, e.resources.InvoiceEngine, business.NewInstrumentSource(nil),
+		business.NewPaymentCollector(e.rail), cfg, e.scheduler,
+	)
 }
 
 type momoOptions struct {
@@ -281,7 +334,7 @@ func (ts *SelfCollectedSubscriptionSuite) newMomoEnv(
 		env.resources.InvoiceRepo, env.resources.InvoiceEngine, business.NewInstrumentSource(nil),
 		business.NewPaymentCollector(rail), cfg, scheduler,
 	)
-	e := &momoEnv{selfCollectedEnv: env, rail: rail, renewals: renewals}
+	e := &momoEnv{selfCollectedEnv: env, rail: rail, renewals: renewals, cfg: cfg, scheduler: scheduler}
 	e.sub = e.startPaidWith(t, momoCurrency, opts.paid)
 	env.setPeriodEnd(t, e.sub.GetID(), time.Now().Add(time.Hour))
 	return e
@@ -364,6 +417,17 @@ func (e *momoEnv) retryDue(t *testing.T) {
 	t.Helper()
 	_, err := e.subBiz.PatchSubscriptionData(e.ctx, e.sub.GetID(), map[string]any{
 		models.SubDataLastRenewAttemptAt: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+	})
+	require.NoError(t, err)
+}
+
+// ageLastPrompt makes the last attempt's prompt two hours old, as if it
+// had gone unanswered that long.
+func (e *momoEnv) ageLastPrompt(t *testing.T) {
+	t.Helper()
+	aged := e.rail.age(e.lastPrompt(t))
+	_, err := e.subBiz.PatchSubscriptionData(e.ctx, e.sub.GetID(), map[string]any{
+		models.SubDataLastRenewPromptID: aged,
 	})
 	require.NoError(t, err)
 }
@@ -689,5 +753,72 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewal_PayLinkAttemptsAreCountedT
 				assert.Equal(t, 0, e.rail.chargeCalls(), "nothing pushed")
 			})
 		}
+	})
+}
+
+// TestMobileMoneyRenewal_WorkerDownEndsPastDue: the Fincra worker never
+// picks the push up (down, or its queue misrouted). Raising the same
+// prompt again does not remind the payer again; once it has gone
+// unanswered for an hour each raise counts, so the attempts run out and
+// the subscription goes past due instead of looping.
+func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_WorkerDownEndsPastDue() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newMomoEnv(t, dep, momoOptions{prompts: true, maxAttempts: 2})
+		e.rail.setWorkerDown(true)
+
+		first := e.run(t)
+		assert.Equal(t, "charge_not_approved", first.Reason)
+		e.events.waitFor(t, models.SubscriptionEventPaymentFailed, 1)
+		for range 4 {
+			e.retryDue(t)
+			e.run(t) // a renew callback raising the same prompt again
+		}
+		assert.Equal(t, 1, attemptsOf(t, e.current(t)), "the same prompt is the same attempt")
+		time.Sleep(10 * eventPoll)
+		assert.Len(t, e.events.ofType(models.SubscriptionEventPaymentFailed), 1, "no reminder per re-raise")
+
+		e.ageLastPrompt(t)
+		e.retryDue(t)
+		counted := e.run(t)
+		assert.Equal(t, "charge_not_approved", counted.Reason)
+		assert.Equal(t, 2, attemptsOf(t, e.current(t)), "an unanswered prompt's raise counts after an hour")
+		e.events.waitFor(t, models.SubscriptionEventPaymentFailed, 2)
+
+		last := e.run(t)
+		assert.Equal(t, "past_due", last.Action)
+		e.events.waitFor(t, models.SubscriptionEventPastDue, 1)
+		after := e.run(t)
+		assert.Equal(t, "max_attempts", after.Reason)
+		assert.Equal(t, 1, e.rail.raised(), "one prompt, only ever raised again")
+		assert.Equal(t, 0, e.rail.chargeCalls(), "Fincra never received it")
+	})
+}
+
+// TestMobileMoneyRenewal_ConcurrentRunsRaiseOnePrompt: renew runs that
+// meet on one subscription's retry slot (the renewal invoice already
+// issued by an earlier pay-link attempt) push the phone once: a run that
+// finds another run's attempt recorded raises nothing.
+func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_ConcurrentRunsRaiseOnePrompt() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newMomoEnv(t, dep, momoOptions{prompts: false})
+		e.run(t) // attempt 1: pay link, the renewal invoice is issued
+		require.Equal(t, 0, e.rail.raised())
+		e.retryDue(t)
+		renewals := e.withPrompts(true)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				<-start
+				_, _ = renewals.ProcessSubscription(e.ctx, e.sub.GetID())
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		assert.Equal(t, 1, e.rail.raised(), "one prompt for the renewal")
+		assert.Equal(t, 1, e.rail.chargeCalls(), "one push")
+		assert.Equal(t, 2, attemptsOf(t, e.current(t)), "one attempt recorded for the slot")
 	})
 }

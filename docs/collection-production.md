@@ -317,9 +317,15 @@ uses it to renew a subscription that was paid by mobile money:
      push stays awaited: a late approval is recorded by the next run (never
      pushed twice), a late decline lets the next slot push again, and a last
      attempt is checked hourly for up to 72 hours before past due.
-   - the push never reached Fincra (lost publish) → not a decline; the next
-     run raises the same prompt, which the payment service sends on
-     (Fincra charges a prompt id once).
+   - the push never reached Fincra (lost publish, Fincra worker down or
+     its queue misrouted) → not a decline; later runs raise the same prompt,
+     which the payment service sends on (Fincra charges a prompt id once),
+     without a second reminder. Once it has gone unanswered for an hour,
+     each further raise counts as an attempt (one reminder per retry slot),
+     so the attempts run out and the subscription goes past due instead of
+     looping. The same holds for a saved-card prompt.
+   - two renew runs at once on one subscription raise one prompt: the
+     attempt is recorded only if no other run recorded one meanwhile.
 4. **Falls back to the pay link** (`payment_failed`, `no_saved_instrument`, as
    before) when the switch is off, the subscription has no mobile money
    number, or the renewal invoice is in another currency than the number

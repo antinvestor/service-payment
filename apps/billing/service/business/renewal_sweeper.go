@@ -427,31 +427,58 @@ func (s *renewalProcessor) processOne(
 		attemptPrompt = ""
 	}
 
+	// Raising the same prompt again is the same attempt, until it has gone
+	// unanswered for unansweredPromptLimit (its integration is down or
+	// misrouted): each raise after that counts, so the attempts run out
+	// and the subscription goes past due instead of looping.
+	counted := prior != priorNotRaised || inst == nil || promptAge(promptID) > unansweredPromptLimit
+	// What this run read: a run that finds them changed lost a race with
+	// another run on the same subscription, and must not raise a second
+	// prompt (a second PIN push).
+	readPrompt, _ := sub.Data[models.SubDataLastRenewPromptID].(string)
+	readAttempts := renewAttemptCount(sub.Data)
+	readError, _ := sub.Data[models.SubDataLastRenewError].(string)
+
 	// Record the attempt only while the period is still unpaid: a
 	// ConfirmPayment that settled this invoice meanwhile has advanced the
 	// period and cleared the counters, which a stale write must not undo.
 	attempts := 0
+	raced := false
 	_, recorded, recErr := s.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		raced = false
 		if periodCoversInvoice(cur, invoice) {
 			return nil
 		}
-		attempts = renewAttemptCount(cur.Data)
-		if prior != priorNotRaised {
-			// Raising the same prompt again is the same attempt.
+		if curPrompt, _ := cur.Data[models.SubDataLastRenewPromptID].(string); curPrompt != readPrompt ||
+			renewAttemptCount(cur.Data) != readAttempts {
+			raced = true
+			return nil
+		}
+		attempts = readAttempts
+		if counted {
 			attempts++
 		}
-		return map[string]any{
+		patch := map[string]any{
 			models.SubDataLastRenewAttemptAt: now.Format(time.RFC3339),
 			models.SubDataRenewAttemptCount:  attempts,
 			models.SubDataLastRenewInvoiceID: invoice.GetID(),
 			models.SubDataRenewPeriodKey:     periodKey,
 			models.SubDataLastRenewPromptID:  attemptPrompt,
-			// Set again only if this attempt fails.
-			models.SubDataLastRenewError: "",
 		}
+		if counted {
+			// Set again only if this attempt fails.
+			patch[models.SubDataLastRenewError] = ""
+		}
+		return patch
 	})
 	if recErr != nil {
 		return fmt.Errorf("record renewal attempt: %w", recErr)
+	}
+	if raced {
+		out.waiting = string(priorInFlight)
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).
+			Info("renewal: another run is attempting this renewal; not raising a second prompt")
+		return nil
 	}
 	if !recorded {
 		out.collected = true // paid while this run was in flight
@@ -499,10 +526,11 @@ func (s *renewalProcessor) processOne(
 		if !errors.Is(waitErr, ErrCOFChargePending) {
 			return waitErr
 		}
-		if inst.IsMobileMoney() {
+		if inst.IsMobileMoney() && (counted || readError != renewNotApproved) {
 			// The payer has not entered the PIN in time: send the pay link
-			// now. The push is still awaited, so a late approval is
-			// recorded by the next run and never charged again.
+			// now (once per attempt: raising the same push again does not
+			// remind again). The push is still awaited, so a late
+			// approval is recorded by the next run and never charged again.
 			out.waiting = renewNotApproved
 			s.notifyPaymentFailed(ctx, sub, invoice, renewNotApproved)
 		}
@@ -564,6 +592,13 @@ const (
 // awaitAttemptLimit bounds how long the last allowed attempt is awaited.
 const awaitAttemptLimit = 72 * time.Hour
 
+// unansweredPromptLimit bounds how long a prompt its integration never
+// answered (still QUEUED, or never stored) is raised again as the same
+// attempt. An integration answers within seconds; past this its worker is
+// down or the route misrouted, and each further raise counts as an
+// attempt (the last one ends past due).
+const unansweredPromptLimit = time.Hour
+
 // definiteRefusal reports a CollectSaved error that means nothing was raised:
 // the request was refused as it stands (no route, bad instrument, …). Any
 // other error may have reached the payment service.
@@ -594,13 +629,20 @@ func (s *renewalProcessor) priorAttempt(
 	if s.collector == nil || lastPrompt == "" || lastInvoice != invoice.GetID() {
 		return util.IDString(), priorNone
 	}
+	lastAllowed := renewAttemptCount(sub.Data) >= s.cfg.MaxAttempts
 	st, err := s.collector.PollPromptStatus(ctx, lastPrompt)
 	switch {
 	case connect.CodeOf(err) == connect.CodeNotFound:
+		if lastAllowed && promptAge(lastPrompt) > unansweredPromptLimit {
+			return lastPrompt, priorStale
+		}
 		return lastPrompt, priorNotRaised
 	case err != nil:
 		util.Log(ctx).WithError(err).WithField("prompt_id", lastPrompt).
 			Warn("renewal: cannot read the previous saved-card attempt")
+		if lastAllowed && promptAge(lastPrompt) > awaitAttemptLimit {
+			return lastPrompt, priorStale
+		}
 		return lastPrompt, priorUnknown
 	case st == commonv1.STATUS_SUCCESSFUL:
 		return lastPrompt, priorPaid
@@ -610,8 +652,11 @@ func (s *renewalProcessor) priorAttempt(
 	case st == commonv1.STATUS_QUEUED || st == commonv1.STATUS_UNKNOWN:
 		// Its integration never answered (its publish failed, or the
 		// message expired): raise the same prompt again, which the payment
-		// service sends on for a saved-card charge (charged at most once
-		// per prompt id).
+		// service sends on for an off-session charge (charged at most once
+		// per prompt id). The last allowed attempt is not raised forever.
+		if lastAllowed && promptAge(lastPrompt) > unansweredPromptLimit {
+			return lastPrompt, priorStale
+		}
 		return lastPrompt, priorNotRaised
 	case renewAttemptCount(sub.Data) >= s.cfg.MaxAttempts && promptAge(lastPrompt) > awaitAttemptLimit:
 		return lastPrompt, priorStale

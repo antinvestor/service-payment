@@ -24,6 +24,7 @@ import (
 
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/fincratest"
+	"github.com/antinvestor/service-payments/pkg/useragent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,6 +175,26 @@ func TestRequestHeaders(t *testing.T) {
 	assert.Equal(t, "sk", got.Get("api-key"))
 	assert.Equal(t, "pk", got.Get("x-pub-key"))
 	assert.Equal(t, "biz", got.Get("x-business-id"))
+	assert.Equal(t, useragent.String(), got.Get("User-Agent"),
+		"Fincra's edge refuses Go's default agent; the service names itself")
+}
+
+func TestRetriesNameTheServiceToo(t *testing.T) {
+	var agents []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agents = append(agents, r.Header.Get("User-Agent"))
+		if len(agents) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+	}))
+	defer ts.Close()
+
+	creds := &client.Credentials{BaseURL: ts.URL, SecretKey: "sk"}
+	_, err := client.NewClient().ListProviders(context.Background(), creds, "KE", "KES", client.PaymentDestinationMobileMoney)
+	require.NoError(t, err)
+	assert.Equal(t, []string{useragent.String(), useragent.String()}, agents)
 }
 
 func TestFlexibleDecoding(t *testing.T) {

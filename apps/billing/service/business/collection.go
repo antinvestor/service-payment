@@ -108,31 +108,23 @@ type CollectionBusiness interface {
 	CancelSubscription(ctx context.Context, subscriptionID string) (*CancelSubscriptionResult, error)
 }
 
-// CollectionLedgerAccounts holds optional ledger account IDs for cash capture.
-type CollectionLedgerAccounts struct {
-	CashAccountID string
-	ARAccountID   string
-}
-
 type collectionBusiness struct {
-	checkout       CheckoutIntegration
-	invoiceEng     InvoiceEngine
-	invoiceRepo    repository.InvoiceRepository
-	subBiz         SubscriptionBusiness
-	planRepo       repository.PlanRepository
-	versionRepo    repository.CatalogVersionRepository
-	compRepo       repository.ComponentRepository
-	runRepo        repository.BillingRunRepository
-	pricing        *PricingEngine
-	ledger         LedgerIntegration
-	ledgerAccounts CollectionLedgerAccounts
-	instruments    InstrumentSource    // optional — pins COF on first settle
-	scheduler      RenewalScheduler    // optional — per-sub Trustage renew
-	settleSched    SettlementScheduler // optional — per-invoice Trustage settle
-	refundWatch    time.Duration       // optional — refund checks on paid subscription invoices
-	providerSubs   PolarSubscriptionBusiness
-	commands       ProviderCommandPublisher
-	obs            *observability.Metrics
+	checkout     CheckoutIntegration
+	invoiceEng   InvoiceEngine
+	invoiceRepo  repository.InvoiceRepository
+	subBiz       SubscriptionBusiness
+	planRepo     repository.PlanRepository
+	versionRepo  repository.CatalogVersionRepository
+	compRepo     repository.ComponentRepository
+	runRepo      repository.BillingRunRepository
+	pricing      *PricingEngine
+	instruments  InstrumentSource    // optional — pins COF on first settle
+	scheduler    RenewalScheduler    // optional — per-sub Trustage renew
+	settleSched  SettlementScheduler // optional — per-invoice Trustage settle
+	refundWatch  time.Duration       // optional — refund checks on paid subscription invoices
+	providerSubs PolarSubscriptionBusiness
+	commands     ProviderCommandPublisher
+	obs          *observability.Metrics
 }
 
 // CollectionOptions are optional deps for NewCollectionBusiness.
@@ -151,7 +143,6 @@ type CollectionOptions struct {
 }
 
 // NewCollectionBusiness constructs the simplified collection orchestrator.
-// ledger and ledgerAccounts may be nil/empty — cash posting is then skipped.
 // instruments may be nil — then ConfirmPayment skips COF pin (renewals fall back to profile).
 //
 // Optional trailing args: InstrumentSource and/or CollectionOptions.
@@ -165,8 +156,6 @@ func NewCollectionBusiness(
 	compRepo repository.ComponentRepository,
 	runRepo repository.BillingRunRepository,
 	pricing *PricingEngine,
-	ledger LedgerIntegration,
-	ledgerAccounts CollectionLedgerAccounts,
 	optional ...any,
 ) CollectionBusiness {
 	var inst InstrumentSource
@@ -209,24 +198,22 @@ func NewCollectionBusiness(
 		}
 	}
 	return &collectionBusiness{
-		checkout:       checkout,
-		invoiceEng:     invoiceEng,
-		invoiceRepo:    invoiceRepo,
-		subBiz:         subBiz,
-		planRepo:       planRepo,
-		versionRepo:    versionRepo,
-		instruments:    inst,
-		scheduler:      sched,
-		settleSched:    settleSched,
-		refundWatch:    refundWatch,
-		providerSubs:   providerSubs,
-		commands:       commands,
-		compRepo:       compRepo,
-		runRepo:        runRepo,
-		pricing:        pricing,
-		ledger:         ledger,
-		ledgerAccounts: ledgerAccounts,
-		obs:            observability.NewMetrics(),
+		checkout:     checkout,
+		invoiceEng:   invoiceEng,
+		invoiceRepo:  invoiceRepo,
+		subBiz:       subBiz,
+		planRepo:     planRepo,
+		versionRepo:  versionRepo,
+		instruments:  inst,
+		scheduler:    sched,
+		settleSched:  settleSched,
+		refundWatch:  refundWatch,
+		providerSubs: providerSubs,
+		commands:     commands,
+		compRepo:     compRepo,
+		runRepo:      runRepo,
+		pricing:      pricing,
+		obs:          observability.NewMetrics(),
 	}
 }
 
@@ -271,7 +258,6 @@ func (b *collectionBusiness) CollectPayment(
 		if err != nil {
 			return nil, err
 		}
-		b.postCashIfNeeded(ctx, invoice)
 		if actErr := b.activateSubscriptionIfPending(ctx, invoice.SubscriptionID); actErr != nil {
 			return nil, actErr
 		}
@@ -434,15 +420,14 @@ func (b *collectionBusiness) ConfirmPayment(
 		return b.confirmProviderSubscription(ctx, state)
 	}
 
-	// SettleFromCheckout is idempotent. Cash ledger posting is gated by
-	// invoice.Data["ledgerPaymentTxnId"] so repeat confirms are safe.
+	// SettleFromCheckout is idempotent. The money itself is posted to the
+	// ledger by the payment service, from the prompt that collected it.
 	invoice, err := b.checkout.SettleFromCheckout(ctx, sessionRef)
 	if err != nil {
 		return nil, err
 	}
 
 	if invoice.State == models.InvoiceStatePaid {
-		b.postCashIfNeeded(ctx, invoice)
 		// Paid → no more settlement polls; a watched subscription invoice
 		// keeps its one-shot for refund checks instead.
 		if b.settleSched != nil {
@@ -597,41 +582,6 @@ func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 		return nil, false
 	}
 	return fresh, pinned
-}
-
-// postCashIfNeeded posts Debit Cash / Credit AR once per invoice.
-// Uses invoice.Data["ledgerPaymentTxnId"] as an idempotency marker.
-func (b *collectionBusiness) postCashIfNeeded(ctx context.Context, invoice *models.Invoice) {
-	if b.ledger == nil {
-		return
-	}
-	if invoice.Data != nil {
-		if _, ok := invoice.Data["ledgerPaymentTxnId"]; ok {
-			return // already posted
-		}
-	}
-	txnID, err := b.ledger.PostPaymentToLedger(
-		ctx, invoice, b.ledgerAccounts.CashAccountID, b.ledgerAccounts.ARAccountID,
-	)
-	if err != nil {
-		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
-			Warn("could not post payment to ledger")
-		return
-	}
-	if txnID == "" {
-		return
-	}
-	fresh, getErr := b.invoiceRepo.GetByID(ctx, invoice.GetID())
-	if getErr != nil {
-		return
-	}
-	if fresh.Data == nil {
-		fresh.Data = make(data.JSONMap)
-	}
-	fresh.Data["ledgerPaymentTxnId"] = txnID
-	if _, updateErr := b.invoiceRepo.Update(ctx, fresh); updateErr != nil {
-		util.Log(ctx).WithError(updateErr).Warn("could not persist ledger payment txn id")
-	}
 }
 
 // planCurrency is SubscriptionCurrency for StartSubscription.

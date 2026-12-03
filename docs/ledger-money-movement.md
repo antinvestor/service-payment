@@ -169,8 +169,8 @@ and the core's receipt are different transactions in different accounts.
    decision 10.1 (suspense → revenue / VAT payable, posted by the core) is
    the same bridge, and the two should land together.
 2. **One currency per day.** A day whose items mix currencies fails
-   (`sumDay`) and is retried for 7 days, then dropped. Those sales never
-   reach the shop book. The fix is one transaction per currency per day,
+   (`sumDay`) on every retry. Retries stop once the day ages out of the
+   roughly 8-day retry window. Those sales never reach the shop book. The fix is one transaction per currency per day,
    with currency-specific accounts.
 3. **`AlreadyExists` treated as posted.** On `AlreadyExists`, commerce
    records the posting as done. The ledger returns `AlreadyExists` only for

@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -409,7 +410,7 @@ func (e *invoiceEngine) RecordPayment(
 	if err != nil {
 		return nil, nil, err
 	}
-	if receipt != nil {
+	if receipt != nil && deliversDocuments(result) {
 		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
 	}
 	return result, receipt, nil
@@ -449,7 +450,9 @@ func (e *invoiceEngine) IssueCreditNote(
 	if err != nil {
 		return nil, nil, err
 	}
-	RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
+	if deliversDocuments(result) {
+		RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
+	}
 	return cn, result, nil
 }
 
@@ -470,9 +473,48 @@ func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) 
 }
 
 // deliverInvoice queues an issued invoice for delivery when its creator
-// asked for it (product invoices created with deliver = true).
+// asked for it (product invoices created with deliver = true), unless the
+// creator asked for its receipts and credit notes only
+// (data.deliver_invoice = false: a sale paid at once, whose customer gets
+// the receipt; the invoice stays on its hosted page).
 func (e *invoiceEngine) deliverInvoice(ctx context.Context, inv *models.Invoice) {
-	if want, _ := inv.Data[InvoiceDataDeliver].(bool); want && inv.State != models.InvoiceStateDraft {
-		RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
+	if want, _ := inv.Data[InvoiceDataDeliver].(bool); !want || inv.State == models.InvoiceStateDraft || !deliversInvoice(inv) {
+		return
+	}
+	RequestDelivery(ctx, e.events, DocumentKindInvoice, &inv.BaseModel, inv.GetID())
+}
+
+// deliversDocuments reports whether billing sends an invoice's receipts
+// and credit notes to the customer. A
+// product's invoice follows the deliver flag it was created with, false
+// by default: the product then tells its customer itself, and billing
+// sending too would duplicate every message. Receipts and credit notes of
+// billing's own invoices (subscriptions, renewals) are always delivered.
+func deliversDocuments(inv *models.Invoice) bool {
+	if inv == nil {
+		return false
+	}
+	if inv.SourceType == "" {
+		return true
+	}
+	want, _ := inv.Data[InvoiceDataDeliver].(bool)
+	return want
+}
+
+// InvoiceDataDeliverInvoice, set false in a product's CreateInvoice data,
+// keeps billing from sending the invoice itself while its receipts and
+// credit notes are still delivered (deliver = true).
+const InvoiceDataDeliverInvoice = "deliver_invoice"
+
+// deliversInvoice reports whether the invoice document itself is sent
+// (data.deliver_invoice is not false; a bool or the string "false").
+func deliversInvoice(inv *models.Invoice) bool {
+	switch v := inv.Data[InvoiceDataDeliverInvoice].(type) {
+	case bool:
+		return v
+	case string:
+		return !strings.EqualFold(strings.TrimSpace(v), "false")
+	default:
+		return true
 	}
 }

@@ -377,11 +377,19 @@ func (e *invoiceEngine) RecordPayment(
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
-	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
-		var txErr error
-		receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
-		return txErr
-	})
+	record := func() error {
+		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+			var txErr error
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now)
+			return txErr
+		})
+	}
+	// The same payment recorded at once on two invoices holds different
+	// invoice locks; the receipt's unique key stops the second, and a retry
+	// then finds the first receipt (or reports it is on another invoice).
+	if err = record(); isUniqueViolation(err) {
+		err = record()
+	}
 	if err != nil {
 		return nil, nil, err
 	}

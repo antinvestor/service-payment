@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/cockroachdb/apd/v3"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
@@ -139,8 +140,12 @@ func (e *invoiceEngine) CreateInvoice(
 	}
 	if existing, err := e.findBySource(ctx, in.SourceType, in.SourceRef); err != nil || existing != nil {
 		if err == nil && in.Issue && existing.State == models.InvoiceStateDraft {
-			// A retry that asks to issue what an earlier call left a draft.
-			existing, err = e.IssueInvoice(ctx, existing.GetID())
+			// A retry that asks to issue what an earlier call left a draft. A
+			// concurrent retry may issue it first: return the issued invoice.
+			id := existing.GetID()
+			if existing, err = e.IssueInvoice(ctx, id); errors.Is(err, apperrors.ErrInvoiceNotIssuable) {
+				existing, err = e.GetInvoice(ctx, id)
+			}
 		}
 		return existing, false, err
 	}

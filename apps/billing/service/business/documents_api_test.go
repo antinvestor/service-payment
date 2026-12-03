@@ -15,6 +15,7 @@
 package business_test
 
 import (
+	"errors"
 	"sync"
 	"testing"
 
@@ -327,5 +328,74 @@ func (ts *DocumentsSuite) TestDocumentsAPI_ReviewEdges() {
 		require.NoError(t, err)
 		_, _, err = env.engine.RecordPayment(env.ctx, b.GetID(), ev)
 		require.ErrorIs(t, err, business.ErrPaymentReceiptedElsewhere)
+	})
+}
+
+// TestDocumentsAPI_ConcurrentRetries: concurrent retries that issue a
+// draft all get the issued invoice, and one prompt-less session recorded
+// at once on two invoices is receipted on one only.
+func (ts *DocumentsSuite) TestDocumentsAPI_ConcurrentRetries() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newAPIEnv(t, dep, business.Issuer{})
+		req := orderRequest("ord-" + util.IDString())
+		req.Issue = false
+		_, err := env.server.CreateInvoice(env.ctx, req)
+		require.NoError(t, err)
+		req.Issue = true
+
+		const racers = 4
+		var wg sync.WaitGroup
+		states := make(chan billingv1.InvoiceState, racers)
+		errs := make(chan error, 2*racers)
+		for range racers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, cErr := env.server.CreateInvoice(env.ctx, req)
+				if cErr != nil {
+					errs <- cErr
+					return
+				}
+				states <- resp.GetData().GetState()
+			}()
+		}
+		wg.Wait()
+		close(states)
+		for s := range states {
+			assert.Equal(t, billingv1.InvoiceState_INVOICE_ISSUED, s)
+		}
+
+		a := env.issued(t, "5.00")
+		b := env.issued(t, "5.00")
+		five := money(t, "5")
+		ev := business.PaymentEvidence{Kind: "PAYMENT", CheckoutSessionRef: "sess-" + util.IDString(), Amount: &five}
+		results := make(chan error, 2)
+		for _, id := range []string{a.GetID(), b.GetID()} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _, rErr := env.engine.RecordPayment(env.ctx, id, ev)
+				results <- rErr
+			}()
+		}
+		wg.Wait()
+		close(results)
+		close(errs)
+		for e := range errs {
+			require.NoError(t, e)
+		}
+		ok, elsewhere := 0, 0
+		for rErr := range results {
+			switch {
+			case rErr == nil:
+				ok++
+			case errors.Is(rErr, business.ErrPaymentReceiptedElsewhere):
+				elsewhere++
+			default:
+				t.Fatalf("unexpected error: %v", rErr)
+			}
+		}
+		assert.Equal(t, 1, ok)
+		assert.Equal(t, 1, elsewhere)
 	})
 }

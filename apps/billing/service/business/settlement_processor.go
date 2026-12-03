@@ -33,7 +33,7 @@ type InvoiceSettleResult struct {
 	InvoiceID  string `json:"invoice_id"`
 	SessionRef string `json:"session_ref,omitempty"`
 	// settled | pending | skipped | exhausted | error, and for a paid
-	// subscription invoice under refund watch: watching | refunded.
+	// invoice under refund watch: watching | refunded.
 	Action       string `json:"action"`
 	Paid         bool   `json:"paid"`
 	Reason       string `json:"reason,omitempty"`
@@ -45,11 +45,13 @@ type InvoiceSettleResult struct {
 // Invoked only by Trustage: POST /_internal/billing/invoices/{id}/settle.
 // No bulk scan of invoices.
 //
-// Once a subscription invoice is paid, the same per-invoice one-shot keeps
-// firing every SettlementConfig.RefundWatchInterval until the end of the
-// invoice's period, and each fire checks the payment for a full refund
-// (SubscriptionRefundWatcher), so subscription.refunded needs no other
-// trigger.
+// Once an invoice is paid, the same per-invoice one-shot keeps firing for
+// refund checks (SubscriptionRefundWatcher): a subscription invoice every
+// SettlementConfig.RefundWatchInterval until the end of its period, a
+// product invoice at growing gaps until ProductRefundWatchWindow after
+// payment. Each fire turns new refunds into credit notes and, for a
+// subscription invoice, a full refund into subscription.refunded, so
+// neither needs another trigger.
 type SettlementProcessor interface {
 	ProcessInvoice(ctx context.Context, invoiceID string) (*InvoiceSettleResult, error)
 }

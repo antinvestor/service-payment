@@ -439,7 +439,6 @@ func TestIgnoredEvents(t *testing.T) {
 	for _, body := range []string{
 		`{"type":"PAYMENT_HANDLE","eventName":"PAYMENT_HANDLE_PAYABLE","resourceId":"h-1"}`,
 		`{"type":"SETTLEMENT","eventName":"SETTLEMENT_COMPLETED","resourceId":"s-1"}`,
-		`{"type":"SETTLEMENT","eventName":"SETTLEMENT_FAILED","resourceId":"s-1"}`,
 		`{"type":"VOIDAUTH","eventName":"VOIDAUTH_COMPLETED","resourceId":"v-1"}`,
 	} {
 		assert.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code, body)
@@ -525,6 +524,51 @@ func TestRefunds(t *testing.T) {
 		rf := h.srv.Refund(1000, client.TxnStatusCompleted)
 		body := `{"type":"REFUND","eventName":"REFUND_COMPLETED","resourceId":"` + rf.ID + `","payload":{}}`
 		assert.Equal(t, http.StatusUnprocessableEntity, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
+}
+
+// A settlement that fails or is cancelled after its payment was recorded
+// reverses the receipt: reported like a refund keyed by the settlement, so
+// a redelivery posts nothing more.
+func TestFailedSettlementReversesTheReceipt(t *testing.T) {
+	for _, tt := range []struct{ event, status string }{
+		{"SETTLEMENT_FAILED", client.TxnStatusFailed},
+		{"SETTLEMENT_CANCELLED", client.TxnStatusCancelled},
+	} {
+		t.Run(tt.event, func(t *testing.T) {
+			h := newHarness(t)
+			h.payment.settled = commonv1.STATUS_SUCCESSFUL
+			p := h.pay(t, promptID, "SCtok0000000001")
+			h.srv.SetSettlementStatus(p.ID, tt.status)
+			body := `{"type":"SETTLEMENT","eventName":"` + tt.event + `","resourceId":"` + p.ID + `"}`
+
+			rr := h.post(t, target, body, signed(body))
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			updates := h.payment.recorded()
+			require.Len(t, updates, 1)
+			assert.Equal(t, promptID, updates[0].GetId())
+			assert.Equal(t, commonv1.STATUS_SUCCESSFUL, updates[0].GetStatus(), "reported on the settled prompt")
+			ex := updates[0].GetExtras().AsMap()
+			assert.Equal(t, "settlement:"+p.ID, ex[collection.ExtraRefundID])
+			assert.Equal(t, "10.00", ex[collection.ExtraRefundAmount])
+			assert.Equal(t, "USD", ex[collection.ExtraRefundCurrency])
+			assert.Equal(t, collection.RefundReasonReversal, ex[collection.ExtraRefundReason])
+		})
+	}
+	t.Run("an event ahead of the API is retried", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
+		p := h.pay(t, promptID, "SCtok0000000001")
+		body := `{"type":"SETTLEMENT","eventName":"SETTLEMENT_FAILED","resourceId":"` + p.ID + `"}`
+		assert.Equal(t, http.StatusServiceUnavailable, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
+	t.Run("an unknown settlement is refused", func(t *testing.T) {
+		h := newHarness(t)
+		body := `{"type":"SETTLEMENT","eventName":"SETTLEMENT_FAILED","resourceId":"s-1"}`
+		assert.Equal(t, http.StatusNotFound, h.post(t, target, body, signed(body)).Code)
 		assert.Empty(t, h.payment.recorded())
 	})
 }

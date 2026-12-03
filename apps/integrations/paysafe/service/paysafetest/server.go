@@ -175,6 +175,16 @@ func (s *Server) Refund(amount int64, status string) *client.Refund {
 	return r
 }
 
+// SetSettlementStatus moves the settlement of payment id to status (a
+// capture that failed or was cancelled after the payment completed).
+func (s *Server) SetSettlementStatus(id, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.payments[id]; ok && len(p.Settlements) > 0 {
+		p.Settlements[0].Status = status
+	}
+}
+
 // SavedHandles is the number of multi-use handles kept on file.
 func (s *Server) SavedHandles() int {
 	s.mu.Lock()

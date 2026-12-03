@@ -75,8 +75,10 @@ type Receipt struct {
 	// PromptID is the payment that paid it; for a prompt-collected payment
 	// the payment core's payment id is the prompt id. One receipt per
 	// payment: unique when set (prompt ids are globally unique).
-	PromptID           string `gorm:"type:varchar(100);not null;default:'';uniqueIndex:uidx_receipts_prompt,where:prompt_id <> ''" json:"prompt_id"`
-	CheckoutSessionRef string `gorm:"type:varchar(100);not null;default:''"                                                        json:"checkout_session_ref"`
+	PromptID string `gorm:"type:varchar(100);not null;default:'';uniqueIndex:uidx_receipts_prompt,where:prompt_id <> ''" json:"prompt_id"`
+	// CheckoutSessionRef keys a payment that names no prompt: one session
+	// pays once, so it is unique among such receipts.
+	CheckoutSessionRef string `gorm:"type:varchar(100);not null;default:'';uniqueIndex:uidx_receipts_session,where:prompt_id = '' AND checkout_session_ref <> ''" json:"checkout_session_ref"`
 	// Reference is the caller's idempotency key for a recorded payment,
 	// unique per invoice when set.
 	Reference     string       `gorm:"type:varchar(100);not null;default:'';uniqueIndex:uidx_receipts_reference,priority:2,where:reference <> ''" json:"reference"`

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -32,6 +33,10 @@ import (
 // Errors of product invoice creation.
 var (
 	ErrInvalidInvoice = errors.New("invalid invoice")
+	// ErrAmountNotRepresentable: an amount has more decimals than its
+	// currency's minor unit allows (cents sent for UGX). Billing never
+	// rounds a caller's amount; the caller sends major units.
+	ErrAmountNotRepresentable = errors.New("amount has more decimals than the currency allows")
 )
 
 // InvoiceLineInput is one line of a product invoice.
@@ -63,11 +68,32 @@ type CreateInvoiceInput struct {
 	Deliver          bool
 	AllowPartPayment bool
 	Data             data.JSONMap
+	// Anonymous is the customer of a sale with no profile or contact (a
+	// walk-in or back-office sale), named on the documents only. The
+	// handler admits it for issuer staff (payment_record); such an invoice
+	// is never delivered.
+	Anonymous *AnonymousCustomer
+}
+
+// AnonymousCustomer names a customer billing cannot reach.
+type AnonymousCustomer struct {
+	Name      string
+	Reference string
 }
 
 // Invoice data keys set by CreateInvoice.
 const (
 	InvoiceDataDeliver = "deliver"
+	// InvoiceDataCustomerName / InvoiceDataCustomerReference name an
+	// anonymous customer; issue copies them into the customer snapshot.
+	InvoiceDataCustomerName      = "customerName"
+	InvoiceDataCustomerReference = "customerReference"
+)
+
+// Anonymous customer field limits.
+const (
+	anonymousNameMax      = 200
+	anonymousReferenceMax = 100
 )
 
 // roundToCurrency rounds d half-up to the currency's minor unit.
@@ -83,6 +109,21 @@ func roundToCurrency(d decimalx.Decimal, currency string) decimalx.Decimal {
 		return d
 	}
 	return r
+}
+
+// representable reports whether d is a whole number of the currency's
+// minor unit (ISO 4217 exponent: 2 for KES, 0 for UGX).
+func representable(d decimalx.Decimal, currency string) bool {
+	return roundToCurrency(d, currency).Equal(d)
+}
+
+// requireRepresentable refuses an amount the currency cannot carry.
+func requireRepresentable(what string, d decimalx.Decimal, currency string) error {
+	if representable(d, currency) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s %s %s has more than %d decimal places; send amounts in major units of %s",
+		ErrAmountNotRepresentable, what, d.String(), currency, moneyx.Decimals(currency), currency)
 }
 
 // pricedLine is a line with its amounts worked out.
@@ -103,8 +144,16 @@ func priceLine(in InvoiceLineInput, currency string) (pricedLine, error) {
 		in.TaxRate.IsNegative() || in.TaxRate.GreaterThan(hundred) {
 		return pricedLine{}, fmt.Errorf("%w: line %q", ErrInvalidInvoice, in.Description)
 	}
+	// Prices are taken as sent: a price or discount the currency cannot
+	// carry is refused, not rounded. Amounts billing works out (quantity x
+	// price, tax) are rounded half-up to the currency.
+	if err := requireRepresentable("unit price of line "+strconv.Quote(in.Description), in.UnitPrice, currency); err != nil {
+		return pricedLine{}, err
+	}
+	if err := requireRepresentable("discount of line "+strconv.Quote(in.Description), in.Discount, currency); err != nil {
+		return pricedLine{}, err
+	}
 	amount := roundToCurrency(in.Quantity.Mul(in.UnitPrice), currency)
-	in.Discount = roundToCurrency(in.Discount, currency)
 	net := amount.Sub(in.Discount)
 	if net.IsNegative() {
 		return pricedLine{}, fmt.Errorf("%w: discount exceeds line %q", ErrInvalidInvoice, in.Description)
@@ -134,9 +183,15 @@ func (e *invoiceEngine) CreateInvoice(
 	in.SourceType = strings.TrimSpace(in.SourceType)
 	in.SourceRef = strings.TrimSpace(in.SourceRef)
 	in.Currency = strings.ToUpper(strings.TrimSpace(in.Currency))
+	in.ProfileID = strings.TrimSpace(in.ProfileID)
+	in.ContactID = strings.TrimSpace(in.ContactID)
 	if in.SourceType == "" || in.SourceRef == "" || len(in.Currency) != 3 || len(in.Lines) == 0 ||
-		in.PaymentTermsDays < 0 || (in.ProfileID == "" && in.ContactID == "") {
-		return nil, false, fmt.Errorf("%w: source, currency, customer and lines are required", ErrInvalidInvoice)
+		in.PaymentTermsDays < 0 {
+		return nil, false, fmt.Errorf("%w: source, currency and lines are required", ErrInvalidInvoice)
+	}
+	anonymous, err := anonymousCustomer(in)
+	if err != nil {
+		return nil, false, err
 	}
 	if existing, err := e.findBySource(ctx, in.SourceType, in.SourceRef); err != nil || existing != nil {
 		if err == nil && in.Issue && existing.State == models.InvoiceStateDraft {
@@ -172,6 +227,16 @@ func (e *invoiceEngine) CreateInvoice(
 		invData = data.JSONMap{}
 	}
 	invData[InvoiceDataDeliver] = in.Deliver
+	if anonymous != nil {
+		// Nobody to deliver to: the issuer hands the documents over.
+		invData[InvoiceDataDeliver] = false
+		if anonymous.Name != "" {
+			invData[InvoiceDataCustomerName] = anonymous.Name
+		}
+		if anonymous.Reference != "" {
+			invData[InvoiceDataCustomerReference] = anonymous.Reference
+		}
+	}
 	inv := &models.Invoice{
 		ProfileID:        in.ProfileID,
 		ContactID:        in.ContactID,
@@ -197,7 +262,7 @@ func (e *invoiceEngine) CreateInvoice(
 	if in.Issue {
 		issuer = e.issuers.Issuer(ctx, inv.PartitionID)
 	}
-	err := e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(inv).Error; err != nil {
 			return err
 		}
@@ -248,6 +313,26 @@ func (e *invoiceEngine) CreateInvoice(
 	}
 	e.deliverInvoice(ctx, created)
 	return created, true, nil
+}
+
+// anonymousCustomer validates the customer of in: a profile or contact,
+// else an anonymous customer with a name or a reference (nil when the
+// customer is reachable).
+func anonymousCustomer(in CreateInvoiceInput) (*AnonymousCustomer, error) {
+	if in.ProfileID != "" || in.ContactID != "" {
+		return nil, nil
+	}
+	if in.Anonymous == nil {
+		return nil, fmt.Errorf("%w: a profile, a contact or an anonymous customer is required", ErrInvalidInvoice)
+	}
+	a := &AnonymousCustomer{Name: strings.TrimSpace(in.Anonymous.Name), Reference: strings.TrimSpace(in.Anonymous.Reference)}
+	if a.Name == "" && a.Reference == "" {
+		return nil, fmt.Errorf("%w: an anonymous customer needs a name or a reference", ErrInvalidInvoice)
+	}
+	if len([]rune(a.Name)) > anonymousNameMax || len([]rune(a.Reference)) > anonymousReferenceMax {
+		return nil, fmt.Errorf("%w: anonymous customer name or reference too long", ErrInvalidInvoice)
+	}
+	return a, nil
 }
 
 func (e *invoiceEngine) findBySource(ctx context.Context, sourceType, sourceRef string) (*models.Invoice, error) {

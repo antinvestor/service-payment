@@ -130,6 +130,20 @@ type BillingServer struct {
 	CreditNoteSearch repository.CreditNoteRepository
 	// Documents gives documents their hosted links (nil: no links).
 	Documents *business.DocumentService
+	// Functions checks a caller's functional permission inside a method
+	// (an anonymous-customer invoice needs payment_record). nil: refused.
+	Functions FunctionChecker
+}
+
+// FunctionChecker checks one functional permission of the caller in ctx
+// (frame's authorizer.FunctionChecker).
+type FunctionChecker interface {
+	Check(ctx context.Context, permission string) error
+}
+
+// WithFunctionChecker lets methods check permissions beyond their own.
+func WithFunctionChecker(c FunctionChecker) BillingServerOption {
+	return func(s *BillingServer) { s.Functions = c }
 }
 
 // WithDocumentService adds hosted document links to API responses.

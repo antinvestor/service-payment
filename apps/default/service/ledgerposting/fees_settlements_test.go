@@ -222,7 +222,7 @@ func (s *postingSuite) TestRefundOfALegacyReceipt_StaysInOperator() {
 func (s *postingSuite) outboundPayment(env *paymentEnv, tenantID, partitionID, currency string, units int64) *pmodels.Payment {
 	owner := partitionMember(env.ctx, tenantID, partitionID)
 	amount := decimalx.NewFromInt64(units)
-	payment := &pmodels.Payment{Amount: &amount, Currency: currency, OutBound: true, RouteID: "fincra",
+	payment := &pmodels.Payment{Amount: &amount, Currency: currency, OutBound: true, RouteID: util.IDString(),
 		Extra: data.JSONMap{}}
 	payment.GenID(owner)
 	s.Require().NoError(env.payments.Create(owner, payment))
@@ -346,14 +346,75 @@ func (s *postingSuite) TestSettlement_RefusesCallersAndReportsThatCannotPost() {
 	})
 	s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "a settlement names its partition")
 
-	// An id without the provider prefix, and a fee that eats the whole
-	// settlement, are recorded but never posted.
+	// Reports that could never post are refused when made, so a corrected
+	// resend under the same id is not ignored as already settled.
 	bare := "wd-" + util.RandomAlphaNumericString(6)
-	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, bare, commonv1.STATUS_SUCCESSFUL,
-		settlementReport("fincra", bare, "100", "", time.Time{})))
 	allFee := "fincra:wd-" + util.RandomAlphaNumericString(6)
+	for id, bad := range map[string]data.JSONMap{
+		bare:   settlementReport("fincra", bare, "100", "", time.Time{}),
+		allFee: settlementReport("fincra", allFee, "100", "100", time.Time{}),
+		id:     settlementReport("Fincra", id, "100", "", time.Time{}),
+	} {
+		err = s.statusUpdate(env, tenantA, partitionA, id, commonv1.STATUS_SUCCESSFUL, bad)
+		s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "%s: %v", id, err)
+	}
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, allFee, commonv1.STATUS_SUCCESSFUL,
-		settlementReport("fincra", allFee, "100", "100", time.Time{})))
+		settlementReport("fincra", allFee, "100", "1", time.Time{})))
+	s.requireTransaction(l, tenantA, partitionA, "settlement/"+allFee)
 	s.requireNoTransaction(l, tenantA, partitionA, "settlement/"+bare)
-	s.requireNoTransaction(l, tenantA, partitionA, "settlement/"+allFee)
+}
+
+// A fee posted before its receipt, on reports naming no provider, lands in
+// the clearing account the receipt then uses (the prompt's route).
+func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
+	l := s.startLedger()
+	env := s.startPayment(l)
+	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(100))
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
+	early := &pmodels.Status{
+		EntityID: prompt.ID, EntityType: collection.EntityTypeFee,
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+		Extra: data.JSONMap{
+			collection.ExtraFeeOf: "prompt", collection.ExtraFeeAmount: "4", collection.ExtraFeeCurrency: "KES",
+		},
+	}
+	early.GenID(caller)
+	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, early))
+	fee := s.requireTransaction(l, tenantA, partitionA, prompt.ID+"/fee/collection")
+
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
+		data.JSONMap{"entity_type": "prompt"}))
+	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
+	clearing := s.receiptClearing(l, partitionA, prompt.ID, "KES")
+	s.Equal(s.accountID(partitionA, "clr_fincra", "KES"), clearing)
+	accounts := map[string]bool{}
+	for _, e := range fee.GetEntries() {
+		accounts[e.GetAccountId()] = e.GetCredit()
+	}
+	s.True(accounts[clearing], "the fee credits the receipt's clearing account: %v", accounts)
+	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(96))
+
+	// A fee report the ledger could never post is refused when made.
+	err := s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
+		fincraSuccess(data.JSONMap{collection.ExtraFeeAmount: "lots", collection.ExtraFeeCurrency: "KES"}))
+	s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+// A payout whose status names no provider posts to operator (a payment's
+// route is a route record id, not a provider).
+func (s *postingSuite) TestPayout_WithoutAProviderPostsToOperator() {
+	l := s.startLedger()
+	env := s.startPayment(l)
+	payout := s.outboundPayment(env, tenantA, partitionA, "KES", 40)
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, payout.GetID(), commonv1.STATUS_SUCCESSFUL,
+		data.JSONMap{"entity_type": "payment"}))
+	txn := s.requireTransaction(l, tenantA, partitionA, payout.GetID()+"/payout")
+	operator := s.accountID(partitionA, ledgerposting.AccountMobileOperator, "KES")
+	credited := ""
+	for _, e := range txn.GetEntries() {
+		if e.GetCredit() {
+			credited = e.GetAccountId()
+		}
+	}
+	s.Equal(operator, credited)
 }

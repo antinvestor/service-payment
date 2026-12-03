@@ -510,17 +510,22 @@ func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
 	// The collecting integration reports a deposit into partition A.
 	caller := serviceCaller(env.ctx, tenantA, partitionA)
 	paymentID := util.IDString()
+	receiveExtra := data.JSONMap{"provider": "mpesa"}
 	_, err := env.pb.Receive(caller, &paymentv1.Payment{
 		Id:          paymentID,
 		ReferenceId: "MPESA-" + paymentID,
 		Route:       "mpesa",
 		Amount:      &commonv1.Money{CurrencyCode: "KES", Units: 1250, Nanos: 500_000_000},
 		Source:      &commonv1.ContactLink{ProfileName: "Achieng", Detail: "+254700000001"},
+		// A Receive receipt posts to operator whatever its extras name.
+		Extra: receiveExtra.ToProtoStruct(),
 	})
 	s.Require().NoError(err, "a payment is accepted whatever the ledger does")
 
 	s.requireStatus(l, paymentID, ledgerv1.TransactionStatus_PENDING)
 	s.requireReceipt(l, tenantA, partitionA, paymentID, "KES", decimalx.New(12505, -1))
+	s.Equal(s.accountID(partitionA, ledgerposting.AccountMobileOperator, "KES"),
+		s.receiptClearing(l, partitionA, paymentID, "KES"), "a Receive receipt debits operator")
 
 	s.Require().Eventually(func() bool {
 		p, getErr := env.payments.GetByID(partitionMember(env.ctx, tenantA, partitionA), paymentID)

@@ -53,7 +53,6 @@ type billingWorkflow struct {
 	discountEng     DiscountEngine
 	creditEng       CreditEngine
 	invoiceEng      InvoiceEngine
-	ledgerInteg     LedgerIntegration
 	checkout        CheckoutIntegration
 	obs             *observability.Metrics
 }
@@ -70,7 +69,6 @@ func NewBillingWorkflow(
 	discountEng DiscountEngine,
 	creditEng CreditEngine,
 	invoiceEng InvoiceEngine,
-	ledgerInteg LedgerIntegration,
 	checkoutInteg CheckoutIntegration,
 ) BillingWorkflow {
 	return &billingWorkflow{
@@ -85,7 +83,6 @@ func NewBillingWorkflow(
 		discountEng:     discountEng,
 		creditEng:       creditEng,
 		invoiceEng:      invoiceEng,
-		ledgerInteg:     ledgerInteg,
 		checkout:        checkoutInteg,
 		obs:             observability.NewMetrics(),
 	}

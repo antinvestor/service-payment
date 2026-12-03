@@ -54,8 +54,6 @@ func newCollectionBiz(
 		resources.ComponentRepo,
 		resources.BillingRunRepo,
 		resources.PricingEngine,
-		nil,
-		business.CollectionLedgerAccounts{},
 	)
 }
 

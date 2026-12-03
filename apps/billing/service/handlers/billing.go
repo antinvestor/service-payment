@@ -115,7 +115,6 @@ type BillingServer struct {
 	Credit         business.CreditEngine
 	Invoice        business.InvoiceEngine
 	Workflow       business.BillingWorkflow
-	Ledger         business.LedgerIntegration
 	CatalogSearch  repository.CatalogVersionRepository
 	UsageSearch    repository.UsageEventRepository
 	InvoiceSearch  repository.InvoiceRepository
@@ -134,7 +133,6 @@ func NewBillingServer(
 	credit business.CreditEngine,
 	invoice business.InvoiceEngine,
 	workflow business.BillingWorkflow,
-	ledger business.LedgerIntegration,
 	catalogSearch repository.CatalogVersionRepository,
 	usageSearch repository.UsageEventRepository,
 	invoiceSearch repository.InvoiceRepository,
@@ -151,7 +149,6 @@ func NewBillingServer(
 		Credit:         credit,
 		Invoice:        invoice,
 		Workflow:       workflow,
-		Ledger:         ledger,
 		CatalogSearch:  catalogSearch,
 		UsageSearch:    usageSearch,
 		InvoiceSearch:  invoiceSearch,

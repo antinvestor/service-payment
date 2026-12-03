@@ -58,7 +58,6 @@ func newProviderCollectionBiz(
 	return business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, resources.SubscriptionBusiness,
 		resources.PlanRepo, resources.ComponentRepo, resources.BillingRunRepo, resources.PricingEngine,
-		nil, business.CollectionLedgerAccounts{},
 		business.CollectionOptions{
 			ProviderSubscriptions: resources.PolarSubscriptionBusiness,
 			ProviderCommands:      commands,

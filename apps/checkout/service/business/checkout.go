@@ -1087,6 +1087,13 @@ func (b *CheckoutBusiness) sendPrompt(
 	if session.PayerProfileID != "" {
 		extraMap[collection.ExtraCustomerExternalID] = session.PayerProfileID
 	}
+	// What is being bought, for hosted pages that show a line item.
+	if name := strings.TrimSpace(session.Name); name != "" {
+		extraMap[collection.ExtraItemName] = name
+	}
+	if description := strings.TrimSpace(session.Description); description != "" {
+		extraMap[collection.ExtraItemDescription] = description
+	}
 	if productID := SessionProductID(session); productID != "" {
 		extraMap[collection.ExtraProductID] = productID
 	}

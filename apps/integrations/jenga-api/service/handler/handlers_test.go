@@ -364,6 +364,11 @@ func TestGeneralCallbackReportsJengaPayerName(t *testing.T) {
 			stored:     data.JSONMap{"customer_name": "Our Customer", "display_name": "Our Display"},
 			wantStatus: commonv1.STATUS_SUCCESSFUL,
 		},
+		{
+			name: "the reported name wins over the name we hold", customer: "Jane Doe", status: "SUCCESS",
+			stored:     data.JSONMap{"customer_name": "Our Customer", "display_name": "Our Display"},
+			wantStatus: commonv1.STATUS_SUCCESSFUL, want: "Jane Doe", wantSet: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

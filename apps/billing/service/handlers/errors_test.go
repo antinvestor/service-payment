@@ -15,11 +15,13 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -37,4 +39,22 @@ func TestToConnectError_SearchQueryErrorsAreInvalidArgument(t *testing.T) {
 func TestToConnectError_CurrencyMismatchIsInvalidArgument(t *testing.T) {
 	err := fmt.Errorf("%w: requested KES, catalog version cv1 is priced in USD", business.ErrSubscriptionCurrencyMismatch)
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(toConnectError(err)))
+}
+
+func TestToConnectError_Codes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want connect.Code
+	}{
+		{"no rows", gorm.ErrRecordNotFound, connect.CodeNotFound},
+		{"wrapped no rows", fmt.Errorf("get subscription zz: %w", gorm.ErrRecordNotFound), connect.CodeNotFound},
+		{"subscription not found", apperrors.ErrSubscriptionNotFound, connect.CodeNotFound},
+		{"subscription not active", apperrors.ErrSubscriptionNotActive, connect.CodeFailedPrecondition},
+		{"plain error", errors.New("boom"), connect.CodeInternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, connect.CodeOf(toConnectError(tc.err)))
+		})
+	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
 )
 
@@ -43,6 +44,11 @@ func toConnectError(err error) error {
 
 	var appErr apperrors.ApplicationError
 	if !errors.As(err, &appErr) {
+		// A lookup of an id that does not exist (or is outside the caller's
+		// tenancy, hidden by RLS) surfaces as the datastore's no-rows error.
+		if data.ErrorIsNoRows(err) {
+			return connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
+		}
 		// Business validation errors (plain Go errors) map to InvalidArgument
 		if isBizValidationError(err) {
 			return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)

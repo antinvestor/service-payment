@@ -57,6 +57,7 @@ type Metrics struct {
 
 	// Ledger posting instruments.
 	ledgerPostings telemetry.Counter
+	lateSuccesses  telemetry.Counter
 }
 
 // NewMetrics constructs the single shared Metrics handle for the default payment
@@ -107,6 +108,10 @@ func NewMetrics() *Metrics {
 			"Payment links created successfully",
 		),
 
+		lateSuccesses: bm.Counter(
+			"prompts_late_success_total",
+			"Prompts reported successful after they had failed",
+		),
 		ledgerPostings: bm.Counter(
 			"payment_ledger_postings_total",
 			"Payment ledger postings by outcome: posted, retried, dropped, conflict or not_queued",
@@ -204,6 +209,14 @@ func (m *Metrics) RecordLedgerPosting(ctx context.Context, outcome, reason strin
 	}
 	m.ledgerPostings.Add(ctx, 1,
 		attribute.String("outcome", outcome), attribute.String("reason", reason))
+}
+
+// RecordLateSuccess counts a prompt reported successful after it failed.
+func (m *Metrics) RecordLateSuccess(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.lateSuccesses.Add(ctx, 1)
 }
 
 // --- Legacy PaymentMetrics (kept for backward-compatibility) ---

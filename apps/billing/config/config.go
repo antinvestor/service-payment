@@ -42,12 +42,6 @@ type BillingConfig struct {
 	// below 60 are raised to 60 (each re-arm writes a Trustage version).
 	RefundWatchIntervalMinutes int `envDefault:"1440" env:"BILLING_REFUND_WATCH_INTERVAL_MINUTES"`
 
-	// Ledger account IDs used when posting invoice issue and payment capture.
-	// Empty values skip the corresponding ledger posts (safe for local dev).
-	LedgerARAccountID      string `env:"BILLING_LEDGER_AR_ACCOUNT_ID"`
-	LedgerRevenueAccountID string `env:"BILLING_LEDGER_REVENUE_ACCOUNT_ID"`
-	LedgerCashAccountID    string `env:"BILLING_LEDGER_CASH_ACCOUNT_ID"`
-
 	// Subscription lifecycle fan-out (payment-style external integration).
 	// Product services subscribe to this queue to grant/revoke entitlements.
 	// Partition-specific IntegrationRoute rows override / augment this default.

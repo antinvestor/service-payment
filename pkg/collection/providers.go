@@ -127,6 +127,18 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true, Dormant: true,
 	},
 	{
+		// Paysafe charges cards entered on the hosted checkout page: its
+		// Paysafe.js fields (checkout.js adapter "paysafe") tokenize the card
+		// with 3-D Secure and the worker charges the token. A subscription's
+		// first payment may keep the card on file, so renewals charge it
+		// (ExtraPaymentMethodID + ExtraCustomerID + ExtraRecurring). A
+		// deployment sends the "card" method to it with a CHECKOUT_METHODS
+		// entry {"key":"card","route":"paysafe","redirect":true,...}.
+		Route: "paysafe", Name: "Card", MethodKey: "paysafe",
+		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
+		Collect: true, SavedInstrument: true, Refunds: true,
+	},
+	{
 		Route: "polar", Name: "Polar", MethodKey: "polar",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,

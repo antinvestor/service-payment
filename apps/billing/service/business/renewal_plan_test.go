@@ -89,6 +89,40 @@ func TestPlanRenewalReminder_MaxAttemptsCancels(t *testing.T) {
 	assert.Contains(t, plan.Reason, "max_attempts")
 }
 
+// TestPlanRenewalReminder_LastAttemptStillCharging: the last attempt's
+// charge has not ended (a prompt, no failure recorded): keep checking it.
+func TestPlanRenewalReminder_LastAttemptStillCharging(t *testing.T) {
+	t.Parallel()
+	cfg := business.NewRenewalConfigFromEnv(24, 4, "0,24,72,168", "card-provider")
+	now := time.Now().UTC()
+	for _, tt := range []struct {
+		name    string
+		failure string
+		action  business.RenewalReminderAction
+	}{
+		{name: "still charging", action: business.ReminderEnsure},
+		{name: "declined", failure: "charge_FAILED", action: business.ReminderCancel},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sub := &models.Subscription{
+				State: models.SubscriptionStateActive,
+				Data: data.JSONMap{
+					models.SubDataCurrentPeriodEnd:  now.Add(48 * time.Hour).Format(time.RFC3339),
+					models.SubDataRenewAttemptCount: 4,
+					models.SubDataLastRenewPromptID: "d7gi6lkpf2t67dlsqrg0",
+					models.SubDataLastRenewError:    tt.failure,
+				},
+			}
+			plan := business.PlanRenewalReminder(sub, cfg, now)
+			assert.Equal(t, tt.action, plan.Action)
+			if tt.action == business.ReminderEnsure {
+				assert.Equal(t, "await_last_attempt", plan.Reason)
+				assert.True(t, plan.NextAt.After(now))
+			}
+		})
+	}
+}
+
 func TestPlanRenewalReminder_SoftCancel(t *testing.T) {
 	t.Parallel()
 	cfg := business.NewRenewalConfigFromEnv(24, 4, "0,24,72,168", "card-provider")

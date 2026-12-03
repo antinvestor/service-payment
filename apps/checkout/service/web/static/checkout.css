@@ -270,3 +270,24 @@ h2 { margin-bottom: .75rem; }
   opacity: .65;
   cursor: wait;
 }
+
+/* Card fields hosted by a provider's JS (iframes) on the confirm page. */
+.provider-card { margin: 1rem 0; }
+.provider-field {
+  height: 2.75rem;
+  border: 1.5px solid #cdd3dc;
+  border-radius: 8px;
+  padding: 0 .85rem;
+  background: #fff;
+}
+.provider-field.focused { border-color: #3b82f6; }
+.provider-field.invalid { border-color: #dc2626; }
+.consent {
+  display: flex;
+  gap: .5rem;
+  align-items: flex-start;
+  font-size: .9rem;
+  color: #444;
+  margin: .25rem 0 1rem;
+}
+.consent.hidden { display: none; }

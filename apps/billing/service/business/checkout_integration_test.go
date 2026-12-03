@@ -33,6 +33,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	checkoutConfig "github.com/antinvestor/service-payments/apps/checkout/config"
+	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
 	checkoutBusiness "github.com/antinvestor/service-payments/apps/checkout/service/business"
 	checkoutHandlers "github.com/antinvestor/service-payments/apps/checkout/service/handlers"
@@ -161,8 +162,9 @@ func (f *fakeCheckoutPaymentClient) InitiatePrompt(
 	if f.promptResp != nil {
 		return f.promptResp, nil
 	}
+	// Each prompt is a distinct payment, as in the payment service.
 	return &paymentv1.InitiatePromptResponse{
-		Data: &commonv1.StatusResponse{Id: "prompt-test-id"},
+		Data: &commonv1.StatusResponse{Id: "prompt-test-" + util.IDString()},
 	}, nil
 }
 
@@ -287,6 +289,19 @@ func makeIssuedInvoice(
 	profileID string,
 	amount string,
 ) *models.Invoice {
+	return makeIssuedInvoiceWith(t, ctx, resources, profileID, amount, nil)
+}
+
+// makeIssuedInvoiceWith is makeIssuedInvoice with draft applied to the
+// invoice before it is issued: an issued invoice cannot be changed.
+func makeIssuedInvoiceWith(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	profileID string,
+	amount string,
+	draft func(*models.Invoice),
+) *models.Invoice {
 	t.Helper()
 
 	const currency = "KES"
@@ -326,6 +341,11 @@ func makeIssuedInvoice(
 
 	invoice, err := invoiceEng.GenerateInvoice(ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
 	require.NoError(t, err)
+	if draft != nil {
+		draft(invoice)
+		_, err = resources.InvoiceRepo.Update(ctx, invoice)
+		require.NoError(t, err)
+	}
 
 	invoice, err = invoiceEng.IssueInvoice(ctx, invoice.GetID())
 	require.NoError(t, err)
@@ -699,3 +719,79 @@ func (ts *CheckoutIntegrationSuite) TestBillingWorkflow_SettleInvoiceFromCheckou
 // Ensure InvoiceRepo is exposed in ServiceResources for the test.
 // (If it's not already there, this compilation error tells us to add it.)
 var _ = (*billingTests.ServiceResources)(nil)
+
+// TestSettleFromCheckout_LegacyPaidInvoice: an invoice paid before
+// receipts existed, replayed through the session that paid it, gets no
+// retroactive receipt; a different session's payment of it is receipted
+// and flagged overpaid.
+func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_LegacyPaidInvoice() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		ch := newCheckoutTestHarness(t)
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+
+		// A legacy invoice: never issued through numbering (no snapshot),
+		// paid the old way (state and session only, no receipt).
+		inv := draftInvoice(t, ctx, resources, "15.00")
+		session := func() (string, *checkoutModels.CheckoutSession) {
+			resp, err := ch.client.CreateCheckoutSession(ctx, &checkoutv1.CreateCheckoutSessionRequest{
+				Name: "Invoice payment", Amount: &commonv1.Money{CurrencyCode: inv.Currency, Units: 15},
+				OrderRef: inv.GetID(),
+			})
+			require.NoError(t, err)
+			ref := resp.GetData().GetRef()
+			s := ch.sessionRepo.sessions[ref]
+			require.NotNil(t, s)
+			s.Status = checkoutModels.SessionStatusCompleted
+			s.PromptID = "prompt-" + util.IDString()
+			return ref, s
+		}
+		paidBy, _ := session()
+		require.NoError(t, resources.InvoiceRepo.Pool().DB(ctx, false).Exec(
+			"UPDATE invoices SET state = 'PAID', paid_at = now(), amount_paid = total_amount, "+
+				"data = jsonb_build_object('checkoutSessionRef', ?::text) WHERE id = ?",
+			paidBy, inv.GetID()).Error)
+
+		_, err := integ.SettleFromCheckout(ctx, paidBy)
+		require.NoError(t, err)
+		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Empty(t, receipts, "no retroactive receipt for a legacy payment")
+
+		otherRef, other := session()
+		paid, err := integ.SettleFromCheckout(ctx, otherRef)
+		require.NoError(t, err)
+		assert.True(t, paid.Overpaid, "the second payment is an overpayment")
+		receipts, err = resources.InvoiceEngine.ListReceipts(ctx, inv.GetID())
+		require.NoError(t, err)
+		require.Len(t, receipts, 1)
+		assert.Equal(t, other.PromptID, receipts[0].PromptID)
+	})
+}
+
+// draftInvoice generates an invoice that stays a draft.
+//
+//nolint:revive // t first is idiomatic for test helpers; ctx follows
+func draftInvoice(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	amount string,
+) *models.Invoice {
+	t.Helper()
+	run := &models.BillingRun{
+		SubscriptionID: util.IDString(), ProfileID: util.IDString(), CatalogVersionID: util.IDString(),
+		State: models.BillingRunStatePending, PeriodStart: time.Now().AddDate(0, -1, 0), PeriodEnd: time.Now(),
+	}
+	run.GenID(ctx)
+	run.Idempotency = run.GetID()
+	require.NoError(t, resources.BillingRunRepo.Create(ctx, run))
+	amt, err := decimalx.NewFromString(amount)
+	require.NoError(t, err)
+	rl := &models.RatedLine{BillingRunID: run.GetID(), Description: "line", Amount: amt.Ptr(), Currency: "KES"}
+	rl.GenID(ctx)
+	inv, err := resources.InvoiceEngine.GenerateInvoice(ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
+	require.NoError(t, err)
+	return inv
+}

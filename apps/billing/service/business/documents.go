@@ -1,0 +1,442 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package business
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/apps/billing/service/repository"
+	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
+	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Errors of the document engine.
+var (
+	ErrCreditExceedsInvoice  = errors.New("credit note exceeds what the invoice still charges")
+	ErrPartPaymentNotAllowed = errors.New("part payments are not enabled for this issuer")
+	ErrInvalidCreditNote     = errors.New("credit note needs a reason, a positive amount and a reference")
+	ErrCurrencyMismatch      = errors.New("currency differs from the invoice's")
+	// ErrPaymentReceiptedElsewhere: one payment pays one invoice.
+	ErrPaymentReceiptedElsewhere = errors.New("payment is already receipted on another invoice")
+)
+
+// PaymentEvidence describes the money a receipt records.
+type PaymentEvidence struct {
+	// Kind is models.ReceiptKindPayment (collected through the platform)
+	// or models.ReceiptKindRecorded (off-platform). Empty means recorded.
+	Kind string
+	// Amount received; nil means the invoice's outstanding amount.
+	Amount *decimalx.Decimal
+	// Currency of Amount; empty means the invoice's.
+	Currency string
+	// PromptID is the payment (prompt) that paid; it keys one receipt per
+	// payment and derives the payment core's ledger transaction id.
+	PromptID           string
+	CheckoutSessionRef string
+	// Reference is the idempotency key of a recorded payment.
+	Reference     string
+	PaymentMethod string
+	PaymentRoute  string
+	// PaidAt is when the money moved; zero means now.
+	PaidAt time.Time
+	// AllowPartPayment lets a recorded payment below the outstanding
+	// amount through when the issuer allows part payments. A platform
+	// payment is always recorded: the money has moved.
+	AllowPartPayment bool
+}
+
+// CreditNoteInput describes a credit note.
+type CreditNoteInput struct {
+	Reason      string
+	Amount      decimalx.Decimal
+	TaxAmount   *decimalx.Decimal
+	Currency    string
+	Description string
+	// Reference is the idempotency key, unique per invoice.
+	Reference string
+	PromptID  string
+	RefundID  string
+	ReceiptID string
+}
+
+// payableStates are the states a payment can be recorded in.
+func payable(state string) bool {
+	switch state {
+	case models.InvoiceStateIssued, models.InvoiceStateOverdue, models.InvoiceStatePartiallyPaid:
+		return true
+	default:
+		return false
+	}
+}
+
+// creditable reports whether credit notes can be issued in this state.
+func creditable(state string) bool {
+	switch state {
+	case models.InvoiceStateIssued, models.InvoiceStateOverdue, models.InvoiceStatePartiallyPaid,
+		models.InvoiceStatePaid, models.InvoiceStateCredited:
+		return true
+	default:
+		return false
+	}
+}
+
+// dec reads a nullable decimal column.
+func dec(d *decimalx.Decimal) decimalx.Decimal { return decimalx.DerefOr(d, decimalx.Zero()) }
+
+// lockInvoice reads the invoice for update inside tx.
+func lockInvoice(tx *gorm.DB, invoiceID string) (*models.Invoice, error) {
+	var inv models.Invoice
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", invoiceID).First(&inv).Error
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return nil, apperrors.ErrInvoiceNotFound
+		}
+		return nil, err
+	}
+	return &inv, nil
+}
+
+// issueInTx numbers and freezes a draft invoice.
+func (e *invoiceEngine) issueInTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	invoiceID string,
+	issuer Issuer,
+	now time.Time,
+) error {
+	inv, err := lockInvoice(tx, invoiceID)
+	if err != nil {
+		return err
+	}
+	if inv.State != models.InvoiceStateDraft {
+		return apperrors.ErrInvoiceNotIssuable
+	}
+	number, err := repository.NextDocumentNumber(ctx, tx, &inv.BaseModel,
+		models.DocTypeInvoice, issuer.Prefix(models.DocTypeInvoice), now)
+	if err != nil {
+		return err
+	}
+	terms := defaultPaymentTermDays
+	if inv.PaymentTermsDays != nil && *inv.PaymentTermsDays >= 0 {
+		terms = *inv.PaymentTermsDays
+	}
+	dueAt := now.AddDate(0, 0, terms)
+	customer := data.JSONMap{"profile_id": inv.ProfileID, "contact_id": inv.ContactID}
+	return tx.Model(inv).UpdateColumns(map[string]any{
+		"state":             models.InvoiceStateIssued,
+		"invoice_number":    number,
+		"issued_at":         now,
+		"due_at":            dueAt,
+		"issuer_snapshot":   issuer.Snapshot(),
+		"customer_snapshot": customer,
+		"modified_at":       now,
+		"version":           gorm.Expr("version + 1"),
+	}).Error
+}
+
+// findReceipt returns the receipt this evidence already produced, if any.
+func findReceipt(tx *gorm.DB, invoiceID string, ev PaymentEvidence) (*models.Receipt, error) {
+	q := tx.Model(&models.Receipt{})
+	switch {
+	case ev.PromptID != "":
+		q = q.Where("prompt_id = ?", ev.PromptID)
+	case ev.Reference != "":
+		q = q.Where("invoice_id = ? AND reference = ?", invoiceID, ev.Reference)
+	case ev.CheckoutSessionRef != "":
+		// A completed session that names no prompt: the session is the
+		// payment's key on this invoice.
+		q = q.Where("invoice_id = ? AND checkout_session_ref = ? AND prompt_id = ''", invoiceID, ev.CheckoutSessionRef)
+	default:
+		return nil, nil
+	}
+	var r models.Receipt
+	if err := q.First(&r).Error; err != nil {
+		if data.ErrorIsNoRows(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if r.InvoiceID != invoiceID {
+		return nil, fmt.Errorf("%w: payment %s paid invoice %s", ErrPaymentReceiptedElsewhere, ev.PromptID, r.InvoiceID)
+	}
+	return &r, nil
+}
+
+// recordPaymentInTx writes the receipt for ev and moves the invoice's paid
+// total and state. It returns nil, nil when there is nothing to receipt (a
+// zero amount): the invoice is then marked paid when nothing is owed.
+//
+//nolint:funlen,gocognit // one transaction's worth of checks and writes
+func (e *invoiceEngine) recordPaymentInTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	invoiceID string,
+	ev PaymentEvidence,
+	issuer Issuer,
+	now time.Time,
+) (*models.Receipt, error) {
+	inv, err := lockInvoice(tx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	// Under the invoice lock a replay sees the first call's receipt.
+	if existing, findErr := findReceipt(tx, invoiceID, ev); findErr != nil || existing != nil {
+		return existing, findErr
+	}
+
+	platform := ev.Kind == models.ReceiptKindPayment
+	// A second platform payment of a paid invoice still moved money: it is
+	// receipted and the invoice flagged overpaid.
+	overpayment := platform && inv.State == models.InvoiceStatePaid
+	if !payable(inv.State) && !overpayment {
+		return nil, apperrors.ErrInvoiceNotPayable
+	}
+	if ev.Currency != "" && !strings.EqualFold(ev.Currency, inv.Currency) {
+		return nil, ErrCurrencyMismatch
+	}
+
+	total := dec(inv.TotalAmount)
+	paid := dec(inv.AmountPaid)
+	owed := total.Sub(dec(inv.AmountCredited))
+	outstanding := owed.Sub(paid)
+	if outstanding.IsNegative() {
+		outstanding = decimalx.Zero()
+	}
+	amount := outstanding
+	if ev.Amount != nil {
+		amount = *ev.Amount
+	}
+	if amount.IsNegative() {
+		return nil, fmt.Errorf("payment amount must not be negative")
+	}
+
+	if amount.IsZero() {
+		if !outstanding.IsZero() || inv.State == models.InvoiceStatePaid {
+			return nil, apperrors.ErrInvoiceNotPayable
+		}
+		// Nothing owed (fully discounted or credited): paid, no receipt.
+		return nil, tx.Model(inv).UpdateColumns(map[string]any{
+			"state":       models.InvoiceStatePaid,
+			"paid_at":     now,
+			"modified_at": now,
+			"version":     gorm.Expr("version + 1"),
+		}).Error
+	}
+	partAllowed := ev.AllowPartPayment && issuer.AllowPartPayments
+	if !platform && amount.LessThan(outstanding) && !partAllowed {
+		return nil, ErrPartPaymentNotAllowed
+	}
+
+	kind := models.ReceiptKindRecorded
+	ledgerTxn := ""
+	if platform {
+		kind = models.ReceiptKindPayment
+		if ev.PromptID != "" {
+			ledgerTxn = ledgerTxnID(ctx, inv.PartitionID, ev.PromptID+"/deposit-step1")
+		}
+	}
+	paidAt := ev.PaidAt
+	if paidAt.IsZero() {
+		paidAt = now
+	}
+	// The series year is the receipt's issue year (now), so numbers follow
+	// issue order even for a backdated recorded payment.
+	number, err := repository.NextDocumentNumber(ctx, tx, &inv.BaseModel,
+		models.DocTypeReceipt, issuer.Prefix(models.DocTypeReceipt), now)
+	if err != nil {
+		return nil, err
+	}
+	receipt := &models.Receipt{
+		ReceiptNumber:      number,
+		InvoiceID:          inv.GetID(),
+		Kind:               kind,
+		Amount:             amount.Ptr(),
+		Currency:           inv.Currency,
+		PaidAt:             paidAt.UTC(),
+		PromptID:           ev.PromptID,
+		CheckoutSessionRef: ev.CheckoutSessionRef,
+		Reference:          ev.Reference,
+		PaymentMethod:      ev.PaymentMethod,
+		PaymentRoute:       ev.PaymentRoute,
+		LedgerTxnID:        ledgerTxn,
+		ProfileID:          inv.ProfileID,
+		ContactID:          inv.ContactID,
+	}
+	receipt.GenID(ctx)
+	receipt.CopyPartitionInfo(&inv.BaseModel)
+	if err = tx.Create(receipt).Error; err != nil {
+		return nil, fmt.Errorf("write receipt: %w", err)
+	}
+
+	newPaid := paid.Add(amount)
+	updates := map[string]any{
+		"amount_paid": gorm.Expr("amount_paid + ?", amount),
+		"modified_at": now,
+		"version":     gorm.Expr("version + 1"),
+	}
+	switch {
+	case newPaid.GreaterThanOrEqual(owed):
+		updates["state"] = models.InvoiceStatePaid
+		if inv.PaidAt == nil {
+			updates["paid_at"] = now
+		}
+		if newPaid.GreaterThan(owed) {
+			updates["overpaid"] = true
+		}
+	default:
+		updates["state"] = models.InvoiceStatePartiallyPaid
+	}
+	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
+		return nil, fmt.Errorf("update invoice paid total: %w", err)
+	}
+	return receipt, nil
+}
+
+// findCreditNote returns the credit note already issued under reference.
+func findCreditNote(tx *gorm.DB, invoiceID, reference string) (*models.CreditNote, error) {
+	var cn models.CreditNote
+	err := tx.Where("invoice_id = ? AND reference = ?", invoiceID, reference).First(&cn).Error
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &cn, nil
+}
+
+// issueCreditNoteInTx writes a credit note and moves the invoice's
+// credited total and state.
+func (e *invoiceEngine) issueCreditNoteInTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	invoiceID string,
+	in CreditNoteInput,
+	issuer Issuer,
+	now time.Time,
+) (*models.CreditNote, error) {
+	inv, err := lockInvoice(tx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if existing, findErr := findCreditNote(tx, invoiceID, in.Reference); findErr != nil || existing != nil {
+		return existing, findErr
+	}
+	if !creditable(inv.State) {
+		return nil, apperrors.ErrInvoiceNotPayable.Extend("invoice cannot be credited in its state")
+	}
+	if in.Currency != "" && !strings.EqualFold(in.Currency, inv.Currency) {
+		return nil, ErrCurrencyMismatch
+	}
+	total := dec(inv.TotalAmount)
+	credited := dec(inv.AmountCredited)
+	if in.Amount.GreaterThan(total.Sub(credited)) {
+		return nil, ErrCreditExceedsInvoice
+	}
+
+	ledgerTxn := ""
+	if in.PromptID != "" && in.RefundID != "" {
+		ledgerTxn = ledgerTxnID(ctx, inv.PartitionID, in.PromptID+"/refund/"+in.RefundID)
+	}
+	number, err := repository.NextDocumentNumber(ctx, tx, &inv.BaseModel,
+		models.DocTypeCreditNote, issuer.Prefix(models.DocTypeCreditNote), now)
+	if err != nil {
+		return nil, err
+	}
+	cn := &models.CreditNote{
+		CreditNoteNumber: number,
+		InvoiceID:        inv.GetID(),
+		ReceiptID:        in.ReceiptID,
+		Reason:           in.Reason,
+		Amount:           in.Amount.Ptr(),
+		TaxAmount:        in.TaxAmount,
+		Currency:         inv.Currency,
+		Description:      in.Description,
+		PromptID:         in.PromptID,
+		RefundID:         in.RefundID,
+		Reference:        in.Reference,
+		LedgerTxnID:      ledgerTxn,
+		IssuedAt:         now.UTC(),
+	}
+	cn.GenID(ctx)
+	cn.CopyPartitionInfo(&inv.BaseModel)
+	if err = tx.Create(cn).Error; err != nil {
+		return nil, fmt.Errorf("write credit note: %w", err)
+	}
+
+	newCredited := credited.Add(in.Amount)
+	updates := map[string]any{
+		"amount_credited": gorm.Expr("amount_credited + ?", in.Amount),
+		"modified_at":     now,
+		"version":         gorm.Expr("version + 1"),
+	}
+	// A paid invoice stays PAID when credited (refunded): it was paid, and
+	// its credit notes say what went back. CREDITED is for an invoice
+	// credited in full before any payment.
+	paid := dec(inv.AmountPaid)
+	switch {
+	case inv.State == models.InvoiceStatePaid:
+	case newCredited.GreaterThanOrEqual(total) && paid.IsZero():
+		updates["state"] = models.InvoiceStateCredited
+	case paid.IsPositive() && paid.GreaterThanOrEqual(total.Sub(newCredited)):
+		// The credit leaves nothing owed on an invoice paid in part.
+		updates["state"] = models.InvoiceStatePaid
+		if inv.PaidAt == nil {
+			updates["paid_at"] = now
+		}
+	}
+	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
+		return nil, fmt.Errorf("update invoice credited total: %w", err)
+	}
+	return cn, nil
+}
+
+// validateCreditNote checks a credit note request.
+func validateCreditNote(in CreditNoteInput) error {
+	switch in.Reason {
+	case models.CreditNoteReasonRefund, models.CreditNoteReasonChargeback,
+		models.CreditNoteReasonAdjustment, models.CreditNoteReasonCancellation:
+	default:
+		return ErrInvalidCreditNote
+	}
+	if !in.Amount.IsPositive() || strings.TrimSpace(in.Reference) == "" {
+		return ErrInvalidCreditNote
+	}
+	return nil
+}
+
+// ledgerTxnID is the payment core's transaction id for key in partition
+// (the same derivation the core posts with). A document is never refused
+// for it: when the id cannot be derived the field stays empty and the
+// reason is logged.
+func ledgerTxnID(ctx context.Context, partitionID, key string) string {
+	id, err := ledgerchart.TransactionID(partitionID, key)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("partition_id", partitionID).WithField("key", key).
+			Warn("billing documents: ledger transaction id not derivable; left empty")
+		return ""
+	}
+	return id
+}

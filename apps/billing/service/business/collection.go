@@ -254,7 +254,7 @@ func (b *collectionBusiness) CollectPayment(
 
 	// Zero-total invoices settle without payment rails.
 	if isZeroAmount(invoice.TotalAmount) {
-		invoice, err = b.invoiceEng.RecordPayment(ctx, invoice.GetID())
+		invoice, _, err = b.invoiceEng.RecordPayment(ctx, invoice.GetID(), PaymentEvidence{})
 		if err != nil {
 			return nil, err
 		}

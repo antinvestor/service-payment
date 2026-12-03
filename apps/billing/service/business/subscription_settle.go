@@ -71,7 +71,7 @@ func (a paidInvoiceApplier) applyRenewalPaid(
 	sub, advanced, err := a.subBiz.UpdateSubscription(ctx, subscriptionID,
 		func(sub *models.Subscription) bool {
 			reactivated = false
-			end, lapsed := renewalTarget(sub, invoice, target, paidAt)
+			end, lapsed := renewalTarget(sub, invoice, target, paidAt, time.Now().UTC().Truncate(time.Second))
 			switch sub.State {
 			case models.SubscriptionStateActive:
 			case models.SubscriptionStateSuspended:
@@ -128,19 +128,30 @@ func (a paidInvoiceApplier) applyRenewalPaid(
 }
 
 // renewalTarget is the period end a paid renewal invoice moves the
-// subscription to, and whether the payment came after the paid period
-// ended (lapsed). The renewal of the current period (the invoice starts
-// at the current period end) paid on time advances it to the invoice's
-// end (periodEnd); paid after the period ended, it opens a full period
-// from the payment. Any other invoice only advances to periodEnd.
-func renewalTarget(sub *models.Subscription, invoice *models.Invoice, periodEnd, paidAt time.Time) (time.Time, bool) {
+// subscription to, and whether it reactivates a lapsed period. The
+// renewal of the current period (the invoice starts at the current period
+// end) paid on time advances it to the invoice's end (periodEnd); paid
+// after the period ended, it opens a full period from the payment. A
+// suspended subscription whose current renewal turns out paid on time (its
+// apply was late) is reactivated too, for a full period from now, as its
+// service was stopped. Any other invoice only advances to periodEnd.
+func renewalTarget(
+	sub *models.Subscription, invoice *models.Invoice, periodEnd, paidAt, now time.Time,
+) (time.Time, bool) {
 	current := currentPeriodEnd(sub)
 	ofCurrent := invoice != nil && !current.IsZero() &&
 		invoice.PeriodStart.UTC().Truncate(time.Second).Equal(current.Truncate(time.Second))
-	if !ofCurrent || !paidAt.After(current) {
+	if !ofCurrent {
 		return periodEnd, false
 	}
-	end := paidAt.AddDate(0, 1, 0)
+	start := paidAt
+	if !paidAt.After(current) {
+		if sub.State != models.SubscriptionStateSuspended {
+			return periodEnd, false
+		}
+		start = now
+	}
+	end := start.AddDate(0, 1, 0)
 	if end.Before(periodEnd) {
 		end = periodEnd
 	}

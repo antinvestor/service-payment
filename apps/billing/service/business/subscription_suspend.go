@@ -71,7 +71,14 @@ func (s *renewalProcessor) suspend(
 		// suspended subscription raises the invoice.
 		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
 			Warn("renewal: could not raise the renewal invoice at suspension")
-	} else if invoice.State != models.InvoiceStatePaid {
+	} else if invoice.State == models.InvoiceStatePaid {
+		// Paid, but the payment was never applied (its apply failed or is
+		// late): apply it instead of stopping a paid subscription.
+		if markErr := s.markPeriodPaid(ctx, sub, invoice, invoice.PeriodEnd); markErr != nil {
+			return false, markErr
+		}
+		return false, nil
+	} else {
 		invoiceID = invoice.GetID()
 	}
 
@@ -103,6 +110,21 @@ func (s *renewalProcessor) suspend(
 		WithField("period_end", periodEnd.Format(time.RFC3339)).
 		Info("renewal: period ended unpaid; subscription suspended")
 	s.subBiz.NotifyLifecycle(ctx, models.SubscriptionEventPastDue, fresh, invoiceID)
+	return true, nil
+}
+
+// applySuspendedPaid applies the renewal invoice of a suspended
+// subscription when it is found paid (its apply failed or came late, or the
+// attempts ran out so no charge run looks at it): the subscription is
+// reactivated. It reports whether it was.
+func (s *renewalProcessor) applySuspendedPaid(ctx context.Context, sub *models.Subscription) (bool, error) {
+	invoice, err := s.renewalInvoiceFor(ctx, sub)
+	if err != nil || invoice.State != models.InvoiceStatePaid {
+		return false, nil //nolint:nilerr // no payable invoice: the regular run handles it
+	}
+	if markErr := s.markPeriodPaid(ctx, sub, invoice, invoice.PeriodEnd); markErr != nil {
+		return false, markErr
+	}
 	return true, nil
 }
 

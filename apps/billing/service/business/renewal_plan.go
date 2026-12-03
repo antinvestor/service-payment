@@ -115,6 +115,14 @@ func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.T
 					// The overdue run only waits on a running charge.
 					next = now.Add(awaitAttemptInterval)
 				}
+				// A catch-up retry still keeps its spacing from the last
+				// attempt (AttemptDue): fire when it is allowed, not every
+				// minute until then.
+				if last := lastRenewAttemptAt(sub.Data); attempts > 0 && last != nil {
+					if gapEnd := last.Add(cfg.retryGap(attempts)); gapEnd.After(next) {
+						next = gapEnd
+					}
+				}
 			}
 		}
 	}

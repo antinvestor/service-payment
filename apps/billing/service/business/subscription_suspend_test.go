@@ -379,3 +379,89 @@ func (ts *SelfCollectedSubscriptionSuite) TestSuspended_ApprovedPushReactivates(
 		assert.Equal(t, inv.GetID(), activated[1].InvoiceID)
 	})
 }
+
+// forceSuspended stands in for a suspension that ran before a payment was
+// applied.
+func (e *selfCollectedEnv) forceSuspended(t *testing.T, subID string) {
+	t.Helper()
+	_, applied, err := e.subBiz.UpdateSubscription(e.ctx, subID, func(cur *models.Subscription) bool {
+		cur.State = models.SubscriptionStateSuspended
+		cur.Data[models.SubDataSuspendedAt] = time.Now().UTC().Format(time.RFC3339)
+		return true
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+}
+
+// TestPaidRenewalNotApplied_IsNeverLeftSuspended: a renewal paid on time
+// whose apply failed (ConfirmPayment only logs that) must not leave the
+// payer cut off: the period-end run applies it instead of suspending, and
+// a subscription already suspended is reactivated by the next run.
+func (ts *SelfCollectedSubscriptionSuite) TestPaidRenewalNotApplied_IsNeverLeftSuspended() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newEnv(t, dep, business.NewRenewalConfigFromEnv(24, 4, "", ""))
+		ctx := env.ctx
+
+		t.Run("suspended with its renewal paid", func(t *testing.T) {
+			sub, _ := env.startAndActivate(t)
+			env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
+			_, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			invoiceID, _ := env.current(t, sub.GetID()).Data[models.SubDataLastRenewInvoiceID].(string)
+			paid, _, err := env.resources.InvoiceEngine.RecordPayment(ctx, invoiceID, business.PaymentEvidence{})
+			require.NoError(t, err)
+			env.forceSuspended(t, sub.GetID())
+
+			res, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			assert.Equal(t, "renewed", res.Action)
+			active := env.current(t, sub.GetID())
+			assert.Equal(t, models.SubscriptionStateActive, active.State)
+			assert.False(t, periodEndOf(t, active).Before(paid.PeriodEnd.UTC()), "at least the paid period")
+			assert.False(t, periodEndOf(t, active).Before(time.Now().AddDate(0, 1, 0).Add(-time.Minute)),
+				"a full month from the reactivation")
+		})
+
+		t.Run("cancelled while suspended with its renewal paid", func(t *testing.T) {
+			sub, _ := env.startAndActivate(t)
+			env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
+			_, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			invoiceID, _ := env.current(t, sub.GetID()).Data[models.SubDataLastRenewInvoiceID].(string)
+			_, _, err = env.resources.InvoiceEngine.RecordPayment(ctx, invoiceID, business.PaymentEvidence{})
+			require.NoError(t, err)
+			env.forceSuspended(t, sub.GetID())
+
+			res, err := env.collection.CancelSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			assert.Equal(t, models.SubscriptionStateActive, res.SubscriptionState, "the paid period is served, then ends")
+			after := env.current(t, sub.GetID())
+			assert.Equal(t, true, after.Data[models.SubDataCancelAtPeriodEnd])
+		})
+
+		t.Run("period ends with its renewal paid but not applied", func(t *testing.T) {
+			sub, _ := env.startAndActivate(t)
+			end := env.setPeriodEnd(t, sub.GetID(), time.Now().Add(2*time.Second))
+			_, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			invoiceID, _ := env.current(t, sub.GetID()).Data[models.SubDataLastRenewInvoiceID].(string)
+			_, _, err = env.resources.InvoiceEngine.RecordPayment(ctx, invoiceID, business.PaymentEvidence{})
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return time.Now().After(end) }, 5*time.Second, 50*time.Millisecond)
+
+			res, err := env.renewals.ProcessSubscription(ctx, sub.GetID())
+			require.NoError(t, err)
+			assert.NotEqual(t, "suspended", res.Action)
+			active := env.current(t, sub.GetID())
+			assert.Equal(t, models.SubscriptionStateActive, active.State, "a paid subscription is not stopped")
+			assert.Equal(t, end.AddDate(0, 1, 0), periodEndOf(t, active), "paid on time: the next month follows on")
+		})
+	})
+}
+
+func (e *selfCollectedEnv) current(t *testing.T, subID string) *models.Subscription {
+	t.Helper()
+	sub, err := e.subBiz.GetSubscription(e.ctx, subID)
+	require.NoError(t, err)
+	return sub
+}

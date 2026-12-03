@@ -155,13 +155,19 @@ func (c RenewalConfig) AttemptDue(now, periodEnd time.Time, attemptIndex int, la
 	}
 	// Avoid thrashing: require spacing from last attempt for retries > 0.
 	if attemptIndex > 0 && lastAttemptAt != nil {
-		minGap := c.RetryDelays[attemptIndex] - c.RetryDelays[attemptIndex-1]
-		if minGap < time.Hour {
-			minGap = time.Hour
-		}
-		if now.Before(lastAttemptAt.Add(minGap)) {
+		if now.Before(lastAttemptAt.Add(c.retryGap(attemptIndex))) {
 			return false
 		}
 	}
 	return true
+}
+
+// retryGap is the least time between attempt attemptIndex-1 and
+// attemptIndex (at least an hour).
+func (c RenewalConfig) retryGap(attemptIndex int) time.Duration {
+	minGap := c.RetryDelays[attemptIndex] - c.RetryDelays[attemptIndex-1]
+	if minGap < time.Hour {
+		minGap = time.Hour
+	}
+	return minGap
 }

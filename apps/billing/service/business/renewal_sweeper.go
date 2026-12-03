@@ -194,6 +194,14 @@ func (s *renewalProcessor) ProcessSubscription(
 	switch sub.State {
 	case models.SubscriptionStateActive:
 	case models.SubscriptionStateSuspended:
+		if paid, payErr := s.applySuspendedPaid(ctx, sub); payErr != nil || paid {
+			if paid {
+				out.Action = "renewed"
+				out.Collected = true
+			}
+			s.syncReminder(ctx, subscriptionID)
+			return out, payErr
+		}
 		if !now.Before(suspensionExpiresAt(sub, s.cfg)) {
 			return s.expire(ctx, sub, now, out)
 		}

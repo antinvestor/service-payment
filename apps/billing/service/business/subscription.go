@@ -199,25 +199,25 @@ func (b *subscriptionBusiness) CancelSubscription(
 		return nil, ErrSubscriptionIDRequired
 	}
 
-	var sub *models.Subscription
-	sub, err = b.subRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
 	// A suspended subscription (period ended unpaid) can be cancelled too:
-	// it ends now, as it gives no service.
-	if sub.State != models.SubscriptionStateActive && sub.State != models.SubscriptionStateSuspended {
-		return nil, apperrors.ErrSubscriptionNotActive
-	}
-
-	now := time.Now().UTC()
-	sub.State = models.SubscriptionStateCancelled
-	sub.CancelledAt = &now
-
-	_, err = b.subRepo.Update(ctx, sub)
+	// it ends now, as it gives no service. The write is a compare-and-set,
+	// so a concurrent reactivation or renewal is never overwritten.
+	notActive := false
+	sub, _, err := b.UpdateSubscription(ctx, id, func(cur *models.Subscription) bool {
+		notActive = cur.State != models.SubscriptionStateActive && cur.State != models.SubscriptionStateSuspended
+		if notActive {
+			return false
+		}
+		now := time.Now().UTC()
+		cur.State = models.SubscriptionStateCancelled
+		cur.CancelledAt = &now
+		return true
+	})
 	if err != nil {
 		return nil, err
+	}
+	if notActive {
+		return nil, apperrors.ErrSubscriptionNotActive
 	}
 
 	b.notifyLifecycle(ctx, models.SubscriptionEventCancelled, sub, "")

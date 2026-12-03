@@ -55,7 +55,10 @@ func (b *collectionBusiness) guardRenewalCharge(
 	}
 	sub, err := b.subBiz.GetSubscription(ctx, invoice.SubscriptionID)
 	if err != nil {
-		return nil, fmt.Errorf("read subscription of invoice %s: %w", invoice.GetID(), err)
+		// No attempt record to read: nothing known holds the pay link back.
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Warn("collect: cannot read the invoice's subscription; renewal charge not checked")
+		return nil, nil
 	}
 	lastInvoice, _ := sub.Data[models.SubDataLastRenewInvoiceID].(string)
 	prompt, _ := sub.Data[models.SubDataLastRenewPromptID].(string)
@@ -76,8 +79,14 @@ func (b *collectionBusiness) guardRenewalCharge(
 	case st == commonv1.STATUS_SUCCESSFUL:
 		paid, _, payErr := b.invoiceEng.RecordPayment(ctx, invoice.GetID(), savedChargeEvidence(sub, prompt))
 		if payErr != nil {
-			return nil, fmt.Errorf("record the paid renewal charge: %w", payErr)
+			// A concurrent settle may have recorded it first.
+			fresh, getErr := b.invoiceRepo.GetByID(ctx, invoice.GetID())
+			if getErr != nil || fresh.State != models.InvoiceStatePaid {
+				return nil, fmt.Errorf("record the paid renewal charge: %w", payErr)
+			}
+			paid = fresh
 		}
+		b.watchSavedChargeRefund(ctx, paid, prompt)
 		b.applyPaidInvoice(ctx, sub, paid)
 		log.Info("collect: the renewal charge was paid; no pay link needed")
 		return &CollectionResult{
@@ -93,6 +102,22 @@ func (b *collectionBusiness) guardRenewalCharge(
 			return nil, apperrors.ErrInvoicePaymentInFlight
 		}
 		return nil, nil
+	}
+}
+
+// watchSavedChargeRefund records the prompt that paid the invoice and arms
+// its refund checks, as the renewal run does for a paid saved charge.
+func (b *collectionBusiness) watchSavedChargeRefund(ctx context.Context, invoice *models.Invoice, promptID string) {
+	paid, err := patchInvoiceData(ctx, b.invoiceRepo, invoice.GetID(), map[string]any{
+		InvoiceDataPaymentPromptID: promptID,
+	})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Warn("could not record the renewal charge prompt on the paid invoice")
+		return
+	}
+	if b.settleSched != nil && b.refundWatch > 0 {
+		armRefundWatch(ctx, b.settleSched, b.refundWatch, paid)
 	}
 }
 

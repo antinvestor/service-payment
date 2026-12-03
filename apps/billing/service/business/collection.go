@@ -981,31 +981,52 @@ func (b *collectionBusiness) CancelSubscription(
 			VoidedInvoiceID:   voidedInvoiceID,
 		}, nil
 	case models.SubscriptionStateSuspended:
-		// No service is given while suspended: it ends now, and its unpaid
-		// renewal invoice is voided so no pay link reactivates it.
-		if invID, voidErr := b.voidOpenRenewalInvoice(ctx, sub); voidErr != nil {
-			util.Log(ctx).WithError(voidErr).WithField("subscription_id", sub.GetID()).
-				Warn("could not void the renewal invoice of a cancelled suspended subscription")
-		} else if invID != "" {
-			voidedInvoiceID = invID
-		}
-		cancelled, cErr := b.subBiz.CancelSubscription(ctx, subscriptionID)
-		if cErr != nil {
-			return nil, cErr
-		}
-		if b.scheduler != nil {
-			_ = b.scheduler.CancelReminder(ctx, cancelled.GetID())
-		}
-		return &CancelSubscriptionResult{
-			SubscriptionID:    cancelled.GetID(),
-			SubscriptionState: cancelled.State,
-			VoidedInvoiceID:   voidedInvoiceID,
-		}, nil
+		return b.cancelSuspended(ctx, sub, voidedInvoiceID)
 	default:
 		return nil, apperrors.ErrSubscriptionNotActive.Extend(
 			fmt.Sprintf("cannot cancel subscription in state %s", sub.State),
 		)
 	}
+}
+
+// cancelSuspended ends a suspended subscription now (it gives no service)
+// and voids its unpaid renewal invoice so no pay link reactivates it. A
+// renewal invoice found paid is applied first: the subscription is then
+// active again and its cancel takes effect at the end of the paid period.
+func (b *collectionBusiness) cancelSuspended(
+	ctx context.Context, sub *models.Subscription, voidedInvoiceID string,
+) (*CancelSubscriptionResult, error) {
+	log := util.Log(ctx).WithField("subscription_id", sub.GetID())
+	if invID, _ := sub.Data[models.SubDataLastRenewInvoiceID].(string); invID != "" {
+		inv, err := b.invoiceRepo.GetByID(ctx, invID)
+		if err != nil {
+			return nil, fmt.Errorf("read renewal invoice %s: %w", invID, err)
+		}
+		if inv.State == models.InvoiceStatePaid {
+			if applied := b.applyPaidInvoice(ctx, sub, inv); applied != nil &&
+				applied.State == models.SubscriptionStateActive {
+				return b.CancelSubscription(ctx, sub.GetID())
+			}
+		}
+	}
+	cancelled, err := b.subBiz.CancelSubscription(ctx, sub.GetID())
+	if err != nil {
+		return nil, err
+	}
+	if b.scheduler != nil {
+		_ = b.scheduler.CancelReminder(ctx, cancelled.GetID())
+	}
+	if invID, voidErr := b.voidOpenRenewalInvoice(ctx, cancelled); voidErr != nil {
+		log.WithError(voidErr).
+			Error("could not void the renewal invoice of a cancelled suspended subscription; a payment of it must be refunded")
+	} else if invID != "" {
+		voidedInvoiceID = invID
+	}
+	return &CancelSubscriptionResult{
+		SubscriptionID:    cancelled.GetID(),
+		SubscriptionState: cancelled.State,
+		VoidedInvoiceID:   voidedInvoiceID,
+	}, nil
 }
 
 // voidOpenRenewalInvoice voids the unpaid renewal invoice of a suspended

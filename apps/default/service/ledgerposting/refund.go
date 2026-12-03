@@ -30,7 +30,8 @@ import (
 
 // Refund is money a provider returned to the payer of a received payment: a
 // refund or a chargeback. Its posting reverses (part of) the payment's
-// receipt: DR unidentified deposits, CR the operator float.
+// receipt: DR unidentified deposits, CR the clearing account the receipt
+// debited.
 type Refund struct {
 	PaymentID string `json:"payment_id"`
 	// RefundID is the provider's id for the returned money; the posting is
@@ -40,9 +41,12 @@ type Refund struct {
 	Currency     string           `json:"currency"`
 	Amount       decimalx.Decimal `json:"amount"`
 	TransactedAt time.Time        `json:"transacted_at"`
-	TenantID     string           `json:"tenant_id,omitempty"`
-	PartitionID  string           `json:"partition_id,omitempty"`
-	AccessID     string           `json:"access_id,omitempty"`
+	// Provider is used only when the payment's receipt is not posted yet
+	// (see clearingFor).
+	Provider    string `json:"provider,omitempty"`
+	TenantID    string `json:"tenant_id,omitempty"`
+	PartitionID string `json:"partition_id,omitempty"`
+	AccessID    string `json:"access_id,omitempty"`
 }
 
 // TransactionID is the refund's transaction id in partitionID.
@@ -82,8 +86,7 @@ func (p *Poster) PostRefund(ctx context.Context, partitionID string, r *Refund) 
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	operator, err := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsAssets,
-		AccountMobileOperator, r.Currency)
+	clearing, err := p.clearingFor(ctx, partitionID, r.PaymentID, r.Provider, r.Currency)
 	if err != nil {
 		return err
 	}
@@ -107,7 +110,7 @@ func (p *Poster) PostRefund(ctx context.Context, partitionID string, r *Refund) 
 	}
 	if err = p.post(ctx, partitionID, posting{
 		txID: txID, currency: r.Currency, amount: r.Amount, at: r.TransactedAt,
-		cleared: true, debit: suspense, credit: operator, data: extra,
+		cleared: true, debit: suspense, credit: clearing, data: extra,
 	}); err != nil {
 		return err
 	}

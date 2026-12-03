@@ -190,6 +190,51 @@ const (
 // Absent, a successful prompt collected its amount.
 const ExtraFundsCollected = "funds_collected"
 
+// Fee extras. A successful prompt or payout status carrying ExtraFeeAmount
+// reports a fee the provider took from money it holds for the partition
+// (only fees the partition bears: never one the payer paid on top). The
+// payment service posts it to the ledger once per payment and fee id: DR
+// fees, CR the provider's clearing account. The receipt stays gross.
+const (
+	// ExtraFeeAmount is the fee, a positive major-units decimal.
+	ExtraFeeAmount = "fee_amount"
+	// ExtraFeeCurrency is the ISO 4217 currency of ExtraFeeAmount.
+	ExtraFeeCurrency = "fee_currency"
+	// ExtraFeeID is the provider's id for the fee. Absent, the fee is the
+	// payment's own ("collection" on a prompt, "payout" on a payout); any
+	// second fee on one payment needs its own id.
+	ExtraFeeID = "fee_id"
+
+	// EntityTypeFee is the status entity type the payment service records a
+	// fee under when it is reported after its payment's success, so the
+	// success's own status is left unchanged. Integrations never send it.
+	EntityTypeFee = "fee"
+	// ExtraFeeOf, on a fee status, is the entity type the fee is on
+	// (prompt or payment).
+	ExtraFeeOf = "fee_of"
+)
+
+// Settlement status. A status update with entity type EntityTypeSettlement
+// reports money a provider moved from its balance into our bank account;
+// its id is the provider's settlement id and it is recorded in the
+// caller's tenancy. SUCCESSFUL posts DR bank (amount − fee), DR fees (fee)
+// / CR the provider's clearing account (amount), once per provider and id.
+const (
+	EntityTypeSettlement = "settlement"
+	// ExtraSettlementAmount is everything that left the provider balance,
+	// fee included: a positive major-units decimal.
+	ExtraSettlementAmount = "settlement_amount"
+	// ExtraSettlementCurrency is the ISO 4217 currency of the settlement.
+	ExtraSettlementCurrency = "settlement_currency"
+	// ExtraSettlementFee is the provider's fee for the transfer, optional.
+	ExtraSettlementFee = "settlement_fee"
+	// ExtraSettledAt is when the money left the provider (RFC 3339);
+	// absent, the status time.
+	ExtraSettledAt = "settled_at"
+	// ExtraSettlementReference is the bank or transfer reference, optional.
+	ExtraSettlementReference = "settlement_reference"
+)
+
 // Refund summary extras. The payment service's Status of a settled prompt
 // that has been refunded adds the running total of every refund reported
 // for it, whichever provider reported them, so products can act on refunds

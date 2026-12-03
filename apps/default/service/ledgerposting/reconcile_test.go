@@ -210,7 +210,10 @@ func (s *postingSuite) TestReconcile_ReportsWhatItCannotRepair() {
 	for _, d := range report.Discrepancies {
 		s.False(d.Repaired, "%s cannot be repaired by a re-queue", d.Kind)
 	}
-	s.Len(report.Discrepancies, 3, "%+v", report.Discrepancies)
+	// Refunding 120 of a 100 receipt leaves the provider's clearing account
+	// 20 below zero.
+	s.Equal(1, report.Count(reconcile.KindNegativeClearing), "%+v", report.Discrepancies)
+	s.Len(report.Discrepancies, 4, "%+v", report.Discrepancies)
 }
 
 // Each partition is reconciled in its own tenancy: a lost posting of

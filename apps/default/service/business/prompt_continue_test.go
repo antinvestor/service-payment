@@ -34,6 +34,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // promptsByID holds raised prompts.
@@ -372,27 +373,37 @@ func (e *emittedStatuses) Emit(_ context.Context, _ string, payload any) error {
 }
 
 func TestASettledStatusIsFinal(t *testing.T) {
-	update := func(status commonv1.STATUS) *commonv1.StatusUpdateRequest {
-		extra, _ := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	update := func(status commonv1.STATUS, refundID string) *commonv1.StatusUpdateRequest {
+		fields := map[string]any{"entity_type": "prompt"}
+		if refundID != "" {
+			fields[collection.ExtraRefundID] = refundID
+		}
+		extra, _ := structpb.NewStruct(fields)
 		return &commonv1.StatusUpdateRequest{Id: "prompt-1", Status: status, Extras: extra}
 	}
 	for _, tt := range []struct {
-		name    string
-		settled commonv1.STATUS
-		update  commonv1.STATUS
-		saved   bool
+		name     string
+		settled  commonv1.STATUS
+		update   commonv1.STATUS
+		refundID string
+		saved    bool
 	}{
-		{"failure after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, false},
-		{"pending after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_IN_PROCESS, false},
-		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, false},
-		{"the same success again", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, true},
-		{"success after pending", commonv1.STATUS_IN_PROCESS, commonv1.STATUS_SUCCESSFUL, true},
+		{"failure after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, "", false},
+		{"pending after success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_IN_PROCESS, "", false},
+		{"success after failure", commonv1.STATUS_FAILED, commonv1.STATUS_SUCCESSFUL, "", false},
+		// A late webhook repeating the worker's answer must not replace its
+		// row (and the card kept on file the row carries).
+		{"the same success again", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, "", false},
+		{"the same failure again", commonv1.STATUS_FAILED, commonv1.STATUS_FAILED, "", false},
+		{"a refund of the success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_SUCCESSFUL, "rf-1", true},
+		{"a refund cannot fail a success", commonv1.STATUS_SUCCESSFUL, commonv1.STATUS_FAILED, "rf-1", false},
+		{"success after pending", commonv1.STATUS_IN_PROCESS, commonv1.STATUS_SUCCESSFUL, "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newContinuationFixture(tt.settled, nil)
 			events := &emittedStatuses{}
 			f.pb.eventMan = events
-			resp, err := f.pb.StatusUpdate(internalCaller(context.Background()), update(tt.update))
+			resp, err := f.pb.StatusUpdate(internalCaller(context.Background()), update(tt.update, tt.refundID))
 			require.NoError(t, err)
 			if tt.saved {
 				require.Len(t, events.saved, 1)

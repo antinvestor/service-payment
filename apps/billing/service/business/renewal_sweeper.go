@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -280,7 +281,9 @@ func (s *renewalProcessor) processOne(
 		return err
 	}
 	if invoice.State == models.InvoiceStatePaid {
-		_ = s.markPeriodPaid(ctx, sub, invoice, nextEnd)
+		if markErr := s.markPeriodPaid(ctx, sub, invoice, nextEnd); markErr != nil {
+			return markErr
+		}
 		out.collected = true
 		return nil
 	}
@@ -292,13 +295,29 @@ func (s *renewalProcessor) processOne(
 		invoice = issued
 	}
 
-	attempts := renewAttemptCount(sub.Data) + 1
-	_, _ = s.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{
-		models.SubDataLastRenewAttemptAt: now.Format(time.RFC3339),
-		models.SubDataRenewAttemptCount:  attempts,
-		models.SubDataLastRenewInvoiceID: invoice.GetID(),
-		models.SubDataRenewPeriodKey:     periodKey,
+	// Record the attempt only while the period is still unpaid: a
+	// ConfirmPayment that settled this invoice meanwhile has advanced the
+	// period and cleared the counters, which a stale write must not undo.
+	attempts := 0
+	_, recorded, recErr := s.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		if periodCoversInvoice(cur, invoice) {
+			return nil
+		}
+		attempts = renewAttemptCount(cur.Data) + 1
+		return map[string]any{
+			models.SubDataLastRenewAttemptAt: now.Format(time.RFC3339),
+			models.SubDataRenewAttemptCount:  attempts,
+			models.SubDataLastRenewInvoiceID: invoice.GetID(),
+			models.SubDataRenewPeriodKey:     periodKey,
+		}
 	})
+	if recErr != nil {
+		return fmt.Errorf("record renewal attempt: %w", recErr)
+	}
+	if !recorded {
+		out.collected = true // paid while this run was in flight
+		return nil
+	}
 
 	var inst *SavedInstrument
 	instErr := errNoCardRoute
@@ -309,7 +328,7 @@ func (s *renewalProcessor) processOne(
 		out.hostedNeed = true
 		util.Log(ctx).WithError(instErr).WithField("subscription_id", sub.GetID()).
 			Info("renewal: no saved instrument — product should open hosted collect")
-		s.notifyPaymentFailed(ctx, sub, invoice.GetID(), "no_saved_instrument")
+		s.notifyPaymentFailed(ctx, sub, invoice, "no_saved_instrument")
 		if attempts >= s.cfg.MaxAttempts {
 			s.notifyPastDue(ctx, sub, invoice.GetID())
 		}
@@ -323,7 +342,7 @@ func (s *renewalProcessor) processOne(
 	promptID, chargeErr := s.collector.CollectCOF(ctx, invoice, inst, s.cfg.DefaultRoute)
 	if chargeErr != nil {
 		out.failed = true
-		s.notifyPaymentFailed(ctx, sub, invoice.GetID(), chargeErr.Error())
+		s.notifyPaymentFailed(ctx, sub, invoice, chargeErr.Error())
 		if attempts >= s.cfg.MaxAttempts {
 			s.notifyPastDue(ctx, sub, invoice.GetID())
 		}
@@ -333,7 +352,7 @@ func (s *renewalProcessor) processOne(
 	st, waitErr := WaitCOF(ctx, s.collector, promptID, 45*time.Second, 2*time.Second)
 	if waitErr != nil {
 		out.failed = true
-		s.notifyPaymentFailed(ctx, sub, invoice.GetID(), waitErr.Error())
+		s.notifyPaymentFailed(ctx, sub, invoice, waitErr.Error())
 		if attempts >= s.cfg.MaxAttempts {
 			s.notifyPastDue(ctx, sub, invoice.GetID())
 		}
@@ -341,7 +360,7 @@ func (s *renewalProcessor) processOne(
 	}
 	if st != commonv1.STATUS_SUCCESSFUL {
 		out.failed = true
-		s.notifyPaymentFailed(ctx, sub, invoice.GetID(), "charge_"+st.String())
+		s.notifyPaymentFailed(ctx, sub, invoice, "charge_"+st.String())
 		if attempts >= s.cfg.MaxAttempts {
 			s.notifyPastDue(ctx, sub, invoice.GetID())
 		}
@@ -376,7 +395,7 @@ func (s *renewalProcessor) ensureRenewalInvoice(
 		CompletedAt:      ptrTime(time.Now().UTC()),
 		Idempotency:      periodKey,
 		Data: data.JSONMap{
-			"source": "subscription_renewal",
+			"source": BillingRunSourceRenewal,
 			"planId": sub.PlanID,
 		},
 	}
@@ -434,39 +453,50 @@ func (s *renewalProcessor) ensureRenewalInvoice(
 	return s.invoiceEng.IssueInvoice(ctx, invoice.GetID())
 }
 
+// markPeriodPaid applies a paid renewal invoice: the period advances to
+// nextPeriodEnd and subscription.billed is sent, each at most once per
+// invoice (ConfirmPayment may already have done both).
 func (s *renewalProcessor) markPeriodPaid(
 	ctx context.Context,
 	sub *models.Subscription,
 	invoice *models.Invoice,
 	nextPeriodEnd time.Time,
 ) error {
-	_, err := s.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{
-		models.SubDataCurrentPeriodEnd:   nextPeriodEnd.UTC().Format(time.RFC3339),
-		models.SubDataRenewAttemptCount:  0,
-		models.SubDataLastRenewInvoiceID: invoice.GetID(),
-	})
-	if err != nil {
-		return err
-	}
-	fresh, getErr := s.subBiz.GetSubscription(ctx, sub.GetID())
-	if getErr == nil {
-		s.subBiz.NotifyBilled(ctx, fresh, invoice.GetID())
-	}
-	return nil
+	applier := paidInvoiceApplier{subBiz: s.subBiz, invoiceRepo: s.invoiceRepo, scheduler: s.scheduler}
+	_, err := applier.applyRenewalPaid(ctx, sub.GetID(), invoice, nextPeriodEnd)
+	return err
 }
 
-func (s *renewalProcessor) notifyPaymentFailed(ctx context.Context, sub *models.Subscription, invoiceID, reason string) {
+// notifyPaymentFailed records the failure and emits payment_failed, unless
+// the invoice was paid (period advanced) in the meantime.
+func (s *renewalProcessor) notifyPaymentFailed(
+	ctx context.Context,
+	sub *models.Subscription,
+	invoice *models.Invoice,
+	reason string,
+) {
 	if s.subBiz == nil || sub == nil {
 		return
 	}
-	_, _ = s.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{
-		"lastRenewError": reason,
+	fresh, recorded, err := s.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		if periodCoversInvoice(cur, invoice) {
+			return nil
+		}
+		return map[string]any{models.SubDataLastRenewError: reason}
 	})
-	fresh, err := s.subBiz.GetSubscription(ctx, sub.GetID())
-	if err != nil {
+	if err != nil || !recorded {
 		return
 	}
-	s.subBiz.NotifyLifecycle(ctx, models.SubscriptionEventPaymentFailed, fresh, invoiceID)
+	s.subBiz.NotifyLifecycle(ctx, models.SubscriptionEventPaymentFailed, fresh, invoice.GetID())
+}
+
+// periodCoversInvoice reports whether the subscription is already paid
+// through the renewal invoice's period.
+func periodCoversInvoice(sub *models.Subscription, invoice *models.Invoice) bool {
+	if invoice == nil || invoice.PeriodEnd.IsZero() {
+		return false
+	}
+	return !currentPeriodEnd(sub).Before(invoice.PeriodEnd.UTC().Truncate(time.Second))
 }
 
 func (s *renewalProcessor) notifyPastDue(ctx context.Context, sub *models.Subscription, invoiceID string) {
@@ -524,10 +554,13 @@ func renewAttemptCount(d data.JSONMap) int {
 	if d == nil {
 		return 0
 	}
-	v, ok := d[models.SubDataRenewAttemptCount]
-	if !ok {
-		return 0
-	}
+	return dataInt(d[models.SubDataRenewAttemptCount])
+}
+
+// dataInt reads a counter stored in a JSONB Data map. Rows read back from
+// Postgres decode numbers as json.Number (data.JSONMap uses UseNumber);
+// values set in memory are Go ints or float64s.
+func dataInt(v any) int {
 	switch t := v.(type) {
 	case int:
 		return t
@@ -535,6 +568,14 @@ func renewAttemptCount(d data.JSONMap) int {
 		return int(t)
 	case float64:
 		return int(t)
+	case json.Number:
+		if n, err := t.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := t.Float64(); err == nil {
+			return int(f)
+		}
+		return 0
 	case string:
 		n, _ := strconv.Atoi(t)
 		return n

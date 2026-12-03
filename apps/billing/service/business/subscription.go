@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -41,6 +42,15 @@ type SubscriptionBusiness interface {
 	CancelPendingSubscription(ctx context.Context, id string) (*models.Subscription, error)
 	// PatchSubscriptionData merges keys into the subscription Data map and persists.
 	PatchSubscriptionData(ctx context.Context, id string, patch map[string]any) (*models.Subscription, error)
+	// UpdateSubscriptionData merges the patch that mutate returns for the
+	// freshest row, guarded by the row version: mutate sees the stored row
+	// and returns nil to leave it alone. applied reports whether this call
+	// wrote the patch, so a caller can act exactly once on a transition.
+	UpdateSubscriptionData(
+		ctx context.Context,
+		id string,
+		mutate func(sub *models.Subscription) map[string]any,
+	) (sub *models.Subscription, applied bool, err error)
 	// NotifyBilled emits subscription.billed to external integrators after invoice pay.
 	NotifyBilled(ctx context.Context, sub *models.Subscription, invoiceID string)
 	// NotifyLifecycle emits an arbitrary lifecycle event (payment_failed, past_due, …).
@@ -123,7 +133,7 @@ func (b *subscriptionBusiness) CreateSubscription(
 		sub.State = models.SubscriptionStateActive
 	}
 	if sub.StartAt.IsZero() {
-		sub.StartAt = time.Now()
+		sub.StartAt = time.Now().UTC()
 	}
 	if sub.BillingAnchor.IsZero() {
 		sub.BillingAnchor = sub.StartAt
@@ -180,7 +190,7 @@ func (b *subscriptionBusiness) CancelSubscription(
 		return nil, apperrors.ErrSubscriptionNotActive
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	sub.State = models.SubscriptionStateCancelled
 	sub.CancelledAt = &now
 
@@ -272,7 +282,7 @@ func (b *subscriptionBusiness) CancelPendingSubscription(
 		)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	sub.State = models.SubscriptionStateCancelled
 	sub.CancelledAt = &now
 	_, err = b.subRepo.Update(ctx, sub)
@@ -309,22 +319,56 @@ func (b *subscriptionBusiness) PatchSubscriptionData(
 	id string,
 	patch map[string]any,
 ) (*models.Subscription, error) {
+	sub, _, err := b.UpdateSubscriptionData(ctx, id, func(*models.Subscription) map[string]any {
+		return patch
+	})
+	return sub, err
+}
+
+// ErrSubscriptionUpdateConflict is returned when the row kept changing
+// under a version-guarded Data update.
+var ErrSubscriptionUpdateConflict = errors.New("subscription changed concurrently; update not applied")
+
+// subscriptionUpdateAttempts bounds re-reads when a concurrent writer bumps
+// the row version between read and write.
+const subscriptionUpdateAttempts = 5
+
+// UpdateSubscriptionData is a compare-and-set on subscription.Data. The base
+// repository's Update matches on the row version and reports zero rows when
+// another writer got there first; the row is then re-read and mutate is
+// asked again, so a decision is always taken against what is stored.
+//
+//nolint:nonamedreturns // documents the (row, applied, err) contract
+func (b *subscriptionBusiness) UpdateSubscriptionData(
+	ctx context.Context,
+	id string,
+	mutate func(sub *models.Subscription) map[string]any,
+) (sub *models.Subscription, applied bool, err error) {
 	if id == "" {
-		return nil, ErrSubscriptionIDRequired
+		return nil, false, ErrSubscriptionIDRequired
 	}
-	sub, err := b.subRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
+	for range subscriptionUpdateAttempts {
+		sub, err = b.subRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		patch := mutate(sub)
+		if len(patch) == 0 {
+			return sub, false, nil
+		}
+		if sub.Data == nil {
+			sub.Data = make(map[string]any, len(patch))
+		}
+		for k, v := range patch {
+			sub.Data[k] = v
+		}
+		rows, updErr := b.subRepo.Update(ctx, sub)
+		if updErr != nil {
+			return nil, false, fmt.Errorf("update subscription data: %w", updErr)
+		}
+		if rows > 0 {
+			return sub, true, nil
+		}
 	}
-	if sub.Data == nil {
-		sub.Data = make(map[string]any)
-	}
-	for k, v := range patch {
-		sub.Data[k] = v
-	}
-	_, err = b.subRepo.Update(ctx, sub)
-	if err != nil {
-		return nil, err
-	}
-	return sub, nil
+	return nil, false, fmt.Errorf("%w: %s", ErrSubscriptionUpdateConflict, id)
 }

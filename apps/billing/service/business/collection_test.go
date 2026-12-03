@@ -228,11 +228,23 @@ func seedFlatPlan(
 	fee string,
 ) (catalogVersionID, planID string) {
 	t.Helper()
+	return seedFlatPlanInCurrency(t, ctx, resources, fee, "KES")
+}
+
+// seedFlatPlanInCurrency creates a catalog version in currency + a plan
+// with one FLAT component/tier charging fee.
+func seedFlatPlanInCurrency(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	fee, currency string,
+) (catalogVersionID, planID string) {
+	t.Helper()
 
 	cv, err := resources.CatalogBusiness.CreateCatalogVersion(ctx, &models.CatalogVersion{
 		CatalogID: util.IDString(),
 		Name:      "test-catalog",
-		Currency:  "KES",
+		Currency:  currency,
 	})
 	require.NoError(t, err)
 

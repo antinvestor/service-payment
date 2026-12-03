@@ -367,14 +367,14 @@ and page.
 
 ```yaml
 - alert: PaymentLedgerDiscrepancy
-  expr: sum by (kind) (increase(payment_ledger_reconcile_discrepancies_total{kind!~"unpostable|uncheckable"}[30m])) > 0
+  expr: sum by (kind) (increase(payment_ledger_reconcile_discrepancies_total{kind!~"unpostable|uncheckable|negative_clearing"}[30m])) > 0
   for: 30m
   labels: {severity: page}
   annotations:
     summary: "Ledger and payment statuses disagree ({{ $labels.kind }})"
     runbook: "service-payment docs/ledger-money-movement.md#5-reconciliation-and-invariants"
 - alert: PaymentLedgerUncheckable
-  expr: sum by (kind) (increase(payment_ledger_reconcile_discrepancies_total{kind=~"unpostable|uncheckable"}[1h])) > 0
+  expr: sum by (kind) (increase(payment_ledger_reconcile_discrepancies_total{kind=~"unpostable|uncheckable|negative_clearing"}[1h])) > 0
   labels: {severity: warn}
 - alert: PaymentLedgerReconcileNotRunning
   expr: sum(increase(payment_ledger_reconcile_runs_total{outcome="ok"}[2h])) == 0
@@ -398,8 +398,8 @@ service registers itself with `frame.WithSystemPrincipalAllowGlobal`. Every
 other read, ledger call and re-post runs in the record owner's tenancy.
 
 **Not yet reconciled.**
-- Ledger against provider reports: no provider settlement or transaction
-  report is ingested (flows e and f).
+- Ledger against the provider's own balance (Fincra `GET /wallets`): not
+  compared yet (§7).
 - Pending `Receive` receipts older than the window (flow a4).
 
 ## 6. Other findings (owners outside the ledger)

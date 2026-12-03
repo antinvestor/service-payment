@@ -2160,9 +2160,10 @@ final $typed_data.Uint8List createInvoiceLineDescriptor = $convert.base64Decode(
     'aXRzID4gMCB8fCAodGhpcy51bml0cyA9PSAwICYmIHRoaXMubmFub3MgPj0gMClSDmRpc2NvdW'
     '50QW1vdW50EiQKCWl0ZW1fdHlwZRgFIAEoCUIHukgEcgIYMlIIaXRlbVR5cGUSIgoIaXRlbV9y'
     'ZWYYBiABKAlCB7pIBHICGGRSB2l0ZW1SZWYSIgoIdGF4X2NvZGUYByABKAlCB7pIBHICGB5SB3'
-    'RheENvZGUSRgoIdGF4X3JhdGUYCCABKAlCK7pIKNgBAXIjMiFeKDEwMHxbMC05XXsxLDJ9KShc'
-    'LlswLTldezEsNH0pPyRSB3RheFJhdGUSIwoNdGF4X2luY2x1c2l2ZRgJIAEoCFIMdGF4SW5jbH'
-    'VzaXZlEisKBGRhdGEYCiABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0UgRkYXRh');
+    'RheENvZGUSUQoIdGF4X3JhdGUYCCABKAlCNrpIM9gBAXIuMixeKDEwMChcLjB7MSw0fSk/fFsw'
+    'LTldezEsMn0oXC5bMC05XXsxLDR9KT8pJFIHdGF4UmF0ZRIjCg10YXhfaW5jbHVzaXZlGAkgAS'
+    'gIUgx0YXhJbmNsdXNpdmUSKwoEZGF0YRgKIAEoCzIXLmdvb2dsZS5wcm90b2J1Zi5TdHJ1Y3RS'
+    'BGRhdGE=');
 
 @$core.Deprecated('Use createInvoiceRequestDescriptor instead')
 const CreateInvoiceRequest$json = {

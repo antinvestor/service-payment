@@ -5371,7 +5371,7 @@ class VoidInvoiceResponse extends $pb.GeneratedMessage {
 /// RecordPaymentRequest records payment on an invoice and issues its
 /// receipt. With checkout_session_ref or prompt_id the payment is verified
 /// with the payment service before the receipt is written (idempotent per
-/// payment). kind RECEIPT_RECORDED records money received off-platform,
+/// payment). kind RECEIPT_KIND_RECORDED records money received off-platform,
 /// keyed by reference. With kind unspecified and no payment fields, the old
 /// behaviour is kept: the full outstanding amount, recorded.
 class RecordPaymentRequest extends $pb.GeneratedMessage {

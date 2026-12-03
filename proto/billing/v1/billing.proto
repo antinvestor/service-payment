@@ -700,7 +700,7 @@ message VoidInvoiceResponse {
 // RecordPaymentRequest records payment on an invoice and issues its
 // receipt. With checkout_session_ref or prompt_id the payment is verified
 // with the payment service before the receipt is written (idempotent per
-// payment). kind RECEIPT_RECORDED records money received off-platform,
+// payment). kind RECEIPT_KIND_RECORDED records money received off-platform,
 // keyed by reference. With kind unspecified and no payment fields, the old
 // behaviour is kept: the full outstanding amount, recorded.
 message RecordPaymentRequest {
@@ -768,7 +768,7 @@ message CreateInvoiceLine {
   string tax_code = 7 [(buf.validate.field).string.max_len = 30];
   string tax_rate = 8 [
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
-    (buf.validate.field).string.pattern = "^(100|[0-9]{1,2})(\\.[0-9]{1,4})?$"
+    (buf.validate.field).string.pattern = "^(100(\\.0{1,4})?|[0-9]{1,2}(\\.[0-9]{1,4})?)$"
   ]; // Percent, 0 to 100, e.g. "16"
   bool tax_inclusive = 9; // unit_price already includes the tax
   google.protobuf.Struct data = 10;

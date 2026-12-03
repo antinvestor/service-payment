@@ -62,6 +62,18 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $5.RecordPaymentRequest request);
   $async.Future<$5.SearchInvoicesResponse> searchInvoices(
       $pb.ServerContext ctx, $4.SearchRequest request);
+  $async.Future<$5.CreateInvoiceResponse> createInvoice(
+      $pb.ServerContext ctx, $5.CreateInvoiceRequest request);
+  $async.Future<$5.IssueCreditNoteResponse> issueCreditNote(
+      $pb.ServerContext ctx, $5.IssueCreditNoteRequest request);
+  $async.Future<$5.GetReceiptResponse> getReceipt(
+      $pb.ServerContext ctx, $5.GetReceiptRequest request);
+  $async.Future<$5.SearchReceiptsResponse> searchReceipts(
+      $pb.ServerContext ctx, $4.SearchRequest request);
+  $async.Future<$5.GetCreditNoteResponse> getCreditNote(
+      $pb.ServerContext ctx, $5.GetCreditNoteRequest request);
+  $async.Future<$5.SearchCreditNotesResponse> searchCreditNotes(
+      $pb.ServerContext ctx, $4.SearchRequest request);
   $async.Future<$5.GrantCreditResponse> grantCredit(
       $pb.ServerContext ctx, $5.GrantCreditRequest request);
   $async.Future<$5.GetCreditBalanceResponse> getCreditBalance(
@@ -112,6 +124,18 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
       case 'RecordPayment':
         return $5.RecordPaymentRequest();
       case 'SearchInvoices':
+        return $4.SearchRequest();
+      case 'CreateInvoice':
+        return $5.CreateInvoiceRequest();
+      case 'IssueCreditNote':
+        return $5.IssueCreditNoteRequest();
+      case 'GetReceipt':
+        return $5.GetReceiptRequest();
+      case 'SearchReceipts':
+        return $4.SearchRequest();
+      case 'GetCreditNote':
+        return $5.GetCreditNoteRequest();
+      case 'SearchCreditNotes':
         return $4.SearchRequest();
       case 'GrantCredit':
         return $5.GrantCreditRequest();
@@ -171,6 +195,18 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
         return recordPayment(ctx, request as $5.RecordPaymentRequest);
       case 'SearchInvoices':
         return searchInvoices(ctx, request as $4.SearchRequest);
+      case 'CreateInvoice':
+        return createInvoice(ctx, request as $5.CreateInvoiceRequest);
+      case 'IssueCreditNote':
+        return issueCreditNote(ctx, request as $5.IssueCreditNoteRequest);
+      case 'GetReceipt':
+        return getReceipt(ctx, request as $5.GetReceiptRequest);
+      case 'SearchReceipts':
+        return searchReceipts(ctx, request as $4.SearchRequest);
+      case 'GetCreditNote':
+        return getCreditNote(ctx, request as $5.GetCreditNoteRequest);
+      case 'SearchCreditNotes':
+        return searchCreditNotes(ctx, request as $4.SearchRequest);
       case 'GrantCredit':
         return grantCredit(ctx, request as $5.GrantCreditRequest);
       case 'GetCreditBalance':

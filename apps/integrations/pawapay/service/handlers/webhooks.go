@@ -153,6 +153,8 @@ type callbackNotification struct {
 	PayoutID  string         `json:"payoutId"`
 	RefundID  string         `json:"refundId"`
 	Metadata  map[string]any `json:"metadata"`
+	// signed is true when pawaPay's signature over this body verified.
+	signed bool
 }
 
 // errPaymentNotFound indicates the payment a callback refers to is unknown to pawaPay.
@@ -268,7 +270,18 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 		return
 	}
 
-	promptID, depositID, metadata, err := s.refundedPrompt(r.Context(), creds, refund, notification.DepositID)
+	// The callback's depositId is used only when pawaPay's signature over
+	// it verified: an unsigned body could name any deposit.
+	callbackDepositID := ""
+	if notification.signed {
+		callbackDepositID = notification.DepositID
+	}
+	promptID, depositID, metadata, err := s.refundedPrompt(r.Context(), creds, refund, callbackDepositID)
+	if errors.Is(err, errRefundDepositMismatch) {
+		// Logged and counted; a redelivery cannot change it.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if err != nil {
 		s.metrics.WebhookRejected(r.Context(), "refund", "verification_failed")
 		s.rejectUnverifiable(w, r, "refund", err)
@@ -333,7 +346,7 @@ func (s *PawapayWebhookServer) refundedPrompt(
 		return id, depositID, refund.Metadata, nil
 	}
 	fromCallback := false
-	if depositID == "" {
+	if depositID == "" && strings.TrimSpace(callbackDepositID) != "" {
 		depositID, fromCallback = strings.TrimSpace(callbackDepositID), true
 	}
 	if depositID == "" {
@@ -347,9 +360,10 @@ func (s *PawapayWebhookServer) refundedPrompt(
 		return "", depositID, nil, nil
 	}
 	if fromCallback && !refundOfDeposit(refund, deposit.Data) {
+		s.metrics.WebhookRejected(ctx, "refund", "deposit_mismatch")
 		util.Log(ctx).WithField("refund_id", refund.RefundID).WithField("deposit_id", depositID).
-			Warn("refund callback names a deposit the refund does not match; not matched")
-		return "", "", nil, nil
+			Warn("refund callback names a deposit the refund does not fit; not matched")
+		return "", "", nil, errRefundDepositMismatch
 	}
 	md := deposit.Data.Metadata
 	if metadataString(md, "entityType", events.EntityTypePrompt) != events.EntityTypePrompt {
@@ -358,9 +372,15 @@ func (s *PawapayWebhookServer) refundedPrompt(
 	return metadataString(md, "paymentId", ""), depositID, md, nil
 }
 
-// refundOfDeposit reports whether a verified refund can only be a refund of
-// the deposit: the deposit completed, and the refund went to the same phone
-// number, in the same country and currency, for no more than was paid.
+// errRefundDepositMismatch: the signed callback named a deposit the
+// verified refund does not fit.
+var errRefundDepositMismatch = errors.New("refund does not fit the deposit its callback names")
+
+// refundOfDeposit reports whether a verified refund fits the deposit a
+// signed callback names: the deposit completed before the refund was
+// created, and the refund went to the same phone number and operator, in
+// the same country and currency, for no more than was paid. (What was
+// already refunded is the payment service's to check.)
 func refundOfDeposit(refund *client.Refund, deposit *client.Deposit) bool {
 	if deposit.Status != client.PaymentStatusCompleted ||
 		!strings.EqualFold(refund.Currency, deposit.Currency) || !strings.EqualFold(refund.Country, deposit.Country) {
@@ -368,8 +388,14 @@ func refundOfDeposit(refund *client.Refund, deposit *client.Deposit) bool {
 	}
 	if refund.Recipient == nil || deposit.Payer == nil ||
 		refund.Recipient.AccountDetails.PhoneNumber == "" ||
-		refund.Recipient.AccountDetails.PhoneNumber != deposit.Payer.AccountDetails.PhoneNumber {
+		refund.Recipient.AccountDetails.PhoneNumber != deposit.Payer.AccountDetails.PhoneNumber ||
+		!strings.EqualFold(refund.Recipient.AccountDetails.Provider, deposit.Payer.AccountDetails.Provider) {
 		return false
+	}
+	if refunded, rErr := time.Parse(time.RFC3339, refund.Created); rErr == nil {
+		if paid, pErr := time.Parse(time.RFC3339, deposit.Created); pErr == nil && refunded.Before(paid) {
+			return false
+		}
 	}
 	refunded, err := decimalx.NewFromString(strings.TrimSpace(refund.Amount))
 	if err != nil || !refunded.IsPositive() {
@@ -465,12 +491,14 @@ func (s *PawapayWebhookServer) acceptNotification(
 		return nil, nil, false
 	}
 
-	if code, sigErr := s.checkSignature(r, body, creds); sigErr != nil {
+	code, verified, sigErr := s.checkSignature(r, body, creds)
+	if sigErr != nil {
 		logger.WithError(sigErr).Error("callback signature refused")
 		s.metrics.WebhookRejected(r.Context(), kind, "signature")
 		http.Error(w, "callback signature refused", code)
 		return nil, nil, false
 	}
+	notification.signed = verified
 
 	return &notification, creds, true
 }
@@ -480,22 +508,23 @@ func (s *PawapayWebhookServer) acceptNotification(
 // verify is always refused; an unsigned callback only when signatures are
 // required. Either way the payment is then re-read from the pawaPay API:
 // a valid signature proves pawaPay sent the callback, not what it says.
+// verified reports a signature that was checked and holds.
 func (s *PawapayWebhookServer) checkSignature(
 	r *http.Request, body []byte, creds *client.Credentials,
-) (int, error) {
+) (code int, verified bool, err error) {
 	signed := r.Header.Get("Signature") != "" || r.Header.Get("Signature-Input") != ""
 	if !signed {
 		if s.requireSigned {
-			return http.StatusUnauthorized, client.ErrUnsignedCallback
+			return http.StatusUnauthorized, false, client.ErrUnsignedCallback
 		}
-		return http.StatusOK, nil
+		return http.StatusOK, false, nil
 	}
 	if s.callbackBase == nil {
 		if s.requireSigned {
-			return http.StatusServiceUnavailable, errors.New("PAWAPAY_CALLBACK_BASE_URL is not set")
+			return http.StatusServiceUnavailable, false, errors.New("PAWAPAY_CALLBACK_BASE_URL is not set")
 		}
 		util.Log(r.Context()).Warn("signed callback not verified: PAWAPAY_CALLBACK_BASE_URL is not set")
-		return http.StatusOK, nil
+		return http.StatusOK, false, nil
 	}
 	req := client.CallbackRequest{
 		Method:    r.Method,
@@ -505,17 +534,17 @@ func (s *PawapayWebhookServer) checkSignature(
 		Header:    r.Header,
 		Body:      body,
 	}
-	err := client.VerifyCallback(req, func(keyID string) (*ecdsa.PublicKey, error) {
+	err = client.VerifyCallback(req, func(keyID string) (*ecdsa.PublicKey, error) {
 		return s.publicKey(r.Context(), creds, keyID)
 	}, s.now())
 	switch {
 	case err == nil:
-		return http.StatusOK, nil
+		return http.StatusOK, true, nil
 	case errors.Is(err, client.ErrInvalidCallbackSignature):
-		return http.StatusUnauthorized, err
+		return http.StatusUnauthorized, false, err
 	default:
 		// The key could not be read: pawaPay retries the callback.
-		return http.StatusServiceUnavailable, err
+		return http.StatusServiceUnavailable, false, err
 	}
 }
 

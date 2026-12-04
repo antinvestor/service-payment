@@ -227,6 +227,20 @@ func (s *Server) AddRefund(refundID, depositID, amount, status string, metadata 
 	}
 }
 
+// UpdateRefund changes what pawaPay holds for a refund.
+func (s *Server) UpdateRefund(refundID string, update func(*client.Refund)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	update(s.refunds[refundID])
+}
+
+// UpdateDeposit changes what pawaPay holds for a deposit.
+func (s *Server) UpdateDeposit(depositID string, update func(*client.Deposit)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	update(s.deposits[depositID])
+}
+
 // DepositCallback is the callback body pawaPay posts for a deposit's
 // current state. It carries the deposit's metadata as pawaPay echoes it.
 func (s *Server) DepositCallback(depositID string) []byte {
@@ -249,6 +263,7 @@ func (s *Server) RefundCallback(refundID string) []byte {
 func (s *Server) RefundCallbackNamingDeposit(refundID, depositID string) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The outer depositId shadows the refund's own (empty) one.
 	body, _ := json.Marshal(struct {
 		*client.Refund
 		DepositID string `json:"depositId"`

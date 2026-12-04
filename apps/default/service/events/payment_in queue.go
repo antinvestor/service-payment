@@ -17,7 +17,6 @@ package events
 import (
 	"context"
 	"errors"
-	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
@@ -84,10 +83,14 @@ func (event *PaymentInQueue) Execute(ctx context.Context, payload any) error {
 		return err
 	}
 
-	// Queue a payment for further processing by peripheral services
+	// Queue a payment for further processing by peripheral services; the
+	// route's publisher is registered the first time a payment uses it.
+	if err = ensureRoutePublisher(ctx, event.qMan, event.routeRepo, p.RouteID); err != nil {
+		return err
+	}
 	err = event.qMan.Publish(ctx, p.RouteID, p)
 	if err != nil {
-		return event.handlePublishError(ctx, err, p)
+		return err
 	}
 
 	logger.WithField("route_id", p.RouteID).Debug("successfully routed in payment")
@@ -109,21 +112,4 @@ func (event *PaymentInQueue) Execute(ctx context.Context, payload any) error {
 	}
 
 	return nil
-}
-
-// handlePublishError handles errors from queue publish operation.
-func (event *PaymentInQueue) handlePublishError(ctx context.Context, err error, p *models.Payment) error {
-	// If the error is not about missing reference, return it
-	if !strings.Contains(err.Error(), "reference does not exist") {
-		return err
-	}
-
-	// Try to load the route if route ID is set
-	if p.RouteID != "" {
-		if _, loadErr := loadRoute(ctx, event.qMan, event.routeRepo, p.RouteID); loadErr != nil {
-			return loadErr
-		}
-	}
-
-	return err
 }

@@ -44,7 +44,9 @@ func (s *WebServer) promptPageFor(r *http.Request, session *models.CheckoutSessi
 		phone := s.guestHintsFromCookie(r).Phone
 		guestNumberKnown = phone != "" && business.MaskPhone(phone) == view.To
 	}
-	available := view.AttemptsLeft &&
+	// A rail that cannot take the payment (no channel for the number, the
+	// operator closed) is not offered again: the page leads to the next method.
+	available := view.AttemptsLeft && !business.RailUnavailable(session) &&
 		(view.Resend == business.ResendContact || (view.Resend == business.ResendGuest && guestNumberKnown))
 	base := "/c/" + session.Ref
 	return &PromptPage{

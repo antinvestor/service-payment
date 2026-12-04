@@ -62,6 +62,15 @@ var failureKinds = map[string]string{
 	"PAYER_LIMIT_REACHED":              FailureKindLimit,
 	"WALLET_LIMIT_REACHED":             FailureKindLimit,
 	"AMOUNT_MISMATCH":                  FailureKindAmount,
+	// Portable reasons a mobile money rail cannot take this payment at all
+	// (no channel for the number's network, operator closed, amount outside
+	// the operator's limits): the next method in the chain is offered.
+	"UNSUPPORTED_NETWORK": FailureKindUnavailable,
+	"NETWORK_CLOSED":      FailureKindUnavailable,
+	"MARKET_NOT_ALLOWED":  FailureKindUnavailable,
+	"AMOUNT_OUT_OF_RANGE": FailureKindUnavailable,
+	"AMOUNT_PRECISION":    FailureKindUnavailable,
+	"INVALID_NUMBER":      FailureKindPayer,
 }
 
 // FailureKind classifies why the session's last attempt failed.
@@ -77,4 +86,22 @@ func FailureKind(session *models.CheckoutSession) string {
 		return kind
 	}
 	return FailureKindGeneric
+}
+
+// RailUnavailable reports a session whose last attempt failed because its
+// rail cannot take the payment (FailureKindUnavailable): the same method
+// would fail again, so the page moves the payer to the next method.
+func RailUnavailable(session *models.CheckoutSession) bool {
+	return session != nil && session.Status == models.SessionStatusFailed &&
+		FailureKind(session) == FailureKindUnavailable
+}
+
+// UnavailableMethod is the method key of a session's last attempt when its
+// rail could not take the payment, or "".
+func UnavailableMethod(session *models.CheckoutSession) string {
+	if !RailUnavailable(session) || session.Metadata == nil {
+		return ""
+	}
+	key, _ := session.Metadata["_method"].(string)
+	return key
 }

@@ -54,6 +54,22 @@ message CollectPaymentRequest {
   // Optional payment method keys (e.g. mpesa, mtn_momo). Empty = all methods
   // available for the invoice currency on the hosted checkout page.
   repeated string methods = 3;
+  // Optional other ways the product takes this payment, shown on checkout
+  // when the session's methods cannot (e.g. card in USD for a KES invoice).
+  repeated CheckoutAlternative checkout_alternatives = 4 [(buf.validate.field).repeated.max_items = 5];
+}
+
+// CheckoutAlternative is a product page that takes a payment another way.
+message CheckoutAlternative {
+  // Instrument class offered there (card, mobile_money, ...).
+  string method_type = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // Payer-facing label, e.g. "Pay by card in USD (US$10)".
+  string label = 2 [(buf.validate.field).string.max_len = 80];
+  // Absolute http(s) URL of the product page that opens that payment.
+  string url = 3 [(buf.validate.field).string.uri = true];
 }
 
 message CollectPaymentResponse {
@@ -92,6 +108,9 @@ message StartSubscriptionRequest {
   // metadata is free-form product data stored on Subscription.data and
   // forwarded on lifecycle events (keys reserved by billing are ignored).
   map<string, string> metadata = 11;
+  // Optional other ways the product takes the first payment (see
+  // CollectPaymentRequest.checkout_alternatives).
+  repeated CheckoutAlternative checkout_alternatives = 12 [(buf.validate.field).repeated.max_items = 5];
 }
 
 message StartSubscriptionResponse {

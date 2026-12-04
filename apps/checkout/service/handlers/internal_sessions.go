@@ -38,6 +38,9 @@ type internalCreateSessionRequest struct {
 	ReturnURL   string   `json:"return_url"`
 	CancelURL   string   `json:"cancel_url"`
 	Methods     []string `json:"methods"`
+	// Alternatives are the product's other ways to take the payment
+	// ([{method_type, label, url}]), e.g. card in USD for a KES session.
+	Alternatives []business.Alternative `json:"alternatives"`
 	// TenantID / PartitionID scope the session like an authenticated RPC
 	// would (partition method allowlists, provider credential routing).
 	TenantID    string            `json:"tenant_id"`
@@ -121,6 +124,7 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		Metadata:     meta,
 		Payer:        payer,
 		Methods:      in.Methods,
+		Alternatives: in.Alternatives,
 	})
 	if err != nil {
 		util.Log(r.Context()).WithError(err).Warn("internal create session failed")

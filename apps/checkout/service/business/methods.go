@@ -412,6 +412,10 @@ type MethodFilter struct {
 	// HasProductID reports whether the session carries a provider product
 	// reference; methods that require one are hidden otherwise.
 	HasProductID bool
+	// Avoid is a method whose rail just failed to take this payment (no
+	// channel, operator closed): it ranks last and is never preselected
+	// while another method is offered, so the next one in the chain leads.
+	Avoid string
 }
 
 // MethodResolution is the filtered, ordered method list plus the preselected key.
@@ -623,7 +627,11 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 	}
 
 	available = rankMethods(available, f.ClueMethod, f.GuestMethod, phone, country)
+	available = avoidLast(available, f.Avoid)
 	selected, reason := preselect(available, f.ClueMethod, f.GuestMethod, phone, country)
+	if f.Avoid != "" && strings.EqualFold(selected.Key, f.Avoid) && len(available) > 1 {
+		selected, reason = available[0], "next_after_unavailable"
+	}
 	return MethodResolution{
 		Available: available,
 		Selected:  selected,
@@ -857,6 +865,23 @@ func rankMethods(methods []Method, clue, guest, phone, country string) []Method 
 		}
 	}
 	return out
+}
+
+// avoidLast moves the avoided method to the end, keeping the order of the rest.
+func avoidLast(methods []Method, avoid string) []Method {
+	if avoid == "" {
+		return methods
+	}
+	out := make([]Method, 0, len(methods))
+	var avoided []Method
+	for _, m := range methods {
+		if strings.EqualFold(m.Key, avoid) {
+			avoided = append(avoided, m)
+			continue
+		}
+		out = append(out, m)
+	}
+	return append(out, avoided...)
 }
 
 func findMethod(methods []Method, key string) (Method, bool) {

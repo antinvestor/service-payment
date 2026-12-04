@@ -53,12 +53,15 @@ type CheckoutSession struct {
 	PayerProfileID string       `gorm:"type:varchar(50);index"                            json:"payer_profile_id"`
 	Prefill        data.JSONMap `gorm:"type:jsonb"                                        json:"prefill"`
 	Methods        data.JSONMap `gorm:"type:jsonb"                                        json:"methods"` // {"keys": [...]} restriction
-	PromptID       string       `gorm:"type:varchar(50);index"                            json:"prompt_id"`
-	PaymentID      string       `gorm:"type:varchar(50)"                                  json:"payment_id"`
-	Attempts       int          `gorm:"not null;default:0"                                json:"attempts"`
-	LastAttemptAt  *time.Time   `                                                         json:"last_attempt_at"`
-	Status         string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
-	ExpiresAt      time.Time    `gorm:"index"                                             json:"expires_at"`
+	// Alternatives are the product's other ways to take this payment
+	// ({"items": [{method_type, label, url}]}), linked from the page.
+	Alternatives  data.JSONMap `gorm:"type:jsonb" json:"alternatives"`
+	PromptID      string       `gorm:"type:varchar(50);index"                            json:"prompt_id"`
+	PaymentID     string       `gorm:"type:varchar(50)"                                  json:"payment_id"`
+	Attempts      int          `gorm:"not null;default:0"                                json:"attempts"`
+	LastAttemptAt *time.Time   `                                                         json:"last_attempt_at"`
+	Status        string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
+	ExpiresAt     time.Time    `gorm:"index"                                             json:"expires_at"`
 }
 
 func (*CheckoutSession) TableName() string { return "checkout_sessions" }

@@ -735,7 +735,11 @@ type CreateCheckoutSessionRequest struct {
 	Payer        *PayerPrefill          `protobuf:"bytes,8,opt,name=payer,proto3" json:"payer,omitempty"`
 	Methods      []string               `protobuf:"bytes,9,rep,name=methods,proto3" json:"methods,omitempty"` // optional restriction; method registry keys
 	// Optional browser landing when the payer abandons the page.
-	CancelUrl     string `protobuf:"bytes,10,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	CancelUrl string `protobuf:"bytes,10,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	// Other ways the product can take this payment when the session's own
+	// methods cannot (e.g. card in USD for a KES session): the page offers
+	// each one whose instrument class the session cannot take as a link.
+	Alternatives  []*PaymentAlternative `protobuf:"bytes,11,rep,name=alternatives,proto3" json:"alternatives,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -840,6 +844,77 @@ func (x *CreateCheckoutSessionRequest) GetCancelUrl() string {
 	return ""
 }
 
+func (x *CreateCheckoutSessionRequest) GetAlternatives() []*PaymentAlternative {
+	if x != nil {
+		return x.Alternatives
+	}
+	return nil
+}
+
+// PaymentAlternative is a product page that takes the payment another way.
+type PaymentAlternative struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Instrument class offered there (card, mobile_money, ...).
+	MethodType string `protobuf:"bytes,1,opt,name=method_type,json=methodType,proto3" json:"method_type,omitempty"`
+	// Payer-facing label, e.g. "Pay by card in USD (US$10)".
+	Label string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	// Absolute http(s) URL of the product page that opens that payment.
+	Url           string `protobuf:"bytes,3,opt,name=url,proto3" json:"url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PaymentAlternative) Reset() {
+	*x = PaymentAlternative{}
+	mi := &file_checkout_v1_checkout_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PaymentAlternative) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PaymentAlternative) ProtoMessage() {}
+
+func (x *PaymentAlternative) ProtoReflect() protoreflect.Message {
+	mi := &file_checkout_v1_checkout_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PaymentAlternative.ProtoReflect.Descriptor instead.
+func (*PaymentAlternative) Descriptor() ([]byte, []int) {
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PaymentAlternative) GetMethodType() string {
+	if x != nil {
+		return x.MethodType
+	}
+	return ""
+}
+
+func (x *PaymentAlternative) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *PaymentAlternative) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
 type CreateCheckoutSessionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          *CheckoutSession       `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -849,7 +924,7 @@ type CreateCheckoutSessionResponse struct {
 
 func (x *CreateCheckoutSessionResponse) Reset() {
 	*x = CreateCheckoutSessionResponse{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[6]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -861,7 +936,7 @@ func (x *CreateCheckoutSessionResponse) String() string {
 func (*CreateCheckoutSessionResponse) ProtoMessage() {}
 
 func (x *CreateCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[6]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -874,7 +949,7 @@ func (x *CreateCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCheckoutSessionResponse.ProtoReflect.Descriptor instead.
 func (*CreateCheckoutSessionResponse) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{6}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CreateCheckoutSessionResponse) GetData() *CheckoutSession {
@@ -893,7 +968,7 @@ type GetCheckoutSessionRequest struct {
 
 func (x *GetCheckoutSessionRequest) Reset() {
 	*x = GetCheckoutSessionRequest{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[7]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -905,7 +980,7 @@ func (x *GetCheckoutSessionRequest) String() string {
 func (*GetCheckoutSessionRequest) ProtoMessage() {}
 
 func (x *GetCheckoutSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[7]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -918,7 +993,7 @@ func (x *GetCheckoutSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCheckoutSessionRequest.ProtoReflect.Descriptor instead.
 func (*GetCheckoutSessionRequest) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{7}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *GetCheckoutSessionRequest) GetRef() string {
@@ -937,7 +1012,7 @@ type GetCheckoutSessionResponse struct {
 
 func (x *GetCheckoutSessionResponse) Reset() {
 	*x = GetCheckoutSessionResponse{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[8]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -949,7 +1024,7 @@ func (x *GetCheckoutSessionResponse) String() string {
 func (*GetCheckoutSessionResponse) ProtoMessage() {}
 
 func (x *GetCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[8]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -962,7 +1037,7 @@ func (x *GetCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCheckoutSessionResponse.ProtoReflect.Descriptor instead.
 func (*GetCheckoutSessionResponse) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{8}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetCheckoutSessionResponse) GetData() *CheckoutSession {
@@ -981,7 +1056,7 @@ type CancelCheckoutSessionRequest struct {
 
 func (x *CancelCheckoutSessionRequest) Reset() {
 	*x = CancelCheckoutSessionRequest{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[9]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -993,7 +1068,7 @@ func (x *CancelCheckoutSessionRequest) String() string {
 func (*CancelCheckoutSessionRequest) ProtoMessage() {}
 
 func (x *CancelCheckoutSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[9]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1006,7 +1081,7 @@ func (x *CancelCheckoutSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelCheckoutSessionRequest.ProtoReflect.Descriptor instead.
 func (*CancelCheckoutSessionRequest) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{9}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CancelCheckoutSessionRequest) GetRef() string {
@@ -1025,7 +1100,7 @@ type CancelCheckoutSessionResponse struct {
 
 func (x *CancelCheckoutSessionResponse) Reset() {
 	*x = CancelCheckoutSessionResponse{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[10]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1037,7 +1112,7 @@ func (x *CancelCheckoutSessionResponse) String() string {
 func (*CancelCheckoutSessionResponse) ProtoMessage() {}
 
 func (x *CancelCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[10]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1050,7 +1125,7 @@ func (x *CancelCheckoutSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelCheckoutSessionResponse.ProtoReflect.Descriptor instead.
 func (*CancelCheckoutSessionResponse) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{10}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelCheckoutSessionResponse) GetData() *CheckoutSession {
@@ -1077,7 +1152,7 @@ type CreateCheckoutLinkRequest struct {
 
 func (x *CreateCheckoutLinkRequest) Reset() {
 	*x = CreateCheckoutLinkRequest{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[11]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1089,7 +1164,7 @@ func (x *CreateCheckoutLinkRequest) String() string {
 func (*CreateCheckoutLinkRequest) ProtoMessage() {}
 
 func (x *CreateCheckoutLinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[11]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1102,7 +1177,7 @@ func (x *CreateCheckoutLinkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCheckoutLinkRequest.ProtoReflect.Descriptor instead.
 func (*CreateCheckoutLinkRequest) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{11}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CreateCheckoutLinkRequest) GetName() string {
@@ -1191,7 +1266,7 @@ type ListPaymentMethodsRequest struct {
 
 func (x *ListPaymentMethodsRequest) Reset() {
 	*x = ListPaymentMethodsRequest{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[12]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1203,7 +1278,7 @@ func (x *ListPaymentMethodsRequest) String() string {
 func (*ListPaymentMethodsRequest) ProtoMessage() {}
 
 func (x *ListPaymentMethodsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[12]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1216,7 +1291,7 @@ func (x *ListPaymentMethodsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPaymentMethodsRequest.ProtoReflect.Descriptor instead.
 func (*ListPaymentMethodsRequest) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{12}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListPaymentMethodsRequest) GetCurrency() string {
@@ -1272,7 +1347,7 @@ type ListPaymentMethodsResponse struct {
 
 func (x *ListPaymentMethodsResponse) Reset() {
 	*x = ListPaymentMethodsResponse{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[13]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1284,7 +1359,7 @@ func (x *ListPaymentMethodsResponse) String() string {
 func (*ListPaymentMethodsResponse) ProtoMessage() {}
 
 func (x *ListPaymentMethodsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[13]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1297,7 +1372,7 @@ func (x *ListPaymentMethodsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPaymentMethodsResponse.ProtoReflect.Descriptor instead.
 func (*ListPaymentMethodsResponse) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{13}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListPaymentMethodsResponse) GetData() []*PaymentMethod {
@@ -1323,7 +1398,7 @@ type CreateCheckoutLinkResponse struct {
 
 func (x *CreateCheckoutLinkResponse) Reset() {
 	*x = CreateCheckoutLinkResponse{}
-	mi := &file_checkout_v1_checkout_proto_msgTypes[14]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1335,7 +1410,7 @@ func (x *CreateCheckoutLinkResponse) String() string {
 func (*CreateCheckoutLinkResponse) ProtoMessage() {}
 
 func (x *CreateCheckoutLinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_checkout_v1_checkout_proto_msgTypes[14]
+	mi := &file_checkout_v1_checkout_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1348,7 +1423,7 @@ func (x *CreateCheckoutLinkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCheckoutLinkResponse.ProtoReflect.Descriptor instead.
 func (*CreateCheckoutLinkResponse) Descriptor() ([]byte, []int) {
-	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{14}
+	return file_checkout_v1_checkout_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CreateCheckoutLinkResponse) GetData() *CheckoutLink {
@@ -1438,7 +1513,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"cancel_url\x18\f \x01(\tR\tcancelUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xac\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfb\x04\n" +
 	"\x1cCreateCheckoutSessionRequest\x12\x1d\n" +
 	"\x04name\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18dR\x04name\x12*\n" +
 	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03R\vdescription\x12(\n" +
@@ -1452,10 +1527,16 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\amethods\x18\t \x03(\tR\amethods\x12*\n" +
 	"\n" +
 	"cancel_url\x18\n" +
-	" \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\tcancelUrl\x1a;\n" +
+	" \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\tcancelUrl\x12M\n" +
+	"\falternatives\x18\v \x03(\v2\x1f.checkout.v1.PaymentAlternativeB\b\xbaH\x05\x92\x01\x02\x10\x05R\falternatives\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Q\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"{\n" +
+	"\x12PaymentAlternative\x12*\n" +
+	"\vmethod_type\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18 R\n" +
+	"methodType\x12\x1d\n" +
+	"\x05label\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18PR\x05label\x12\x1a\n" +
+	"\x03url\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x88\x01\x01R\x03url\"Q\n" +
 	"\x1dCreateCheckoutSessionResponse\x120\n" +
 	"\x04data\x18\x01 \x01(\v2\x1c.checkout.v1.CheckoutSessionR\x04data\"8\n" +
 	"\x19GetCheckoutSessionRequest\x12\x1b\n" +
@@ -1533,7 +1614,7 @@ func file_checkout_v1_checkout_proto_rawDescGZIP() []byte {
 }
 
 var file_checkout_v1_checkout_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_checkout_v1_checkout_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_checkout_v1_checkout_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_checkout_v1_checkout_proto_goTypes = []any{
 	(AmountOption)(0),                     // 0: checkout.v1.AmountOption
 	(SessionStatus)(0),                    // 1: checkout.v1.SessionStatus
@@ -1543,60 +1624,62 @@ var file_checkout_v1_checkout_proto_goTypes = []any{
 	(*CheckoutSession)(nil),               // 5: checkout.v1.CheckoutSession
 	(*CheckoutLink)(nil),                  // 6: checkout.v1.CheckoutLink
 	(*CreateCheckoutSessionRequest)(nil),  // 7: checkout.v1.CreateCheckoutSessionRequest
-	(*CreateCheckoutSessionResponse)(nil), // 8: checkout.v1.CreateCheckoutSessionResponse
-	(*GetCheckoutSessionRequest)(nil),     // 9: checkout.v1.GetCheckoutSessionRequest
-	(*GetCheckoutSessionResponse)(nil),    // 10: checkout.v1.GetCheckoutSessionResponse
-	(*CancelCheckoutSessionRequest)(nil),  // 11: checkout.v1.CancelCheckoutSessionRequest
-	(*CancelCheckoutSessionResponse)(nil), // 12: checkout.v1.CancelCheckoutSessionResponse
-	(*CreateCheckoutLinkRequest)(nil),     // 13: checkout.v1.CreateCheckoutLinkRequest
-	(*ListPaymentMethodsRequest)(nil),     // 14: checkout.v1.ListPaymentMethodsRequest
-	(*ListPaymentMethodsResponse)(nil),    // 15: checkout.v1.ListPaymentMethodsResponse
-	(*CreateCheckoutLinkResponse)(nil),    // 16: checkout.v1.CreateCheckoutLinkResponse
-	nil,                                   // 17: checkout.v1.CheckoutSession.MetadataEntry
-	nil,                                   // 18: checkout.v1.CheckoutLink.MetadataEntry
-	nil,                                   // 19: checkout.v1.CreateCheckoutSessionRequest.MetadataEntry
-	nil,                                   // 20: checkout.v1.CreateCheckoutLinkRequest.MetadataEntry
-	nil,                                   // 21: checkout.v1.ListPaymentMethodsRequest.MetadataEntry
-	(*v1.Money)(nil),                      // 22: common.v1.Money
+	(*PaymentAlternative)(nil),            // 8: checkout.v1.PaymentAlternative
+	(*CreateCheckoutSessionResponse)(nil), // 9: checkout.v1.CreateCheckoutSessionResponse
+	(*GetCheckoutSessionRequest)(nil),     // 10: checkout.v1.GetCheckoutSessionRequest
+	(*GetCheckoutSessionResponse)(nil),    // 11: checkout.v1.GetCheckoutSessionResponse
+	(*CancelCheckoutSessionRequest)(nil),  // 12: checkout.v1.CancelCheckoutSessionRequest
+	(*CancelCheckoutSessionResponse)(nil), // 13: checkout.v1.CancelCheckoutSessionResponse
+	(*CreateCheckoutLinkRequest)(nil),     // 14: checkout.v1.CreateCheckoutLinkRequest
+	(*ListPaymentMethodsRequest)(nil),     // 15: checkout.v1.ListPaymentMethodsRequest
+	(*ListPaymentMethodsResponse)(nil),    // 16: checkout.v1.ListPaymentMethodsResponse
+	(*CreateCheckoutLinkResponse)(nil),    // 17: checkout.v1.CreateCheckoutLinkResponse
+	nil,                                   // 18: checkout.v1.CheckoutSession.MetadataEntry
+	nil,                                   // 19: checkout.v1.CheckoutLink.MetadataEntry
+	nil,                                   // 20: checkout.v1.CreateCheckoutSessionRequest.MetadataEntry
+	nil,                                   // 21: checkout.v1.CreateCheckoutLinkRequest.MetadataEntry
+	nil,                                   // 22: checkout.v1.ListPaymentMethodsRequest.MetadataEntry
+	(*v1.Money)(nil),                      // 23: common.v1.Money
 }
 var file_checkout_v1_checkout_proto_depIdxs = []int32{
 	2,  // 0: checkout.v1.PayerPrefill.contacts:type_name -> checkout.v1.PayerContact
-	22, // 1: checkout.v1.CheckoutSession.amount:type_name -> common.v1.Money
+	23, // 1: checkout.v1.CheckoutSession.amount:type_name -> common.v1.Money
 	0,  // 2: checkout.v1.CheckoutSession.amount_option:type_name -> checkout.v1.AmountOption
-	17, // 3: checkout.v1.CheckoutSession.metadata:type_name -> checkout.v1.CheckoutSession.MetadataEntry
+	18, // 3: checkout.v1.CheckoutSession.metadata:type_name -> checkout.v1.CheckoutSession.MetadataEntry
 	3,  // 4: checkout.v1.CheckoutSession.payer:type_name -> checkout.v1.PayerPrefill
 	1,  // 5: checkout.v1.CheckoutSession.status:type_name -> checkout.v1.SessionStatus
-	22, // 6: checkout.v1.CheckoutLink.amount:type_name -> common.v1.Money
+	23, // 6: checkout.v1.CheckoutLink.amount:type_name -> common.v1.Money
 	0,  // 7: checkout.v1.CheckoutLink.amount_option:type_name -> checkout.v1.AmountOption
-	18, // 8: checkout.v1.CheckoutLink.metadata:type_name -> checkout.v1.CheckoutLink.MetadataEntry
-	22, // 9: checkout.v1.CreateCheckoutSessionRequest.amount:type_name -> common.v1.Money
+	19, // 8: checkout.v1.CheckoutLink.metadata:type_name -> checkout.v1.CheckoutLink.MetadataEntry
+	23, // 9: checkout.v1.CreateCheckoutSessionRequest.amount:type_name -> common.v1.Money
 	0,  // 10: checkout.v1.CreateCheckoutSessionRequest.amount_option:type_name -> checkout.v1.AmountOption
-	19, // 11: checkout.v1.CreateCheckoutSessionRequest.metadata:type_name -> checkout.v1.CreateCheckoutSessionRequest.MetadataEntry
+	20, // 11: checkout.v1.CreateCheckoutSessionRequest.metadata:type_name -> checkout.v1.CreateCheckoutSessionRequest.MetadataEntry
 	3,  // 12: checkout.v1.CreateCheckoutSessionRequest.payer:type_name -> checkout.v1.PayerPrefill
-	5,  // 13: checkout.v1.CreateCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
-	5,  // 14: checkout.v1.GetCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
-	5,  // 15: checkout.v1.CancelCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
-	22, // 16: checkout.v1.CreateCheckoutLinkRequest.amount:type_name -> common.v1.Money
-	0,  // 17: checkout.v1.CreateCheckoutLinkRequest.amount_option:type_name -> checkout.v1.AmountOption
-	20, // 18: checkout.v1.CreateCheckoutLinkRequest.metadata:type_name -> checkout.v1.CreateCheckoutLinkRequest.MetadataEntry
-	21, // 19: checkout.v1.ListPaymentMethodsRequest.metadata:type_name -> checkout.v1.ListPaymentMethodsRequest.MetadataEntry
-	4,  // 20: checkout.v1.ListPaymentMethodsResponse.data:type_name -> checkout.v1.PaymentMethod
-	6,  // 21: checkout.v1.CreateCheckoutLinkResponse.data:type_name -> checkout.v1.CheckoutLink
-	7,  // 22: checkout.v1.CheckoutService.CreateCheckoutSession:input_type -> checkout.v1.CreateCheckoutSessionRequest
-	9,  // 23: checkout.v1.CheckoutService.GetCheckoutSession:input_type -> checkout.v1.GetCheckoutSessionRequest
-	11, // 24: checkout.v1.CheckoutService.CancelCheckoutSession:input_type -> checkout.v1.CancelCheckoutSessionRequest
-	14, // 25: checkout.v1.CheckoutService.ListPaymentMethods:input_type -> checkout.v1.ListPaymentMethodsRequest
-	13, // 26: checkout.v1.CheckoutService.CreateCheckoutLink:input_type -> checkout.v1.CreateCheckoutLinkRequest
-	8,  // 27: checkout.v1.CheckoutService.CreateCheckoutSession:output_type -> checkout.v1.CreateCheckoutSessionResponse
-	10, // 28: checkout.v1.CheckoutService.GetCheckoutSession:output_type -> checkout.v1.GetCheckoutSessionResponse
-	12, // 29: checkout.v1.CheckoutService.CancelCheckoutSession:output_type -> checkout.v1.CancelCheckoutSessionResponse
-	15, // 30: checkout.v1.CheckoutService.ListPaymentMethods:output_type -> checkout.v1.ListPaymentMethodsResponse
-	16, // 31: checkout.v1.CheckoutService.CreateCheckoutLink:output_type -> checkout.v1.CreateCheckoutLinkResponse
-	27, // [27:32] is the sub-list for method output_type
-	22, // [22:27] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	8,  // 13: checkout.v1.CreateCheckoutSessionRequest.alternatives:type_name -> checkout.v1.PaymentAlternative
+	5,  // 14: checkout.v1.CreateCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
+	5,  // 15: checkout.v1.GetCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
+	5,  // 16: checkout.v1.CancelCheckoutSessionResponse.data:type_name -> checkout.v1.CheckoutSession
+	23, // 17: checkout.v1.CreateCheckoutLinkRequest.amount:type_name -> common.v1.Money
+	0,  // 18: checkout.v1.CreateCheckoutLinkRequest.amount_option:type_name -> checkout.v1.AmountOption
+	21, // 19: checkout.v1.CreateCheckoutLinkRequest.metadata:type_name -> checkout.v1.CreateCheckoutLinkRequest.MetadataEntry
+	22, // 20: checkout.v1.ListPaymentMethodsRequest.metadata:type_name -> checkout.v1.ListPaymentMethodsRequest.MetadataEntry
+	4,  // 21: checkout.v1.ListPaymentMethodsResponse.data:type_name -> checkout.v1.PaymentMethod
+	6,  // 22: checkout.v1.CreateCheckoutLinkResponse.data:type_name -> checkout.v1.CheckoutLink
+	7,  // 23: checkout.v1.CheckoutService.CreateCheckoutSession:input_type -> checkout.v1.CreateCheckoutSessionRequest
+	10, // 24: checkout.v1.CheckoutService.GetCheckoutSession:input_type -> checkout.v1.GetCheckoutSessionRequest
+	12, // 25: checkout.v1.CheckoutService.CancelCheckoutSession:input_type -> checkout.v1.CancelCheckoutSessionRequest
+	15, // 26: checkout.v1.CheckoutService.ListPaymentMethods:input_type -> checkout.v1.ListPaymentMethodsRequest
+	14, // 27: checkout.v1.CheckoutService.CreateCheckoutLink:input_type -> checkout.v1.CreateCheckoutLinkRequest
+	9,  // 28: checkout.v1.CheckoutService.CreateCheckoutSession:output_type -> checkout.v1.CreateCheckoutSessionResponse
+	11, // 29: checkout.v1.CheckoutService.GetCheckoutSession:output_type -> checkout.v1.GetCheckoutSessionResponse
+	13, // 30: checkout.v1.CheckoutService.CancelCheckoutSession:output_type -> checkout.v1.CancelCheckoutSessionResponse
+	16, // 31: checkout.v1.CheckoutService.ListPaymentMethods:output_type -> checkout.v1.ListPaymentMethodsResponse
+	17, // 32: checkout.v1.CheckoutService.CreateCheckoutLink:output_type -> checkout.v1.CreateCheckoutLinkResponse
+	28, // [28:33] is the sub-list for method output_type
+	23, // [23:28] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_checkout_v1_checkout_proto_init() }
@@ -1610,7 +1693,7 @@ func file_checkout_v1_checkout_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_checkout_v1_checkout_proto_rawDesc), len(file_checkout_v1_checkout_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   20,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

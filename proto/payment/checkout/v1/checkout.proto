@@ -135,6 +135,23 @@ message CreateCheckoutSessionRequest {
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).string.uri = true
   ];
+  // Other ways the product can take this payment when the session's own
+  // methods cannot (e.g. card in USD for a KES session): the page offers
+  // each one whose instrument class the session cannot take as a link.
+  repeated PaymentAlternative alternatives = 11 [(buf.validate.field).repeated.max_items = 5];
+}
+
+// PaymentAlternative is a product page that takes the payment another way.
+message PaymentAlternative {
+  // Instrument class offered there (card, mobile_money, ...).
+  string method_type = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // Payer-facing label, e.g. "Pay by card in USD (US$10)".
+  string label = 2 [(buf.validate.field).string.max_len = 80];
+  // Absolute http(s) URL of the product page that opens that payment.
+  string url = 3 [(buf.validate.field).string.uri = true];
 }
 
 message CreateCheckoutSessionResponse {

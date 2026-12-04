@@ -231,6 +231,10 @@ func (sr *statusRepository) ListStaleRefundRequests(
 			collection.EntityTypeRefund, int32(commonv1.STATUS_QUEUED.Number()), requestedBefore, requestedAfter).
 		Where("NOT EXISTS (SELECT 1 FROM statuses f WHERE f.entity_type = statuses.entity_type "+
 			"AND f.entity_id = statuses.entity_id AND f.status = ?)", int32(commonv1.STATUS_FAILED.Number())).
+		// Settled refunds are reported on their prompt under the refund id.
+		Where("NOT EXISTS (SELECT 1 FROM statuses p WHERE p.entity_type = ? "+
+			"AND p.extra @> jsonb_build_object(?::text, statuses.entity_id))",
+			"prompt", collection.ExtraRefundID).
 		Order("created_at ASC").Order("id ASC").
 		Limit(limit).
 		Find(&statuses).Error

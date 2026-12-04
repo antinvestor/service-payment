@@ -371,7 +371,7 @@ func (s *PawapayWebhookServer) reportRefundFailed(ctx context.Context, refund *c
 		Extras: extras.ToProtoStruct(),
 	})
 	switch connect.CodeOf(err) {
-	case connect.CodeNotFound, connect.CodePermissionDenied, connect.CodeInvalidArgument:
+	case connect.CodeNotFound, connect.CodeInvalidArgument:
 		// Not a refund of ours to report: a redelivery cannot change that.
 		util.Log(ctx).WithError(err).WithField("refund_id", refundID).Warn("failed refund not recorded by the payment service")
 		return nil

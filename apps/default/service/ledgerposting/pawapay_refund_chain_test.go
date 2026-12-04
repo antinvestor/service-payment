@@ -336,6 +336,24 @@ func (s *postingSuite) TestRefund_StaleRequestsAreSentAgain() {
 	failure.GenID(owner)
 	s.Require().NoError(env.payment.statuses.Create(owner, failure))
 
+	// One settled long ago: its refund is reported on the prompt.
+	settled := stale("settled", commonv1.STATUS_QUEUED)
+	report := &pmodels.Status{
+		EntityID: promptID, EntityType: "prompt",
+		State: int32(commonv1.STATE_ACTIVE), Status: int32(commonv1.STATUS_SUCCESSFUL),
+		Extra: data.JSONMap{
+			collection.ExtraRefundID: settled, collection.ExtraRefundAmount: "100",
+			collection.ExtraRefundCurrency: "KES", collection.ExtraRefundReason: collection.RefundReasonRefund,
+		},
+	}
+	report.GenID(owner)
+	s.Require().NoError(env.payment.statuses.Create(owner, report))
+	stuck, err := env.payment.statuses.ListStaleRefundRequests(owner,
+		time.Now().Add(-15*time.Minute), time.Now().Add(-24*time.Hour), 10)
+	s.Require().NoError(err)
+	s.Require().Len(stuck, 1, "neither the failed nor the settled request is stale")
+	s.Equal(lost, stuck[0].EntityID)
+
 	sent, err := env.payment.pb.RepublishStaleRefunds(owner)
 	s.Require().NoError(err)
 	s.Equal(1, sent, "only the queued request is sent again")

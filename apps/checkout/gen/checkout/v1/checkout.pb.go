@@ -1749,7 +1749,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"cancel_url\x18\f \x01(\tR\tcancelUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x90\b\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb8\f\n" +
 	"\x1cCreateCheckoutSessionRequest\x12\x1d\n" +
 	"\x04name\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18dR\x04name\x12*\n" +
 	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03R\vdescription\x12(\n" +
@@ -1774,7 +1774,9 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\bprogress\x18\x0e \x01(\v2\x1f.checkout.v1.InstalmentProgressR\bprogress\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf9\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xa5\x04\xbaH\xa1\x04\x1a\xae\x01\n" +
+	"\x1fcheckout.amount_bounds_variable\x12:amount_min and amount_max are for variable-amount sessions\x1aO(has(this.amount_min) || has(this.amount_max)) ? this.amount_option == 1 : true\x1a\xed\x02\n" +
+	"\x1ccheckout.amount_bounds_order\x12;amount_min must not exceed amount_max, in the same currency\x1a\x8f\x02has(this.amount_min) && has(this.amount_max) ? (this.amount_min.currency_code == this.amount_max.currency_code && (this.amount_min.units < this.amount_max.units || (this.amount_min.units == this.amount_max.units && this.amount_min.nanos <= this.amount_max.nanos))) : true\"\xe5\x03\n" +
 	"\x12InstalmentProgress\x12\x1d\n" +
 	"\x05label\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18(R\x05label\x12\x1f\n" +
 	"\x05entry\x18\x02 \x01(\x05B\t\xbaH\x06\x1a\x04\x184(\x01R\x05entry\x12#\n" +
@@ -1783,7 +1785,8 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\x05total\x18\x05 \x01(\v2\x10.common.v1.MoneyB\x06\xbaH\x03\xc8\x01\x01R\x05total\x12'\n" +
 	"\vnext_due_at\x18\x06 \x01(\tB\a\xbaH\x04r\x02\x18(R\tnextDueAt\x12+\n" +
 	"\rgrace_ends_at\x18\a \x01(\tB\a\xbaH\x04r\x02\x18(R\vgraceEndsAt\x12J\n" +
-	"\bschedule\x18\b \x03(\v2$.checkout.v1.InstalmentProgressEntryB\b\xbaH\x05\x92\x01\x02\x104R\bschedule\"\xc2\x01\n" +
+	"\bschedule\x18\b \x03(\v2$.checkout.v1.InstalmentProgressEntryB\b\xbaH\x05\x92\x01\x02\x104R\bschedule:j\xbaHg\x1ae\n" +
+	"(instalment_progress.entry_within_entries\x12\x1dentry must not exceed entries\x1a\x1athis.entry <= this.entries\"\xc2\x01\n" +
 	"\x17InstalmentProgressEntry\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x1e\n" +
 	"\x06due_at\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18(R\x05dueAt\x12(\n" +

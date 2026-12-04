@@ -220,6 +220,7 @@ enum LayawayCancelInitiator {
   LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED = 0;
   LAYAWAY_CANCEL_INITIATOR_CUSTOMER = 1; // The customer, through the selling product
   LAYAWAY_CANCEL_INITIATOR_MERCHANT = 2; // The seller's staff
+  LAYAWAY_CANCEL_INITIATOR_SYSTEM = 3; // The plan's schedule (forfeit after grace); never accepted from callers
 }
 
 // -----------------------------------------------------
@@ -1016,10 +1017,11 @@ message LayawayTerms {
   // Scheduled payments, the deposit included.
   int32 instalments = 2 [(buf.validate.field).int32 = {
     gte: 2
-    lte: 52
+    lte: 24
   }];
   // Deposit asked for; raised to the policy minimum when lower. Defaults
-  // to the policy minimum.
+  // to the policy minimum. The server checks its currency is the sale's
+  // and that it is below the total.
   common.v1.Money deposit = 3 [(buf.validate.field).cel = {
     id: "layaway_terms.deposit_non_negative"
     message: "deposit must not be negative"
@@ -1029,9 +1031,18 @@ message LayawayTerms {
   // cumulative target is reached by its due date.
   bool flexible = 4;
   // Hours to pay the deposit before the plan lapses; 0 uses the policy's.
+  // Up to 30 days so a product can pass its own order payment window (the
+  // policy's own default is bounded to 1-168 hours).
   int32 deposit_window_hours = 5 [(buf.validate.field).int32 = {
     gte: 0
     lte: 720
+  }];
+  // Flexible plans: smallest single payment asked for; raised to the
+  // policy minimum when lower.
+  common.v1.Money min_payment = 6 [(buf.validate.field).cel = {
+    id: "layaway_terms.min_payment_non_negative"
+    message: "min_payment must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
   }];
 }
 
@@ -1063,24 +1074,27 @@ message LayawayPlan {
   common.v1.Money refunded = 14; // Paid back so far
   google.protobuf.Timestamp started_at = 15;
   google.protobuf.Timestamp ended_at = 16; // Completed, lapsed, cancelled or forfeited
-  string end_reason = 17;
+  string end_reason = 17; // Free text given on cancellation
+  LayawayCancelInitiator ended_by = 19; // Who cancelled (SYSTEM for a forfeit)
   common.v1.Money min_payment = 18; // Flexible plans: smallest single payment
 }
 
-// LayawayPolicy is a partition's layaway offer. Stored as tenancy partition
-// properties (billing_layaway_*); unset values take the platform defaults.
+// LayawayPolicy is a partition's layaway offer, stored as tenancy partition
+// properties (billing_layaway_*). GetLayawayPolicy returns every field,
+// with platform defaults for what the partition has not set.
+// UpdateLayawayPolicy changes only the fields present in the request
+// (explicit presence); empty repeated fields are left unchanged.
 message LayawayPolicy {
-  bool enabled = 1;
-  int32 min_deposit_percent = 2 [(buf.validate.field).int32 = {
+  optional bool enabled = 1;
+  optional int32 min_deposit_percent = 2 [(buf.validate.field).int32 = {
     gte: 0
     lte: 90
   }];
-  int32 max_term_days = 3 [(buf.validate.field).int32 = {
+  optional int32 max_term_days = 3 [(buf.validate.field).int32 = {
     gte: 7
     lte: 365
   }];
   repeated LayawayFrequency frequencies = 4 [
-    (buf.validate.field).repeated.min_items = 1,
     (buf.validate.field).repeated.max_items = 3,
     (buf.validate.field).repeated.unique = true,
     (buf.validate.field).repeated.items.enum = {
@@ -1088,24 +1102,25 @@ message LayawayPolicy {
       not_in: [0]
     }
   ];
-  int32 max_instalments = 5 [(buf.validate.field).int32 = {
+  optional int32 max_instalments = 5 [(buf.validate.field).int32 = {
     gte: 2
     lte: 24
   }];
-  int32 deposit_window_hours = 6 [(buf.validate.field).int32 = {
+  optional int32 deposit_window_hours = 6 [(buf.validate.field).int32 = {
     gte: 1
     lte: 168
   }];
-  bool flexible = 7;
-  int32 min_payment_percent = 8 [(buf.validate.field).int32 = {
+  optional bool flexible = 7;
+  optional int32 min_payment_percent = 8 [(buf.validate.field).int32 = {
     gte: 1
     lte: 100
   }];
-  int32 grace_days = 9 [(buf.validate.field).int32 = {
+  optional int32 grace_days = 9 [(buf.validate.field).int32 = {
     gte: 0
     lte: 30
   }];
-  // Reminder days relative to each due date (-3 = three days before).
+  // Reminder days relative to each due date (-3 = three days before). A
+  // final notice before grace ends is always sent as well.
   repeated int32 reminder_days = 10 [
     (buf.validate.field).repeated.max_items = 5,
     (buf.validate.field).repeated.unique = true,
@@ -1115,11 +1130,13 @@ message LayawayPolicy {
     }
   ];
   // Share of the amount paid kept when a plan is cancelled or forfeited.
-  int32 cancellation_fee_percent = 11 [(buf.validate.field).int32 = {
+  optional int32 cancellation_fee_percent = 11 [(buf.validate.field).int32 = {
     gte: 0
     lte: 50
   }];
-  bool customer_cancel = 12; // Customers may cancel at any time
+  optional bool customer_cancel = 12; // Customers may cancel at any time
+  // 13 is kept for the missed-plan outcome (store credit, phase 2).
+  reserved 13;
 }
 
 message QuoteLayawayRequest {
@@ -1148,8 +1165,10 @@ message CancelLayawayRequest {
     (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
   ];
   LayawayCancelInitiator initiator = 2 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
+    in: [
+      1,
+      2
+    ]
   }];
   string reason = 3 [(buf.validate.field).string.max_len = 500];
 }

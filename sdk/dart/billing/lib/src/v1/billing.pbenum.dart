@@ -443,16 +443,20 @@ class LayawayCancelInitiator extends $pb.ProtobufEnum {
   static const LayawayCancelInitiator LAYAWAY_CANCEL_INITIATOR_MERCHANT =
       LayawayCancelInitiator._(
           2, _omitEnumNames ? '' : 'LAYAWAY_CANCEL_INITIATOR_MERCHANT');
+  static const LayawayCancelInitiator LAYAWAY_CANCEL_INITIATOR_SYSTEM =
+      LayawayCancelInitiator._(
+          3, _omitEnumNames ? '' : 'LAYAWAY_CANCEL_INITIATOR_SYSTEM');
 
   static const $core.List<LayawayCancelInitiator> values =
       <LayawayCancelInitiator>[
     LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED,
     LAYAWAY_CANCEL_INITIATOR_CUSTOMER,
     LAYAWAY_CANCEL_INITIATOR_MERCHANT,
+    LAYAWAY_CANCEL_INITIATOR_SYSTEM,
   ];
 
   static final $core.List<LayawayCancelInitiator?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 2);
+      $pb.ProtobufEnum.$_initByValueList(values, 3);
   static LayawayCancelInitiator? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 

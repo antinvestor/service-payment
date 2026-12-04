@@ -7370,6 +7370,7 @@ class LayawayTerms extends $pb.GeneratedMessage {
     $2.Money? deposit,
     $core.bool? flexible,
     $core.int? depositWindowHours,
+    $2.Money? minPayment,
   }) {
     final result = LayawayTerms._();
     if (frequency != null) result.frequency = frequency;
@@ -7378,6 +7379,7 @@ class LayawayTerms extends $pb.GeneratedMessage {
     if (flexible != null) result.flexible = flexible;
     if (depositWindowHours != null)
       result.depositWindowHours = depositWindowHours;
+    if (minPayment != null) result.minPayment = minPayment;
     return result;
   }
 
@@ -7401,6 +7403,8 @@ class LayawayTerms extends $pb.GeneratedMessage {
         subBuilder: $2.Money.$_createMessage)
     ..aOB(4, _omitFieldNames ? '' : 'flexible')
     ..aI(5, _omitFieldNames ? '' : 'depositWindowHours')
+    ..aOM<$2.Money>(6, _omitFieldNames ? '' : 'minPayment',
+        subBuilder: $2.Money.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -7445,7 +7449,8 @@ class LayawayTerms extends $pb.GeneratedMessage {
   void clearInstalments() => $_clearField(2);
 
   /// Deposit asked for; raised to the policy minimum when lower. Defaults
-  /// to the policy minimum.
+  /// to the policy minimum. The server checks its currency is the sale's
+  /// and that it is below the total.
   @$pb.TagNumber(3)
   $2.Money get deposit => $_getN(2);
   @$pb.TagNumber(3)
@@ -7469,6 +7474,8 @@ class LayawayTerms extends $pb.GeneratedMessage {
   void clearFlexible() => $_clearField(4);
 
   /// Hours to pay the deposit before the plan lapses; 0 uses the policy's.
+  /// Up to 30 days so a product can pass its own order payment window (the
+  /// policy's own default is bounded to 1-168 hours).
   @$pb.TagNumber(5)
   $core.int get depositWindowHours => $_getIZ(4);
   @$pb.TagNumber(5)
@@ -7477,6 +7484,19 @@ class LayawayTerms extends $pb.GeneratedMessage {
   $core.bool hasDepositWindowHours() => $_has(4);
   @$pb.TagNumber(5)
   void clearDepositWindowHours() => $_clearField(5);
+
+  /// Flexible plans: smallest single payment asked for; raised to the
+  /// policy minimum when lower.
+  @$pb.TagNumber(6)
+  $2.Money get minPayment => $_getN(5);
+  @$pb.TagNumber(6)
+  set minPayment($2.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasMinPayment() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearMinPayment() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $2.Money ensureMinPayment() => $_ensure(5);
 }
 
 /// LayawayEntry is one scheduled payment of a plan. Payments count towards
@@ -7617,6 +7637,7 @@ class LayawayPlan extends $pb.GeneratedMessage {
     $0.Timestamp? endedAt,
     $core.String? endReason,
     $2.Money? minPayment,
+    LayawayCancelInitiator? endedBy,
   }) {
     final result = LayawayPlan._();
     if (terms != null) result.terms = terms;
@@ -7637,6 +7658,7 @@ class LayawayPlan extends $pb.GeneratedMessage {
     if (endedAt != null) result.endedAt = endedAt;
     if (endReason != null) result.endReason = endReason;
     if (minPayment != null) result.minPayment = minPayment;
+    if (endedBy != null) result.endedBy = endedBy;
     return result;
   }
 
@@ -7685,6 +7707,8 @@ class LayawayPlan extends $pb.GeneratedMessage {
     ..aOS(17, _omitFieldNames ? '' : 'endReason')
     ..aOM<$2.Money>(18, _omitFieldNames ? '' : 'minPayment',
         subBuilder: $2.Money.$_createMessage)
+    ..aE<LayawayCancelInitiator>(19, _omitFieldNames ? '' : 'endedBy',
+        enumValues: LayawayCancelInitiator.values)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -7888,10 +7912,22 @@ class LayawayPlan extends $pb.GeneratedMessage {
   void clearMinPayment() => $_clearField(18);
   @$pb.TagNumber(18)
   $2.Money ensureMinPayment() => $_ensure(17);
+
+  @$pb.TagNumber(19)
+  LayawayCancelInitiator get endedBy => $_getN(18);
+  @$pb.TagNumber(19)
+  set endedBy(LayawayCancelInitiator value) => $_setField(19, value);
+  @$pb.TagNumber(19)
+  $core.bool hasEndedBy() => $_has(18);
+  @$pb.TagNumber(19)
+  void clearEndedBy() => $_clearField(19);
 }
 
-/// LayawayPolicy is a partition's layaway offer. Stored as tenancy partition
-/// properties (billing_layaway_*); unset values take the platform defaults.
+/// LayawayPolicy is a partition's layaway offer, stored as tenancy partition
+/// properties (billing_layaway_*). GetLayawayPolicy returns every field,
+/// with platform defaults for what the partition has not set.
+/// UpdateLayawayPolicy changes only the fields present in the request
+/// (explicit presence); empty repeated fields are left unchanged.
 class LayawayPolicy extends $pb.GeneratedMessage {
   factory LayawayPolicy({
     $core.bool? enabled,
@@ -8054,7 +8090,8 @@ class LayawayPolicy extends $pb.GeneratedMessage {
   @$pb.TagNumber(9)
   void clearGraceDays() => $_clearField(9);
 
-  /// Reminder days relative to each due date (-3 = three days before).
+  /// Reminder days relative to each due date (-3 = three days before). A
+  /// final notice before grace ends is always sent as well.
   @$pb.TagNumber(10)
   $pb.PbList<$core.int> get reminderDays => $_getList(9);
 

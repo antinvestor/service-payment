@@ -124,6 +124,16 @@ message CheckoutLink {
 }
 
 message CreateCheckoutSessionRequest {
+  option (buf.validate.message).cel = {
+    id: "checkout.amount_bounds_variable"
+    message: "amount_min and amount_max are for variable-amount sessions"
+    expression: "(has(this.amount_min) || has(this.amount_max)) ? this.amount_option == 1 : true"
+  };
+  option (buf.validate.message).cel = {
+    id: "checkout.amount_bounds_order"
+    message: "amount_min must not exceed amount_max, in the same currency"
+    expression: "has(this.amount_min) && has(this.amount_max) ? (this.amount_min.currency_code == this.amount_max.currency_code && (this.amount_min.units < this.amount_max.units || (this.amount_min.units == this.amount_max.units && this.amount_min.nanos <= this.amount_max.nanos))) : true"
+  };
   string name = 1 [
     (buf.validate.field).string.min_len = 3,
     (buf.validate.field).string.max_len = 100
@@ -165,6 +175,11 @@ message CreateCheckoutSessionRequest {
 // InstalmentProgress is a payment plan's progress, shown on the page so
 // the payer sees which instalment they are paying and what is left.
 message InstalmentProgress {
+  option (buf.validate.message).cel = {
+    id: "instalment_progress.entry_within_entries"
+    message: "entry must not exceed entries"
+    expression: "this.entry <= this.entries"
+  };
   // Short label, e.g. "Layaway".
   string label = 1 [(buf.validate.field).string.max_len = 40];
   // The scheduled payment this one covers and how many there are.

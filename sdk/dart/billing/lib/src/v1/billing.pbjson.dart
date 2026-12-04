@@ -269,6 +269,7 @@ const LayawayCancelInitiator$json = {
     {'1': 'LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED', '2': 0},
     {'1': 'LAYAWAY_CANCEL_INITIATOR_CUSTOMER', '2': 1},
     {'1': 'LAYAWAY_CANCEL_INITIATOR_MERCHANT', '2': 2},
+    {'1': 'LAYAWAY_CANCEL_INITIATOR_SYSTEM', '2': 3},
   ],
 };
 
@@ -276,7 +277,8 @@ const LayawayCancelInitiator$json = {
 final $typed_data.Uint8List layawayCancelInitiatorDescriptor = $convert.base64Decode(
     'ChZMYXlhd2F5Q2FuY2VsSW5pdGlhdG9yEigKJExBWUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9VTl'
     'NQRUNJRklFRBAAEiUKIUxBWUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9DVVNUT01FUhABEiUKIUxB'
-    'WUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9NRVJDSEFOVBAC');
+    'WUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9NRVJDSEFOVBACEiMKH0xBWUFXQVlfQ0FOQ0VMX0lOSV'
+    'RJQVRPUl9TWVNURU0QAw==');
 
 @$core.Deprecated('Use catalogVersionDescriptor instead')
 const CatalogVersion$json = {
@@ -2788,6 +2790,15 @@ const LayawayTerms$json = {
       '8': {},
       '10': 'depositWindowHours'
     },
+    {
+      '1': 'min_payment',
+      '3': 6,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'minPayment'
+    },
   ],
 };
 
@@ -2795,12 +2806,15 @@ const LayawayTerms$json = {
 final $typed_data.Uint8List layawayTermsDescriptor = $convert.base64Decode(
     'CgxMYXlhd2F5VGVybXMSRgoJZnJlcXVlbmN5GAEgASgOMhwuYmlsbGluZy52MS5MYXlhd2F5Rn'
     'JlcXVlbmN5Qgq6SAeCAQQQASAAUglmcmVxdWVuY3kSKwoLaW5zdGFsbWVudHMYAiABKAVCCbpI'
-    'BhoEGDQoAlILaW5zdGFsbWVudHMSrQEKB2RlcG9zaXQYAyABKAsyEC5jb21tb24udjEuTW9uZX'
+    'BhoEGBgoAlILaW5zdGFsbWVudHMSrQEKB2RlcG9zaXQYAyABKAsyEC5jb21tb24udjEuTW9uZX'
     'lCgAG6SH26AXoKImxheWF3YXlfdGVybXMuZGVwb3NpdF9ub25fbmVnYXRpdmUSHGRlcG9zaXQg'
     'bXVzdCBub3QgYmUgbmVnYXRpdmUaNnRoaXMudW5pdHMgPiAwIHx8ICh0aGlzLnVuaXRzID09ID'
     'AgJiYgdGhpcy5uYW5vcyA+PSAwKVIHZGVwb3NpdBIaCghmbGV4aWJsZRgEIAEoCFIIZmxleGli'
     'bGUSPAoUZGVwb3NpdF93aW5kb3dfaG91cnMYBSABKAVCCrpIBxoFGNAFKABSEmRlcG9zaXRXaW'
-    '5kb3dIb3Vycw==');
+    '5kb3dIb3VycxK+AQoLbWluX3BheW1lbnQYBiABKAsyEC5jb21tb24udjEuTW9uZXlCigG6SIYB'
+    'ugGCAQombGF5YXdheV90ZXJtcy5taW5fcGF5bWVudF9ub25fbmVnYXRpdmUSIG1pbl9wYXltZW'
+    '50IG11c3Qgbm90IGJlIG5lZ2F0aXZlGjZ0aGlzLnVuaXRzID4gMCB8fCAodGhpcy51bml0cyA9'
+    'PSAwICYmIHRoaXMubmFub3MgPj0gMClSCm1pblBheW1lbnQ=');
 
 @$core.Deprecated('Use layawayEntryDescriptor instead')
 const LayawayEntry$json = {
@@ -2963,6 +2977,14 @@ const LayawayPlan$json = {
     },
     {'1': 'end_reason', '3': 17, '4': 1, '5': 9, '10': 'endReason'},
     {
+      '1': 'ended_by',
+      '3': 19,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayCancelInitiator',
+      '10': 'endedBy'
+    },
+    {
       '1': 'min_payment',
       '3': 18,
       '4': 1,
@@ -2989,21 +3011,32 @@ final $typed_data.Uint8List layawayPlanDescriptor = $convert.base64Decode(
     '5kZWQYDiABKAsyEC5jb21tb24udjEuTW9uZXlSCHJlZnVuZGVkEjkKCnN0YXJ0ZWRfYXQYDyAB'
     'KAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUglzdGFydGVkQXQSNQoIZW5kZWRfYXQYEC'
     'ABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgdlbmRlZEF0Eh0KCmVuZF9yZWFzb24Y'
-    'ESABKAlSCWVuZFJlYXNvbhIxCgttaW5fcGF5bWVudBgSIAEoCzIQLmNvbW1vbi52MS5Nb25leV'
-    'IKbWluUGF5bWVudA==');
+    'ESABKAlSCWVuZFJlYXNvbhI9CghlbmRlZF9ieRgTIAEoDjIiLmJpbGxpbmcudjEuTGF5YXdheU'
+    'NhbmNlbEluaXRpYXRvclIHZW5kZWRCeRIxCgttaW5fcGF5bWVudBgSIAEoCzIQLmNvbW1vbi52'
+    'MS5Nb25leVIKbWluUGF5bWVudA==');
 
 @$core.Deprecated('Use layawayPolicyDescriptor instead')
 const LayawayPolicy$json = {
   '1': 'LayawayPolicy',
   '2': [
-    {'1': 'enabled', '3': 1, '4': 1, '5': 8, '10': 'enabled'},
+    {
+      '1': 'enabled',
+      '3': 1,
+      '4': 1,
+      '5': 8,
+      '9': 0,
+      '10': 'enabled',
+      '17': true
+    },
     {
       '1': 'min_deposit_percent',
       '3': 2,
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'minDepositPercent'
+      '9': 1,
+      '10': 'minDepositPercent',
+      '17': true
     },
     {
       '1': 'max_term_days',
@@ -3011,7 +3044,9 @@ const LayawayPolicy$json = {
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'maxTermDays'
+      '9': 2,
+      '10': 'maxTermDays',
+      '17': true
     },
     {
       '1': 'frequencies',
@@ -3028,7 +3063,9 @@ const LayawayPolicy$json = {
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'maxInstalments'
+      '9': 3,
+      '10': 'maxInstalments',
+      '17': true
     },
     {
       '1': 'deposit_window_hours',
@@ -3036,18 +3073,39 @@ const LayawayPolicy$json = {
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'depositWindowHours'
+      '9': 4,
+      '10': 'depositWindowHours',
+      '17': true
     },
-    {'1': 'flexible', '3': 7, '4': 1, '5': 8, '10': 'flexible'},
+    {
+      '1': 'flexible',
+      '3': 7,
+      '4': 1,
+      '5': 8,
+      '9': 5,
+      '10': 'flexible',
+      '17': true
+    },
     {
       '1': 'min_payment_percent',
       '3': 8,
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'minPaymentPercent'
+      '9': 6,
+      '10': 'minPaymentPercent',
+      '17': true
     },
-    {'1': 'grace_days', '3': 9, '4': 1, '5': 5, '8': {}, '10': 'graceDays'},
+    {
+      '1': 'grace_days',
+      '3': 9,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 7,
+      '10': 'graceDays',
+      '17': true
+    },
     {
       '1': 'reminder_days',
       '3': 10,
@@ -3062,26 +3120,56 @@ const LayawayPolicy$json = {
       '4': 1,
       '5': 5,
       '8': {},
-      '10': 'cancellationFeePercent'
+      '9': 8,
+      '10': 'cancellationFeePercent',
+      '17': true
     },
-    {'1': 'customer_cancel', '3': 12, '4': 1, '5': 8, '10': 'customerCancel'},
+    {
+      '1': 'customer_cancel',
+      '3': 12,
+      '4': 1,
+      '5': 8,
+      '9': 9,
+      '10': 'customerCancel',
+      '17': true
+    },
+  ],
+  '8': [
+    {'1': '_enabled'},
+    {'1': '_min_deposit_percent'},
+    {'1': '_max_term_days'},
+    {'1': '_max_instalments'},
+    {'1': '_deposit_window_hours'},
+    {'1': '_flexible'},
+    {'1': '_min_payment_percent'},
+    {'1': '_grace_days'},
+    {'1': '_cancellation_fee_percent'},
+    {'1': '_customer_cancel'},
+  ],
+  '9': [
+    {'1': 13, '2': 14},
   ],
 };
 
 /// Descriptor for `LayawayPolicy`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List layawayPolicyDescriptor = $convert.base64Decode(
-    'Cg1MYXlhd2F5UG9saWN5EhgKB2VuYWJsZWQYASABKAhSB2VuYWJsZWQSOQoTbWluX2RlcG9zaX'
-    'RfcGVyY2VudBgCIAEoBUIJukgGGgQYWigAUhFtaW5EZXBvc2l0UGVyY2VudBIuCg1tYXhfdGVy'
-    'bV9kYXlzGAMgASgFQgq6SAcaBRjtAigHUgttYXhUZXJtRGF5cxJVCgtmcmVxdWVuY2llcxgEIA'
-    'MoDjIcLmJpbGxpbmcudjEuTGF5YXdheUZyZXF1ZW5jeUIVukgSkgEPCAEQAxgBIgeCAQQQASAA'
-    'UgtmcmVxdWVuY2llcxIyCg9tYXhfaW5zdGFsbWVudHMYBSABKAVCCbpIBhoEGBgoAlIObWF4SW'
-    '5zdGFsbWVudHMSPAoUZGVwb3NpdF93aW5kb3dfaG91cnMYBiABKAVCCrpIBxoFGKgBKAFSEmRl'
-    'cG9zaXRXaW5kb3dIb3VycxIaCghmbGV4aWJsZRgHIAEoCFIIZmxleGlibGUSOQoTbWluX3BheW'
-    '1lbnRfcGVyY2VudBgIIAEoBUIJukgGGgQYZCgBUhFtaW5QYXltZW50UGVyY2VudBIoCgpncmFj'
-    'ZV9kYXlzGAkgASgFQgm6SAYaBBgeKABSCWdyYWNlRGF5cxJACg1yZW1pbmRlcl9kYXlzGAogAy'
-    'gFQhu6SBiSARUQBRgBIg8aDRgOKPL//////////wFSDHJlbWluZGVyRGF5cxJDChhjYW5jZWxs'
-    'YXRpb25fZmVlX3BlcmNlbnQYCyABKAVCCbpIBhoEGDIoAFIWY2FuY2VsbGF0aW9uRmVlUGVyY2'
-    'VudBInCg9jdXN0b21lcl9jYW5jZWwYDCABKAhSDmN1c3RvbWVyQ2FuY2Vs');
+    'Cg1MYXlhd2F5UG9saWN5Eh0KB2VuYWJsZWQYASABKAhIAFIHZW5hYmxlZIgBARI+ChNtaW5fZG'
+    'Vwb3NpdF9wZXJjZW50GAIgASgFQgm6SAYaBBhaKABIAVIRbWluRGVwb3NpdFBlcmNlbnSIAQES'
+    'MwoNbWF4X3Rlcm1fZGF5cxgDIAEoBUIKukgHGgUY7QIoB0gCUgttYXhUZXJtRGF5c4gBARJTCg'
+    'tmcmVxdWVuY2llcxgEIAMoDjIcLmJpbGxpbmcudjEuTGF5YXdheUZyZXF1ZW5jeUITukgQkgEN'
+    'EAMYASIHggEEEAEgAFILZnJlcXVlbmNpZXMSNwoPbWF4X2luc3RhbG1lbnRzGAUgASgFQgm6SA'
+    'YaBBgYKAJIA1IObWF4SW5zdGFsbWVudHOIAQESQQoUZGVwb3NpdF93aW5kb3dfaG91cnMYBiAB'
+    'KAVCCrpIBxoFGKgBKAFIBFISZGVwb3NpdFdpbmRvd0hvdXJziAEBEh8KCGZsZXhpYmxlGAcgAS'
+    'gISAVSCGZsZXhpYmxliAEBEj4KE21pbl9wYXltZW50X3BlcmNlbnQYCCABKAVCCbpIBhoEGGQo'
+    'AUgGUhFtaW5QYXltZW50UGVyY2VudIgBARItCgpncmFjZV9kYXlzGAkgASgFQgm6SAYaBBgeKA'
+    'BIB1IJZ3JhY2VEYXlziAEBEkAKDXJlbWluZGVyX2RheXMYCiADKAVCG7pIGJIBFRAFGAEiDxoN'
+    'GA4o8v//////////AVIMcmVtaW5kZXJEYXlzEkgKGGNhbmNlbGxhdGlvbl9mZWVfcGVyY2VudB'
+    'gLIAEoBUIJukgGGgQYMigASAhSFmNhbmNlbGxhdGlvbkZlZVBlcmNlbnSIAQESLAoPY3VzdG9t'
+    'ZXJfY2FuY2VsGAwgASgISAlSDmN1c3RvbWVyQ2FuY2VsiAEBQgoKCF9lbmFibGVkQhYKFF9taW'
+    '5fZGVwb3NpdF9wZXJjZW50QhAKDl9tYXhfdGVybV9kYXlzQhIKEF9tYXhfaW5zdGFsbWVudHNC'
+    'FwoVX2RlcG9zaXRfd2luZG93X2hvdXJzQgsKCV9mbGV4aWJsZUIWChRfbWluX3BheW1lbnRfcG'
+    'VyY2VudEINCgtfZ3JhY2VfZGF5c0IbChlfY2FuY2VsbGF0aW9uX2ZlZV9wZXJjZW50QhIKEF9j'
+    'dXN0b21lcl9jYW5jZWxKBAgNEA4=');
 
 @$core.Deprecated('Use quoteLayawayRequestDescriptor instead')
 const QuoteLayawayRequest$json = {
@@ -3167,7 +3255,7 @@ const CancelLayawayRequest$json = {
 final $typed_data.Uint8List cancelLayawayRequestDescriptor = $convert.base64Decode(
     'ChRDYW5jZWxMYXlhd2F5UmVxdWVzdBIrCgJpZBgBIAEoCUIbukgYchYQAxgoMhBbMC05YS16Xy'
     '1dezMsNDB9UgJpZBJMCglpbml0aWF0b3IYAiABKA4yIi5iaWxsaW5nLnYxLkxheWF3YXlDYW5j'
-    'ZWxJbml0aWF0b3JCCrpIB4IBBBABIABSCWluaXRpYXRvchIgCgZyZWFzb24YAyABKAlCCLpIBX'
+    'ZWxJbml0aWF0b3JCCrpIB4IBBBgBGAJSCWluaXRpYXRvchIgCgZyZWFzb24YAyABKAlCCLpIBX'
     'IDGPQDUgZyZWFzb24=');
 
 @$core.Deprecated('Use cancelLayawayResponseDescriptor instead')

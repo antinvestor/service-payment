@@ -381,6 +381,7 @@ const CreateCheckoutSessionRequest$json = {
     },
   ],
   '3': [CreateCheckoutSessionRequest_MetadataEntry$json],
+  '7': {},
 };
 
 @$core.Deprecated('Use createCheckoutSessionRequestDescriptor instead')
@@ -413,7 +414,17 @@ final $typed_data.Uint8List createCheckoutSessionRequestDescriptor = $convert.ba
     '1heCBtdXN0IGJlIHBvc2l0aXZlGjV0aGlzLnVuaXRzID4gMCB8fCAodGhpcy51bml0cyA9PSAw'
     'ICYmIHRoaXMubmFub3MgPiAwKVIJYW1vdW50TWF4EjsKCHByb2dyZXNzGA4gASgLMh8uY2hlY2'
     'tvdXQudjEuSW5zdGFsbWVudFByb2dyZXNzUghwcm9ncmVzcxo7Cg1NZXRhZGF0YUVudHJ5EhAK'
-    'A2tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE=');
+    'A2tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE6pQS6SKEEGq4BCh9jaG'
+    'Vja291dC5hbW91bnRfYm91bmRzX3ZhcmlhYmxlEjphbW91bnRfbWluIGFuZCBhbW91bnRfbWF4'
+    'IGFyZSBmb3IgdmFyaWFibGUtYW1vdW50IHNlc3Npb25zGk8oaGFzKHRoaXMuYW1vdW50X21pbi'
+    'kgfHwgaGFzKHRoaXMuYW1vdW50X21heCkpID8gdGhpcy5hbW91bnRfb3B0aW9uID09IDEgOiB0'
+    'cnVlGu0CChxjaGVja291dC5hbW91bnRfYm91bmRzX29yZGVyEjthbW91bnRfbWluIG11c3Qgbm'
+    '90IGV4Y2VlZCBhbW91bnRfbWF4LCBpbiB0aGUgc2FtZSBjdXJyZW5jeRqPAmhhcyh0aGlzLmFt'
+    'b3VudF9taW4pICYmIGhhcyh0aGlzLmFtb3VudF9tYXgpID8gKHRoaXMuYW1vdW50X21pbi5jdX'
+    'JyZW5jeV9jb2RlID09IHRoaXMuYW1vdW50X21heC5jdXJyZW5jeV9jb2RlICYmICh0aGlzLmFt'
+    'b3VudF9taW4udW5pdHMgPCB0aGlzLmFtb3VudF9tYXgudW5pdHMgfHwgKHRoaXMuYW1vdW50X2'
+    '1pbi51bml0cyA9PSB0aGlzLmFtb3VudF9tYXgudW5pdHMgJiYgdGhpcy5hbW91bnRfbWluLm5h'
+    'bm9zIDw9IHRoaXMuYW1vdW50X21heC5uYW5vcykpKSA6IHRydWU=');
 
 @$core.Deprecated('Use instalmentProgressDescriptor instead')
 const InstalmentProgress$json = {
@@ -459,6 +470,7 @@ const InstalmentProgress$json = {
       '10': 'schedule'
     },
   ],
+  '7': {},
 };
 
 /// Descriptor for `InstalmentProgress`. Decode as a `google.protobuf.DescriptorProto`.
@@ -469,7 +481,9 @@ final $typed_data.Uint8List instalmentProgressDescriptor = $convert.base64Decode
     'QSLgoFdG90YWwYBSABKAsyEC5jb21tb24udjEuTW9uZXlCBrpIA8gBAVIFdG90YWwSJwoLbmV4'
     'dF9kdWVfYXQYBiABKAlCB7pIBHICGChSCW5leHREdWVBdBIrCg1ncmFjZV9lbmRzX2F0GAcgAS'
     'gJQge6SARyAhgoUgtncmFjZUVuZHNBdBJKCghzY2hlZHVsZRgIIAMoCzIkLmNoZWNrb3V0LnYx'
-    'Lkluc3RhbG1lbnRQcm9ncmVzc0VudHJ5Qgi6SAWSAQIQNFIIc2NoZWR1bGU=');
+    'Lkluc3RhbG1lbnRQcm9ncmVzc0VudHJ5Qgi6SAWSAQIQNFIIc2NoZWR1bGU6arpIZxplCihpbn'
+    'N0YWxtZW50X3Byb2dyZXNzLmVudHJ5X3dpdGhpbl9lbnRyaWVzEh1lbnRyeSBtdXN0IG5vdCBl'
+    'eGNlZWQgZW50cmllcxoadGhpcy5lbnRyeSA8PSB0aGlzLmVudHJpZXM=');
 
 @$core.Deprecated('Use instalmentProgressEntryDescriptor instead')
 const InstalmentProgressEntry$json = {

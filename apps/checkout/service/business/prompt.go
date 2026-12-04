@@ -32,6 +32,9 @@ const (
 	metaNetwork         = "_network"
 	metaNetworkName     = "_network_name"
 	metaPaymentFallback = "_payment_fallback"
+	// metaPromptSentAt is when the latest prompt was really sent (RFC 3339);
+	// LastAttemptAt also moves for an attempt whose send failed.
+	metaPromptSentAt = "_prompt_sent_at"
 )
 
 // Prompt stages, in the order a payer lives them.
@@ -140,10 +143,12 @@ func (b *CheckoutBusiness) PromptView(session *models.CheckoutSession) (PromptVi
 	}
 
 	now := b.now()
-	sent := *session.LastAttemptAt
+	sent := promptSentAt(session)
 	window := collection.PromptWindow(method.Route)
 	live := b.promptLiveWindow(session)
 	elapsed := max(now.Sub(sent), 0)
+	// New attempts wait on the latest attempt, sent or not (Pay's guards).
+	sinceAttempt := max(now.Sub(*session.LastAttemptAt), 0)
 
 	view := PromptView{
 		Operator:     operatorName(str(metaNetworkName), str(metaNetwork), method.Name),
@@ -172,10 +177,10 @@ func (b *CheckoutBusiness) PromptView(session *models.CheckoutSession) (PromptVi
 	}
 
 	if session.Status == models.SessionStatusProcessing {
-		view.ResendIn = max(live-elapsed, 0)
+		view.ResendIn = max(live-sinceAttempt, 0)
 	}
 	if b.cfg != nil && b.cfg.AttemptCooldownSeconds > 0 {
-		cooldown := time.Duration(b.cfg.AttemptCooldownSeconds)*time.Second - elapsed
+		cooldown := time.Duration(b.cfg.AttemptCooldownSeconds)*time.Second - sinceAttempt
 		view.ResendIn = max(view.ResendIn, cooldown, 0)
 	}
 	return view, true
@@ -233,7 +238,10 @@ func (b *CheckoutBusiness) ResendPrompt(
 // promptMetadataKeys describe the latest prompt on the waiting page.
 //
 //nolint:gochecknoglobals // immutable key list.
-var promptMetadataKeys = []string{"_method", "_route", metaPromptTo, MetaPaidMethodType}
+var promptMetadataKeys = []string{
+	"_method", "_route", metaPromptTo, MetaPaidMethodType,
+	"_contact_id", "_phone_contact_id", "_email_contact_id", MetaPaidContactID, metaOneOffContactID,
+}
 
 // promptMetadata snapshots the latest prompt's description.
 func promptMetadata(meta map[string]any) map[string]any {
@@ -297,6 +305,17 @@ func (b *CheckoutBusiness) promptLiveWindow(session *models.CheckoutSession) tim
 		return ceiling
 	}
 	return min(collection.PromptWindow(method.Route)+promptSettleGrace, ceiling)
+}
+
+// promptSentAt is when the latest prompt was sent: the recorded send time,
+// else (sessions from before it was recorded) the latest attempt.
+func promptSentAt(session *models.CheckoutSession) time.Time {
+	if v, _ := session.Metadata[metaPromptSentAt].(string); v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return t
+		}
+	}
+	return *session.LastAttemptAt
 }
 
 // resendRoute says how a new prompt can reach the latest attempt's number.

@@ -44,6 +44,7 @@ func phonePromptSession(ref string, sentAgo time.Duration) *models.CheckoutSessi
 	s.Metadata["_contact_id"] = "c-phone"
 	s.Metadata["_phone_contact_id"] = "c-phone"
 	s.Metadata["_prompt_to"] = "+254 7•• ••678"
+	s.Metadata["_prompt_sent_at"] = fixedNow().Add(-sentAgo).Format(time.RFC3339Nano)
 	return s
 }
 
@@ -471,6 +472,10 @@ func TestPay_FailedSendKeepsThePreviousPromptView(t *testing.T) {
 	require.Error(t, err)
 	stored := repo.sessions["sess-fs"]
 	assert.Equal(t, "+254 7•• ••678", stored.Metadata["_prompt_to"], "the number of the prompt actually sent")
+	assert.Equal(t, "c-phone", stored.Metadata["_contact_id"], "a resend goes to that number, not the failed one")
+	view, ok := b.PromptView(stored)
+	require.True(t, ok)
+	assert.Equal(t, business.PromptStageExpired, view.Stage, "the countdown of the prompt actually sent, not of the failed send")
 	assert.Equal(t, 2, stored.Attempts, "the failed attempt still counts")
 	assert.Equal(t, "prompt-old", stored.PromptID)
 }

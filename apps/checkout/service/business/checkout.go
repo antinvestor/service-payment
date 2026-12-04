@@ -1118,6 +1118,7 @@ func (b *CheckoutBusiness) Pay(
 
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
+	session.Metadata[metaPromptSentAt] = now.UTC().Format(time.RFC3339Nano)
 	delete(session.Metadata, MetaFailureCode)
 	// The previous prompt's provider checkout is not this prompt's.
 	delete(session.Metadata, "_client_secret")

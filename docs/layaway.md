@@ -116,6 +116,11 @@ Every entry's status is derived when the invoice is read, never stored:
 | `missed` | Grace has ended and the entry is still not paid |
 | `upcoming` | None of the above |
 
+The rules are checked in the order `paid`, then `missed` / `due` (past the
+due date), then `part_paid`, then `upcoming`: an entry paid in part and past
+its due date shows as `due` (or `missed`), because that is what the payer
+must act on.
+
 ### 1.2 Schedule math
 
 The deposit is entry 1. The remaining *N − 1* entries split the rest.
@@ -124,7 +129,8 @@ The deposit is entry 1. The remaining *N − 1* entries split the rest.
   currency's ISO 4217 exponent through billing's `roundToCurrency`: KES
   has 2, UGX 0 and BHD 3.
 - **The deposit** is `max(requested deposit, total × min_deposit_percent)`,
-  rounded **up** to a minor unit.
+  rounded **up** to a minor unit, and at least one minor unit (a policy
+  with a 0% minimum still takes a deposit, so entry 1 is never empty).
   - It must be below the total. A deposit equal to the total is a plain
     sale and is refused.
 - **The rest** is `R = total − deposit`. Each entry gets `floor(R / (N − 1))`.
@@ -311,7 +317,8 @@ These are new optional fields on `CreateCheckoutSessionRequest`.
   refused.
 - **The receipted amount comes from the payment**, read with
   `PaymentService.Status` for the session's prompt id. It does not come
-  from `session.amount`: for a variable session `Pay` overwrites that on
+  from `session.amount` (the payment service's `Status` of a prompt
+  carries `prompt_amount` and `prompt_currency` for this): for a variable session `Pay` overwrites that on
   each attempt (`checkout.go:1042-1053`), so a late prompt from an
   earlier attempt would be receipted at the wrong amount. This applies to
   every variable session that billing settles, and PR 3 fixes
@@ -331,8 +338,19 @@ When the bounds change (a payment landed, a due date passed), the next
 3. Otherwise cancels it (`CancelCheckoutSession`).
 4. Opens a new session.
 
+Every session that can still take a payment is "live" for this: pending,
+processing, and failed too (checkout lets the payer try a failed session
+again). It is reused only while its bounds, its plan card (entry statuses,
+next due date, grace end) and the methods, return URL and alternatives
+asked for are unchanged; otherwise it is cancelled. A session cancelled
+with a payment started on it is kept in `plan_state.retired_sessions`
+(`ref`, `prompt_id`, `retired_at`), because checkout still completes a
+paid session after it expired.
+
 The plan workflow's settlement step polls the live session, as the
 settlement reminder does today. An abandoned browser is still settled.
+It also reads each retired session for 72 hours and settles one that
+completed through `SettleFromCheckout` (idempotent on the prompt).
 
 **Recording the payment.** Each settlement runs in one transaction,
 under the existing invoice lock:

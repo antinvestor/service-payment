@@ -68,6 +68,10 @@ type CreateInvoiceInput struct {
 	Deliver          bool
 	AllowPartPayment bool
 	Data             data.JSONMap
+	// Layaway sells on a payment plan (docs/layaway.md): the invoice is
+	// issued with the schedule built from these terms under the partition's
+	// policy. Needs Issue.
+	Layaway *LayawayTerms
 	// Anonymous is the customer of a sale with no profile or contact (a
 	// walk-in or back-office sale), named on the documents only. The
 	// handler admits it for issuer staff (payment_record); such an invoice
@@ -189,11 +193,19 @@ func (e *invoiceEngine) CreateInvoice(
 		in.PaymentTermsDays < 0 {
 		return nil, false, fmt.Errorf("%w: source, currency and lines are required", ErrInvalidInvoice)
 	}
+	if in.Layaway != nil && !in.Issue {
+		return nil, false, fmt.Errorf("%w: a layaway invoice is created issued (issue = true)", ErrInvalidInvoice)
+	}
 	anonymous, err := anonymousCustomer(in)
 	if err != nil {
 		return nil, false, err
 	}
 	if existing, err := e.findBySource(ctx, in.SourceType, in.SourceRef); err != nil || existing != nil {
+		if err == nil {
+			if conflict := layawayRetryConflict(in, existing); conflict != nil {
+				return nil, false, conflict
+			}
+		}
 		if err == nil && in.Issue && existing.State == models.InvoiceStateDraft {
 			// A retry that asks to issue what an earlier call left a draft. A
 			// concurrent retry may issue it first: return the issued invoice.
@@ -257,6 +269,11 @@ func (e *invoiceEngine) CreateInvoice(
 	}
 	inv.GenID(ctx)
 	inv.InvoiceNumber = "INV-" + inv.GetID()
+	if in.Layaway != nil {
+		if err = e.planInvoice(ctx, inv, *in.Layaway, total, now); err != nil {
+			return nil, false, err
+		}
+	}
 
 	var issuer Issuer
 	if in.Issue {
@@ -302,6 +319,9 @@ func (e *invoiceEngine) CreateInvoice(
 			// A concurrent create for the same source won.
 			existing, findErr := e.findBySource(ctx, in.SourceType, in.SourceRef)
 			if findErr == nil && existing != nil {
+				if conflict := layawayRetryConflict(in, existing); conflict != nil {
+					return nil, false, conflict
+				}
 				return existing, false, nil
 			}
 		}

@@ -24,6 +24,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 )
 
 // Money billing received but cannot apply is never left unaccounted: it
@@ -45,7 +46,62 @@ const (
 	// RefundDueEndedSubscription: a renewal invoice was paid after its
 	// subscription was cancelled or expired, so it renews nothing.
 	RefundDueEndedSubscription = "subscription_ended"
+	// RefundDueOtherCurrency: a payment of the invoice moved money in
+	// another currency than the invoice's. It is not receipted (a receipt
+	// is in the invoice's currency); the money goes back.
+	RefundDueOtherCurrency = "paid_in_other_currency"
 )
+
+// ErrPaymentHeldForRefund: the checkout session's payment cannot be
+// applied to its invoice (it moved money in another currency); nothing is
+// receipted and the invoice is flagged for a refund. Settlement stops: a
+// retry cannot change the outcome.
+var ErrPaymentHeldForRefund = errors.New("the payment cannot be applied to the invoice; it is held for a refund")
+
+// PaymentHeldForRefundError is ErrPaymentHeldForRefund with the flagged
+// invoice.
+type PaymentHeldForRefundError struct {
+	Invoice *models.Invoice
+	Reason  string
+}
+
+func (e *PaymentHeldForRefundError) Error() string {
+	return fmt.Sprintf("%s: invoice %s (%s)", ErrPaymentHeldForRefund.Error(), e.Invoice.GetID(), e.Reason)
+}
+
+func (e *PaymentHeldForRefundError) Unwrap() []error {
+	return []error{ErrPaymentHeldForRefund, ErrCurrencyMismatch}
+}
+
+// holdForRefund flags the invoice for a refund of a payment in another
+// currency, as a payment after a void is: nothing is receipted, the flag
+// and its reason are kept on the invoice and the payment is logged at
+// error for operations. It returns the PaymentHeldForRefundError to
+// report, or the error that kept the flag from being written (settlement
+// then retries).
+func (c *checkoutIntegration) holdForRefund(
+	ctx context.Context, inv *models.Invoice, sessionRef, promptID string, amount decimalx.Decimal, currency string,
+) error {
+	flagged := inv
+	if !refundDue(inv) {
+		var err error
+		flagged, err = patchInvoiceData(ctx, c.invoiceRepo, inv.GetID(),
+			markRefundDue(nil, RefundDueOtherCurrency, c.now()))
+		if err != nil {
+			return fmt.Errorf("flag invoice %s for the refund of a payment in %s: %w", inv.GetID(), currency, err)
+		}
+	}
+	util.Log(ctx).
+		WithField("invoice_id", inv.GetID()).
+		WithField("session_ref", sessionRef).
+		WithField("prompt_id", promptID).
+		WithField("amount", amount.String()).
+		WithField("currency", currency).
+		WithField("invoice_currency", inv.Currency).
+		WithField("reason", RefundDueOtherCurrency).
+		Error("billing: payment in another currency than its invoice; not receipted, refund due")
+	return &PaymentHeldForRefundError{Invoice: flagged, Reason: RefundDueOtherCurrency}
+}
 
 // markRefundDue returns d with the refund-due flag set (kept when set).
 func markRefundDue(d data.JSONMap, reason string, now time.Time) data.JSONMap {

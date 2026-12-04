@@ -184,6 +184,44 @@ enum InvoiceLineType {
   LINE_CREDIT = 3; // Credit application line
 }
 
+// LayawayFrequency is how often a layaway plan's instalments fall due.
+enum LayawayFrequency {
+  LAYAWAY_FREQUENCY_UNSPECIFIED = 0;
+  LAYAWAY_FREQUENCY_WEEKLY = 1; // Every 7 days
+  LAYAWAY_FREQUENCY_FORTNIGHTLY = 2; // Every 14 days
+  LAYAWAY_FREQUENCY_MONTHLY = 3; // Same day each month (clamped to the month's last day)
+}
+
+// LayawayStatus is where a layaway plan is in its life. The invoice state
+// says the same thing more coarsely.
+enum LayawayStatus {
+  LAYAWAY_STATUS_UNSPECIFIED = 0;
+  LAYAWAY_STATUS_AWAITING_DEPOSIT = 1; // Issued; the deposit is not paid yet
+  LAYAWAY_STATUS_ACTIVE = 2; // Deposit paid, instalments on schedule
+  LAYAWAY_STATUS_OVERDUE = 3; // An instalment is past due, within grace
+  LAYAWAY_STATUS_COMPLETED = 4; // Paid in full; release the goods / grant the service
+  LAYAWAY_STATUS_LAPSED = 5; // The deposit was never paid; the invoice is void
+  LAYAWAY_STATUS_CANCELLED = 6; // Cancelled by the customer or the merchant
+  LAYAWAY_STATUS_FORFEITED = 7; // Grace ended with an instalment unpaid
+}
+
+// LayawayEntryStatus is the state of one scheduled payment of a plan.
+enum LayawayEntryStatus {
+  LAYAWAY_ENTRY_STATUS_UNSPECIFIED = 0;
+  LAYAWAY_ENTRY_STATUS_UPCOMING = 1; // Not due yet
+  LAYAWAY_ENTRY_STATUS_DUE = 2; // Past its due date, within grace
+  LAYAWAY_ENTRY_STATUS_PART_PAID = 3; // Paid in part
+  LAYAWAY_ENTRY_STATUS_PAID = 4; // Covered by payments to date
+  LAYAWAY_ENTRY_STATUS_MISSED = 5; // Grace ended unpaid
+}
+
+// LayawayCancelInitiator says who cancelled a layaway plan.
+enum LayawayCancelInitiator {
+  LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED = 0;
+  LAYAWAY_CANCEL_INITIATOR_CUSTOMER = 1; // The customer, through the selling product
+  LAYAWAY_CANCEL_INITIATOR_MERCHANT = 2; // The seller's staff
+}
+
 // -----------------------------------------------------
 // Core Data Types
 // -----------------------------------------------------
@@ -312,6 +350,7 @@ message Invoice {
   string fiscal_status = 30; // Fiscalisation (e.g. KRA eTIMS): "", pending, signed, failed, not_required
   string fiscal_ref = 31; // Fiscal authority's reference for the signed invoice
   bool overpaid = 32; // More was received than the total (to be refunded by the issuer)
+  LayawayPlan layaway = 33; // The payment plan when the invoice is sold on layaway
 }
 
 // InvoiceLine represents a line item on an invoice.
@@ -803,6 +842,9 @@ message CreateInvoiceRequest {
   bool deliver = 9; // Send the issued invoice to the customer
   bool allow_part_payment = 10; // Only honoured when the issuer opts in to part payments
   google.protobuf.Struct data = 11;
+  // Sell on layaway: issue with this payment plan. Needs issue = true and
+  // the partition's layaway policy enabled.
+  LayawayTerms layaway = 12;
 }
 
 // CreateInvoiceResponse returns the invoice (the existing one on a retry
@@ -964,6 +1006,172 @@ message SearchDiscountsResponse {
   repeated Discount data = 1;
 }
 
+// LayawayTerms are what a product asks for when it sells on layaway. They
+// must fit the issuing partition's LayawayPolicy.
+message LayawayTerms {
+  LayawayFrequency frequency = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Scheduled payments, the deposit included.
+  int32 instalments = 2 [(buf.validate.field).int32 = {
+    gte: 2
+    lte: 52
+  }];
+  // Deposit asked for; raised to the policy minimum when lower. Defaults
+  // to the policy minimum.
+  common.v1.Money deposit = 3 [(buf.validate.field).cel = {
+    id: "layaway_terms.deposit_non_negative"
+    message: "deposit must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+  }];
+  // Any amount at or above the minimum payment, as long as each scheduled
+  // cumulative target is reached by its due date.
+  bool flexible = 4;
+  // Hours to pay the deposit before the plan lapses; 0 uses the policy's.
+  int32 deposit_window_hours = 5 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 720
+  }];
+}
+
+// LayawayEntry is one scheduled payment of a plan. Payments count towards
+// the cumulative amount, so paying ahead covers later entries.
+message LayawayEntry {
+  int32 number = 1; // 1 is the deposit
+  google.protobuf.Timestamp due_at = 2;
+  common.v1.Money amount = 3;
+  common.v1.Money cumulative = 4; // Paid to date needed to cover this entry
+  LayawayEntryStatus status = 5;
+}
+
+// LayawayPlan is an invoice's layaway schedule and progress.
+message LayawayPlan {
+  LayawayTerms terms = 1;
+  repeated LayawayEntry schedule = 2;
+  LayawayStatus status = 3;
+  int32 entries_paid = 4;
+  int32 entries = 5;
+  google.protobuf.Timestamp next_due_at = 6; // Unset once nothing is due
+  common.v1.Money next_minimum = 7; // Smallest payment accepted now
+  common.v1.Money balance = 8; // Left to pay
+  common.v1.Money paid = 9; // Paid to date
+  google.protobuf.Timestamp grace_ends_at = 10; // Set while overdue
+  int32 grace_days = 11;
+  common.v1.Money fee = 12; // Cancellation fee kept
+  common.v1.Money refund_due = 13; // To be paid back after cancellation
+  common.v1.Money refunded = 14; // Paid back so far
+  google.protobuf.Timestamp started_at = 15;
+  google.protobuf.Timestamp ended_at = 16; // Completed, lapsed, cancelled or forfeited
+  string end_reason = 17;
+  common.v1.Money min_payment = 18; // Flexible plans: smallest single payment
+}
+
+// LayawayPolicy is a partition's layaway offer. Stored as tenancy partition
+// properties (billing_layaway_*); unset values take the platform defaults.
+message LayawayPolicy {
+  bool enabled = 1;
+  int32 min_deposit_percent = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 90
+  }];
+  int32 max_term_days = 3 [(buf.validate.field).int32 = {
+    gte: 7
+    lte: 365
+  }];
+  repeated LayawayFrequency frequencies = 4 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 3,
+    (buf.validate.field).repeated.unique = true,
+    (buf.validate.field).repeated.items.enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  int32 max_instalments = 5 [(buf.validate.field).int32 = {
+    gte: 2
+    lte: 24
+  }];
+  int32 deposit_window_hours = 6 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 168
+  }];
+  bool flexible = 7;
+  int32 min_payment_percent = 8 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 100
+  }];
+  int32 grace_days = 9 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 30
+  }];
+  // Reminder days relative to each due date (-3 = three days before).
+  repeated int32 reminder_days = 10 [
+    (buf.validate.field).repeated.max_items = 5,
+    (buf.validate.field).repeated.unique = true,
+    (buf.validate.field).repeated.items.int32 = {
+      gte: -14
+      lte: 14
+    }
+  ];
+  // Share of the amount paid kept when a plan is cancelled or forfeited.
+  int32 cancellation_fee_percent = 11 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 50
+  }];
+  bool customer_cancel = 12; // Customers may cancel at any time
+}
+
+message QuoteLayawayRequest {
+  // Price of the sale; its currency is the plan's.
+  common.v1.Money total = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "quote_layaway.total_positive"
+      message: "total must be positive"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    }
+  ];
+  LayawayTerms terms = 2 [(buf.validate.field).required = true];
+}
+
+// QuoteLayawayResponse is the schedule CreateInvoice would issue now.
+message QuoteLayawayResponse {
+  LayawayPlan data = 1;
+  LayawayPolicy policy = 2;
+}
+
+message CancelLayawayRequest {
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  LayawayCancelInitiator initiator = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string reason = 3 [(buf.validate.field).string.max_len = 500];
+}
+
+message CancelLayawayResponse {
+  Invoice data = 1;
+}
+
+message GetLayawayPolicyRequest {}
+
+message GetLayawayPolicyResponse {
+  LayawayPolicy data = 1;
+}
+
+message UpdateLayawayPolicyRequest {
+  LayawayPolicy data = 1 [(buf.validate.field).required = true];
+}
+
+message UpdateLayawayPolicyResponse {
+  LayawayPolicy data = 1;
+}
+
 // -----------------------------------------------------
 // Billing Service
 // -----------------------------------------------------
@@ -994,7 +1202,8 @@ service BillingService {
       "discount_view",
       "discount_manage",
       "payment_collect",
-      "provider_subscription_sync"
+      "provider_subscription_sync",
+      "layaway_policy_manage"
     ]
     role_bindings: [
       {
@@ -1018,7 +1227,8 @@ service BillingService {
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       },
       {
@@ -1042,7 +1252,8 @@ service BillingService {
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       },
       {
@@ -1099,7 +1310,8 @@ service BillingService {
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       }
     ]
@@ -1523,6 +1735,64 @@ service BillingService {
       summary: "Search discounts"
       description: "Searches for discount rules matching specified criteria."
       tags: "Discounts"
+    };
+  }
+
+  // -- Layaway --
+
+  // QuoteLayaway returns the schedule a layaway sale would get now.
+  rpc QuoteLayaway(QuoteLayawayRequest) returns (QuoteLayawayResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "quoteLayaway"
+      summary: "Quote a layaway plan"
+      description: "Builds the payment schedule a layaway sale of this total would get under the partition's layaway policy, without creating anything."
+      tags: "Layaway"
+    };
+  }
+
+  // CancelLayaway ends a layaway plan before it is paid in full.
+  rpc CancelLayaway(CancelLayawayRequest) returns (CancelLayawayResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["credit_note_issue"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "cancelLayaway"
+      summary: "Cancel a layaway plan"
+      description: "Cancels a layaway plan: credits the unpaid part and flags what was paid, less any cancellation fee, for refund."
+      tags: "Layaway"
+    };
+  }
+
+  // GetLayawayPolicy reads the partition's layaway policy.
+  rpc GetLayawayPolicy(GetLayawayPolicyRequest) returns (GetLayawayPolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getLayawayPolicy"
+      summary: "Get the layaway policy"
+      description: "Returns the calling partition's layaway policy, with platform defaults for unset values."
+      tags: "Layaway"
+    };
+  }
+
+  // UpdateLayawayPolicy sets the partition's layaway policy.
+  rpc UpdateLayawayPolicy(UpdateLayawayPolicyRequest) returns (UpdateLayawayPolicyResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["layaway_policy_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "updateLayawayPolicy"
+      summary: "Update the layaway policy"
+      description: "Turns layaway on or off for the calling partition and sets its limits. Running plans keep the terms they were issued with."
+      tags: "Layaway"
     };
   }
 }

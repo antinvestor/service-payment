@@ -100,6 +100,12 @@ message CheckoutSession {
   // the latest attempt was paid from; empty for card / guest payments.
   // Billing keeps it to renew a subscription by mobile money.
   string paid_contact_id = 19;
+  // Bounds a variable session's amount must fall within (layaway
+  // instalments). Unset means unbounded.
+  common.v1.Money amount_min = 20;
+  common.v1.Money amount_max = 21;
+  // Payment plan progress shown above the amount (layaway).
+  InstalmentProgress progress = 22;
 }
 
 message CheckoutLink {
@@ -139,6 +145,61 @@ message CreateCheckoutSessionRequest {
   // methods cannot (e.g. card in USD for a KES session): the page offers
   // each one whose instrument class the session cannot take as a link.
   repeated PaymentAlternative alternatives = 11 [(buf.validate.field).repeated.max_items = 5];
+  // Variable sessions only: the smallest and largest amount the payer may
+  // enter (e.g. the next layaway instalment and the balance). Checked on
+  // pay; amount, when set, is the suggested amount.
+  common.v1.Money amount_min = 12 [(buf.validate.field).cel = {
+    id: "checkout.amount_min_positive"
+    message: "amount_min must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  common.v1.Money amount_max = 13 [(buf.validate.field).cel = {
+    id: "checkout.amount_max_positive"
+    message: "amount_max must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  // Payment plan progress to show the payer (layaway).
+  InstalmentProgress progress = 14;
+}
+
+// InstalmentProgress is a payment plan's progress, shown on the page so
+// the payer sees which instalment they are paying and what is left.
+message InstalmentProgress {
+  // Short label, e.g. "Layaway".
+  string label = 1 [(buf.validate.field).string.max_len = 40];
+  // The scheduled payment this one covers and how many there are.
+  int32 entry = 2 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 52
+  }];
+  int32 entries = 3 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 52
+  }];
+  common.v1.Money paid = 4 [(buf.validate.field).required = true];
+  common.v1.Money total = 5 [(buf.validate.field).required = true];
+  // RFC3339; the next due date (empty when nothing more is scheduled).
+  string next_due_at = 6 [(buf.validate.field).string.max_len = 40];
+  // RFC3339; set while an instalment is overdue: pay by then to keep the plan.
+  string grace_ends_at = 7 [(buf.validate.field).string.max_len = 40];
+  repeated InstalmentProgressEntry schedule = 8 [(buf.validate.field).repeated.max_items = 52];
+}
+
+// InstalmentProgressEntry is one scheduled payment in InstalmentProgress.
+message InstalmentProgressEntry {
+  int32 number = 1;
+  string due_at = 2 [(buf.validate.field).string.max_len = 40]; // RFC3339
+  common.v1.Money amount = 3;
+  // paid | part_paid | due | missed | upcoming
+  string status = 4 [(buf.validate.field).string = {
+    in: [
+      "paid",
+      "part_paid",
+      "due",
+      "missed",
+      "upcoming"
+    ]
+  }];
 }
 
 // PaymentAlternative is a product page that takes the payment another way.

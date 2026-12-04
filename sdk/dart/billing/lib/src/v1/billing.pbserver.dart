@@ -82,6 +82,14 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $5.CreateDiscountRequest request);
   $async.Future<$5.SearchDiscountsResponse> searchDiscounts(
       $pb.ServerContext ctx, $4.SearchRequest request);
+  $async.Future<$5.QuoteLayawayResponse> quoteLayaway(
+      $pb.ServerContext ctx, $5.QuoteLayawayRequest request);
+  $async.Future<$5.CancelLayawayResponse> cancelLayaway(
+      $pb.ServerContext ctx, $5.CancelLayawayRequest request);
+  $async.Future<$5.GetLayawayPolicyResponse> getLayawayPolicy(
+      $pb.ServerContext ctx, $5.GetLayawayPolicyRequest request);
+  $async.Future<$5.UpdateLayawayPolicyResponse> updateLayawayPolicy(
+      $pb.ServerContext ctx, $5.UpdateLayawayPolicyRequest request);
 
   $pb.GeneratedMessage createRequest($core.String methodName) {
     switch (methodName) {
@@ -145,6 +153,14 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
         return $5.CreateDiscountRequest();
       case 'SearchDiscounts':
         return $4.SearchRequest();
+      case 'QuoteLayaway':
+        return $5.QuoteLayawayRequest();
+      case 'CancelLayaway':
+        return $5.CancelLayawayRequest();
+      case 'GetLayawayPolicy':
+        return $5.GetLayawayPolicyRequest();
+      case 'UpdateLayawayPolicy':
+        return $5.UpdateLayawayPolicyRequest();
       default:
         throw $core.ArgumentError('Unknown method: $methodName');
     }
@@ -215,6 +231,15 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
         return createDiscount(ctx, request as $5.CreateDiscountRequest);
       case 'SearchDiscounts':
         return searchDiscounts(ctx, request as $4.SearchRequest);
+      case 'QuoteLayaway':
+        return quoteLayaway(ctx, request as $5.QuoteLayawayRequest);
+      case 'CancelLayaway':
+        return cancelLayaway(ctx, request as $5.CancelLayawayRequest);
+      case 'GetLayawayPolicy':
+        return getLayawayPolicy(ctx, request as $5.GetLayawayPolicyRequest);
+      case 'UpdateLayawayPolicy':
+        return updateLayawayPolicy(
+            ctx, request as $5.UpdateLayawayPolicyRequest);
       default:
         throw $core.ArgumentError('Unknown method: $methodName');
     }

@@ -40,6 +40,7 @@ import (
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 )
 
 // maxWebhookBody bounds a callback body; pawaPay callbacks are small JSON.
@@ -225,13 +226,16 @@ func (s *PawapayWebhookServer) HandlePayoutCallback(w http.ResponseWriter, r *ht
 // service posts the ledger reversal (once per refund id) and products see
 // the refund on the prompt's status.
 //
-// The refund is re-read from the pawaPay API. pawaPay's refund record does
-// not name its deposit, so the prompt is found from the refund's metadata:
-// paymentId (refunds this service initiates carry the deposit's metadata),
-// else depositId, whose deposit's own metadata names the prompt. A refund
-// that names neither (raised on the dashboard without metadata) is
-// acknowledged and logged as unmatched for manual reconciliation: a
-// redelivery cannot add what it lacks.
+// The refund is re-read from the pawaPay API and the prompt found from, in
+// order: the refund's metadata paymentId (refunds this service initiates
+// carry the deposit's metadata); the deposit the refund names (its
+// depositId, or a depositId in its metadata), whose own metadata names the
+// prompt; else, for a refund raised on pawaPay's dashboard without
+// metadata, the depositId the callback names, accepted only when that
+// deposit is completed and the refund could only have come from it (same
+// currency, country and phone number, no more than was paid). A refund
+// that matches nothing is acknowledged and logged as unmatched for manual
+// reconciliation: a redelivery cannot add what it lacks.
 func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *http.Request) {
 	s.metrics.WebhookReceived(r.Context(), "refund")
 	notification, creds, ok := s.acceptNotification(w, r, "refund")
@@ -264,7 +268,7 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 		return
 	}
 
-	promptID, depositID, metadata, err := s.refundedPrompt(r.Context(), creds, refund)
+	promptID, depositID, metadata, err := s.refundedPrompt(r.Context(), creds, refund, notification.DepositID)
 	if err != nil {
 		s.metrics.WebhookRejected(r.Context(), "refund", "verification_failed")
 		s.rejectUnverifiable(w, r, "refund", err)
@@ -313,15 +317,24 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 
 // refundedPrompt finds the prompt a verified refund returns money for, and
 // the metadata its tenancy is taken from. It returns promptID "" when the
-// refund names nothing of ours.
+// refund names nothing of ours. callbackDepositID is the depositId the
+// (untrusted) callback named: used only when the refund itself names no
+// deposit, and only when that deposit matches the refund.
 func (s *PawapayWebhookServer) refundedPrompt(
-	ctx context.Context, creds *client.Credentials, refund *client.Refund,
+	ctx context.Context, creds *client.Credentials, refund *client.Refund, callbackDepositID string,
 ) (string, string, map[string]any, error) {
-	depositID := metadataString(refund.Metadata, "depositId", "")
+	depositID := strings.TrimSpace(refund.DepositID)
+	if depositID == "" {
+		depositID = metadataString(refund.Metadata, "depositId", "")
+	}
 	if id := metadataString(refund.Metadata, "paymentId", ""); id != "" &&
 		metadataString(refund.Metadata, "entityType", events.EntityTypePrompt) == events.EntityTypePrompt &&
 		(metadataString(refund.Metadata, "tenantId", "") != "" || depositID == "") {
 		return id, depositID, refund.Metadata, nil
+	}
+	fromCallback := false
+	if depositID == "" {
+		depositID, fromCallback = strings.TrimSpace(callbackDepositID), true
 	}
 	if depositID == "" {
 		return "", "", nil, nil
@@ -333,11 +346,37 @@ func (s *PawapayWebhookServer) refundedPrompt(
 	if deposit.Status != client.SearchStatusFound || deposit.Data == nil {
 		return "", depositID, nil, nil
 	}
+	if fromCallback && !refundOfDeposit(refund, deposit.Data) {
+		util.Log(ctx).WithField("refund_id", refund.RefundID).WithField("deposit_id", depositID).
+			Warn("refund callback names a deposit the refund does not match; not matched")
+		return "", "", nil, nil
+	}
 	md := deposit.Data.Metadata
 	if metadataString(md, "entityType", events.EntityTypePrompt) != events.EntityTypePrompt {
 		return "", depositID, nil, nil
 	}
 	return metadataString(md, "paymentId", ""), depositID, md, nil
+}
+
+// refundOfDeposit reports whether a verified refund can only be a refund of
+// the deposit: the deposit completed, and the refund went to the same phone
+// number, in the same country and currency, for no more than was paid.
+func refundOfDeposit(refund *client.Refund, deposit *client.Deposit) bool {
+	if deposit.Status != client.PaymentStatusCompleted ||
+		!strings.EqualFold(refund.Currency, deposit.Currency) || !strings.EqualFold(refund.Country, deposit.Country) {
+		return false
+	}
+	if refund.Recipient == nil || deposit.Payer == nil ||
+		refund.Recipient.AccountDetails.PhoneNumber == "" ||
+		refund.Recipient.AccountDetails.PhoneNumber != deposit.Payer.AccountDetails.PhoneNumber {
+		return false
+	}
+	refunded, err := decimalx.NewFromString(strings.TrimSpace(refund.Amount))
+	if err != nil || !refunded.IsPositive() {
+		return false
+	}
+	paid, err := decimalx.NewFromString(strings.TrimSpace(deposit.Amount))
+	return err == nil && !refunded.GreaterThan(paid)
 }
 
 func newCallbackData(

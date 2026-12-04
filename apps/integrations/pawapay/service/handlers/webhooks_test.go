@@ -482,6 +482,119 @@ func TestHandleRefundCallback(t *testing.T) {
 	}
 }
 
+// A refund raised on pawaPay's dashboard carries no metadata: it is matched
+// to its deposit by the depositId pawaPay names (on the refund, or in the
+// callback), and a callback's depositId only when the refund fits it.
+func TestHandleRefundCallbackMatchesDashboardRefund(t *testing.T) {
+	const depositID = "8917c345-4791-4285-a416-62f24b6982db"
+	withRefund := func(mutate func(*client.Refund)) *client.RefundStatusResult {
+		r := completedRefund(nil)
+		mutate(r.Data)
+		return r
+	}
+	withDeposit := func(mutate func(*client.Deposit)) *client.DepositStatusResult {
+		d := verifiedDeposit(client.PaymentStatusCompleted)
+		mutate(d.Data)
+		return d
+	}
+	callback := `{"refundId":"11111111-1568-4140-bf2d-eb77d2b2b639","depositId":"` + depositID + `"}`
+	tests := []struct {
+		name       string
+		refund     *client.RefundStatusResult
+		deposit    *client.DepositStatusResult
+		body       string
+		wantPrompt string
+	}{
+		{
+			name:       "the refund names its deposit",
+			refund:     withRefund(func(r *client.Refund) { r.DepositID = depositID }),
+			deposit:    verifiedDeposit(client.PaymentStatusCompleted),
+			body:       `{"refundId":"11111111-1568-4140-bf2d-eb77d2b2b639"}`,
+			wantPrompt: "prompt-001",
+		},
+		{
+			name:       "the callback names a deposit the refund fits",
+			refund:     completedRefund(nil),
+			deposit:    verifiedDeposit(client.PaymentStatusCompleted),
+			body:       callback,
+			wantPrompt: "prompt-001",
+		},
+		{
+			name:       "the whole deposit refunded",
+			refund:     withRefund(func(r *client.Refund) { r.Amount = "123.45" }),
+			deposit:    verifiedDeposit(client.PaymentStatusCompleted),
+			body:       callback,
+			wantPrompt: "prompt-001",
+		},
+		{
+			name:    "more refunded than the deposit paid",
+			refund:  withRefund(func(r *client.Refund) { r.Amount = "123.46" }),
+			deposit: verifiedDeposit(client.PaymentStatusCompleted),
+			body:    callback,
+		},
+		{
+			name: "refunded to another phone number",
+			refund: withRefund(func(r *client.Refund) {
+				r.Recipient = client.NewMMOParty("260763000000", "MTN_MOMO_ZMB")
+			}),
+			deposit: verifiedDeposit(client.PaymentStatusCompleted),
+			body:    callback,
+		},
+		{
+			name:    "refunded in another currency",
+			refund:  withRefund(func(r *client.Refund) { r.Currency = "USD" }),
+			deposit: verifiedDeposit(client.PaymentStatusCompleted),
+			body:    callback,
+		},
+		{
+			name:    "refunded in another country",
+			refund:  withRefund(func(r *client.Refund) { r.Country = "COD" }),
+			deposit: verifiedDeposit(client.PaymentStatusCompleted),
+			body:    callback,
+		},
+		{
+			name:    "the deposit never completed",
+			refund:  completedRefund(nil),
+			deposit: verifiedDeposit(client.PaymentStatusFailed),
+			body:    callback,
+		},
+		{
+			name:    "the deposit has no payer",
+			refund:  completedRefund(nil),
+			deposit: withDeposit(func(d *client.Deposit) { d.Payer = nil }),
+			body:    callback,
+		},
+		{
+			name:    "the callback's deposit is unknown",
+			refund:  completedRefund(nil),
+			deposit: &client.DepositStatusResult{Status: client.SearchStatusNotFound},
+			body:    callback,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paymentCli := &fakePaymentClient{}
+			pawapayCli := &fakePawapayClient{refund: tt.refund, deposit: tt.deposit}
+			server := newServer(paymentCli, pawapayCli)
+
+			rr := postCallback(t, server, "/webhook/pawapay/refunds", tt.body)
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			if tt.wantPrompt == "" {
+				assert.Nil(t, paymentCli.statusReq, "an unmatched refund is not reported")
+				return
+			}
+			require.NotNil(t, paymentCli.statusReq)
+			assert.Equal(t, tt.wantPrompt, paymentCli.statusReq.GetId())
+			assert.Equal(t, depositID, paymentCli.statusReq.GetExternalId())
+			extras := paymentCli.statusReq.GetExtras().AsMap()
+			assert.Equal(t, "11111111-1568-4140-bf2d-eb77d2b2b639", extras["refund_id"])
+			assert.Equal(t, tt.refund.Data.Amount, extras["refund_amount"])
+			assert.Equal(t, "t1", paymentCli.tenantID, "tenancy of the refunded deposit")
+		})
+	}
+}
+
 func TestHandleRefundCallbackRejectsUnknown(t *testing.T) {
 	paymentCli := &fakePaymentClient{}
 	pawapayCli := &fakePawapayClient{refund: &client.RefundStatusResult{Status: client.SearchStatusNotFound}}

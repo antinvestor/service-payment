@@ -244,6 +244,18 @@ func (s *Server) RefundCallback(refundID string) []byte {
 	return body
 }
 
+// RefundCallbackNamingDeposit is a refund callback that also names the
+// refunded deposit, as for a refund raised on pawaPay's dashboard.
+func (s *Server) RefundCallbackNamingDeposit(refundID, depositID string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	body, _ := json.Marshal(struct {
+		*client.Refund
+		DepositID string `json:"depositId"`
+	}{s.refunds[refundID], depositID})
+	return body
+}
+
 // SignedCallback builds the callback request pawaPay sends to callbackURL
 // (the URL registered on its dashboard), signed with the server's key at
 // time at: SHA-512 Content-Digest, Signature-Date, and a sig-pp signature

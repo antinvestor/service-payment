@@ -17,72 +17,89 @@ platform already has:
 | The plan | A billing **invoice**, issued with part payments allowed (#380, #381, #387). The plan is a payment schedule stored on the invoice. |
 | Paying an instalment | A hosted **checkout** session with a variable amount, plus the alternatives and fallback chain (#402) |
 | Proof of each payment | Billing **receipts**: one per payment |
-| Cancellation | Billing **credit notes**, refund due, and credit grants |
+| Cancellation | Billing **credit notes** and the refund-due flag |
 | Holding the goods | Commerce **stock reservation** and instalment orders |
 | Customer money as a liability | The **ledger's** `suspense` account, then revenue when the invoice is paid (#389) |
-| Reminders and automatic instalments | Billing's per-invoice **Trustage** one-shot workflows and its renewal push (`CollectSaved`) |
+| Reminders, grace, settling abandoned payments | Billing's per-invoice **Trustage** one-shot workflow, the same as the settlement reminder |
 | Policy | **Tenancy partition properties**, read by billing like `billing_allow_part_payments` |
 
-There is no new service, no new app and no parallel module. Schema
-changes are gorm models (`AutoMigrate`).
+There is no new service, no new app, no new queue and no new periodic
+job. Schema changes are gorm models (`AutoMigrate`).
 
-Written from `main` at 3de0340. Read it together with
+Written from `main` at 3de0340. Revised after an independent review
+against the code. Read it together with
 [invoicing-and-receipts.md](invoicing-and-receipts.md),
 [ledger-money-movement.md](ledger-money-movement.md) and commerce's
 `docs/money-documents-and-ledger.md`.
+
+**Scope of the first build.** Automatic instalments (§3.5) and store
+credit (§3.3) are designed here but come in a second phase, because each
+needs an existing billing path generalised first. Section 10 says what
+each one needs.
 
 ## 1. Model
 
 ### 1.1 A layaway plan is an invoice with a schedule
 
-`invoices` gains two columns:
+`invoices` gains three columns:
 
-| Column | Type | Purpose |
-|--------|------|---------|
-| `plan` | `jsonb` (gorm `data.JSONMap`) | The terms and the schedule (below). It is fixed when the invoice is issued. Plan bookkeeping lives in `plan.state`: reminders sent, the end of grace, autopay attempts, the outcome. |
-| `plan_next_at` | `timestamp`, indexed | When the plan needs attention next: a reminder, a due date or the end of grace. Null when the plan has nothing left to do. This column is the plan scheduler's source of truth (§4). The Trustage workflow is re-armed from it. |
+| Column | Type | Written | Purpose |
+|--------|------|---------|---------|
+| `plan` | `jsonb` | Once, at issue | The terms and the schedule. Never changed after issue. |
+| `plan_state` | `jsonb` | Under the invoice lock | Status, reminders sent, `grace_ends_at`, `outcome`, `fee`, `refund_due_amount`, the live checkout session |
+| `plan_next_at` | `timestamp`, indexed | Under the invoice lock | When the plan needs attention next: a reminder, a due date or the end of grace. Null when nothing is left to do. The plan workflow is re-armed from it. |
 
-The issued-row guard (invoicing §3.1) allows `plan_next_at` and
-`plan.state` to change. It does **not** allow `plan.terms` or
-`plan.schedule` to change.
+**Immutability.** Billing has no issued-row column guard yet; it is a
+design in invoicing §3.1. PR 3 adds the part layaway needs:
+
+- `plan` is written only by the create/issue path.
+- The invoice repository's update helpers omit `plan` (gorm `Omit`).
+- A test drives every invoice write path on an issued plan invoice and
+  asserts that `plan` is unchanged.
+
+Keeping the terms and the bookkeeping in two columns makes this a column
+rule, not a jsonb-key rule.
 
 A layaway invoice is a product invoice with these settings:
 
-- `allow_part_payment = true`. The partition must allow layaway (§2), and
-  that implies part payments for layaway invoices.
+- `allow_part_payment = true`. A plan invoice accepts part payments
+  because it has a plan, whatever `billing_allow_part_payments` says at
+  payment time. The policy was checked at issue. Today `partAllowed`
+  needs the issuer flag (`documents.go:268`), and PR 3 changes that.
+  Without the change, a tenancy outage, which makes the issuer fall back
+  to defaults, would turn part payments off in the middle of a plan.
 - `due_at` is the due date of the last instalment.
 - `payment_terms_days` is the plan's length in days.
 
 ```jsonc
-// invoices.plan
+// invoices.plan — KES 12,000, 25% deposit, 4 entries, weekly
 {
   "kind": "layaway",
   "terms": {
     "frequency": "weekly",        // weekly | fortnightly | monthly
     "instalments": 4,             // schedule entries, the deposit included
-    "deposit": "2000",            // decimal string, currency of the invoice
+    "deposit": "3000",            // decimal string, invoice currency
     "flexible": false,            // true: any amount >= min_payment, cumulative targets by each due date
     "min_payment": "0",           // flexible mode only
     "start_at": "2026-12-04T10:00:00Z",
+    "deposit_window_hours": 48,
     "grace_days": 7,
+    "reminder_days": [-3, 0, 1],
     "cancellation_fee_percent": "0",
-    "missed_outcome": "refund",   // refund | store_credit
-    "autopay": false              // customer consented to automatic instalments
+    "missed_outcome": "refund"
   },
   "schedule": [                   // cumulative targets
-    {"n": 1, "due_at": "2026-12-04T10:00:00Z", "amount": "2000", "cumulative": "2000"},
-    {"n": 2, "due_at": "2026-12-11T10:00:00Z", "amount": "2667", "cumulative": "4667"},
-    {"n": 3, "due_at": "2026-12-18T10:00:00Z", "amount": "2667", "cumulative": "7334"},
-    {"n": 4, "due_at": "2026-12-25T10:00:00Z", "amount": "2666", "cumulative": "10000"}
-  ],
-  "state": {"status": "active", "reminders": {"2:-3": "…"}, "grace_ends_at": null, "outcome": ""}
+    {"n": 1, "due_at": "2026-12-04T10:00:00Z", "amount": "3000", "cumulative": "3000"},
+    {"n": 2, "due_at": "2026-12-11T10:00:00Z", "amount": "3000", "cumulative": "6000"},
+    {"n": 3, "due_at": "2026-12-18T10:00:00Z", "amount": "3000", "cumulative": "9000"},
+    {"n": 4, "due_at": "2026-12-25T10:00:00Z", "amount": "3000", "cumulative": "12000"}
+  ]
 }
 ```
 
 **How payments apply.** Every payment counts towards the **cumulative**
 total. Entry *k* is paid once `amount_paid ≥ cumulative_k`. Because the
-whole schedule is cumulative, these all fall out of the same rule with no
-extra code:
+schedule is cumulative, these all fall out of the same rule:
 
 - paying early,
 - paying more than one instalment at once,
@@ -106,17 +123,20 @@ The deposit is entry 1. The remaining *N − 1* entries split the rest.
 - **Minor units.** All arithmetic is in integer minor units, using the
   currency's ISO 4217 exponent through billing's `roundToCurrency`: KES
   has 2, UGX 0 and BHD 3.
-- **The deposit** is `max(requested deposit, ceil(total × min_deposit_percent))`,
-  rounded **up** to a minor unit. It is capped at the total. A deposit
-  equal to the total makes the invoice an ordinary sale, and the request
-  is refused as "not a layaway".
+- **The deposit** is `max(requested deposit, total × min_deposit_percent)`,
+  rounded **up** to a minor unit.
+  - It must be below the total. A deposit equal to the total is a plain
+    sale and is refused.
 - **The rest** is `R = total − deposit`. Each entry gets `floor(R / (N − 1))`.
   The remainder `R mod (N − 1)` (in minor units) goes **one minor unit each
   to the earliest entries**. No two entries differ by more than one minor
-  unit, and the sum is exactly the total. Example: KES 10,000 with a
-  KES 2,000 deposit and 3 instalments gives 2,667 / 2,667 / 2,666.
-  - Zero-decimal currencies work in whole units. UGX 100,000 with a
-    UGX 20,000 deposit and 3 instalments gives 26,667 / 26,667 / 26,666.
+  unit, and the sum is exactly the total.
+  - KES 10,000 with a KES 2,000 deposit and 3 instalments gives
+    2,666.67 / 2,666.67 / 2,666.66.
+  - UGX 100,000 (zero decimals) with a UGX 20,000 deposit and 3
+    instalments gives 26,667 / 26,667 / 26,666.
+  - BHD 100 (three decimals) with a BHD 20 deposit and 3 instalments
+    gives 26.667 / 26.667 / 26.666.
   - A total too small to give every entry at least one minor unit is
     refused.
 - **Due dates.** Entry *k* is due at `start_at` plus *k − 1* periods.
@@ -125,9 +145,10 @@ The deposit is entry 1. The remaining *N − 1* entries split the rest.
     shorter month: Jan 31 is followed by Feb 28 (or 29), then Mar 31. Each
     date is computed from `start_at`, never from the previous due date, so
     a clamp never drifts.
-- **The deposit's due date** is `start_at`. That is the issue time, or for
-  commerce the order's existing payment window. An unpaid deposit is
-  never "missed": the invoice is voided when the window ends (§3.4).
+- **The deposit's due date** is `start_at`, and it must be paid within
+  `deposit_window_hours`. For commerce that is the order's existing
+  payment window. An unpaid deposit is never "missed": the invoice is
+  voided when the window ends (§3.4).
 - **Plan length.** The last due date must be within `max_term_days` of
   `start_at`. Otherwise the request is refused, and the error names the
   longest schedule allowed.
@@ -136,7 +157,7 @@ The deposit is entry 1. The remaining *N − 1* entries split the rest.
   time. They must reach each entry's cumulative target by its due date.
   The schedule is still shown, as targets.
 
-The math is a pure function, `layaway.BuildSchedule(total, currency,
+The math is a pure function, `BuildLayawaySchedule(total, currency,
 terms, policy)`, in `apps/billing/service/business`. `QuoteLayaway` (§6)
 calls the same function, so a product's preview always equals the plan
 that is issued.
@@ -144,7 +165,7 @@ that is issued.
 ### 1.3 States
 
 The **invoice state** stays the existing one. The **plan status** lives
-in `plan.state.status`; it gives the finer detail the UI shows.
+in `plan_state.status`; it gives the finer detail the UI shows.
 
 | Moment | Invoice state | Plan status |
 |--------|---------------|-------------|
@@ -160,13 +181,33 @@ in `plan.state.status`; it gives the finer detail the UI shows.
 `CREDITED` today means "credit notes cover the total of an invoice nothing
 was paid on". It widens to also cover **a layaway plan that ended without
 completing**. A cancelled plan with money paid is not "paid": no goods
-were released and no revenue is earned (except a cancellation fee, §3.3).
+were released and no revenue is earned, except a cancellation fee (§3.3).
+
+**Ended plans are terminal.**
+
+- **No credit note changes their state.** Today a credit note on a
+  part-paid invoice that covers what is left sets it to `PAID` and
+  publishes revenue (`documents.go:494-507`). After a cancellation, every
+  refund credit note would trip that rule: the invoice would turn `PAID`,
+  revenue would post for money that is being refunded, and a product
+  could fulfil.
+- **The fix**, in PR 4: on a plan invoice whose plan status is
+  `cancelled` or `forfeited`, credit notes add to `amount_credited`, but
+  they never change the state and never publish the paid message.
+- **While the plan is running**, the only credit notes allowed are those
+  `CancelLayaway` writes. Any `IssueCreditNote` (cancellation, refund or
+  adjustment) on a live plan is refused, and the error points to
+  `CancelLayaway`. A price correction is a cancel and a new plan.
+- **Excess on a completed plan.** A refund of the excess on a `PAID` plan
+  (an overpayment) keeps today's rules.
 
 ## 2. Policy per partition
 
 The policy lives in tenancy partition properties, the same place as the
-issuer details and `billing_allow_part_payments`. Billing reads them through
-its existing `IssuerSource` (cached).
+issuer details and `billing_allow_part_payments`. Billing reads them
+through its existing `IssuerSource`, which reads tenancy on each call
+(there is no cache). The policy is read only when a plan is quoted or
+created, and the invoice snapshots what it needs (below).
 
 | Property | Default | Meaning |
 |----------|---------|---------|
@@ -175,33 +216,36 @@ its existing `IssuerSource` (cached).
 | `billing_layaway_max_term_days` | `90` | Longest plan, from start to the last due date |
 | `billing_layaway_frequencies` | `weekly,fortnightly,monthly` | Frequencies offered |
 | `billing_layaway_max_instalments` | `12` | Most entries in a plan, the deposit included |
+| `billing_layaway_deposit_window_hours` | `48` | Time to pay the deposit before the plan lapses. Commerce sends its own order window instead. |
 | `billing_layaway_flexible` | `true` | Flexible mode (any amount by the due dates) is offered |
 | `billing_layaway_min_payment_percent` | `10` | Flexible mode: the smallest single payment, as a share of the total |
 | `billing_layaway_grace_days` | `7` | Days after a missed due date before the plan is forfeited |
 | `billing_layaway_reminder_days` | `-3,0,1` | When reminders go out, in days from each due date. A final notice is always sent one day before grace ends. |
 | `billing_layaway_cancellation_fee_percent` | `0` | Share of the **total** kept when a plan is cancelled or forfeited. It is capped at the amount paid. |
-| `billing_layaway_missed_outcome` | `refund` | `refund`: what was paid (less the fee) is refunded. `store_credit`: it is kept as the customer's credit in this partition. |
+| `billing_layaway_missed_outcome` | `refund` | What happens to the money paid when a plan ends early. `refund` is the only value in the first build. `store_credit` is phase 2 (§10). |
 | `billing_layaway_customer_cancel` | `true` | The customer can cancel at any time |
 
 **Validation.** Every value is checked. A bad value falls back to its
 default and logs a warning, as the issuer prefixes do. These defaults are
-the code's defaults, and the owner can change any of them per partition.
+the code's defaults, and the owner can change any of them per partition
+through tenancy.
 
 **Per-invoice terms.** A request's terms (frequency, number of entries,
 deposit, flexible) must fit inside the partition's policy, or the request
 is refused with `InvalidArgument` naming the limit. The invoice snapshots
-the policy at issue (grace, fee, missed outcome), so a later policy edit
-does not change running plans. This is the same rule commerce applies to
-its order policy snapshot.
+the policy at issue: the deposit window, grace, reminders, the fee and
+the outcome. A later policy edit does not change running plans. This is
+the same rule commerce applies to its order policy snapshot.
 
-**Commerce opt-in.** A commerce shop opts in with a toggle in its payment
-policy (§7). Its seller partition must also have `billing_layaway_enabled`.
+**Commerce opt-in.**
 
-- The console's layaway card shows the partition's billing policy, read
-  with `GetLayawayPolicy`.
-- When the partition is off, a partition admin turns it on from the same
-  card (`UpdateLayawayPolicy`, §6). That writes the partition properties
-  through tenancy. Owner decision D1 asks whether this write is wanted.
+- A commerce shop opts in with a toggle in its payment policy (§7). Its
+  seller partition must also have `billing_layaway_enabled`.
+- The console's layaway card reads the partition's policy with
+  `GetLayawayPolicy`.
+- When the partition is off, the card says so and names who can turn it
+  on: whoever manages the partition's properties in tenancy today. Billing
+  gets no write path to tenancy (D1).
 
 ## 3. Lifecycle
 
@@ -212,48 +256,76 @@ The product calls `CreateInvoice` with a new `layaway` field
 
 - **Checks.** Billing checks the policy, builds the schedule and stores
   it in `plan`.
-- **Next step.** It sets `plan_next_at` to the deposit's payment-window
-  end and arms the plan workflow.
+- **Next step.** It sets `plan_next_at` to the end of the deposit window
+  and arms the plan workflow.
 - **Retries.** The call is idempotent on `(source_type, source_ref)`, as
   today. A retry that sends **different** terms is refused
   (`AlreadyExists` with the existing plan), never silently re-planned.
 
 ### 3.2 Paying an instalment
 
-**Hosted checkout.** `CollectPayment(invoice_id)` on a layaway invoice in
-state `ISSUED`, `PARTIALLY_PAID` or `OVERDUE` opens a **variable-amount**
-session with these settings:
+**Hosted checkout.** Today `CollectPayment`, `CreateInvoiceCheckout` and
+the settlement one-shot all handle only `ISSUED` invoices and the full
+total (`collection.go:270`, `checkout_integration.go:193,197`,
+`settlement_processor.go:145`). PR 3 extends all three to a plan invoice
+in `ISSUED`, `PARTIALLY_PAID` or `OVERDUE`.
+
+`CollectPayment` then opens a **variable-amount** session:
 
 | Setting | Value |
 |---------|-------|
 | `amount_min` | Fixed mode: `cumulative_next − amount_paid` (what is left of the next unpaid entry). Flexible mode: `min(min_payment, balance)`. |
 | `amount_max` | The balance (`total − amount_paid − amount_credited`) |
-| `amount` (the suggestion) | `amount_min` (the page offers "pay the next instalment" and "pay it all") |
+| `amount` (the suggestion) | `amount_min`. The page offers "Next instalment" and "Pay it all". |
 | `progress` | The display block (§5.1) |
 
 These are new optional fields on `CreateCheckoutSessionRequest`.
-Checkout checks the bounds on `Pay` on the server. Out-of-range amounts
-are refused with `InvalidArgument`. Sessions without bounds behave as
-today.
 
-**One live session at a time.** A plan has one live session. It is
-reused while its bounds still match. Otherwise it is cancelled and a new
-one is opened, which reuses `CancelCheckoutSession`.
+- **Bounds are checked at `Pay`, on the server, and only there.**
+  Out-of-range amounts are refused before any money moves. Sessions
+  without bounds behave as today.
+- **Settlement never refuses money that moved.** It receipts the amount
+  the payment actually took. Anything above the balance takes the
+  existing `overpaid` path, and the excess is refunded. This follows
+  billing's rule that money the platform took is receipted, never
+  refused.
+- **The receipted amount comes from the payment**, read with
+  `PaymentService.Status` for the session's prompt id. It does not come
+  from `session.amount`: for a variable session `Pay` overwrites that on
+  each attempt (`checkout.go:1042-1053`), so a late prompt from an
+  earlier attempt would be receipted at the wrong amount. This applies to
+  every variable session that billing settles, and PR 3 fixes
+  `PaymentEvidence` for all of them.
 
-**Settling.** `SettleFromCheckout` accepts a session amount below the
-total when the invoice has a plan. The amount must be within the bounds
-recorded on the session. It records a receipt for **the session's paid
-amount**; today it always records the full total. Everything then happens
-in the same transaction and under the existing invoice lock:
+**One live session per plan.** The live session's ref is kept in
+`plan_state.session_ref`. It is changed only under the invoice lock, and
+a 0-row update is treated as a conflict and retried. Today
+`persistCheckoutSession` ignores that case (`collection.go:946`), and PR 3
+fixes it.
+
+When the bounds change (a payment landed, a due date passed), the next
+`CollectPayment` does this under the lock:
+
+1. Reads the old session.
+2. If the old session completed, settles it first.
+3. Otherwise cancels it (`CancelCheckoutSession`).
+4. Opens a new session.
+
+The plan workflow's settlement step polls the live session, as the
+settlement reminder does today. An abandoned browser is still settled.
+
+**Recording the payment.** Each settlement runs in one transaction,
+under the existing invoice lock:
 
 - `amount_paid` is incremented atomically.
 - The state is set to `PARTIALLY_PAID` or `PAID` (and `OVERDUE` clears
   once the overdue entries are covered).
 - The receipt stores the plan position in its `data`:
-  `{"plan_entry": 2, "plan_entries": 4, "balance_after": "3000", "next_due_at": …}`.
-  The document renders it as "Instalment 2 of 4 — balance KES 3,000 due 15 Jan".
+  `{"plan_entry": 2, "plan_entries": 4, "paid_to_date": "6000", "balance_after": "6000", "next_amount": "3000", "next_due_at": "2026-12-18…"}`.
+  The document renders it as "Instalment 2 of 4 — balance KES 6,000;
+  next KES 3,000 due 18 Dec". The entry is the last one the payment
+  covered.
 - `plan_next_at` is recomputed.
-- A plan event is written (§3.6).
 
 **Payment methods.** The plan can be paid with mobile money, card or the
 partition's alternatives (#402). All of them come from checkout's
@@ -263,52 +335,58 @@ existing method list.
 (`order_ref = order:<id>`). It reads the plan's bounds from `GetInvoice`
 (`invoice.layaway.next_minimum`, `balance`), passes them and `progress`
 to checkout, and calls `RecordPayment(checkout_session_ref)` as it does
-today. Billing applies the same plan update there.
+today. Billing applies the same plan update there, and reads the amount
+from the payment as above.
 
 **Concurrency and double payment.**
 
 - Two sessions paid at once both get receipts. The atomic increments
   under the invoice lock keep `amount_paid` exact.
-- Anything above the total takes the existing `overpaid` path: it is
-  flagged and the excess is refunded.
+- Anything above the total takes the `overpaid` path.
 - A replayed settlement for the same payment is a no-op. That is the
   existing one-receipt-per-payment unique key.
 
 ### 3.3 Cancelling a plan
 
-`CancelLayaway(invoice_id, initiator = CUSTOMER | MERCHANT, reason)` runs
-in one transaction under the invoice lock:
+`CancelLayaway(invoice_id, initiator = CUSTOMER | MERCHANT | SYSTEM, reason)`
+runs in one transaction under the invoice lock. `SYSTEM` is used only by
+the plan workflow, for forfeiture.
 
 1. **The fee.** `fee = min(total × cancellation_fee_percent, amount_paid)`,
    rounded to the currency.
 2. **The unpaid part.** A **CANCELLATION credit note** is issued for
    `total − amount_paid`, when that is positive.
-3. **The money paid, less the fee** (`amount_paid − fee`), by outcome:
-   - `refund` (the default): the invoice is flagged **refund due** for
-     that amount, the existing `refundDue` mechanism. A **REFUND credit
-     note** is issued per refund once the money actually goes back. That
-     is either the refund watcher (a provider refund) or the issuer
-     product (a commerce payout), exactly as refunds work today. In the
-     end the credit notes total `total − fee`.
-   - `store_credit`: an **ADJUSTMENT credit note** is issued for that
-     amount, and a billing **credit grant** of the same amount goes to
-     the customer's profile, with `data.source = "layaway"` and the
-     invoice id. The grant has no expiry unless the partition sets one
-     later.
+3. **The money paid, less the fee** (`amount_paid − fee`), is flagged
+   **refund due**.
+   - The flag gains an amount: `refundDueAmount` beside today's timestamp
+     and reason (`refund_due.go`), and `reportRefundDue` reports that
+     amount, not `amount_paid`.
+   - A **REFUND credit note** is issued for each refund once the money
+     actually goes back (§3.3.1). In the end the credit notes total
+     `total − fee`.
 4. **State.** The invoice becomes `CREDITED`, plan status `cancelled`
-   (or `forfeited` from §3.4). `plan_next_at` is cleared and the
-   workflow is archived.
-5. **Fee revenue.** When `fee > 0`, the paid-invoice message goes out
-   for **the fee only**, with `outcome = "layaway_fee"`, so the ledger
-   recognises the fee as revenue (§4). Products must not fulfil on it.
+   (`forfeited` from §3.4). `plan_next_at` moves to the refund check
+   (below).
+5. **No more payments.** The live checkout session is closed with the
+   existing `closeInvoiceCheckout`, the same as a void.
+6. **Fee revenue.** When `fee > 0`, the paid-invoice message goes out
+   for the fee only, with `outcome = "layaway_fee"`.
+   - The fee in that message is capped at the platform receipts
+     (`kind = payment`), as `paidMessageInTx` already caps revenue. Cash
+     the shop recorded itself never reached `suspense`.
+   - Products must not fulfil on this message.
 
-The credit-note path today turns a part-paid invoice `PAID` when a credit
-covers the rest, and publishes revenue. A layaway cancellation does **not**
-go through that rule. It is its own operation, and a test pins it. A
-plain `IssueCreditNote(CANCELLATION)` on a layaway invoice is refused,
-with a message pointing to `CancelLayaway`. This stops a product from
-"cancelling" a plan into `PAID`. Commerce's existing order-cancel call is
-switched to `CancelLayaway` for layaway orders (§7).
+**A payment that lands after the plan ended.** Today a payment on a
+`CREDITED` invoice is refused with `ErrInvoiceNotPayable`
+(`documents.go:222-229`, `payable()`). The money is taken and nothing
+records it. PR 4 widens the `unapplied` path from `VOIDED` to
+`VOIDED or plan-ended CREDITED`:
+
+- The payment is receipted.
+- Its amount is added to `refundDueAmount`.
+- Its refund credit note follows like any other.
+
+A plan never applies a payment once it has ended.
 
 **Who may cancel.**
 
@@ -316,120 +394,125 @@ switched to `CancelLayaway` for layaway orders (§7).
   user owns the sale and calls billing with its service account, passing
   `initiator = CUSTOMER`. Billing refuses this when
   `billing_layaway_customer_cancel` is `false`.
-- **Staff**, holding billing's existing credit-note permission on the
-  partition.
+- **Staff**, holding `credit_note_issue` on the partition.
 
 Hosted documents (capability links) stay read-only. They show "To cancel
 this plan, contact <seller>" with the support link.
 
+#### 3.3.1 Refunding the money
+
+Who pays the money back depends on where the plan came from.
+
+| Plan from | Who refunds | How billing writes the REFUND credit notes |
+|-----------|-------------|---------------------------------------------|
+| Commerce | Commerce, with its existing payout (`PaymentService.Send`) | Commerce calls `IssueCreditNote(REFUND)` per refund, as it does today |
+| Billing-native product | The issuer, as for every refund due today | The refund watcher |
+
+The refund watcher needs two changes:
+
+- It must also watch plan-ended `CREDITED` invoices. Today it returns
+  `not_paid` for anything other than `PAID` (`subscription_refund.go:216`).
+- It must watch **every** payment receipt of the invoice. Today it
+  watches one prompt (`subscription_refund.go:309-315`), and a plan has
+  one prompt per instalment.
+
+**Refund check.** After a plan ends with refund due, the plan workflow
+fires again 7 days later. If the refund credit notes still fall short of
+`refundDueAmount`, it counts `billing_layaway_refund_overdue_total`,
+logs the invoice, and the plan shows "refund pending" to staff. It
+re-arms weekly until the refund is covered.
+
 ### 3.4 Missed instalments, grace, reminders, forfeiture
 
-The plan scheduler (§4) wakes the invoice at `plan_next_at`. Its actions
+The plan workflow (§4) wakes the invoice at `plan_next_at`. Its actions
 depend on the plan's status:
 
 | When | Action |
 |------|--------|
-| A reminder offset before or on a due date (default −3 and 0 days) | A reminder notification with progress (§5.4). With `autopay` consent, the automatic instalment is tried on the due date (§3.5). |
+| A reminder offset before or on a due date (default −3 and 0 days) | A reminder notification with progress (§5.4) |
 | The due date passes with `amount_paid < cumulative_k` | State `OVERDUE`, plan status `overdue`, `grace_ends_at = due_at + grace_days`. A "missed" reminder (+1 day), then a final notice one day before grace ends. |
 | The customer catches up before grace ends | Back to `PARTIALLY_PAID` / `active`. The grace clock is cleared. |
-| Grace ends and the entry is still unpaid | `CancelLayaway(initiator = SYSTEM)` with the partition's `missed_outcome`. Plan status `forfeited`. A "plan ended" notification says what happens to the money. |
-| The deposit's payment window ends with nothing paid | `VOIDED` (the existing void, since there are no receipts), plan status `lapsed`. Commerce already expires the order and releases stock. |
+| Grace ends and the entry is still unpaid | `CancelLayaway(initiator = SYSTEM)`. Plan status `forfeited`. A "plan ended" notification says what happens to the money. |
+| The deposit window ends with nothing paid | `VOIDED` (the existing void, since there are no receipts), plan status `lapsed`. Commerce already expires the order and releases stock. |
 
-A payment that lands **after** cancellation or voiding takes the existing
-`paid_after_void` refund-due path. It is never applied to a dead plan.
+### 3.5 Automatic instalments (phase 2)
 
-### 3.5 Automatic instalments (optional, with consent)
+The customer can opt in to automatic instalments. On each due date
+billing charges the next instalment by mobile-money PIN prompt or card on
+file.
 
-The customer can opt in to automatic instalments: the product's checkbox,
-passed as `CollectPaymentRequest.autopay_consent`, or a checkbox on the
-deposit page. Billing then records `terms.autopay = true`, the consent
-time, and the instrument from the deposit's session:
+The renewal push cannot be reused as it is. Today:
 
-- **Mobile money:** `paid_contact_id` (`mobileMoneyInstrumentFromSession`).
-- **Card on file:** the existing saved card (COF).
+- `CollectSaved` always charges the invoice total (`payment_collect.go:104`).
+- `ResolveInstrument` needs a subscription (`payment_collect.go:172`).
+- `guardRenewalCharge` does nothing without one (`renewal_charge_guard.go:52`).
+- A pushed charge is polled and receipted only by the subscription
+  renewal processor.
+- Commerce sessions (`order:<id>`) never capture an instrument
+  (`payment_collect.go:264`).
 
-On each due date the scheduler charges `amount_min` with the renewal
-push, `paymentCollector.CollectSaved`. For mobile money that is a PIN
-prompt the customer approves on their phone. It uses the same
-`renewal_charge_guard` (one attempt in flight per invoice), so a push
-never runs alongside a hosted payment.
+So phase 2 **generalises those functions**. It does not add a second
+collection path:
 
-- **A failed or declined push** falls back to the reminder with the pay
-  link. It is never retried more than once per due date.
-- **Withdrawing consent.** The customer can withdraw it from the hosted
-  invoice page link or the product. That is `UpdateLayaway(autopay = false)`.
+| Change | Today |
+|--------|-------|
+| `CollectSaved(invoice, amount, instrument)` | Charges the total |
+| The instrument and the in-flight attempt kept on the invoice's `plan_state` | Kept on `sub.Data` |
+| The pushed prompt settled by the plan workflow's settlement step | Settled by the subscription renewal processor |
+| Instruments captured from commerce sessions too | Commerce sessions capture none |
 
-### 3.6 Events
-
-Products learn about plans in two ways.
-
-**1. The existing paid-invoice message**, `billing.invoice.paid` on
-`INVOICE_PAID_QUEUE_URI`, which the core consumes for revenue. It gains
-two fields:
-
-- `outcome`: `paid` (the default; full payment, so fulfil) or
-  `layaway_fee` (revenue only, never fulfil).
-- `plan_kind`: `layaway`.
-
-Products that fulfil from billing subscribe with their own durable
-consumer on the same subject. Commerce does not need to, because it
-already tracks payments on the order.
-
-**2. Plan progress events**, `billing.invoice.plan`, published on an
-optional `INVOICE_EVENTS_QUEUE_URI` (unset means not published):
-
-- `payment_applied`, with `paid`, `balance`, `entries_paid`, `next_due_at`
-  and `next_minimum`
-- `instalment_due`
-- `instalment_missed`
-- `completed`
-- `cancelled` and `forfeited`, with `outcome`, `refund_due` and `fee`
-
-Each event carries `source_type` and `source_ref`, so a consumer filters
-on its own sales. Commerce consumes it to restock and refund when billing
-forfeits a plan (§7). Delivery is at-least-once. Consumers are
-idempotent per `(invoice_id, event, entry)`.
+Consent is recorded with its time: `CollectPaymentRequest.autopay_consent`,
+or `UpdateLayaway(autopay)` to turn it off. A failed or declined push
+falls back to the reminder with the pay link. It is tried at most once
+per due date.
 
 ## 4. Scheduler and ledger
 
-**Scheduler.** It is the same pattern as the settlement reminder:
-`billing.invoice.plan.<invoice id>`, a one-shot Trustage workflow re-armed
-to `plan_next_at` after every step. The fire calls billing's internal
-endpoint, `ProcessPlan(invoice_id)`.
+**Scheduler.** It is the same pattern as the settlement reminder: a
+one-shot Trustage workflow named `billing.invoice.plan.<invoice id>`,
+re-armed to `plan_next_at` after every step. Its fire calls billing's
+internal plan step (`ProcessPlan`). One step:
 
-- It locks the invoice, reloads it, acts only if
-  `plan_next_at <= now`, and recomputes the next time. A duplicate fire is
-  therefore a no-op.
-- **Fallback sweep.** A sweep runs in the existing settlement sweeper's
-  tick. It picks up invoices with `plan_next_at < now − 1h`, in case
-  Trustage dropped a fire. The query is per partition, on the
-  `plan_next_at` index.
-- **Reminder bookkeeping.** Each reminder is keyed in
-  `plan.state.reminders["<entry>:<offset>"]` and written in the same
-  transaction that queues it, so it is never sent twice.
+1. Locks and reloads the invoice.
+2. Acts only if `plan_next_at <= now`, so a duplicate fire is a no-op.
+3. Settles the live session if it completed.
+4. Sends the reminders that are due. Each is keyed in
+   `plan_state.reminders["<entry>:<offset>"]` and written in the same
+   transaction, so it is never sent twice.
+5. Applies the overdue, forfeit, lapse or refund-check transition.
+6. Recomputes `plan_next_at`.
+
+**Lost fires.** Billing has no periodic job, and this design adds none.
+A dropped Trustage fire is recovered in two ways:
+
+- Every read or write of a plan invoice (`GetInvoice`, `CollectPayment`,
+  `RecordPayment`) re-arms the workflow when `plan_next_at` is in the
+  past.
+- Commerce's existing `ReconcilePayments` reads its open layaway
+  invoices (§7), which counts as such a read.
+
+The reliance on Trustage is the same as the settlement reminder's
+today.
 
 **Ledger** (conventions in ledger-money-movement.md §1).
 
 | Moment | Posting | Who |
 |--------|---------|-----|
 | Each instalment received | DR `clr_<provider>` / CR `suspense` (a liability: customer deposits not yet earned) | payment core, as for any payment |
-| Plan paid in full | DR `suspense` / CR `revenue` (+ CR `vat_pay`), key `invoice/<id>/revenue`, once | payment core on `billing.invoice.paid` (#389) |
-| Plan cancelled or forfeited, refund | DR `suspense` / CR `clr_<provider>` per refund, or per payout | payment core (provider refund) or the payout posting (commerce follow-up 2) |
+| Plan paid in full | DR `suspense` / CR `revenue` (+ CR `vat_pay`), key `invoice/<id>/revenue`, once | payment core, on `billing.invoice.paid` (#389) |
+| Plan cancelled or forfeited: a provider refund | DR `suspense` / CR clearing, key `<payment id>/refund/<refund id>` | payment core (existing) |
+| Plan cancelled or forfeited: a payout refund | DR `suspense` / CR clearing, key `<payment id>/payout` | payment core: ledger follow-up 2, **a prerequisite** for commerce refunds |
 | Cancellation fee | DR `suspense` / CR `revenue`, key `invoice/<id>/revenue` | payment core, on the `layaway_fee` message |
-| Store credit | Nothing at cancellation: the money stays in `suspense`, still owed to the customer | — |
-| Store credit used on a later invoice | That invoice's revenue message includes the layaway-credit part (credit grants with `data.source = layaway`), so DR `suspense` / CR `revenue` | payment core |
 
 #389 already gives the liability behaviour: the paid message is sent only
 when the invoice becomes `PAID`, so a plan's instalments stay in
-`suspense` until then. The only new pieces are the fee message and
-counting layaway store credit. Commerce orders are skipped by #389. Their
-deferral is in commerce's end-of-day posting (§7).
+`suspense` until then. The new pieces on billing's side are these:
 
-**Reconciliation invariant**, added to billing's documents check: for
-every `forfeited` or `cancelled` plan with a refund outcome, the refunds
-or credit notes must reach `amount_paid − fee` within 7 days. Otherwise
-`billing_layaway_refund_overdue_total` counts it and the plan shows
-"refund pending" to staff.
+- the fee message,
+- the terminal-state rule (§1.3), so refunds never publish revenue.
+
+Commerce orders are skipped by #389. Their deferral is in commerce's
+end-of-day posting (§7).
 
 ## 5. Visual clarity
 
@@ -439,8 +522,8 @@ shows the same six facts, in the same words:
 1. "Layaway" and the item
 2. A **progress bar** of the share paid
 3. Paid X of Y, and the remaining balance
-4. The next payment: its amount and due date (or "Overdue since …,
-   pay by <grace end> to keep your plan")
+4. The next payment: its amount and due date (or "Overdue since …, pay
+   by <grace end> to keep your plan")
 5. The schedule list: each entry with its date, amount and status
    (paid ✓, due, missed, upcoming)
 6. The goods: "Reserved for you until <last due date>" (commerce), or
@@ -448,6 +531,13 @@ shows the same six facts, in the same words:
 
 The wording is English. It uses "instalment" and "deposit", and money is
 shown in the invoice currency with its ISO exponent.
+
+The worked example used in every screenshot and test fixture is the plan
+in §1.1, after its second payment:
+
+- KES 12,000 total, KES 6,000 paid (50%).
+- Balance KES 6,000.
+- Next: instalment 3 of 4, KES 3,000, due 18 Dec.
 
 ### 5.1 Hosted checkout (pay.stawi.org)
 
@@ -463,14 +553,14 @@ The page adds a **plan card** above the amount:
 
 - the progress bar (an accessible `<progress>` element with a text
   equivalent)
-- "Paying instalment 2 of 4"
-- "KES 4,000 of 10,000 paid"
+- "Paying instalment 3 of 4"
+- "KES 6,000 of 12,000 paid"
 - a collapsible schedule
 
 The amount field is pre-filled with the next instalment. Two quick
-choices sit under it: "Next instalment (KES 2,667)" and "Pay it all
+choices sit under it: "Next instalment (KES 3,000)" and "Pay it all
 (KES 6,000)". The min and max are shown under the field and checked on
-the server.
+`Pay`.
 
 - **Without JavaScript** the card renders fully, because it is
   server-rendered.
@@ -482,22 +572,23 @@ the server.
 - **The invoice** shows a "Payment plan" section: the schedule table with
   each entry's status, the payments to date (receipt number, date,
   amount), and the balance.
-- **A receipt** shows "Instalment 2 of 4 — balance KES 3,000 due 15 Jan
-  2027". On the final payment it shows "Paid in full — thank you". The
-  text comes from the receipt's frozen `data`, so it renders the same
-  forever.
+- **A receipt** shows "Instalment 2 of 4 — balance KES 6,000; next KES
+  3,000 due 18 Dec 2026". On the final payment it shows "Paid in full —
+  thank you". The text comes from the receipt's frozen `data`, so it
+  renders the same forever.
 - **A cancelled plan's documents** carry a banner: "Plan cancelled on …;
-  KES 3,600 refunded / held as store credit".
+  KES 6,000 to be refunded". It changes to "refunded" once the credit
+  notes cover it.
 
 ### 5.3 Products
 
 | Where | What |
 |-------|------|
-| Commerce storefront widget (`web/ai-shop-module`) | Product and cart: a "Pay with layaway" option showing "Deposit KES 2,000 today, then 3 × KES 2,667 weekly", from `QuoteLayaway`. Order page: the plan card, a "Pay next instalment" button and a "Cancel plan" button (when allowed, with a confirmation that says what is refunded). |
-| Commerce Flutter console, order | A "Layaway · 40% paid" chip on the order list. The order detail's payment panel gains the plan card, the schedule, autopay on or off, and the staff actions: record an offline payment, cancel the plan, send a reminder. |
-| Commerce Flutter console, staff | A **Layaway plans** view (an orders filter, not a new module): active, due this week, overdue (in grace), completed and cancelled. Each row shows the customer, progress, next due date and balance. Totals at the top: deposits held and the balance outstanding. |
-| Commerce console, shop settings | A layaway card in the payment policy editor: the toggle, the shop's frequencies and number of instalments within the partition policy, and the partition policy shown read-only (or editable for a partition admin, D1). |
-| Stawi CV | None for now (§8). |
+| Commerce storefront widget (`web/ai-shop-module`) | Product and cart: a "Pay with layaway" option showing "Deposit KES 3,000 today, then 3 × KES 3,000 weekly", from `QuoteLayaway`. Order page: the plan card, a "Pay next instalment" button and a "Cancel plan" button (when allowed, with a confirmation that says what is refunded). |
+| Commerce Flutter console, order | A "Layaway · 50% paid" chip on the order list. The order detail's payment panel gains the plan card, the schedule and the staff actions: record an offline payment, cancel the plan. |
+| Commerce Flutter console, staff | A **Layaway plans** view (an orders filter, not a new module): active, due this week, overdue (in grace), completed and cancelled (with refund pending). Each row shows the customer, progress, next due date and balance. Totals at the top: deposits held and the balance outstanding. |
+| Commerce console, shop settings | A layaway card in the payment policy editor: the toggle, the shop's frequencies and number of instalments within the partition policy, and the partition policy shown read-only |
+| Stawi CV | None for now (§8) |
 
 ### 5.4 Notifications
 
@@ -513,13 +604,13 @@ registered by the setup job and addressed to the invoice's `contact_id`.
 | `template.billing.layaway.completed` | Paid in full |
 | `template.billing.layaway.ended` | Cancelled or forfeited, with the outcome |
 
-Every message carries the progress line ("KES 4,000 of 10,000 paid ·
-next KES 2,667 due 18 Dec") and the pay link.
+Every message carries the progress line ("KES 6,000 of 12,000 paid ·
+next KES 3,000 due 18 Dec") and the pay link.
 
 An invoice created with `deliver = false` (commerce) does not get these
 messages from billing. Commerce sends its own, with the same facts, from
-the plan events. This is the same rule as invoicing follow-up 3, so the
-buyer never hears twice.
+the plan state it reads in `ReconcilePayments` (§7). This is the same rule
+as invoicing follow-up 3, so the buyer never hears twice.
 
 ## 6. API (additive)
 
@@ -527,7 +618,8 @@ buyer never hears twice.
 
 - **`LayawayTerms`**: `frequency` (an enum: weekly, fortnightly,
   monthly), `instalments`, `deposit` (Money, optional), `flexible`,
-  `min_payment`, `autopay_consent`.
+  `min_payment`, `deposit_window_hours` (optional; commerce sends its
+  order window).
 - **`CreateInvoiceRequest.layaway`** (`LayawayTerms`).
 - **`LayawayPlan`** on `Invoice.layaway`, with:
   - the terms and the schedule (`LayawayEntry`: `n`, `due_at`, `amount`,
@@ -535,29 +627,30 @@ buyer never hears twice.
   - `status`
   - `entries_paid`, `next_due_at`, `next_minimum` and `balance`
   - `grace_ends_at`
-  - `outcome`, `fee` and `refund_due`
+  - `outcome`, `fee`, `refund_due` and `refunded`
 - **`QuoteLayaway(total, currency, terms)`** returns the schedule, or the
   policy violation. It needs `invoice_view`.
 - **`CancelLayaway(id, initiator, reason)`** needs `credit_note_issue`.
-- **`UpdateLayaway(id, autopay)`** needs `invoice_manage`.
-- **`GetLayawayPolicy` / `UpdateLayawayPolicy`**. The read needs
-  `invoice_view`. The update needs a new billing permission,
-  `billing_settings_manage`, granted to the partition admin role through
-  tenancy (D1).
-- **`ProcessPlan`**: internal, called by Trustage, not in the public
-  service. It has the same shape as the settlement fire.
+  The `SYSTEM` initiator is refused from callers; only the plan step
+  uses it.
+- **`GetLayawayPolicy`** needs `invoice_view`.
 - **`SearchInvoices`** accepts `plan_status` and `plan_next_at` ranges
   for the staff views.
+- **`ProcessPlan`** is internal: the Trustage fire, with the same shape
+  as the settlement fire.
+- **Phase 2:** `UpdateLayaway(id, autopay)`.
 
-**`billing.collection.v1`:** `CollectPaymentRequest.autopay_consent`.
+**The paid-invoice message** gains `outcome` (`paid` | `layaway_fee`)
+and `plan_kind`.
 
-**`payment.checkout.v1`:** `CreateCheckoutSessionRequest.amount_min`,
+**`collection.v1`:** `CollectPaymentRequest.autopay_consent` (phase 2).
+
+**`checkout.v1`:** `CreateCheckoutSessionRequest.amount_min`,
 `amount_max` and `progress` (`InstalmentProgress`). They are echoed on
 `CheckoutSession`.
 
-**Permissions** are tenancy roles only, with no raw Keto tuples. The new
-RPCs use billing's existing permissions, except `billing_settings_manage`
-(D1).
+**Permissions** are tenancy roles only, with billing's existing
+permissions. There are no new permissions and no raw Keto tuples.
 
 ## 7. Commerce integration
 
@@ -567,21 +660,28 @@ invoices in billing. Layaway extends them.
 - **Policy.** `PaymentPolicy.layaway`, a new `LayawayOffer` with
   `enabled`, `frequencies` and `instalments`, on the shop with a product
   override. The strictest-merge rule is unchanged: layaway is offered
-  only if every line offers it. A layaway order implies these settings:
+  only if every line offers it. A layaway order's policy snapshot forces
+  these settings:
   - `allow_instalments = true`
   - `fulfil_at_percent = 100` (layaway never releases early)
-  - `cancel_when_overdue` is replaced by billing's grace and forfeiture
-- **Placing a layaway order** creates the billing invoice **synchronously**
-  with `layaway` terms, so the buyer sees the real schedule at once.
+  - `cancel_when_overdue = false`
+- **Billing owns the plan's timing.** Commerce's own overdue sweep skips
+  layaway orders, so it never fires alongside billing's grace and
+  forfeiture.
+- **Placing a layaway order** creates the billing invoice
+  **synchronously** with `layaway` terms. This is a deliberate exception
+  to commerce's rule that an order flow never waits on billing, and it
+  applies to layaway orders only. A plan cannot be shown, enforced or
+  reminded without its schedule.
   - If billing is unavailable, the layaway option is refused for that
     order ("Layaway is unavailable right now, try again or pay in
-    full"). It never falls back to an unscheduled plan.
+    full").
   - Non-layaway orders keep today's asynchronous `billing_dirty` sync.
-- **Stock.** It stays reserved from the deposit until the plan ends. The
-  existing reservation's `balance_due_at` is set to the last due date
-  plus grace.
+- **Stock.** It stays reserved from the deposit until the plan ends.
+  - The order's `balance_due_at` is set to the last due date plus grace,
+    for display and reservation.
   - Release on cancel or forfeit.
-  - Consume on completion (fulfilment unlocks).
+  - Fulfilment unlocks on completion.
 - **Instalments.** Commerce's `CheckoutOrder(amount)` checks the amount
   against `invoice.layaway.next_minimum` and `balance` (read from
   billing), instead of `min_instalment_percent`, and passes the bounds and
@@ -590,27 +690,34 @@ invoices in billing. Layaway extends them.
   - The buyer may cancel a layaway order (today buyers cannot once
     anything is paid). Commerce calls `CancelLayaway(CUSTOMER)`.
   - Staff cancel calls `CancelLayaway(MERCHANT)`.
-  - On the `cancelled` or `forfeited` plan event, commerce restocks and
-    pays the refund out with `PaymentService.Send`, then
-    `IssueCreditNote(REFUND)`. That is its existing refund flow. The
-    event handler is idempotent on the order.
+  - Commerce's existing `IssueCreditNote(CANCELLATION)` on order cancel
+    is not used for layaway orders.
+- **Learning about forfeiture.** This needs no new queue.
+  `ReconcilePayments`, which already runs periodically, reads
+  `GetInvoice` for each open layaway order.
+  - When the plan is `forfeited` or `cancelled`, commerce restocks,
+    cancels the order and pays the refund out with its existing payout,
+    then calls `IssueCreditNote(REFUND)` per refund.
+  - Each step is idempotent on the order.
 - **Ledger: end of day.** A layaway order's instalments are **not**
   sales until the order is fully paid.
 
   | Money movement | End-of-day posting |
   |----------------|--------------------|
   | Checkout instalment received | Nothing in commerce (the core's deposit already credits `suspense`) |
-  | Instalment the shop records (cash) | DR `receivable` / CR `suspense` (the shop holds the cash, the customer is owed the goods) |
+  | Instalment the shop records (cash) | DR `receivable` / CR `suspense` (the shop holds the cash, and the customer is owed the goods) |
   | Order fully paid that day | DR `suspense` / CR `sales` for **the whole order** |
-  | Plan cancelled or forfeited | DR `suspense` / CR `sales` for the fee. The refund leaves `suspense` through the payout or reversal, and nothing goes to `sales`. |
+  | Cancelled or forfeited: fee | DR `suspense` / CR `sales` for the fee |
+  | Cancelled or forfeited: refund paid out through the payment service | Nothing in commerce. It is **not** the sale-refund leg (DR `sales` / CR `suspense`), because sales were never credited. The core's payout posting relieves `suspense` (ledger follow-up 2, a prerequisite). |
+  | Cancelled or forfeited: cash staff paid back | DR `suspense` / CR `receivable` |
 
   Non-layaway instalment orders keep today's cash-basis posting (D3).
   `ledger_postings` gains `deposits_nanos`, the day's movement in layaway
-  deposits held, so the day's report shows it.
+  deposits held.
 - **Messages.** `placed_buyer`, `instalment_buyer` and `paid_buyer` carry
   the progress line and the schedule link. There are new
   `layaway_reminder`, `layaway_missed` and `layaway_ended` buyer messages,
-  sent from the plan events.
+  driven by the plan state that `ReconcilePayments` reads.
 
 ## 8. Stawi CV: not now
 
@@ -642,12 +749,13 @@ candidate is employer posting packs above a price threshold (D5).
 |---|------|---------|
 | 1 | service-payment | This document |
 | 2 | service-payment | Proto (§6): billing, collection and checkout. Additive. Merged so the BSR modules exist. |
-| 3 | service-payment | Billing core: the `plan` and `plan_next_at` columns, the policy, `BuildSchedule`, `CreateInvoice` with `layaway`, `QuoteLayaway`, plan-aware `RecordPayment` and `SettleFromCheckout`, the receipt plan data, `GetInvoice` / `SearchInvoices` plan fields |
-| 4 | service-payment | Billing lifecycle: the plan scheduler (Trustage + sweep), reminders and notification templates, grace, `CancelLayaway` and forfeiture (credit notes, refund due, store credit), autopay, the fee revenue message, plan events, the refund-overdue check |
-| 5 | service-payment | Checkout: bounds enforcement, the plan card and quick amounts. Screenshots. |
+| 3 | service-payment | Billing core: the plan columns and their immutability; the policy; `BuildLayawaySchedule`; `CreateInvoice` with `layaway`; `QuoteLayaway`; `GetLayawayPolicy`. Plan-aware `CollectPayment`, `CreateInvoiceCheckout`, settlement and `RecordPayment`. The receipt amount from the payment; the live-session handling; part payments allowed by the plan; the receipt's plan data; `GetInvoice` / `SearchInvoices` plan fields. |
+| 4 | service-payment | Billing lifecycle: the plan workflow (Trustage) and re-arm on read; reminders and notification templates; grace; `CancelLayaway` and forfeiture; the terminal-state credit-note rule; payments after the plan ended; `refundDueAmount`; the refund watcher over every receipt; the refund check; the fee message. |
+| 5 | service-payment | Checkout: bounds enforcement on `Pay`, the plan card and quick amounts. Screenshots. |
 | 6 | service-payment | Documents: the invoice's plan section, the receipt's instalment line, the cancelled-plan banner, PDF. Screenshots. |
-| 7 | service-commerce | Proto (`LayawayOffer`), order and billing integration, stock, cancellation and refund on plan events, end-of-day deferral, messages |
+| 7 | service-commerce | Proto (`LayawayOffer`); synchronous plan creation; bounds at checkout; stock; cancel; forfeiture through `ReconcilePayments`; end-of-day deferral; messages. Depends on ledger follow-up 2 (payout postings) for refunds to relieve `suspense`. |
 | 8 | service-commerce | UI: console (order panel, layaway plans view, settings card) and storefront widget. Screenshots, phone and desktop, light and dark. |
+| later | service-payment | Phase 2: autopay (§3.5), store credit (§10) |
 
 **Tests.** Every PR runs on real Postgres (testcontainers, RLS role), per
 testing-go. The tests cover:
@@ -657,35 +765,63 @@ testing-go. The tests cover:
   deposit minimum and rounding up; the maximum term; maximum entries; a
   total too small; flexible targets.
 - **Payments.** A part of an instalment; several instalments at once;
-  early payoff; overpayment from two concurrent sessions; a replayed
-  settlement; double pay under concurrency (parallel `RecordPayment` on
-  one invoice, using `-race`).
+  early payoff; overpayment from two concurrent sessions; a stale prompt
+  completing after a retry at another amount; a replayed settlement;
+  double pay under concurrency (parallel `RecordPayment` on one invoice,
+  using `-race`).
 - **Lifecycle.**
   - The deposit window lapsing (VOIDED).
   - A missed entry going to `OVERDUE`, then catch-up back to
     `PARTIALLY_PAID`.
-  - Grace ending, then forfeit with a refund, the fee and store credit.
-  - A customer cancel with a fee.
-  - A payment after cancellation (refund due).
-  - `IssueCreditNote(CANCELLATION)` refused on a layaway invoice.
-- **Scheduler.** A duplicate fire is a no-op; the sweep picks up a lost
-  fire; a reminder is sent once.
+  - Grace ending, then forfeit with a refund and with a fee.
+  - A customer cancel.
+  - Refund credit notes after a cancel that leave the invoice `CREDITED`
+    and publish nothing.
+  - A payment after the plan ended (receipted, refund due).
+  - `IssueCreditNote` refused on a live plan.
+  - A tenancy outage in the middle of a plan that still accepts the
+    payment.
+- **Scheduler.** A duplicate fire is a no-op; a lost fire is re-armed on
+  read; a reminder is sent once.
 - **Ledger.** A fake core consumer asserts suspense only until payoff, a
-  single revenue posting at `PAID`, the fee-only revenue, and no revenue
-  for a forfeit with full refund. Commerce's end of day: deferral, the
-  payoff-day posting, cancellation.
+  single revenue posting at `PAID`, the fee-only revenue capped at
+  platform receipts, and no revenue for a forfeit with full refund.
+  Commerce's end of day: deferral, the payoff-day posting, cancellation
+  without a negative sales leg.
 - **Tenancy.** Plans, quotes and cancellations are refused across
   partitions. The policy is read per partition.
 
-## 10. Owner decisions
+## 10. Owner decisions and phase 2
 
 The defaults above are used unless the owner decides otherwise.
 
 | # | Question | Default chosen |
 |---|----------|----------------|
-| D1 | May a partition admin turn layaway on and edit the partition policy from the commerce console (billing writes tenancy properties), or is it platform-admin only? | Partition admin, through `UpdateLayawayPolicy` |
+| D1 | Turning layaway on: partition properties are set in tenancy by whoever manages them today, and billing gets no write path. Should the commerce console be able to turn it on for a shop owner? That would need billing or commerce to write tenancy properties. | No write path. The console shows the policy read-only. |
 | D2 | Cancellation fee base: a share of the **total** (capped at the amount paid), or a share of the amount paid? | The total, capped at the amount paid; 0% by default |
 | D3 | Should existing non-layaway instalment orders (pay in bits, `fulfil_at_percent` < 100) also defer revenue? | No: only layaway orders defer. Others keep cash-basis. |
-| D4 | Refund execution for non-commerce partitions: billing flags refund due and the issuer pays it, which is the existing model. Should billing push mobile-money refunds itself through `PaymentService.Send`? | Flag and report (existing). Automating payouts is a later change. |
+| D4 | Refunds for non-commerce partitions: billing flags refund due with its amount and the issuer pays it (the existing model). Should billing push mobile-money refunds itself? | Flag and report |
 | D5 | Stawi CV: no layaway now. Revisit for employer posting packs above a threshold once one-time items use billing invoices? | Not now |
-| D6 | Store-credit expiry when `missed_outcome = store_credit` | No expiry |
+| D6 | Autopay and store credit come in phase 2 (below). Is that order right? | Yes |
+
+**Phase 2: store credit** (`missed_outcome = store_credit`). Billing's
+credit grants cannot hold a layaway's money today:
+
+- Grants are consumed only by subscription billing runs
+  (`billing_workflow.go:351`); product and commerce invoices never apply
+  them.
+- `CreditGrant.profile_id` is required, but commerce invoices can be
+  contact-only.
+
+So store credit needs three things first:
+
+- credit grants applied on product invoices,
+- grants addressed by contact,
+- that invoice's revenue message including the layaway-credit part
+  (DR `suspense` / CR `revenue`), because the money stays in `suspense`
+  until it is spent, plus a matching commerce end-of-day row.
+
+Until then the only outcome is `refund`.
+
+**Phase 2: autopay** (§3.5). This generalises `CollectSaved`, the
+instrument and the charge guard from subscription to invoice.

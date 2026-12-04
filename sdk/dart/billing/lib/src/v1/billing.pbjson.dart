@@ -201,6 +201,85 @@ final $typed_data.Uint8List invoiceLineTypeDescriptor = $convert.base64Decode(
     'Cg9JbnZvaWNlTGluZVR5cGUSDgoKTElORV9VU0FHRRAAEg0KCUxJTkVfRkxBVBABEhEKDUxJTk'
     'VfRElTQ09VTlQQAhIPCgtMSU5FX0NSRURJVBAD');
 
+@$core.Deprecated('Use layawayFrequencyDescriptor instead')
+const LayawayFrequency$json = {
+  '1': 'LayawayFrequency',
+  '2': [
+    {'1': 'LAYAWAY_FREQUENCY_UNSPECIFIED', '2': 0},
+    {'1': 'LAYAWAY_FREQUENCY_WEEKLY', '2': 1},
+    {'1': 'LAYAWAY_FREQUENCY_FORTNIGHTLY', '2': 2},
+    {'1': 'LAYAWAY_FREQUENCY_MONTHLY', '2': 3},
+  ],
+};
+
+/// Descriptor for `LayawayFrequency`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List layawayFrequencyDescriptor = $convert.base64Decode(
+    'ChBMYXlhd2F5RnJlcXVlbmN5EiEKHUxBWUFXQVlfRlJFUVVFTkNZX1VOU1BFQ0lGSUVEEAASHA'
+    'oYTEFZQVdBWV9GUkVRVUVOQ1lfV0VFS0xZEAESIQodTEFZQVdBWV9GUkVRVUVOQ1lfRk9SVE5J'
+    'R0hUTFkQAhIdChlMQVlBV0FZX0ZSRVFVRU5DWV9NT05USExZEAM=');
+
+@$core.Deprecated('Use layawayStatusDescriptor instead')
+const LayawayStatus$json = {
+  '1': 'LayawayStatus',
+  '2': [
+    {'1': 'LAYAWAY_STATUS_UNSPECIFIED', '2': 0},
+    {'1': 'LAYAWAY_STATUS_AWAITING_DEPOSIT', '2': 1},
+    {'1': 'LAYAWAY_STATUS_ACTIVE', '2': 2},
+    {'1': 'LAYAWAY_STATUS_OVERDUE', '2': 3},
+    {'1': 'LAYAWAY_STATUS_COMPLETED', '2': 4},
+    {'1': 'LAYAWAY_STATUS_LAPSED', '2': 5},
+    {'1': 'LAYAWAY_STATUS_CANCELLED', '2': 6},
+    {'1': 'LAYAWAY_STATUS_FORFEITED', '2': 7},
+  ],
+};
+
+/// Descriptor for `LayawayStatus`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List layawayStatusDescriptor = $convert.base64Decode(
+    'Cg1MYXlhd2F5U3RhdHVzEh4KGkxBWUFXQVlfU1RBVFVTX1VOU1BFQ0lGSUVEEAASIwofTEFZQV'
+    'dBWV9TVEFUVVNfQVdBSVRJTkdfREVQT1NJVBABEhkKFUxBWUFXQVlfU1RBVFVTX0FDVElWRRAC'
+    'EhoKFkxBWUFXQVlfU1RBVFVTX09WRVJEVUUQAxIcChhMQVlBV0FZX1NUQVRVU19DT01QTEVURU'
+    'QQBBIZChVMQVlBV0FZX1NUQVRVU19MQVBTRUQQBRIcChhMQVlBV0FZX1NUQVRVU19DQU5DRUxM'
+    'RUQQBhIcChhMQVlBV0FZX1NUQVRVU19GT1JGRUlURUQQBw==');
+
+@$core.Deprecated('Use layawayEntryStatusDescriptor instead')
+const LayawayEntryStatus$json = {
+  '1': 'LayawayEntryStatus',
+  '2': [
+    {'1': 'LAYAWAY_ENTRY_STATUS_UNSPECIFIED', '2': 0},
+    {'1': 'LAYAWAY_ENTRY_STATUS_UPCOMING', '2': 1},
+    {'1': 'LAYAWAY_ENTRY_STATUS_DUE', '2': 2},
+    {'1': 'LAYAWAY_ENTRY_STATUS_PART_PAID', '2': 3},
+    {'1': 'LAYAWAY_ENTRY_STATUS_PAID', '2': 4},
+    {'1': 'LAYAWAY_ENTRY_STATUS_MISSED', '2': 5},
+  ],
+};
+
+/// Descriptor for `LayawayEntryStatus`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List layawayEntryStatusDescriptor = $convert.base64Decode(
+    'ChJMYXlhd2F5RW50cnlTdGF0dXMSJAogTEFZQVdBWV9FTlRSWV9TVEFUVVNfVU5TUEVDSUZJRU'
+    'QQABIhCh1MQVlBV0FZX0VOVFJZX1NUQVRVU19VUENPTUlORxABEhwKGExBWUFXQVlfRU5UUllf'
+    'U1RBVFVTX0RVRRACEiIKHkxBWUFXQVlfRU5UUllfU1RBVFVTX1BBUlRfUEFJRBADEh0KGUxBWU'
+    'FXQVlfRU5UUllfU1RBVFVTX1BBSUQQBBIfChtMQVlBV0FZX0VOVFJZX1NUQVRVU19NSVNTRUQQ'
+    'BQ==');
+
+@$core.Deprecated('Use layawayCancelInitiatorDescriptor instead')
+const LayawayCancelInitiator$json = {
+  '1': 'LayawayCancelInitiator',
+  '2': [
+    {'1': 'LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED', '2': 0},
+    {'1': 'LAYAWAY_CANCEL_INITIATOR_CUSTOMER', '2': 1},
+    {'1': 'LAYAWAY_CANCEL_INITIATOR_MERCHANT', '2': 2},
+    {'1': 'LAYAWAY_CANCEL_INITIATOR_SYSTEM', '2': 3},
+  ],
+};
+
+/// Descriptor for `LayawayCancelInitiator`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List layawayCancelInitiatorDescriptor = $convert.base64Decode(
+    'ChZMYXlhd2F5Q2FuY2VsSW5pdGlhdG9yEigKJExBWUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9VTl'
+    'NQRUNJRklFRBAAEiUKIUxBWUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9DVVNUT01FUhABEiUKIUxB'
+    'WUFXQVlfQ0FOQ0VMX0lOSVRJQVRPUl9NRVJDSEFOVBACEiMKH0xBWUFXQVlfQ0FOQ0VMX0lOSV'
+    'RJQVRPUl9TWVNURU0QAw==');
+
 @$core.Deprecated('Use catalogVersionDescriptor instead')
 const CatalogVersion$json = {
   '1': 'CatalogVersion',
@@ -726,6 +805,14 @@ const Invoice$json = {
     {'1': 'fiscal_status', '3': 30, '4': 1, '5': 9, '10': 'fiscalStatus'},
     {'1': 'fiscal_ref', '3': 31, '4': 1, '5': 9, '10': 'fiscalRef'},
     {'1': 'overpaid', '3': 32, '4': 1, '5': 8, '10': 'overpaid'},
+    {
+      '1': 'layaway',
+      '3': 33,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPlan',
+      '10': 'layaway'
+    },
   ],
 };
 
@@ -756,7 +843,8 @@ final $typed_data.Uint8List invoiceDescriptor = $convert.base64Decode(
     'CHJlY2VpcHRzGBwgAygLMhMuYmlsbGluZy52MS5SZWNlaXB0UghyZWNlaXB0cxI5CgxjcmVkaX'
     'Rfbm90ZXMYHSADKAsyFi5iaWxsaW5nLnYxLkNyZWRpdE5vdGVSC2NyZWRpdE5vdGVzEiMKDWZp'
     'c2NhbF9zdGF0dXMYHiABKAlSDGZpc2NhbFN0YXR1cxIdCgpmaXNjYWxfcmVmGB8gASgJUglmaX'
-    'NjYWxSZWYSGgoIb3ZlcnBhaWQYICABKAhSCG92ZXJwYWlk');
+    'NjYWxSZWYSGgoIb3ZlcnBhaWQYICABKAhSCG92ZXJwYWlkEjEKB2xheWF3YXkYISABKAsyFy5i'
+    'aWxsaW5nLnYxLkxheWF3YXlQbGFuUgdsYXlhd2F5');
 
 @$core.Deprecated('Use invoiceLineDescriptor instead')
 const InvoiceLine$json = {
@@ -2209,6 +2297,14 @@ const CreateInvoiceRequest$json = {
       '6': '.google.protobuf.Struct',
       '10': 'data'
     },
+    {
+      '1': 'layaway',
+      '3': 12,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayTerms',
+      '10': 'layaway'
+    },
   ],
 };
 
@@ -2222,7 +2318,8 @@ final $typed_data.Uint8List createInvoiceRequestDescriptor = $convert.base64Deco
     'IBBQgBEPQDUgVsaW5lcxI4ChJwYXltZW50X3Rlcm1zX2RheXMYByABKAVCCrpIBxoFGO0CKABS'
     'EHBheW1lbnRUZXJtc0RheXMSFAoFaXNzdWUYCCABKAhSBWlzc3VlEhgKB2RlbGl2ZXIYCSABKA'
     'hSB2RlbGl2ZXISLAoSYWxsb3dfcGFydF9wYXltZW50GAogASgIUhBhbGxvd1BhcnRQYXltZW50'
-    'EisKBGRhdGEYCyABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0UgRkYXRh');
+    'EisKBGRhdGEYCyABKAsyFy5nb29nbGUucHJvdG9idWYuU3RydWN0UgRkYXRhEjIKB2xheWF3YX'
+    'kYDCABKAsyGC5iaWxsaW5nLnYxLkxheWF3YXlUZXJtc1IHbGF5YXdheQ==');
 
 @$core.Deprecated('Use createInvoiceResponseDescriptor instead')
 const CreateInvoiceResponse$json = {
@@ -2661,6 +2758,599 @@ final $typed_data.Uint8List searchDiscountsResponseDescriptor =
         'ChdTZWFyY2hEaXNjb3VudHNSZXNwb25zZRIoCgRkYXRhGAEgAygLMhQuYmlsbGluZy52MS5EaX'
         'Njb3VudFIEZGF0YQ==');
 
+@$core.Deprecated('Use layawayTermsDescriptor instead')
+const LayawayTerms$json = {
+  '1': 'LayawayTerms',
+  '2': [
+    {
+      '1': 'frequency',
+      '3': 1,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayFrequency',
+      '8': {},
+      '10': 'frequency'
+    },
+    {'1': 'instalments', '3': 2, '4': 1, '5': 5, '8': {}, '10': 'instalments'},
+    {
+      '1': 'deposit',
+      '3': 3,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'deposit'
+    },
+    {'1': 'flexible', '3': 4, '4': 1, '5': 8, '10': 'flexible'},
+    {
+      '1': 'deposit_window_hours',
+      '3': 5,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '10': 'depositWindowHours'
+    },
+    {
+      '1': 'min_payment',
+      '3': 6,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'minPayment'
+    },
+  ],
+};
+
+/// Descriptor for `LayawayTerms`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List layawayTermsDescriptor = $convert.base64Decode(
+    'CgxMYXlhd2F5VGVybXMSRgoJZnJlcXVlbmN5GAEgASgOMhwuYmlsbGluZy52MS5MYXlhd2F5Rn'
+    'JlcXVlbmN5Qgq6SAeCAQQQASAAUglmcmVxdWVuY3kSKwoLaW5zdGFsbWVudHMYAiABKAVCCbpI'
+    'BhoEGBgoAlILaW5zdGFsbWVudHMSrQEKB2RlcG9zaXQYAyABKAsyEC5jb21tb24udjEuTW9uZX'
+    'lCgAG6SH26AXoKImxheWF3YXlfdGVybXMuZGVwb3NpdF9ub25fbmVnYXRpdmUSHGRlcG9zaXQg'
+    'bXVzdCBub3QgYmUgbmVnYXRpdmUaNnRoaXMudW5pdHMgPiAwIHx8ICh0aGlzLnVuaXRzID09ID'
+    'AgJiYgdGhpcy5uYW5vcyA+PSAwKVIHZGVwb3NpdBIaCghmbGV4aWJsZRgEIAEoCFIIZmxleGli'
+    'bGUSPAoUZGVwb3NpdF93aW5kb3dfaG91cnMYBSABKAVCCrpIBxoFGNAFKABSEmRlcG9zaXRXaW'
+    '5kb3dIb3VycxK+AQoLbWluX3BheW1lbnQYBiABKAsyEC5jb21tb24udjEuTW9uZXlCigG6SIYB'
+    'ugGCAQombGF5YXdheV90ZXJtcy5taW5fcGF5bWVudF9ub25fbmVnYXRpdmUSIG1pbl9wYXltZW'
+    '50IG11c3Qgbm90IGJlIG5lZ2F0aXZlGjZ0aGlzLnVuaXRzID4gMCB8fCAodGhpcy51bml0cyA9'
+    'PSAwICYmIHRoaXMubmFub3MgPj0gMClSCm1pblBheW1lbnQ=');
+
+@$core.Deprecated('Use layawayEntryDescriptor instead')
+const LayawayEntry$json = {
+  '1': 'LayawayEntry',
+  '2': [
+    {'1': 'number', '3': 1, '4': 1, '5': 5, '10': 'number'},
+    {
+      '1': 'due_at',
+      '3': 2,
+      '4': 1,
+      '5': 11,
+      '6': '.google.protobuf.Timestamp',
+      '10': 'dueAt'
+    },
+    {
+      '1': 'amount',
+      '3': 3,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amount'
+    },
+    {
+      '1': 'cumulative',
+      '3': 4,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'cumulative'
+    },
+    {
+      '1': 'status',
+      '3': 5,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayEntryStatus',
+      '10': 'status'
+    },
+  ],
+};
+
+/// Descriptor for `LayawayEntry`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List layawayEntryDescriptor = $convert.base64Decode(
+    'CgxMYXlhd2F5RW50cnkSFgoGbnVtYmVyGAEgASgFUgZudW1iZXISMQoGZHVlX2F0GAIgASgLMh'
+    'ouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcFIFZHVlQXQSKAoGYW1vdW50GAMgASgLMhAuY29t'
+    'bW9uLnYxLk1vbmV5UgZhbW91bnQSMAoKY3VtdWxhdGl2ZRgEIAEoCzIQLmNvbW1vbi52MS5Nb2'
+    '5leVIKY3VtdWxhdGl2ZRI2CgZzdGF0dXMYBSABKA4yHi5iaWxsaW5nLnYxLkxheWF3YXlFbnRy'
+    'eVN0YXR1c1IGc3RhdHVz');
+
+@$core.Deprecated('Use layawayPlanDescriptor instead')
+const LayawayPlan$json = {
+  '1': 'LayawayPlan',
+  '2': [
+    {
+      '1': 'terms',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayTerms',
+      '10': 'terms'
+    },
+    {
+      '1': 'schedule',
+      '3': 2,
+      '4': 3,
+      '5': 11,
+      '6': '.billing.v1.LayawayEntry',
+      '10': 'schedule'
+    },
+    {
+      '1': 'status',
+      '3': 3,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayStatus',
+      '10': 'status'
+    },
+    {'1': 'entries_paid', '3': 4, '4': 1, '5': 5, '10': 'entriesPaid'},
+    {'1': 'entries', '3': 5, '4': 1, '5': 5, '10': 'entries'},
+    {
+      '1': 'next_due_at',
+      '3': 6,
+      '4': 1,
+      '5': 11,
+      '6': '.google.protobuf.Timestamp',
+      '10': 'nextDueAt'
+    },
+    {
+      '1': 'next_minimum',
+      '3': 7,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'nextMinimum'
+    },
+    {
+      '1': 'balance',
+      '3': 8,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'balance'
+    },
+    {
+      '1': 'paid',
+      '3': 9,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'paid'
+    },
+    {
+      '1': 'grace_ends_at',
+      '3': 10,
+      '4': 1,
+      '5': 11,
+      '6': '.google.protobuf.Timestamp',
+      '10': 'graceEndsAt'
+    },
+    {'1': 'grace_days', '3': 11, '4': 1, '5': 5, '10': 'graceDays'},
+    {
+      '1': 'fee',
+      '3': 12,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'fee'
+    },
+    {
+      '1': 'refund_due',
+      '3': 13,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'refundDue'
+    },
+    {
+      '1': 'refunded',
+      '3': 14,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'refunded'
+    },
+    {
+      '1': 'started_at',
+      '3': 15,
+      '4': 1,
+      '5': 11,
+      '6': '.google.protobuf.Timestamp',
+      '10': 'startedAt'
+    },
+    {
+      '1': 'ended_at',
+      '3': 16,
+      '4': 1,
+      '5': 11,
+      '6': '.google.protobuf.Timestamp',
+      '10': 'endedAt'
+    },
+    {'1': 'end_reason', '3': 17, '4': 1, '5': 9, '10': 'endReason'},
+    {
+      '1': 'ended_by',
+      '3': 19,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayCancelInitiator',
+      '10': 'endedBy'
+    },
+    {
+      '1': 'min_payment',
+      '3': 18,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'minPayment'
+    },
+  ],
+};
+
+/// Descriptor for `LayawayPlan`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List layawayPlanDescriptor = $convert.base64Decode(
+    'CgtMYXlhd2F5UGxhbhIuCgV0ZXJtcxgBIAEoCzIYLmJpbGxpbmcudjEuTGF5YXdheVRlcm1zUg'
+    'V0ZXJtcxI0CghzY2hlZHVsZRgCIAMoCzIYLmJpbGxpbmcudjEuTGF5YXdheUVudHJ5UghzY2hl'
+    'ZHVsZRIxCgZzdGF0dXMYAyABKA4yGS5iaWxsaW5nLnYxLkxheWF3YXlTdGF0dXNSBnN0YXR1cx'
+    'IhCgxlbnRyaWVzX3BhaWQYBCABKAVSC2VudHJpZXNQYWlkEhgKB2VudHJpZXMYBSABKAVSB2Vu'
+    'dHJpZXMSOgoLbmV4dF9kdWVfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUg'
+    'luZXh0RHVlQXQSMwoMbmV4dF9taW5pbXVtGAcgASgLMhAuY29tbW9uLnYxLk1vbmV5UgtuZXh0'
+    'TWluaW11bRIqCgdiYWxhbmNlGAggASgLMhAuY29tbW9uLnYxLk1vbmV5UgdiYWxhbmNlEiQKBH'
+    'BhaWQYCSABKAsyEC5jb21tb24udjEuTW9uZXlSBHBhaWQSPgoNZ3JhY2VfZW5kc19hdBgKIAEo'
+    'CzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSC2dyYWNlRW5kc0F0Eh0KCmdyYWNlX2RheX'
+    'MYCyABKAVSCWdyYWNlRGF5cxIiCgNmZWUYDCABKAsyEC5jb21tb24udjEuTW9uZXlSA2ZlZRIv'
+    'CgpyZWZ1bmRfZHVlGA0gASgLMhAuY29tbW9uLnYxLk1vbmV5UglyZWZ1bmREdWUSLAoIcmVmdW'
+    '5kZWQYDiABKAsyEC5jb21tb24udjEuTW9uZXlSCHJlZnVuZGVkEjkKCnN0YXJ0ZWRfYXQYDyAB'
+    'KAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUglzdGFydGVkQXQSNQoIZW5kZWRfYXQYEC'
+    'ABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgdlbmRlZEF0Eh0KCmVuZF9yZWFzb24Y'
+    'ESABKAlSCWVuZFJlYXNvbhI9CghlbmRlZF9ieRgTIAEoDjIiLmJpbGxpbmcudjEuTGF5YXdheU'
+    'NhbmNlbEluaXRpYXRvclIHZW5kZWRCeRIxCgttaW5fcGF5bWVudBgSIAEoCzIQLmNvbW1vbi52'
+    'MS5Nb25leVIKbWluUGF5bWVudA==');
+
+@$core.Deprecated('Use layawayPolicyDescriptor instead')
+const LayawayPolicy$json = {
+  '1': 'LayawayPolicy',
+  '2': [
+    {
+      '1': 'enabled',
+      '3': 1,
+      '4': 1,
+      '5': 8,
+      '9': 0,
+      '10': 'enabled',
+      '17': true
+    },
+    {
+      '1': 'min_deposit_percent',
+      '3': 2,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 1,
+      '10': 'minDepositPercent',
+      '17': true
+    },
+    {
+      '1': 'max_term_days',
+      '3': 3,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 2,
+      '10': 'maxTermDays',
+      '17': true
+    },
+    {
+      '1': 'frequencies',
+      '3': 4,
+      '4': 3,
+      '5': 14,
+      '6': '.billing.v1.LayawayFrequency',
+      '8': {},
+      '10': 'frequencies'
+    },
+    {
+      '1': 'max_instalments',
+      '3': 5,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 3,
+      '10': 'maxInstalments',
+      '17': true
+    },
+    {
+      '1': 'deposit_window_hours',
+      '3': 6,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 4,
+      '10': 'depositWindowHours',
+      '17': true
+    },
+    {
+      '1': 'flexible',
+      '3': 7,
+      '4': 1,
+      '5': 8,
+      '9': 5,
+      '10': 'flexible',
+      '17': true
+    },
+    {
+      '1': 'min_payment_percent',
+      '3': 8,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 6,
+      '10': 'minPaymentPercent',
+      '17': true
+    },
+    {
+      '1': 'grace_days',
+      '3': 9,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 7,
+      '10': 'graceDays',
+      '17': true
+    },
+    {
+      '1': 'reminder_days',
+      '3': 10,
+      '4': 3,
+      '5': 5,
+      '8': {},
+      '10': 'reminderDays'
+    },
+    {
+      '1': 'cancellation_fee_percent',
+      '3': 11,
+      '4': 1,
+      '5': 5,
+      '8': {},
+      '9': 8,
+      '10': 'cancellationFeePercent',
+      '17': true
+    },
+    {
+      '1': 'customer_cancel',
+      '3': 12,
+      '4': 1,
+      '5': 8,
+      '9': 9,
+      '10': 'customerCancel',
+      '17': true
+    },
+  ],
+  '8': [
+    {'1': '_enabled'},
+    {'1': '_min_deposit_percent'},
+    {'1': '_max_term_days'},
+    {'1': '_max_instalments'},
+    {'1': '_deposit_window_hours'},
+    {'1': '_flexible'},
+    {'1': '_min_payment_percent'},
+    {'1': '_grace_days'},
+    {'1': '_cancellation_fee_percent'},
+    {'1': '_customer_cancel'},
+  ],
+  '9': [
+    {'1': 13, '2': 14},
+  ],
+};
+
+/// Descriptor for `LayawayPolicy`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List layawayPolicyDescriptor = $convert.base64Decode(
+    'Cg1MYXlhd2F5UG9saWN5Eh0KB2VuYWJsZWQYASABKAhIAFIHZW5hYmxlZIgBARI+ChNtaW5fZG'
+    'Vwb3NpdF9wZXJjZW50GAIgASgFQgm6SAYaBBhaKABIAVIRbWluRGVwb3NpdFBlcmNlbnSIAQES'
+    'MwoNbWF4X3Rlcm1fZGF5cxgDIAEoBUIKukgHGgUY7QIoB0gCUgttYXhUZXJtRGF5c4gBARJTCg'
+    'tmcmVxdWVuY2llcxgEIAMoDjIcLmJpbGxpbmcudjEuTGF5YXdheUZyZXF1ZW5jeUITukgQkgEN'
+    'EAMYASIHggEEEAEgAFILZnJlcXVlbmNpZXMSNwoPbWF4X2luc3RhbG1lbnRzGAUgASgFQgm6SA'
+    'YaBBgYKAJIA1IObWF4SW5zdGFsbWVudHOIAQESQQoUZGVwb3NpdF93aW5kb3dfaG91cnMYBiAB'
+    'KAVCCrpIBxoFGKgBKAFIBFISZGVwb3NpdFdpbmRvd0hvdXJziAEBEh8KCGZsZXhpYmxlGAcgAS'
+    'gISAVSCGZsZXhpYmxliAEBEj4KE21pbl9wYXltZW50X3BlcmNlbnQYCCABKAVCCbpIBhoEGGQo'
+    'AUgGUhFtaW5QYXltZW50UGVyY2VudIgBARItCgpncmFjZV9kYXlzGAkgASgFQgm6SAYaBBgeKA'
+    'BIB1IJZ3JhY2VEYXlziAEBEkAKDXJlbWluZGVyX2RheXMYCiADKAVCG7pIGJIBFRAFGAEiDxoN'
+    'GA4o8v//////////AVIMcmVtaW5kZXJEYXlzEkgKGGNhbmNlbGxhdGlvbl9mZWVfcGVyY2VudB'
+    'gLIAEoBUIJukgGGgQYMigASAhSFmNhbmNlbGxhdGlvbkZlZVBlcmNlbnSIAQESLAoPY3VzdG9t'
+    'ZXJfY2FuY2VsGAwgASgISAlSDmN1c3RvbWVyQ2FuY2VsiAEBQgoKCF9lbmFibGVkQhYKFF9taW'
+    '5fZGVwb3NpdF9wZXJjZW50QhAKDl9tYXhfdGVybV9kYXlzQhIKEF9tYXhfaW5zdGFsbWVudHNC'
+    'FwoVX2RlcG9zaXRfd2luZG93X2hvdXJzQgsKCV9mbGV4aWJsZUIWChRfbWluX3BheW1lbnRfcG'
+    'VyY2VudEINCgtfZ3JhY2VfZGF5c0IbChlfY2FuY2VsbGF0aW9uX2ZlZV9wZXJjZW50QhIKEF9j'
+    'dXN0b21lcl9jYW5jZWxKBAgNEA4=');
+
+@$core.Deprecated('Use quoteLayawayRequestDescriptor instead')
+const QuoteLayawayRequest$json = {
+  '1': 'QuoteLayawayRequest',
+  '2': [
+    {
+      '1': 'total',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'total'
+    },
+    {
+      '1': 'terms',
+      '3': 2,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayTerms',
+      '8': {},
+      '10': 'terms'
+    },
+  ],
+};
+
+/// Descriptor for `QuoteLayawayRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List quoteLayawayRequestDescriptor = $convert.base64Decode(
+    'ChNRdW90ZUxheWF3YXlSZXF1ZXN0Ep4BCgV0b3RhbBgBIAEoCzIQLmNvbW1vbi52MS5Nb25leU'
+    'J2ukhzugFtChxxdW90ZV9sYXlhd2F5LnRvdGFsX3Bvc2l0aXZlEhZ0b3RhbCBtdXN0IGJlIHBv'
+    'c2l0aXZlGjV0aGlzLnVuaXRzID4gMCB8fCAodGhpcy51bml0cyA9PSAwICYmIHRoaXMubmFub3'
+    'MgPiAwKcgBAVIFdG90YWwSNgoFdGVybXMYAiABKAsyGC5iaWxsaW5nLnYxLkxheWF3YXlUZXJt'
+    'c0IGukgDyAEBUgV0ZXJtcw==');
+
+@$core.Deprecated('Use quoteLayawayResponseDescriptor instead')
+const QuoteLayawayResponse$json = {
+  '1': 'QuoteLayawayResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPlan',
+      '10': 'data'
+    },
+    {
+      '1': 'policy',
+      '3': 2,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPolicy',
+      '10': 'policy'
+    },
+  ],
+};
+
+/// Descriptor for `QuoteLayawayResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List quoteLayawayResponseDescriptor = $convert.base64Decode(
+    'ChRRdW90ZUxheWF3YXlSZXNwb25zZRIrCgRkYXRhGAEgASgLMhcuYmlsbGluZy52MS5MYXlhd2'
+    'F5UGxhblIEZGF0YRIxCgZwb2xpY3kYAiABKAsyGS5iaWxsaW5nLnYxLkxheWF3YXlQb2xpY3lS'
+    'BnBvbGljeQ==');
+
+@$core.Deprecated('Use cancelLayawayRequestDescriptor instead')
+const CancelLayawayRequest$json = {
+  '1': 'CancelLayawayRequest',
+  '2': [
+    {'1': 'id', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'id'},
+    {
+      '1': 'initiator',
+      '3': 2,
+      '4': 1,
+      '5': 14,
+      '6': '.billing.v1.LayawayCancelInitiator',
+      '8': {},
+      '10': 'initiator'
+    },
+    {'1': 'reason', '3': 3, '4': 1, '5': 9, '8': {}, '10': 'reason'},
+  ],
+};
+
+/// Descriptor for `CancelLayawayRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List cancelLayawayRequestDescriptor = $convert.base64Decode(
+    'ChRDYW5jZWxMYXlhd2F5UmVxdWVzdBIrCgJpZBgBIAEoCUIbukgYchYQAxgoMhBbMC05YS16Xy'
+    '1dezMsNDB9UgJpZBJMCglpbml0aWF0b3IYAiABKA4yIi5iaWxsaW5nLnYxLkxheWF3YXlDYW5j'
+    'ZWxJbml0aWF0b3JCCrpIB4IBBBgBGAJSCWluaXRpYXRvchIgCgZyZWFzb24YAyABKAlCCLpIBX'
+    'IDGPQDUgZyZWFzb24=');
+
+@$core.Deprecated('Use cancelLayawayResponseDescriptor instead')
+const CancelLayawayResponse$json = {
+  '1': 'CancelLayawayResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.Invoice',
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `CancelLayawayResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List cancelLayawayResponseDescriptor = $convert.base64Decode(
+    'ChVDYW5jZWxMYXlhd2F5UmVzcG9uc2USJwoEZGF0YRgBIAEoCzITLmJpbGxpbmcudjEuSW52b2'
+    'ljZVIEZGF0YQ==');
+
+@$core.Deprecated('Use getLayawayPolicyRequestDescriptor instead')
+const GetLayawayPolicyRequest$json = {
+  '1': 'GetLayawayPolicyRequest',
+};
+
+/// Descriptor for `GetLayawayPolicyRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List getLayawayPolicyRequestDescriptor =
+    $convert.base64Decode('ChdHZXRMYXlhd2F5UG9saWN5UmVxdWVzdA==');
+
+@$core.Deprecated('Use getLayawayPolicyResponseDescriptor instead')
+const GetLayawayPolicyResponse$json = {
+  '1': 'GetLayawayPolicyResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPolicy',
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `GetLayawayPolicyResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List getLayawayPolicyResponseDescriptor =
+    $convert.base64Decode(
+        'ChhHZXRMYXlhd2F5UG9saWN5UmVzcG9uc2USLQoEZGF0YRgBIAEoCzIZLmJpbGxpbmcudjEuTG'
+        'F5YXdheVBvbGljeVIEZGF0YQ==');
+
+@$core.Deprecated('Use updateLayawayPolicyRequestDescriptor instead')
+const UpdateLayawayPolicyRequest$json = {
+  '1': 'UpdateLayawayPolicyRequest',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPolicy',
+      '8': {},
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `UpdateLayawayPolicyRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List updateLayawayPolicyRequestDescriptor =
+    $convert.base64Decode(
+        'ChpVcGRhdGVMYXlhd2F5UG9saWN5UmVxdWVzdBI1CgRkYXRhGAEgASgLMhkuYmlsbGluZy52MS'
+        '5MYXlhd2F5UG9saWN5Qga6SAPIAQFSBGRhdGE=');
+
+@$core.Deprecated('Use updateLayawayPolicyResponseDescriptor instead')
+const UpdateLayawayPolicyResponse$json = {
+  '1': 'UpdateLayawayPolicyResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.billing.v1.LayawayPolicy',
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `UpdateLayawayPolicyResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List updateLayawayPolicyResponseDescriptor =
+    $convert.base64Decode(
+        'ChtVcGRhdGVMYXlhd2F5UG9saWN5UmVzcG9uc2USLQoEZGF0YRgBIAEoCzIZLmJpbGxpbmcudj'
+        'EuTGF5YXdheVBvbGljeVIEZGF0YQ==');
+
 const $core.Map<$core.String, $core.dynamic> BillingServiceBase$json = {
   '1': 'BillingService',
   '2': [
@@ -2850,6 +3540,30 @@ const $core.Map<$core.String, $core.dynamic> BillingServiceBase$json = {
       '4': {'34': 1},
       '6': true,
     },
+    {
+      '1': 'QuoteLayaway',
+      '2': '.billing.v1.QuoteLayawayRequest',
+      '3': '.billing.v1.QuoteLayawayResponse',
+      '4': {'34': 1},
+    },
+    {
+      '1': 'CancelLayaway',
+      '2': '.billing.v1.CancelLayawayRequest',
+      '3': '.billing.v1.CancelLayawayResponse',
+      '4': {'34': 2},
+    },
+    {
+      '1': 'GetLayawayPolicy',
+      '2': '.billing.v1.GetLayawayPolicyRequest',
+      '3': '.billing.v1.GetLayawayPolicyResponse',
+      '4': {'34': 1},
+    },
+    {
+      '1': 'UpdateLayawayPolicy',
+      '2': '.billing.v1.UpdateLayawayPolicyRequest',
+      '3': '.billing.v1.UpdateLayawayPolicyResponse',
+      '4': {'34': 2},
+    },
   ],
   '3': {},
 };
@@ -2909,6 +3623,9 @@ const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
   '.billing.v1.InvoiceLine': InvoiceLine$json,
   '.billing.v1.Receipt': Receipt$json,
   '.billing.v1.CreditNote': CreditNote$json,
+  '.billing.v1.LayawayPlan': LayawayPlan$json,
+  '.billing.v1.LayawayTerms': LayawayTerms$json,
+  '.billing.v1.LayawayEntry': LayawayEntry$json,
   '.billing.v1.IssueInvoiceRequest': IssueInvoiceRequest$json,
   '.billing.v1.IssueInvoiceResponse': IssueInvoiceResponse$json,
   '.billing.v1.VoidInvoiceRequest': VoidInvoiceRequest$json,
@@ -2936,6 +3653,15 @@ const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
   '.billing.v1.CreateDiscountResponse': CreateDiscountResponse$json,
   '.billing.v1.Discount': Discount$json,
   '.billing.v1.SearchDiscountsResponse': SearchDiscountsResponse$json,
+  '.billing.v1.QuoteLayawayRequest': QuoteLayawayRequest$json,
+  '.billing.v1.QuoteLayawayResponse': QuoteLayawayResponse$json,
+  '.billing.v1.LayawayPolicy': LayawayPolicy$json,
+  '.billing.v1.CancelLayawayRequest': CancelLayawayRequest$json,
+  '.billing.v1.CancelLayawayResponse': CancelLayawayResponse$json,
+  '.billing.v1.GetLayawayPolicyRequest': GetLayawayPolicyRequest$json,
+  '.billing.v1.GetLayawayPolicyResponse': GetLayawayPolicyResponse$json,
+  '.billing.v1.UpdateLayawayPolicyRequest': UpdateLayawayPolicyRequest$json,
+  '.billing.v1.UpdateLayawayPolicyResponse': UpdateLayawayPolicyResponse$json,
 };
 
 /// Descriptor for `BillingService`. Decode as a `google.protobuf.ServiceDescriptorProto`.
@@ -3093,32 +3819,55 @@ final $typed_data.Uint8List billingServiceDescriptor = $convert.base64Decode(
     'UmVxdWVzdBojLmJpbGxpbmcudjEuU2VhcmNoRGlzY291bnRzUmVzcG9uc2UigQGQAgG6R2gKCU'
     'Rpc2NvdW50cxIQU2VhcmNoIGRpc2NvdW50cxo4U2VhcmNoZXMgZm9yIGRpc2NvdW50IHJ1bGVz'
     'IG1hdGNoaW5nIHNwZWNpZmllZCBjcml0ZXJpYS4qD3NlYXJjaERpc2NvdW50c4K1GA8KDWRpc2'
-    'NvdW50X3ZpZXcwARqpDIK1GKQMCg9zZXJ2aWNlX2JpbGxpbmcSDGNhdGFsb2dfdmlldxIOY2F0'
-    'YWxvZ19tYW5hZ2USC3BsYW5fbWFuYWdlEhBjb21wb25lbnRfbWFuYWdlEgt0aWVyX21hbmFnZR'
-    'IRc3Vic2NyaXB0aW9uX3ZpZXcSE3N1YnNjcmlwdGlvbl9tYW5hZ2USCnVzYWdlX3ZpZXcSDHVz'
-    'YWdlX2luZ2VzdBIQYmlsbGluZ19ydW5fdmlldxISYmlsbGluZ19ydW5fbWFuYWdlEgxpbnZvaW'
-    'NlX3ZpZXcSDmludm9pY2VfbWFuYWdlEg5wYXltZW50X3JlY29yZBIRY3JlZGl0X25vdGVfaXNz'
-    'dWUSC2NyZWRpdF92aWV3Eg1jcmVkaXRfbWFuYWdlEg1kaXNjb3VudF92aWV3Eg9kaXNjb3VudF'
-    '9tYW5hZ2USD3BheW1lbnRfY29sbGVjdBIacHJvdmlkZXJfc3Vic2NyaXB0aW9uX3N5bmMasQII'
-    'ARIMY2F0YWxvZ192aWV3Eg5jYXRhbG9nX21hbmFnZRILcGxhbl9tYW5hZ2USEGNvbXBvbmVudF'
-    '9tYW5hZ2USC3RpZXJfbWFuYWdlEhFzdWJzY3JpcHRpb25fdmlldxITc3Vic2NyaXB0aW9uX21h'
-    'bmFnZRIKdXNhZ2VfdmlldxIMdXNhZ2VfaW5nZXN0EhBiaWxsaW5nX3J1bl92aWV3EhJiaWxsaW'
-    '5nX3J1bl9tYW5hZ2USDGludm9pY2VfdmlldxIOaW52b2ljZV9tYW5hZ2USDnBheW1lbnRfcmVj'
-    'b3JkEhFjcmVkaXRfbm90ZV9pc3N1ZRILY3JlZGl0X3ZpZXcSDWNyZWRpdF9tYW5hZ2USDWRpc2'
-    'NvdW50X3ZpZXcSD2Rpc2NvdW50X21hbmFnZRqxAggCEgxjYXRhbG9nX3ZpZXcSDmNhdGFsb2df'
-    'bWFuYWdlEgtwbGFuX21hbmFnZRIQY29tcG9uZW50X21hbmFnZRILdGllcl9tYW5hZ2USEXN1Yn'
-    'NjcmlwdGlvbl92aWV3EhNzdWJzY3JpcHRpb25fbWFuYWdlEgp1c2FnZV92aWV3Egx1c2FnZV9p'
-    'bmdlc3QSEGJpbGxpbmdfcnVuX3ZpZXcSEmJpbGxpbmdfcnVuX21hbmFnZRIMaW52b2ljZV92aW'
-    'V3Eg5pbnZvaWNlX21hbmFnZRIOcGF5bWVudF9yZWNvcmQSEWNyZWRpdF9ub3RlX2lzc3VlEgtj'
-    'cmVkaXRfdmlldxINY3JlZGl0X21hbmFnZRINZGlzY291bnRfdmlldxIPZGlzY291bnRfbWFuYW'
-    'dlGnkIAxIMY2F0YWxvZ192aWV3EhFzdWJzY3JpcHRpb25fdmlldxIKdXNhZ2VfdmlldxIMdXNh'
-    'Z2VfaW5nZXN0EhBiaWxsaW5nX3J1bl92aWV3EgxpbnZvaWNlX3ZpZXcSC2NyZWRpdF92aWV3Eg'
-    '1kaXNjb3VudF92aWV3GmsIBBIMY2F0YWxvZ192aWV3EhFzdWJzY3JpcHRpb25fdmlldxIKdXNh'
-    'Z2VfdmlldxIQYmlsbGluZ19ydW5fdmlldxIMaW52b2ljZV92aWV3EgtjcmVkaXRfdmlldxINZG'
-    'lzY291bnRfdmlldxoxCAUSDGNhdGFsb2dfdmlldxIRc3Vic2NyaXB0aW9uX3ZpZXcSDGludm9p'
-    'Y2VfdmlldxqxAggGEgxjYXRhbG9nX3ZpZXcSDmNhdGFsb2dfbWFuYWdlEgtwbGFuX21hbmFnZR'
-    'IQY29tcG9uZW50X21hbmFnZRILdGllcl9tYW5hZ2USEXN1YnNjcmlwdGlvbl92aWV3EhNzdWJz'
-    'Y3JpcHRpb25fbWFuYWdlEgp1c2FnZV92aWV3Egx1c2FnZV9pbmdlc3QSEGJpbGxpbmdfcnVuX3'
-    'ZpZXcSEmJpbGxpbmdfcnVuX21hbmFnZRIMaW52b2ljZV92aWV3Eg5pbnZvaWNlX21hbmFnZRIO'
-    'cGF5bWVudF9yZWNvcmQSEWNyZWRpdF9ub3RlX2lzc3VlEgtjcmVkaXRfdmlldxINY3JlZGl0X2'
-    '1hbmFnZRINZGlzY291bnRfdmlldxIPZGlzY291bnRfbWFuYWdl');
+    'NvdW50X3ZpZXcwARKgAgoMUXVvdGVMYXlhd2F5Eh8uYmlsbGluZy52MS5RdW90ZUxheWF3YXlS'
+    'ZXF1ZXN0GiAuYmlsbGluZy52MS5RdW90ZUxheWF3YXlSZXNwb25zZSLMAZACAbpHswEKB0xheW'
+    'F3YXkSFFF1b3RlIGEgbGF5YXdheSBwbGFuGoMBQnVpbGRzIHRoZSBwYXltZW50IHNjaGVkdWxl'
+    'IGEgbGF5YXdheSBzYWxlIG9mIHRoaXMgdG90YWwgd291bGQgZ2V0IHVuZGVyIHRoZSBwYXJ0aX'
+    'Rpb24ncyBsYXlhd2F5IHBvbGljeSwgd2l0aG91dCBjcmVhdGluZyBhbnl0aGluZy4qDHF1b3Rl'
+    'TGF5YXdheYK1GA4KDGludm9pY2VfdmlldxKVAgoNQ2FuY2VsTGF5YXdheRIgLmJpbGxpbmcudj'
+    'EuQ2FuY2VsTGF5YXdheVJlcXVlc3QaIS5iaWxsaW5nLnYxLkNhbmNlbExheWF3YXlSZXNwb25z'
+    'ZSK+AZACArpHoAEKB0xheWF3YXkSFUNhbmNlbCBhIGxheWF3YXkgcGxhbhpvQ2FuY2VscyBhIG'
+    'xheWF3YXkgcGxhbjogY3JlZGl0cyB0aGUgdW5wYWlkIHBhcnQgYW5kIGZsYWdzIHdoYXQgd2Fz'
+    'IHBhaWQsIGxlc3MgYW55IGNhbmNlbGxhdGlvbiBmZWUsIGZvciByZWZ1bmQuKg1jYW5jZWxMYX'
+    'lhd2F5grUYEwoRY3JlZGl0X25vdGVfaXNzdWUShgIKEEdldExheWF3YXlQb2xpY3kSIy5iaWxs'
+    'aW5nLnYxLkdldExheWF3YXlQb2xpY3lSZXF1ZXN0GiQuYmlsbGluZy52MS5HZXRMYXlhd2F5UG'
+    '9saWN5UmVzcG9uc2UipgGQAgG6R40BCgdMYXlhd2F5EhZHZXQgdGhlIGxheWF3YXkgcG9saWN5'
+    'GlhSZXR1cm5zIHRoZSBjYWxsaW5nIHBhcnRpdGlvbidzIGxheWF3YXkgcG9saWN5LCB3aXRoIH'
+    'BsYXRmb3JtIGRlZmF1bHRzIGZvciB1bnNldCB2YWx1ZXMuKhBnZXRMYXlhd2F5UG9saWN5grUY'
+    'DgoMaW52b2ljZV92aWV3EsACChNVcGRhdGVMYXlhd2F5UG9saWN5EiYuYmlsbGluZy52MS5VcG'
+    'RhdGVMYXlhd2F5UG9saWN5UmVxdWVzdBonLmJpbGxpbmcudjEuVXBkYXRlTGF5YXdheVBvbGlj'
+    'eVJlc3BvbnNlItcBkAICuke1AQoHTGF5YXdheRIZVXBkYXRlIHRoZSBsYXlhd2F5IHBvbGljeR'
+    'p6VHVybnMgbGF5YXdheSBvbiBvciBvZmYgZm9yIHRoZSBjYWxsaW5nIHBhcnRpdGlvbiBhbmQg'
+    'c2V0cyBpdHMgbGltaXRzLiBSdW5uaW5nIHBsYW5zIGtlZXAgdGhlIHRlcm1zIHRoZXkgd2VyZS'
+    'Bpc3N1ZWQgd2l0aC4qE3VwZGF0ZUxheWF3YXlQb2xpY3mCtRgXChVsYXlhd2F5X3BvbGljeV9t'
+    'YW5hZ2UahQ2CtRiADQoPc2VydmljZV9iaWxsaW5nEgxjYXRhbG9nX3ZpZXcSDmNhdGFsb2dfbW'
+    'FuYWdlEgtwbGFuX21hbmFnZRIQY29tcG9uZW50X21hbmFnZRILdGllcl9tYW5hZ2USEXN1YnNj'
+    'cmlwdGlvbl92aWV3EhNzdWJzY3JpcHRpb25fbWFuYWdlEgp1c2FnZV92aWV3Egx1c2FnZV9pbm'
+    'dlc3QSEGJpbGxpbmdfcnVuX3ZpZXcSEmJpbGxpbmdfcnVuX21hbmFnZRIMaW52b2ljZV92aWV3'
+    'Eg5pbnZvaWNlX21hbmFnZRIOcGF5bWVudF9yZWNvcmQSEWNyZWRpdF9ub3RlX2lzc3VlEgtjcm'
+    'VkaXRfdmlldxINY3JlZGl0X21hbmFnZRINZGlzY291bnRfdmlldxIPZGlzY291bnRfbWFuYWdl'
+    'Eg9wYXltZW50X2NvbGxlY3QSGnByb3ZpZGVyX3N1YnNjcmlwdGlvbl9zeW5jEhVsYXlhd2F5X3'
+    'BvbGljeV9tYW5hZ2UayAIIARIMY2F0YWxvZ192aWV3Eg5jYXRhbG9nX21hbmFnZRILcGxhbl9t'
+    'YW5hZ2USEGNvbXBvbmVudF9tYW5hZ2USC3RpZXJfbWFuYWdlEhFzdWJzY3JpcHRpb25fdmlldx'
+    'ITc3Vic2NyaXB0aW9uX21hbmFnZRIKdXNhZ2VfdmlldxIMdXNhZ2VfaW5nZXN0EhBiaWxsaW5n'
+    'X3J1bl92aWV3EhJiaWxsaW5nX3J1bl9tYW5hZ2USDGludm9pY2VfdmlldxIOaW52b2ljZV9tYW'
+    '5hZ2USDnBheW1lbnRfcmVjb3JkEhFjcmVkaXRfbm90ZV9pc3N1ZRILY3JlZGl0X3ZpZXcSDWNy'
+    'ZWRpdF9tYW5hZ2USDWRpc2NvdW50X3ZpZXcSD2Rpc2NvdW50X21hbmFnZRIVbGF5YXdheV9wb2'
+    'xpY3lfbWFuYWdlGsgCCAISDGNhdGFsb2dfdmlldxIOY2F0YWxvZ19tYW5hZ2USC3BsYW5fbWFu'
+    'YWdlEhBjb21wb25lbnRfbWFuYWdlEgt0aWVyX21hbmFnZRIRc3Vic2NyaXB0aW9uX3ZpZXcSE3'
+    'N1YnNjcmlwdGlvbl9tYW5hZ2USCnVzYWdlX3ZpZXcSDHVzYWdlX2luZ2VzdBIQYmlsbGluZ19y'
+    'dW5fdmlldxISYmlsbGluZ19ydW5fbWFuYWdlEgxpbnZvaWNlX3ZpZXcSDmludm9pY2VfbWFuYW'
+    'dlEg5wYXltZW50X3JlY29yZBIRY3JlZGl0X25vdGVfaXNzdWUSC2NyZWRpdF92aWV3Eg1jcmVk'
+    'aXRfbWFuYWdlEg1kaXNjb3VudF92aWV3Eg9kaXNjb3VudF9tYW5hZ2USFWxheWF3YXlfcG9saW'
+    'N5X21hbmFnZRp5CAMSDGNhdGFsb2dfdmlldxIRc3Vic2NyaXB0aW9uX3ZpZXcSCnVzYWdlX3Zp'
+    'ZXcSDHVzYWdlX2luZ2VzdBIQYmlsbGluZ19ydW5fdmlldxIMaW52b2ljZV92aWV3EgtjcmVkaX'
+    'RfdmlldxINZGlzY291bnRfdmlldxprCAQSDGNhdGFsb2dfdmlldxIRc3Vic2NyaXB0aW9uX3Zp'
+    'ZXcSCnVzYWdlX3ZpZXcSEGJpbGxpbmdfcnVuX3ZpZXcSDGludm9pY2VfdmlldxILY3JlZGl0X3'
+    'ZpZXcSDWRpc2NvdW50X3ZpZXcaMQgFEgxjYXRhbG9nX3ZpZXcSEXN1YnNjcmlwdGlvbl92aWV3'
+    'EgxpbnZvaWNlX3ZpZXcayAIIBhIMY2F0YWxvZ192aWV3Eg5jYXRhbG9nX21hbmFnZRILcGxhbl'
+    '9tYW5hZ2USEGNvbXBvbmVudF9tYW5hZ2USC3RpZXJfbWFuYWdlEhFzdWJzY3JpcHRpb25fdmll'
+    'dxITc3Vic2NyaXB0aW9uX21hbmFnZRIKdXNhZ2VfdmlldxIMdXNhZ2VfaW5nZXN0EhBiaWxsaW'
+    '5nX3J1bl92aWV3EhJiaWxsaW5nX3J1bl9tYW5hZ2USDGludm9pY2VfdmlldxIOaW52b2ljZV9t'
+    'YW5hZ2USDnBheW1lbnRfcmVjb3JkEhFjcmVkaXRfbm90ZV9pc3N1ZRILY3JlZGl0X3ZpZXcSDW'
+    'NyZWRpdF9tYW5hZ2USDWRpc2NvdW50X3ZpZXcSD2Rpc2NvdW50X21hbmFnZRIVbGF5YXdheV9w'
+    'b2xpY3lfbWFuYWdl');

@@ -551,4 +551,76 @@ extension type BillingServiceClient (connect.Transport _transport) {
       onTrailer: onTrailer,
     );
   }
+
+  /// QuoteLayaway returns the schedule a layaway sale would get now.
+  Future<v1billing.QuoteLayawayResponse> quoteLayaway(
+    v1billing.QuoteLayawayRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.quoteLayaway,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// CancelLayaway ends a layaway plan before it is paid in full.
+  Future<v1billing.CancelLayawayResponse> cancelLayaway(
+    v1billing.CancelLayawayRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.cancelLayaway,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// GetLayawayPolicy reads the partition's layaway policy.
+  Future<v1billing.GetLayawayPolicyResponse> getLayawayPolicy(
+    v1billing.GetLayawayPolicyRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.getLayawayPolicy,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// UpdateLayawayPolicy sets the partition's layaway policy.
+  Future<v1billing.UpdateLayawayPolicyResponse> updateLayawayPolicy(
+    v1billing.UpdateLayawayPolicyRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.updateLayawayPolicy,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
 }

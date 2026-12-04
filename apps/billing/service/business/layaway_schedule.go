@@ -356,7 +356,7 @@ func (p *LayawayPlan) ToJSON() data.JSONMap {
 			"deposit_window_hours":     p.DepositWindowHours,
 			"grace_days":               p.GraceDays,
 			"reminder_days":            reminders,
-			"cancellation_fee_percent": fmt.Sprint(p.CancellationFeePercent),
+			"cancellation_fee_percent": p.CancellationFeePercent,
 			"missed_outcome":           p.MissedOutcome,
 		},
 		"request": map[string]any{

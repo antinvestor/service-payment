@@ -48,6 +48,8 @@ type InvoiceCheckout struct {
 	// AmountMin / AmountMax are a plan session's bounds (empty otherwise).
 	AmountMin string
 	AmountMax string
+	// ProgressKey fingerprints a plan session's plan card (empty otherwise).
+	ProgressKey string
 }
 
 // CheckoutOptions customises CreateInvoiceCheckout.
@@ -196,6 +198,10 @@ func NewCheckoutIntegration(
 	return c
 }
 
+// Now is the integration's clock (WithCheckoutClock); plan bounds are
+// worked out on it.
+func (c *checkoutIntegration) Now() time.Time { return c.now() }
+
 // CreateInvoiceCheckout creates a hosted checkout session for an issued
 // invoice and returns the session reference and page URL.
 //
@@ -297,6 +303,7 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 	}
 	if plan != nil {
 		out.AmountMin, out.AmountMax = plan.min.String(), plan.max.String()
+		out.ProgressKey = plan.progressKey()
 	}
 	return out, nil
 }
@@ -511,7 +518,7 @@ func sessionStatusName(s checkoutv1.SessionStatus) string {
 	case checkoutv1.SessionStatus_SESSION_STATUS_FAILED:
 		return "failed"
 	case checkoutv1.SessionStatus_SESSION_STATUS_EXPIRED:
-		return "expired"
+		return sessionStatusExpired
 	default:
 		return "pending"
 	}
@@ -581,11 +588,13 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		// took: receipted as it moved, never refused here. More than the
 		// balance takes the overpaid path.
 		var currency string
-		if paidAmount, currency, err = c.paidAmount(ctx, session, promptID); err != nil {
+		if paidAmount, currency, err = c.paidAmount(ctx, session, promptID, true); err != nil {
 			return nil, err
 		}
 		if !strings.EqualFold(currency, invoice.Currency) {
-			return nil, ErrCurrencyMismatch
+			// Money moved in another currency: it cannot be receipted on
+			// this invoice, so it is held for a refund (never retried).
+			return nil, c.holdForRefund(ctx, invoice, sessionRef, promptID, paidAmount, currency)
 		}
 	} else {
 		// Verify session amount matches invoice total.
@@ -677,12 +686,12 @@ func (c *checkoutIntegration) PaymentEvidence(
 	if promptID == "" {
 		promptID = session.GetPaymentId()
 	}
-	paid, currency, err := c.paidAmount(ctx, session, promptID)
+	paid, currency, err := c.paidAmount(ctx, session, promptID, isVariable(session) || invoice.HasPlan())
 	if err != nil {
 		return PaymentEvidence{}, err
 	}
 	if !strings.EqualFold(currency, invoice.Currency) {
-		return PaymentEvidence{}, ErrCurrencyMismatch
+		return PaymentEvidence{}, c.holdForRefund(ctx, invoice, sessionRef, promptID, paid, currency)
 	}
 	return PaymentEvidence{
 		Kind:               models.ReceiptKindPayment,

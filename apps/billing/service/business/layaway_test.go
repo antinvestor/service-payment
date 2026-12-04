@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,6 @@ import (
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
-	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/frame/v3/frametests/definition"
@@ -183,6 +183,32 @@ func (f *fakeCheckout) pay(ref, promptID, amount string) {
 	s.Status = checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED
 }
 
+// fail marks a session's payment attempt failed: checkout keeps the
+// session payable ("Try again") and it names the prompt that failed.
+func (f *fakeCheckout) fail(ref, promptID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sessions[ref]
+	s.PromptId = promptID
+	s.Status = checkoutv1.SessionStatus_SESSION_STATUS_FAILED
+}
+
+func (f *fakeCheckout) wasCanceled(ref string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.canceled, ref)
+}
+
+func (f *fakeCheckout) createdRefs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	refs := make([]string, 0, len(f.sessions))
+	for ref := range f.sessions {
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
 func (f *fakeCheckout) lastCreated() *checkoutv1.CreateCheckoutSessionRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -212,6 +238,71 @@ func (f *fakePromptAmounts) PromptAmount(_ context.Context, promptID string) (de
 	return d, "KES", true, err
 }
 
+// testClock is the engine's and the checkout integration's clock: the
+// wall clock moved by an offset.
+type testClock struct {
+	mu     sync.Mutex
+	offset time.Duration
+	frozen *time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frozen != nil {
+		return c.frozen.Add(c.offset)
+	}
+	return time.Now().UTC().Add(c.offset)
+}
+
+// freeze stops the clock at the current time.
+func (c *testClock) freeze() time.Time {
+	now := c.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frozen = &now
+	c.offset = 0
+	return now
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
+}
+
+// recordingScheduler records the settlement one-shot's arming.
+type recordingScheduler struct {
+	mu       sync.Mutex
+	ensured  []time.Time
+	canceled int
+}
+
+func (r *recordingScheduler) ScheduleFirst(context.Context, *models.Invoice) error { return nil }
+
+func (r *recordingScheduler) EnsureAt(_ context.Context, _ string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensured = append(r.ensured, at)
+	return nil
+}
+
+func (r *recordingScheduler) CancelReminder(context.Context, string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.canceled++
+	return nil
+}
+
+func (r *recordingScheduler) last() (time.Time, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.ensured) == 0 {
+		return time.Time{}, r.canceled
+	}
+	return r.ensured[len(r.ensured)-1], r.canceled
+}
+
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
@@ -239,6 +330,8 @@ type layawayEnv struct {
 	collection business.CollectionBusiness
 	layaway    *business.LayawayService
 	partition  string
+	clock      *testClock
+	policies   business.LayawayPolicySource
 }
 
 func (ts *LayawaySuite) newEnv(t *testing.T, dep *definition.DependencyOption) *layawayEnv {
@@ -254,19 +347,22 @@ func (ts *LayawaySuite) newEnv(t *testing.T, dep *definition.DependencyOption) *
 		"branding_display_name":     "Shop",
 	})
 	policies := business.TenancyLayawayPolicySource{Getter: tenancy, Updater: tenancy}
+	clock := &testClock{}
 	engine := business.NewInvoiceEngine(workMan, dbPool, resources.InvoiceRepo,
 		repository.NewInvoiceLineRepository(ctx, dbPool, workMan),
 		business.WithIssuerSource(fakeIssuers{tenancy: tenancy}),
-		business.WithLayawayPolicies(policies))
+		business.WithLayawayPolicies(policies), business.WithInvoiceClock(clock.Now))
 	resources.InvoiceEngine = engine
 	checkout := newFakeCheckout()
 	prompts := &fakePromptAmounts{amounts: map[string]string{}}
 	integ := business.NewCheckoutIntegration(checkout, resources.InvoiceRepo, engine, "",
-		business.WithPromptAmounts(prompts))
+		business.WithPromptAmounts(prompts), business.WithCheckoutClock(clock.Now))
 	coll := business.NewCollectionBusiness(integ, engine, resources.InvoiceRepo, resources.SubscriptionBusiness,
 		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
 		resources.PricingEngine)
 	return &layawayEnv{
+		clock:      clock,
+		policies:   policies,
 		ctx:        ts.WithAuthClaims(ctx, util.IDString(), partition, util.IDString()),
 		resources:  resources,
 		tenancy:    tenancy,
@@ -275,7 +371,7 @@ func (ts *LayawaySuite) newEnv(t *testing.T, dep *definition.DependencyOption) *
 		prompts:    prompts,
 		integ:      integ,
 		collection: coll,
-		layaway:    business.NewLayawayService(policies, nil),
+		layaway:    business.NewLayawayService(policies, clock.Now),
 		partition:  partition,
 	}
 }
@@ -454,12 +550,13 @@ func (ts *LayawaySuite) TestRecordPayment_FollowsTheSchedule() {
 			next      string
 			nextDueAt string
 		}{
+			// plan_entry is the last entry fully covered (none yet).
 			{"part of the deposit", "1000", models.InvoiceStatePartiallyPaid, business.PlanStatusAwaitingDeposit,
-				1, "1000", "11000", "2000", due(1)},
+				0, "1000", "11000", "2000", due(1)},
 			{"the rest of the deposit", "2000", models.InvoiceStatePartiallyPaid, business.PlanStatusActive,
 				1, "3000", "9000", "3000", due(2)},
 			{"part of an instalment", "1000", models.InvoiceStatePartiallyPaid, business.PlanStatusActive,
-				2, "4000", "8000", "2000", due(2)},
+				1, "4000", "8000", "2000", due(2)},
 			{"several instalments at once", "5000", models.InvoiceStatePartiallyPaid, business.PlanStatusActive,
 				3, "9000", "3000", "3000", due(4)},
 			{"paid off", "3000", models.InvoiceStatePaid, business.PlanStatusCompleted,
@@ -508,14 +605,17 @@ func (ts *LayawaySuite) TestRecordPayment_ReplayIsANoOpAndOverpaymentIsKept() {
 		// Two sessions paid the whole balance at once: both are receipted.
 		var wg sync.WaitGroup
 		errs := make(chan error, 2)
+		start := make(chan struct{})
 		for _, id := range []string{"prompt-b", "prompt-c"} {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				<-start
 				_, _, payErr := pay(id, "9000")
 				errs <- payErr
 			}()
 		}
+		close(start)
 		wg.Wait()
 		close(errs)
 		for payErr := range errs {
@@ -730,7 +830,8 @@ func (ts *LayawaySuite) TestPlanIsImmutable() {
 		require.NoError(t, err)
 		check("Update (named fields)")
 
-		require.NoError(t, e.engine.UpdateInvoiceTotals(e.ctx, e.reload(t, inv.GetID()), decimalx.Zero()))
+		err = e.engine.UpdateInvoiceTotals(e.ctx, e.reload(t, inv.GetID()), decimalx.Zero())
+		require.ErrorIs(t, err, business.ErrLayawayTotalsFixed, "a plan invoice's totals are its plan's")
 		check("UpdateInvoiceTotals")
 
 		e.record(t, inv.GetID(), "3000")
@@ -748,10 +849,21 @@ func (ts *LayawaySuite) TestPlanIsImmutable() {
 		require.NoError(t, err)
 		check("ConfirmPayment")
 
-		_, _, err = e.engine.IssueCreditNote(e.ctx, inv.GetID(), business.CreditNoteInput{
-			Reason: models.CreditNoteReasonAdjustment, Amount: money(t, "10"), Reference: "adj-1",
-		})
+		before := e.reload(t, inv.GetID())
+		for _, reason := range []string{models.CreditNoteReasonAdjustment, models.CreditNoteReasonCancellation,
+			models.CreditNoteReasonRefund} {
+			_, _, err = e.engine.IssueCreditNote(e.ctx, inv.GetID(), business.CreditNoteInput{
+				Reason: reason, Amount: money(t, "8000"), Reference: "cn-" + reason,
+			})
+			require.ErrorIs(t, err, business.ErrLayawayPlanRunning, "a %s credit note on a running plan is refused", reason)
+			assert.Contains(t, err.Error(), "CancelLayaway", "the error points to CancelLayaway")
+		}
+		after := e.reload(t, inv.GetID())
+		assert.Equal(t, before.State, after.State, "the plan invoice is not marked paid")
+		requireDec(t, "0", after.AmountCredited)
+		notes, err := e.engine.ListCreditNotes(e.ctx, inv.GetID())
 		require.NoError(t, err)
+		assert.Empty(t, notes)
 		check("IssueCreditNote")
 
 		other, _, err := e.engine.CreateInvoice(e.ctx, e.input(t, "500", weekly4(t)))
@@ -850,5 +962,3 @@ func (ts *LayawaySuite) TestSearchInvoices_ByPlanStatusAndNextAttention() {
 			"the deposit window ends within 72 hours; the active plan's next date is a week out")
 	})
 }
-
-var _ = apperrors.ErrInvoiceNotPayable

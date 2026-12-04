@@ -90,13 +90,12 @@ func planAfterPayment(inv *models.Invoice, newPaid decimalx.Decimal, unapplied b
 		out.nextAt = inv.PlanNextAt
 	}
 	out.view = BuildLayawayView(p, state, newPaid, credited, now)
-	// The entry the payment went to: the last one it covered, or the one
-	// it paid part of.
-	out.entry = len(p.Schedule)
+	// The entry a receipt names is the last one fully covered (§3.2):
+	// zero while the deposit is still part paid.
+	out.entry = 0
 	for _, e := range p.Schedule {
-		if e.Cumulative.GreaterThanOrEqual(newPaid) {
+		if newPaid.GreaterThanOrEqual(e.Cumulative) {
 			out.entry = e.N
-			break
 		}
 	}
 	return out, nil
@@ -113,13 +112,31 @@ func (pp *planPayment) receiptData() data.JSONMap {
 		ReceiptDataPlanEntries:  len(v.Plan.Schedule),
 		ReceiptDataPaidToDate:   v.Paid.String(),
 		ReceiptDataBalanceAfter: v.Balance.String(),
-		ReceiptDataNextAmount:   v.NextMinimum.String(),
+		ReceiptDataNextAmount:   receiptNextAmount(v).String(),
 		ReceiptDataNextDueAt:    "",
 	}
 	if v.Next != nil && v.Balance.IsPositive() {
 		d[ReceiptDataNextDueAt] = v.Next.DueAt.UTC().Format(time.RFC3339)
 	}
 	return d
+}
+
+// receiptNextAmount is what a receipt says is due next: what is left of
+// the next entry (its cumulative less what is paid), at most the balance.
+// It is the schedule's figure for every plan; a flexible plan's minimum
+// payment is what checkout accepts, not what falls due.
+func receiptNextAmount(v *LayawayView) decimalx.Decimal {
+	if !v.Balance.IsPositive() || planEnded(v.Status) {
+		return decimalx.Zero()
+	}
+	if v.Next == nil {
+		return v.Balance
+	}
+	next := v.Next.Cumulative.Sub(v.Paid)
+	if !next.IsPositive() {
+		return v.Balance
+	}
+	return decimalx.Min(next, v.Balance)
 }
 
 // apply adds the plan's state and next attention time to the invoice's
@@ -130,6 +147,26 @@ func (pp *planPayment) apply(updates map[string]any) {
 	}
 	updates[models.InvoiceColumnPlanState] = pp.state
 	updates[models.InvoiceColumnPlanNextAt] = pp.nextAt
+}
+
+// Writes a layaway invoice refuses (docs/layaway.md §1.3): its plan fixes
+// its totals, and only the plan's own paths change it.
+var (
+	// ErrLayawayPlanRunning: a credit note on a running plan; the plan is
+	// ended (and its money credited or refunded) by CancelLayaway.
+	ErrLayawayPlanRunning = errors.New("the invoice has a running layaway plan: " +
+		"end it with CancelLayaway (a price correction is a cancel and a new plan)")
+	// ErrLayawayTotalsFixed: a layaway invoice's totals are its plan's.
+	ErrLayawayTotalsFixed = errors.New("a layaway invoice's totals are fixed by its plan")
+	// ErrLayawayCollectThroughPlan: a plan is paid through CollectPayment,
+	// which keeps the plan's one live checkout session.
+	ErrLayawayCollectThroughPlan = errors.New("a layaway invoice is collected with CollectPayment " +
+		"(the plan keeps one live checkout session)")
+)
+
+// planRunning reports whether inv has a plan that has not ended.
+func planRunning(inv *models.Invoice) bool {
+	return inv.HasPlan() && !planEnded(planStateString(inv.PlanState, PlanStateStatus))
 }
 
 // LayawayConflictError: a CreateInvoice retry asked for different layaway
@@ -149,9 +186,13 @@ func (e *LayawayConflictError) Error() string {
 func (e *LayawayConflictError) Unwrap() error { return ErrLayawayConflict }
 
 // layawayRetryConflict compares a CreateInvoice retry with the invoice its
-// source already has: a layaway request must match the plan it was issued
-// with (nil when the retry may return the existing invoice).
+// source already has: a request with layaway terms must match the plan it
+// was issued with, and one without must find an invoice without a plan
+// (nil when the retry may return the existing invoice).
 func layawayRetryConflict(in CreateInvoiceInput, existing *models.Invoice) error {
+	if existing.HasPlan() != (in.Layaway != nil) {
+		return &LayawayConflictError{Existing: existing}
+	}
 	if in.Layaway == nil {
 		return nil
 	}
@@ -175,6 +216,15 @@ func (e *invoiceEngine) planInvoice(
 	}
 	if !policy.Enabled {
 		return ErrLayawayDisabled
+	}
+	// The total comes from the lines' prices, not from the terms: a total
+	// the plan cannot be built on is a pricing error.
+	if !total.IsPositive() {
+		return fmt.Errorf("%w: the lines price to %s %s; a layaway plan needs a positive total",
+			ErrInvalidInvoice, total.String(), inv.Currency)
+	}
+	if err = requireRepresentable("invoice total worked out from the lines' prices", total, inv.Currency); err != nil {
+		return err
 	}
 	plan, err := BuildLayawaySchedule(total, inv.Currency, terms, policy, now)
 	if err != nil {

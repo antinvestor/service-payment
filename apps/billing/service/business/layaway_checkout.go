@@ -16,6 +16,8 @@ package business
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,9 +29,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
 	"github.com/antinvestor/service-payments/pkg/collection"
-	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -84,36 +86,48 @@ func isVariable(session *checkoutv1.CheckoutSession) bool {
 	return session.GetAmountOption() == checkoutv1.AmountOption_AMOUNT_OPTION_VARIABLE
 }
 
+// ErrPromptAmountUnavailable: what a payment took cannot be read from the
+// payment service yet (no payment client, the prompt is not found, or its
+// status carries no amount). Nothing is receipted; settlement retries.
+var ErrPromptAmountUnavailable = errors.New("the payment's amount is not available from the payment service")
+
 // paidAmount is what a completed session's payment took. A variable
 // session's amount is overwritten on each attempt, so a late payment from
-// an earlier attempt would show the wrong amount there: its amount is read
-// from the payment (prompt) instead. The session's amount is used when the
-// payment service does not report the prompt's (an older payment service),
-// with a warning; a failure to ask is an error, so settlement retries.
+// an earlier attempt would show the wrong amount there: the amount of a
+// variable session, and of any session of a plan invoice (fromPrompt), is
+// read from the payment (prompt) and never from the session. When it
+// cannot be read the error wraps ErrPromptAmountUnavailable, so the
+// settlement is retried. A fixed session of an invoice without a plan
+// took the session's amount.
 func (c *checkoutIntegration) paidAmount(
-	ctx context.Context, session *checkoutv1.CheckoutSession, promptID string,
+	ctx context.Context, session *checkoutv1.CheckoutSession, promptID string, fromPrompt bool,
 ) (decimalx.Decimal, string, error) {
-	if isVariable(session) && promptID != "" && c.prompts != nil {
-		amount, currency, found, err := c.prompts.PromptAmount(ctx, promptID)
-		if err != nil {
-			return decimalx.Zero(), "", err
+	if !fromPrompt {
+		amount := session.GetAmount()
+		if amount == nil {
+			return decimalx.Zero(), "", ErrCurrencyMismatch
 		}
-		if found {
-			if currency == "" {
-				currency = session.GetAmount().GetCurrencyCode()
-			}
-			return amount, currency, nil
-		}
+		return utilmoney.FromMoney(amount), amount.GetCurrencyCode(), nil
 	}
-	if isVariable(session) {
-		util.Log(ctx).WithField("session_ref", session.GetRef()).WithField("prompt_id", promptID).
-			Warn("variable checkout session settled at the session's amount: the payment's amount is not available")
+	if c.prompts == nil {
+		return decimalx.Zero(), "", fmt.Errorf("%w: no payment service is configured to read prompt %q",
+			ErrPromptAmountUnavailable, promptID)
 	}
-	amount := session.GetAmount()
-	if amount == nil {
-		return decimalx.Zero(), "", ErrCurrencyMismatch
+	if promptID == "" {
+		return decimalx.Zero(), "", fmt.Errorf("%w: checkout session %s names no payment",
+			ErrPromptAmountUnavailable, session.GetRef())
 	}
-	return utilmoney.FromMoney(amount), amount.GetCurrencyCode(), nil
+	amount, currency, found, err := c.prompts.PromptAmount(ctx, promptID)
+	if err != nil {
+		return decimalx.Zero(), "", fmt.Errorf("%w: %w", ErrPromptAmountUnavailable, err)
+	}
+	if !found {
+		return decimalx.Zero(), "", fmt.Errorf("%w: prompt %s has no amount", ErrPromptAmountUnavailable, promptID)
+	}
+	if currency == "" {
+		currency = session.GetAmount().GetCurrencyCode()
+	}
+	return amount, currency, nil
 }
 
 // planCheckout is a plan invoice's checkout session: a variable amount from
@@ -138,6 +152,19 @@ func planCheckoutOf(inv *models.Invoice, now time.Time) (*planCheckout, error) {
 		min: view.NextMinimum, max: view.Balance, currency: inv.Currency,
 		progress: instalmentProgress(view, inv.Currency),
 	}, nil
+}
+
+// progressKey fingerprints the plan card the session shows (entry
+// statuses, next due date, grace end, paid): it changes when a due date
+// or the end of grace passes, not only when a payment lands, and a live
+// session is replaced when it does.
+func (pc *planCheckout) progressKey() string {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(pc.progress)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // ErrInvoiceNothingToPay: the invoice's balance is already paid.

@@ -49,14 +49,37 @@ func layawayError(err error) *connect.Error {
 		return cerr
 	case errors.Is(err, business.ErrLayawayTerms), errors.Is(err, business.ErrLayawayPolicy):
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
-	case errors.Is(err, business.ErrLayawayDisabled), errors.Is(err, business.ErrInvoiceNothingToPay):
+	case errors.Is(err, business.ErrLayawayDisabled), errors.Is(err, business.ErrInvoiceNothingToPay),
+		errors.Is(err, business.ErrPaymentHeldForRefund), errors.Is(err, business.ErrLayawayPlanRunning),
+		errors.Is(err, business.ErrLayawayTotalsFixed), errors.Is(err, business.ErrLayawayCollectThroughPlan):
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayUnauthenticated):
+		return connect.NewError(connect.CodeUnauthenticated, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayNoPartition):
+		return connect.NewError(connect.CodePermissionDenied, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayPolicyReadOnly):
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 	case errors.Is(err, business.ErrLayawayPolicyUnavailable):
+		return connect.NewError(tenancyCode(err), err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrPromptAmountUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
 	case errors.Is(err, business.ErrInvoiceUpdateConflict):
 		return connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
 	default:
 		return nil
+	}
+}
+
+// tenancyCode is the code of a policy read or write that tenancy failed:
+// tenancy's own code (a partition it does not find, a write it does not
+// permit), except that a transient failure is Unavailable, as is one with
+// no code.
+func tenancyCode(err error) connect.Code {
+	switch code := connect.CodeOf(err); code {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeAborted, connect.CodeUnknown:
+		return connect.CodeUnavailable
+	default:
+		return code
 	}
 }
 

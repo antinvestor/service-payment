@@ -458,6 +458,18 @@ func (b *collectionBusiness) ConfirmPayment(
 	// SettleFromCheckout is idempotent. The money itself is posted to the
 	// ledger by the payment service, from the prompt that collected it.
 	invoice, err := b.checkout.SettleFromCheckout(ctx, sessionRef)
+	var held *PaymentHeldForRefundError
+	if errors.As(err, &held) {
+		// The payment cannot apply to its invoice (another currency):
+		// nothing was receipted, the invoice is flagged and polling stops.
+		if b.settleSched != nil {
+			_ = b.settleSched.CancelReminder(ctx, held.Invoice.GetID())
+		}
+		return &ConfirmPaymentResult{
+			InvoiceID: held.Invoice.GetID(), InvoiceState: held.Invoice.State,
+			SubscriptionID: held.Invoice.SubscriptionID, RefundDue: true,
+		}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

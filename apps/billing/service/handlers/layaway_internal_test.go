@@ -45,6 +45,17 @@ func TestLayawayErrors_Codes(t *testing.T) {
 		{"tenancy down", fmt.Errorf("%w: x", business.ErrLayawayPolicyUnavailable), connect.CodeUnavailable},
 		{"retry with other terms", &business.LayawayConflictError{Existing: existing}, connect.CodeAlreadyExists},
 		{"session swap conflict", business.ErrInvoiceUpdateConflict, connect.CodeAborted},
+		{"no caller", business.ErrLayawayUnauthenticated, connect.CodeUnauthenticated},
+		{"no partition claim", business.ErrLayawayNoPartition, connect.CodePermissionDenied},
+		{"policy edits not available", business.ErrLayawayPolicyReadOnly, connect.CodeFailedPrecondition},
+		{"tenancy refuses the write", fmt.Errorf("%w: %w", business.ErrLayawayPolicyUnavailable,
+			connect.NewError(connect.CodePermissionDenied, "no partition_manage")), connect.CodePermissionDenied},
+		{"credit note on a running plan", fmt.Errorf("%w: inv_1", business.ErrLayawayPlanRunning), connect.CodeFailedPrecondition},
+		{"plan totals", business.ErrLayawayTotalsFixed, connect.CodeFailedPrecondition},
+		{"plan collected elsewhere", business.ErrLayawayCollectThroughPlan, connect.CodeFailedPrecondition},
+		{"payment amount not readable yet", fmt.Errorf("%w: x", business.ErrPromptAmountUnavailable), connect.CodeUnavailable},
+		{"payment in another currency", &business.PaymentHeldForRefundError{Invoice: existing, Reason: "x"},
+			connect.CodeFailedPrecondition},
 		{"other", errors.New("boom"), connect.CodeInternal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

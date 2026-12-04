@@ -49,6 +49,15 @@ const (
 	PlanStateSessionMin  = "session_min"
 	PlanStateSessionMax  = "session_max"
 	PlanStateGraceEndsAt = "grace_ends_at"
+	// PlanStateSessionOptions fingerprints the live session's methods,
+	// return URL and alternatives (sessionOptionsKey).
+	PlanStateSessionOptions = "session_options"
+	// PlanStateSessionProgress fingerprints the plan card the live session
+	// shows (planCheckout.progressKey).
+	PlanStateSessionProgress = "session_progress"
+	// PlanStateRetiredSessions lists sessions closed with a payment started
+	// on them, still read for a while ({ref, prompt_id, retired_at}).
+	PlanStateRetiredSessions = "retired_sessions"
 )
 
 // planEnded reports whether a plan status is terminal.

@@ -192,11 +192,14 @@ func main() {
 	// Payment + profile clients for off-session renewals (card on file on
 	// BILLING_RENEWAL_DEFAULT_ROUTE; mobile money pushes when enabled).
 	paymentCli, paymentErr := setupPaymentClient(ctx, cfg)
-	if paymentErr != nil {
-		log.WithError(paymentErr).Warn("payment client unavailable — COF renewals disabled until configured")
+	if paymentErr != nil || paymentCli == nil {
+		// A variable session (a layaway instalment) is receipted at what its
+		// payment took, read from the payment service's prompt Status, and
+		// never at the session's amount: without that client no plan
+		// payment could be settled.
+		log.WithError(paymentErr).
+			Fatal("PAYMENT_SERVICE_URI is required: plan and variable-session payments are read from the payment service")
 	}
-	// A variable session (a layaway instalment) is receipted at what its
-	// payment took, read from the payment service.
 	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL,
 		business.WithPromptAmounts(business.NewPromptAmountReader(paymentCli)))
 	profileCli, profileErr := setupProfileClient(ctx, cfg)
@@ -205,11 +208,6 @@ func main() {
 	}
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)
-	// Renewal charges are only raised (and read) with a payment client.
-	var renewalChargeReader business.PaymentCollector
-	if paymentCli != nil {
-		renewalChargeReader = paymentCollector
-	}
 	renewalCfg := business.NewRenewalConfigFromEnv(
 		cfg.RenewalLeadHours,
 		cfg.RenewalMaxAttempts,
@@ -279,7 +277,7 @@ func main() {
 			ProviderSubscriptions: providerSubs,
 			ProviderCommands:      providerCommands,
 			RefundWatchInterval:   settlementCfg.RefundWatchInterval,
-			Collector:             renewalChargeReader,
+			Collector:             paymentCollector,
 		},
 	)
 	settlementProcessor := business.NewSettlementProcessor(

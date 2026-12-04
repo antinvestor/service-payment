@@ -16,6 +16,9 @@ package business
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -31,9 +34,11 @@ import (
 
 // collectPlanPayment opens the plan's checkout session for its next
 // payment (docs/layaway.md §3.2). A plan has one live session, kept in
-// plan_state.session_ref. When the live one still has the right bounds it
-// is returned; otherwise a completed one is settled first and a pending
-// one cancelled, then a new one is opened. The swap is written under the
+// plan_state.session_ref. When the live one still has the right bounds and
+// options it is returned; otherwise a completed one is settled first and
+// any other one that can still take a payment (pending, processing or
+// failed: checkout lets the payer try a failed session again) is
+// cancelled, then a new one is opened. The swap is written under the
 // invoice lock and only if the invoice did not change meanwhile; a
 // concurrent change is retried.
 //
@@ -50,8 +55,11 @@ func (b *collectionBusiness) collectPlanPayment(
 		if done, stop, err := planCollectable(inv); stop {
 			return done, err
 		}
+		var retired *retiredSession
 		if ref := planStateString(inv.PlanState, PlanStateSessionRef); ref != "" {
-			reuse, settled, err := b.retirePlanSession(ctx, inv, ref)
+			var reuse *CollectionResult
+			var settled bool
+			reuse, settled, retired, err = b.retirePlanSession(ctx, inv, ref, in)
 			if err != nil {
 				return nil, err
 			}
@@ -78,7 +86,7 @@ func (b *collectionBusiness) collectPlanPayment(
 		if err != nil {
 			return nil, err
 		}
-		swapped, err := b.swapPlanSession(ctx, inv, checkout)
+		swapped, err := b.swapPlanSession(ctx, inv, checkout, sessionOptionsKey(in), retired)
 		if err != nil || !swapped {
 			// Someone else changed the plan first: this session is not the
 			// live one, so it must take no payment.
@@ -117,50 +125,104 @@ func planCollectable(inv *models.Invoice) (*CollectionResult, bool, error) {
 	return nil, false, nil
 }
 
+// sessionLive reports whether a checkout session can still take a
+// payment: every status but completed and expired. A failed session stays
+// payable on checkout's page ("Try again").
+func sessionLive(st *CheckoutSessionState) bool {
+	return !st.Completed && st.Status != sessionStatusExpired
+}
+
+// sessionStatusExpired is the name of an ended, unpaid session's status
+// (sessionStatusName).
+const sessionStatusExpired = "expired"
+
+// sessionOptionsKey fingerprints what a collect asked of the page besides
+// its amount (methods, return URL, alternatives): a live session is reused
+// only for the same ones.
+func sessionOptionsKey(in CollectPaymentInput) string {
+	raw, err := json.Marshal(struct {
+		Methods      []string              `json:"m"`
+		ReturnURL    string                `json:"r"`
+		Alternatives []CheckoutAlternative `json:"a"`
+	}{in.Methods, in.ReturnURL, in.Alternatives})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // retirePlanSession deals with the plan's live session ref before a new
-// one is opened. It returns the session to reuse when it is still open
-// with the bounds the plan needs now; settled is true when it had been
-// paid and its payment is now receipted.
+// one is opened. It returns the session to reuse when it can still take a
+// payment with the bounds and options the plan needs now; settled is true
+// when it had been paid and its payment is now settled (receipted, or
+// held for a refund). retired is the session closed unpaid with a payment
+// started on it, which may still complete (checkout completes a paid
+// session even after it expired): the settlement one-shot keeps reading
+// it for a while.
 func (b *collectionBusiness) retirePlanSession(
-	ctx context.Context, inv *models.Invoice, ref string,
-) (*CollectionResult, bool, error) {
+	ctx context.Context, inv *models.Invoice, ref string, in CollectPaymentInput,
+) (*CollectionResult, bool, *retiredSession, error) {
 	st, err := b.checkout.SessionState(ctx, ref)
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeNotFound {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	if !st.Completed && (st.Status == "pending" || st.Status == "processing") {
-		if want, wErr := planCheckoutOf(inv, time.Now().UTC()); wErr == nil &&
+	promptID := st.PromptID
+	if sessionLive(st) {
+		if want, wErr := planCheckoutOf(inv, b.now()); wErr == nil &&
 			want.min.String() == planStateString(inv.PlanState, PlanStateSessionMin) &&
-			want.max.String() == planStateString(inv.PlanState, PlanStateSessionMax) {
-			return &CollectionResult{PageURL: st.PageURL, SessionRef: ref, InvoiceID: inv.GetID()}, false, nil
+			want.max.String() == planStateString(inv.PlanState, PlanStateSessionMax) &&
+			want.progressKey() == planStateString(inv.PlanState, PlanStateSessionProgress) &&
+			sessionOptionsKey(in) == planStateString(inv.PlanState, PlanStateSessionOptions) {
+			return &CollectionResult{PageURL: st.PageURL, SessionRef: ref, InvoiceID: inv.GetID()}, false, nil, nil
 		}
-		// The bounds moved (a payment landed, a date passed): close it.
+		// The bounds, plan card or options moved (a payment landed, a due
+		// date passed, other methods asked for): close it.
 		if st, err = b.checkout.CancelSession(ctx, ref); err != nil {
 			if errors.Is(err, ErrCheckoutPaymentInFlight) {
-				return nil, false, apperrors.ErrInvoicePaymentInFlight
+				return nil, false, nil, apperrors.ErrInvoicePaymentInFlight
 			}
-			return nil, false, err
+			return nil, false, nil, err
+		}
+		if st.PromptID != "" {
+			promptID = st.PromptID
 		}
 	}
 	if !st.Completed {
-		return nil, false, nil // expired, failed or cancelled: replaced below
+		// Ended unpaid: replaced below. A payment started on it may still
+		// complete, so it is watched.
+		if promptID == "" {
+			return nil, false, nil, nil
+		}
+		return nil, false, &retiredSession{Ref: ref, PromptID: promptID, RetiredAt: b.now()}, nil
 	}
-	if _, err = b.checkout.SettleFromCheckout(ctx, ref); err != nil {
-		return nil, false, fmt.Errorf("settle the plan's completed session %s: %w", ref, err)
+	if _, err = b.checkout.SettleFromCheckout(ctx, ref); err != nil && !errors.Is(err, ErrPaymentHeldForRefund) {
+		return nil, false, nil, fmt.Errorf("settle the plan's completed session %s: %w", ref, err)
 	}
-	return nil, true, nil
+	return nil, true, nil, nil
+}
+
+// now is the collection's clock: the checkout integration's (injectable
+// in tests), else the wall clock.
+func (b *collectionBusiness) now() time.Time {
+	if c, ok := b.checkout.(interface{ Now() time.Time }); ok {
+		return c.Now()
+	}
+	return time.Now().UTC()
 }
 
 // swapPlanSession makes checkout the plan's live session, under the
 // invoice lock and only if the invoice is still at the version read
-// (false: it changed, retry).
+// (false: it changed, retry). A session retired on the way is added to
+// plan_state.retired_sessions.
 func (b *collectionBusiness) swapPlanSession(
-	ctx context.Context, read *models.Invoice, checkout *InvoiceCheckout,
+	ctx context.Context, read *models.Invoice, checkout *InvoiceCheckout, optionsKey string, retired *retiredSession,
 ) (bool, error) {
 	swapped := false
+	now := b.now()
 	err := b.invoiceRepo.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 		locked, err := lockInvoice(tx, read.GetID())
 		if err != nil {
@@ -176,6 +238,9 @@ func (b *collectionBusiness) swapPlanSession(
 		state[PlanStateSessionRef] = checkout.SessionRef
 		state[PlanStateSessionMin] = checkout.AmountMin
 		state[PlanStateSessionMax] = checkout.AmountMax
+		state[PlanStateSessionProgress] = checkout.ProgressKey
+		state[PlanStateSessionOptions] = optionsKey
+		setRetiredSessions(state, retiredSessionsOf(state).add(retired).watched(now))
 		invData := maps.Clone(locked.Data)
 		if invData == nil {
 			invData = data.JSONMap{}
@@ -188,7 +253,7 @@ func (b *collectionBusiness) swapPlanSession(
 		res := tx.Model(locked).Where("version = ?", read.GetVersion()).UpdateColumns(map[string]any{
 			models.InvoiceColumnPlanState: state,
 			"data":                        invData,
-			"modified_at":                 time.Now().UTC(),
+			"modified_at":                 now,
 			"version":                     gorm.Expr("version + 1"),
 		})
 		if res.Error != nil {
@@ -198,4 +263,90 @@ func (b *collectionBusiness) swapPlanSession(
 		return nil
 	})
 	return swapped, err
+}
+
+// RetiredSessionWatchWindow is how long a plan session closed with a
+// payment started on it is still read for that payment completing.
+const RetiredSessionWatchWindow = 72 * time.Hour
+
+// retiredSession is a plan session closed with a payment started on it
+// (plan_state.retired_sessions).
+type retiredSession struct {
+	Ref       string
+	PromptID  string
+	RetiredAt time.Time
+}
+
+type retiredSessions []retiredSession
+
+// retiredSessionsOf reads plan_state.retired_sessions (entries that cannot
+// be read are skipped).
+func retiredSessionsOf(state data.JSONMap) retiredSessions {
+	raw, _ := state[PlanStateRetiredSessions].([]any)
+	out := make(retiredSessions, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, _ := m["ref"].(string)
+		prompt, _ := m["prompt_id"].(string)
+		at, _ := m["retired_at"].(string)
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if ref == "" || err != nil {
+			continue
+		}
+		out = append(out, retiredSession{Ref: ref, PromptID: prompt, RetiredAt: t.UTC()})
+	}
+	return out
+}
+
+// add returns rs with r (nil: unchanged); a ref already there is kept.
+func (rs retiredSessions) add(r *retiredSession) retiredSessions {
+	if r == nil {
+		return rs
+	}
+	for _, have := range rs {
+		if have.Ref == r.Ref {
+			return rs
+		}
+	}
+	return append(rs, *r)
+}
+
+// watched returns the entries still within the watch window at now.
+func (rs retiredSessions) watched(now time.Time) retiredSessions {
+	out := make(retiredSessions, 0, len(rs))
+	for _, r := range rs {
+		if now.Before(r.RetiredAt.Add(RetiredSessionWatchWindow)) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// without returns the entries whose ref is not in refs.
+func (rs retiredSessions) without(refs map[string]bool) retiredSessions {
+	out := make(retiredSessions, 0, len(rs))
+	for _, r := range rs {
+		if !refs[r.Ref] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// setRetiredSessions writes rs into state (removing the key when empty).
+func setRetiredSessions(state data.JSONMap, rs retiredSessions) {
+	if len(rs) == 0 {
+		delete(state, PlanStateRetiredSessions)
+		return
+	}
+	list := make([]any, 0, len(rs))
+	for _, r := range rs {
+		list = append(list, map[string]any{
+			"ref": r.Ref, "prompt_id": r.PromptID, "retired_at": r.RetiredAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	state[PlanStateRetiredSessions] = list
 }

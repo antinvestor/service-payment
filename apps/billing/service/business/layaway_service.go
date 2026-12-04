@@ -16,7 +16,6 @@ package business
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -45,8 +44,11 @@ func NewLayawayService(policies LayawayPolicySource, now func() time.Time) *Laya
 // callerPartition is the partition of the authenticated caller.
 func callerPartition(ctx context.Context) (string, error) {
 	claims := security.ClaimsFromContext(ctx)
-	if claims == nil || strings.TrimSpace(claims.GetPartitionID()) == "" {
-		return "", fmt.Errorf("%w: the caller has no partition", ErrLayawayPolicyUnavailable)
+	if claims == nil {
+		return "", ErrLayawayUnauthenticated
+	}
+	if strings.TrimSpace(claims.GetPartitionID()) == "" {
+		return "", ErrLayawayNoPartition
 	}
 	return claims.GetPartitionID(), nil
 }

@@ -338,8 +338,19 @@ When the bounds change (a payment landed, a due date passed), the next
 3. Otherwise cancels it (`CancelCheckoutSession`).
 4. Opens a new session.
 
+Every session that can still take a payment is "live" for this: pending,
+processing, and failed too (checkout lets the payer try a failed session
+again). It is reused only while its bounds, its plan card (entry statuses,
+next due date, grace end) and the methods, return URL and alternatives
+asked for are unchanged; otherwise it is cancelled. A session cancelled
+with a payment started on it is kept in `plan_state.retired_sessions`
+(`ref`, `prompt_id`, `retired_at`), because checkout still completes a
+paid session after it expired.
+
 The plan workflow's settlement step polls the live session, as the
 settlement reminder does today. An abandoned browser is still settled.
+It also reads each retired session for 72 hours and settles one that
+completed through `SettleFromCheckout` (idempotent on the prompt).
 
 **Recording the payment.** Each settlement runs in one transaction,
 under the existing invoice lock:

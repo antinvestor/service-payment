@@ -65,6 +65,14 @@ var (
 	// ErrLayawayPolicyUnavailable: the partition's policy could not be read
 	// or written (tenancy unreachable).
 	ErrLayawayPolicyUnavailable = errors.New("layaway policy unavailable")
+	// ErrLayawayPolicyReadOnly: policy edits are not available here (no
+	// tenancy service configured to write partition properties).
+	ErrLayawayPolicyReadOnly = errors.New("layaway policy edits are not available")
+	// ErrLayawayUnauthenticated: the call carries no authenticated caller.
+	ErrLayawayUnauthenticated = errors.New("no authenticated caller")
+	// ErrLayawayNoPartition: the caller's claims name no partition, whose
+	// policy is the one read or edited.
+	ErrLayawayNoPartition = errors.New("the caller's claims name no partition")
 )
 
 // intBound is the allowed range of an integer policy value.
@@ -413,7 +421,7 @@ func (s StaticLayawayPolicySource) LayawayPolicy(context.Context, string) (Layaw
 
 // UpdateLayawayPolicy implements LayawayPolicySource: not supported.
 func (s StaticLayawayPolicySource) UpdateLayawayPolicy(context.Context, string, map[string]any) (LayawayPolicy, error) {
-	return LayawayPolicy{}, fmt.Errorf("%w: no tenancy service configured", ErrLayawayPolicyUnavailable)
+	return LayawayPolicy{}, fmt.Errorf("%w: no tenancy service configured", ErrLayawayPolicyReadOnly)
 }
 
 // PartitionUpdater writes partition properties through tenancy's
@@ -459,8 +467,12 @@ func (s TenancyLayawayPolicySource) LayawayPolicy(ctx context.Context, partition
 		return LayawayPolicy{}, fmt.Errorf("%w: no partition", ErrLayawayPolicyUnavailable)
 	}
 	partition, err := s.Getter.GetPartition(ctx, partitionID)
-	if err != nil || partition == nil {
+	if err != nil {
 		return LayawayPolicy{}, fmt.Errorf("%w: partition %s: %w", ErrLayawayPolicyUnavailable, partitionID, err)
+	}
+	if partition == nil {
+		return LayawayPolicy{}, fmt.Errorf("%w: partition %s: tenancy returned no partition",
+			ErrLayawayPolicyUnavailable, partitionID)
 	}
 	return LayawayPolicyFromProperties(ctx, partitionID, partition.GetProperties().AsMap()), nil
 }
@@ -469,8 +481,11 @@ func (s TenancyLayawayPolicySource) LayawayPolicy(ctx context.Context, partition
 func (s TenancyLayawayPolicySource) UpdateLayawayPolicy(
 	ctx context.Context, partitionID string, props map[string]any,
 ) (LayawayPolicy, error) {
-	if s.Updater == nil || strings.TrimSpace(partitionID) == "" {
-		return LayawayPolicy{}, fmt.Errorf("%w: policy updates are not configured", ErrLayawayPolicyUnavailable)
+	if s.Updater == nil {
+		return LayawayPolicy{}, fmt.Errorf("%w: policy updates are not configured", ErrLayawayPolicyReadOnly)
+	}
+	if strings.TrimSpace(partitionID) == "" {
+		return LayawayPolicy{}, fmt.Errorf("%w: no partition", ErrLayawayNoPartition)
 	}
 	for key := range props {
 		if !strings.HasPrefix(key, "billing_layaway_") {
@@ -480,6 +495,10 @@ func (s TenancyLayawayPolicySource) UpdateLayawayPolicy(
 	partition, err := s.Updater.UpdatePartitionProperties(ctx, partitionID, props)
 	if err != nil {
 		return LayawayPolicy{}, fmt.Errorf("%w: update partition %s: %w", ErrLayawayPolicyUnavailable, partitionID, err)
+	}
+	if partition == nil {
+		return LayawayPolicy{}, fmt.Errorf("%w: update partition %s: tenancy returned no partition",
+			ErrLayawayPolicyUnavailable, partitionID)
 	}
 	return LayawayPolicyFromProperties(ctx, partitionID, partition.GetProperties().AsMap()), nil
 }

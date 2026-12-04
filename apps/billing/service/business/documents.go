@@ -440,6 +440,12 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	if existing, findErr := findCreditNote(tx, invoiceID, in.Reference); findErr != nil || existing != nil {
 		return existing, findErr
 	}
+	// A running plan is ended by CancelLayaway, which writes its own credit
+	// notes: any other credit could mark the plan invoice PAID and publish
+	// revenue with a stale plan_state (docs/layaway.md §1.3).
+	if planRunning(inv) {
+		return nil, fmt.Errorf("%w: invoice %s", ErrLayawayPlanRunning, inv.GetID())
+	}
 	// A voided invoice charges nothing; only money it received after the
 	// void (InvoiceDataRefundDue) can be returned, as a cash refund.
 	voidedRefund := inv.State == models.InvoiceStateVoided && isCashRefund(in.Reason)

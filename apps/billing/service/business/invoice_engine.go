@@ -273,6 +273,9 @@ func (e *invoiceEngine) UpdateInvoiceTotals(
 	invoice *models.Invoice,
 	creditAmount decimalx.Decimal,
 ) error {
+	if invoice.HasPlan() {
+		return fmt.Errorf("%w: invoice %s", ErrLayawayTotalsFixed, invoice.GetID())
+	}
 	subtotal := decimalx.DerefOr(invoice.SubtotalAmount, decimalx.Zero())
 	discount := decimalx.DerefOr(invoice.DiscountAmount, decimalx.Zero())
 	newTotal := subtotal.Sub(discount).Sub(creditAmount)

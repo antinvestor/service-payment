@@ -33,6 +33,9 @@ import (
 // documentError maps the document engine's errors to Connect codes.
 func documentError(err error) error {
 	switch {
+	case errors.Is(err, business.ErrPaymentHeldForRefund):
+		// Before ErrCurrencyMismatch, which it also wraps.
+		return toConnectError(err)
 	case errors.Is(err, business.ErrInvalidInvoice),
 		errors.Is(err, business.ErrAmountNotRepresentable),
 		errors.Is(err, business.ErrInvalidCreditNote),

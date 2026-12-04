@@ -227,6 +227,17 @@ func (s *postingSuite) TestLocalityCheckout_KESMobileMoneyThroughPawapay() {
 		return st != nil && st.GetExtras().AsMap()[collection.ExtraRefundState] == collection.RefundStatePartial
 	}, 30*time.Second, 100*time.Millisecond, "the prompt reports the partial refund")
 	s.requireReceipt(env.ledger, tenantA, partitionA, promptID, "KES", decimalx.NewFromInt64(1300))
+
+	// A refund raised on the dashboard with no metadata at all: matched by
+	// the deposit its callback names, once the refund fits that deposit.
+	dashboardRefundID := "8e2d4b8f-9a0c-4d3e-8f2a-1b2c3d4e5f60"
+	env.pawapay.AddRefund(dashboardRefundID, depositID, "200", pawapayClient.PaymentStatusCompleted, nil)
+	s.postPawapayCallback(env, "refunds", env.pawapay.RefundCallbackNamingDeposit(dashboardRefundID, depositID))
+	s.requireRefund(env.ledger, partitionA, promptID, dashboardRefundID, "KES", decimalx.NewFromInt64(200))
+	s.Require().Eventually(func() bool {
+		st := s.promptStatus(env, promptID)
+		return st != nil && st.GetExtras().AsMap()[collection.ExtraRefundedAmount] == "500"
+	}, 30*time.Second, 100*time.Millisecond, "the prompt counts both refunds")
 }
 
 // TestLocalityCheckout_GHSMobileMoneyThroughPawapay is a GHS 150 session for

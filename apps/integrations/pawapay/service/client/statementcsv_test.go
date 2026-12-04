@@ -167,3 +167,69 @@ func TestDownloadStatement_SendsTheTokenOnlyToThePawapayHost(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "secret", "the pre-signed link is never in the error")
 }
+
+func TestParseStatement_ReadsOnlyAmountsWrittenAsPawapayWritesThem(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw  string
+		want string // "" = malformed
+	}{
+		{raw: "1,000.00", want: "1000.00"},
+		{raw: "1,234,567.89", want: "1234567.89"},
+		{raw: "10.00", want: "10.00"},
+		{raw: "1000", want: "1000"},
+		{raw: "-10.00", want: "-10.00"},
+		{raw: "(20.00)", want: "-20.00"},
+		{raw: "(1,000.50)", want: "-1000.50"},
+		{raw: "10,50"},
+		{raw: "1.000,00"},
+		{raw: "1,00,000.00"},
+		{raw: "12,3456"},
+		{raw: "(-5.00)"},
+		{raw: "abc"},
+		{raw: "1e3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			csvText := "Transaction ID,Amount,Type\nx,\"" + tc.raw + "\",Deposit\n"
+			file, err := client.ParseStatement(strings.NewReader(csvText))
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.Equal(t, 1, file.Malformed, "%q is not guessed at", tc.raw)
+				require.Empty(t, file.Rows)
+				return
+			}
+			require.Zero(t, file.Malformed)
+			require.Len(t, file.Rows, 1)
+			require.Equal(t, tc.want, file.Rows[0].Amount.String())
+		})
+	}
+}
+
+func TestDownloadStatement_RefusesAFileOverTheBound(t *testing.T) {
+	t.Parallel()
+	body := "Transaction ID,Amount,Type\nabc,1.00,Deposit\n"
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(files.Close)
+	cli := client.NewClient()
+	creds := &client.Credentials{APIToken: "tok", BaseURL: files.URL}
+
+	_, err := client.DownloadStatementWithLimit(t.Context(), cli, creds, files.URL+"/s.csv", int64(len(body)-1))
+	require.ErrorIs(t, err, client.ErrStatementFileTooLarge)
+	file, err := client.DownloadStatementWithLimit(t.Context(), cli, creds, files.URL+"/s.csv", int64(len(body)))
+	require.NoError(t, err)
+	require.Len(t, file.Rows, 1, "a file of exactly the bound is read")
+}
+
+func TestStatementStatusLogRedactsTheDownloadLink(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{"statementId":"s-1","status":"COMPLETED","downloadUrl":"https://files.example/s.csv?X-Amz-Signature=secret\"x","fileSize":10}`)
+	got := client.RedactResponse("statement status", body)
+	require.NotContains(t, got, "secret")
+	require.Contains(t, got, `"downloadUrl":"[redacted]"`)
+	require.Contains(t, got, `"fileSize":10`)
+	require.Equal(t, string(body), client.RedactResponse("deposit status", body), "other calls are logged as before")
+}

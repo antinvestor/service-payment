@@ -20,8 +20,11 @@
 //     fees from the wallet as rows of their own, sharing the deposit's
 //     Transaction ID (our depositId) and the metadata we attached at
 //     initiation: "Deposit pawaPay fees" and "Deposit pass through fees".
-//     Each is reported on the prompt once it has succeeded, as its own fee
-//     (fee id <depositId>/<kind>), in the partition the metadata names.
+//     A row binds to its prompt only when its deposit id is the one derived
+//     from the prompt id (client.PaymentUUID). Each fee is reported on the
+//     prompt once it has succeeded, as its own fee (fee id
+//     <depositId>/<kind>); the payment service posts it in the prompt
+//     owner's partition (the metadata's tenancy only narrows the lookup).
 //   - Settlements. A withdrawal from the wallet to our bank, recognised by
 //     its row type (PAWAPAY_SETTLEMENT_TYPES, to be confirmed with pawaPay)
 //     and optionally its receiving account, is reported as a settlement of
@@ -62,9 +65,6 @@ const (
 	day          = 24 * time.Hour
 	// maxIDLength is the payment service's status id limit.
 	maxIDLength = 50
-	// pollsWithoutInterval bounds the status checks when no poll interval
-	// is configured.
-	pollsWithoutInterval = 20
 
 	// CallbackPath is the worker's route for pawaPay's statement callback.
 	CallbackPath = "/webhook/pawapay/statements"
@@ -114,6 +114,9 @@ type Report struct {
 	Unmodelled int
 	// Malformed counts rows the file could not be read for.
 	Malformed int
+	// Unexpected counts rows that should not occur and are logged at warn:
+	// a zero fee, or a fee on a deposit we failed.
+	Unexpected int
 }
 
 // Reporter pulls the wallet statements and reports fees and settlements.
@@ -123,18 +126,42 @@ type Reporter struct {
 	payments PaymentStatuses
 	cfg      *config.PawapayConfig
 	clock    func() time.Time
-	running  sync.Mutex
+	// poll is the time between status checks of a statement being built;
+	// polls bounds them.
+	poll    time.Duration
+	polls   int
+	running sync.Mutex
+}
+
+// Option configures a Reporter.
+type Option func(*Reporter)
+
+// WithPollInterval sets the time between status checks (tests); the
+// number of checks stays bounded by PAWAPAY_STATEMENT_WAIT_SECONDS.
+func WithPollInterval(d time.Duration) Option {
+	return func(r *Reporter) {
+		if d > 0 {
+			r.poll = d
+		}
+	}
 }
 
 // NewReporter returns a Reporter. clock may be nil (the system clock).
 func NewReporter(
 	cli client.StatementClient, creds Credentials, payments PaymentStatuses, cfg *config.PawapayConfig,
-	clock func() time.Time,
+	clock func() time.Time, opts ...Option,
 ) *Reporter {
 	if clock == nil {
 		clock = time.Now
 	}
-	return &Reporter{cli: cli, creds: creds, payments: payments, cfg: cfg, clock: clock}
+	r := &Reporter{cli: cli, creds: creds, payments: payments, cfg: cfg, clock: clock,
+		poll: time.Duration(max(cfg.StatementPollSeconds, 1)) * time.Second}
+	waitSeconds := max(cfg.StatementWaitSeconds, 1)
+	r.polls = max(waitSeconds/max(cfg.StatementPollSeconds, 1), 1)
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // ParseWallets reads COUNTRY:CURRENCY entries, comma separated.
@@ -246,6 +273,7 @@ func (r *Reporter) Run(ctx context.Context) (*Report, error) {
 		"statements": report.Statements, "rows": report.Rows, "fees": report.Fees,
 		"settlements": report.Settlements, "skipped": report.Skipped, "foreign": report.Foreign,
 		"unrecognised": report.Unrecognised, "unmodelled": report.Unmodelled, "malformed": report.Malformed,
+		"unexpected": report.Unexpected,
 	}).Info("pawaPay wallet statements pulled")
 	return report, errors.Join(errs...)
 }
@@ -304,27 +332,29 @@ func (p *walletPull) run(ctx context.Context, from, to time.Time) error {
 	return nil
 }
 
-// await polls the statement until pawaPay has built it.
+// await polls the statement until pawaPay has built it. A status other
+// than ACCEPTED, PROCESSING or COMPLETED ends the wait as a failure.
 func (p *walletPull) await(ctx context.Context, st *client.Statement) (*client.Statement, error) {
-	interval := time.Duration(p.cfg.StatementPollSeconds) * time.Second
-	polls := pollsWithoutInterval
-	if interval > 0 {
-		polls = max(p.cfg.StatementWaitSeconds/p.cfg.StatementPollSeconds, 1)
-	}
 	for attempt := 0; ; attempt++ {
-		switch strings.ToUpper(st.Status) {
+		switch strings.ToUpper(strings.TrimSpace(st.Status)) {
 		case client.StatementStatusCompleted:
 			if strings.TrimSpace(st.DownloadURL) == "" {
-				return nil, fmt.Errorf("%w: completed without a download url", ErrStatementFailed)
+				return nil, fmt.Errorf("%w: statement %s completed without a download url",
+					ErrStatementFailed, st.StatementID)
 			}
 			return st, nil
-		case client.StatementStatusFailed:
-			return nil, fmt.Errorf("%w: statement %s", ErrStatementFailed, st.StatementID)
+		case client.StatementStatusAccepted, client.StatementStatusProcessing:
+		default:
+			reason := ""
+			if st.FailureReason != nil {
+				reason = st.FailureReason.FailureCode
+			}
+			return nil, fmt.Errorf("%w: statement %s is %q %s", ErrStatementFailed, st.StatementID, st.Status, reason)
 		}
-		if attempt >= polls {
+		if attempt >= p.polls {
 			return nil, fmt.Errorf("%w: statement %s still %s", ErrStatementNotReady, st.StatementID, st.Status)
 		}
-		if err := sleep(ctx, interval); err != nil {
+		if err := sleep(ctx, p.poll); err != nil {
 			return nil, err
 		}
 		next, err := p.cli.GetStatement(ctx, p.creds, st.StatementID)
@@ -339,9 +369,6 @@ func (p *walletPull) await(ctx context.Context, st *client.Statement) (*client.S
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -380,8 +407,11 @@ func tenancyOf(ctx context.Context, row *client.StatementRow) context.Context {
 	return util.SetTenancy(ctx, &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID})
 }
 
-func (p *walletPull) promptStatus(ctx context.Context, promptID string) (*commonv1.StatusResponse, error) {
-	if st, ok := p.statuses[promptID]; ok {
+func (p *walletPull) promptStatus(
+	ctx context.Context, row *client.StatementRow, promptID string,
+) (*commonv1.StatusResponse, error) {
+	key := row.MetadataString("tenantId") + "/" + row.MetadataString("partitionId") + "/" + promptID
+	if st, ok := p.statuses[key]; ok {
 		return st, nil
 	}
 	lookup := data.JSONMap{events.ExtraEntityType: events.EntityTypePrompt}
@@ -389,12 +419,12 @@ func (p *walletPull) promptStatus(ctx context.Context, promptID string) (*common
 	if err != nil {
 		return nil, err
 	}
-	p.statuses[promptID] = st
+	p.statuses[key] = st
 	return st, nil
 }
 
 func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
-	depositID := row.TransactionID
+	depositID := strings.ToLower(row.TransactionID)
 	logger := util.Log(ctx).WithField("deposit_id", depositID).WithField("type", row.Type)
 	promptID := row.MetadataString("paymentId")
 	if promptID == "" || row.MetadataString("entityType") != events.EntityTypePrompt {
@@ -403,17 +433,28 @@ func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
 		return
 	}
 	logger = logger.WithField("prompt_id", promptID)
-	if !row.Amount.IsPositive() {
-		// Zero, or a signed (reversed) fee: not a fee taken.
-		logger.WithField("amount", row.Amount.String()).Debug("pawaPay fee row is not a positive fee; not reported")
-		p.report.Unrecognised++
+	// The deposit id is derived from the prompt id (client.PaymentUUID), so
+	// a fee row binds to its prompt without trusting the metadata alone.
+	if !strings.EqualFold(depositID, client.PaymentUUID(promptID)) {
+		logger.Warn("pawaPay fee row's deposit is not the one made for the prompt it names; not reported")
+		p.report.Foreign++
 		return
 	}
+	// pawaPay writes fees unsigned; the type says they are debits, so a
+	// signed amount is read by its size.
+	amount := row.Amount.Abs()
+	if amount.IsZero() {
+		logger.Warn("pawaPay fee row of zero; not reported")
+		p.report.Unexpected++
+		return
+	}
+	// The metadata's tenancy only narrows the lookup; the payment service
+	// posts the fee in the prompt owner's partition.
 	ctx = tenancyOf(ctx, row)
 	// Only a settled success gets its fee: the statement is not the place
 	// to decide a collection succeeded (the worker and webhook verify the
 	// amount); a prompt still in flight is read again next pull.
-	st, err := p.promptStatus(ctx, promptID)
+	st, err := p.promptStatus(ctx, row, promptID)
 	if connect.CodeOf(err) == connect.CodeNotFound {
 		logger.Debug("pawaPay fee is not on one of our prompts")
 		p.report.Foreign++
@@ -424,17 +465,13 @@ func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
 		p.report.Skipped++
 		return
 	}
-	if held := strings.TrimSpace(st.GetExtras().GetFields()["deposit_id"].GetStringValue()); held != "" &&
-		!strings.EqualFold(held, depositID) {
-		logger.Warn("pawaPay fee row names a prompt paid by another deposit; not reported")
-		p.report.Foreign++
-		return
-	}
 	switch st.GetStatus() {
 	case commonv1.STATUS_SUCCESSFUL:
 	case commonv1.STATUS_FAILED:
-		// A fee on a deposit we failed (nothing collected): nothing of
-		// ours to post.
+		// pawaPay took a fee on a deposit we failed (nothing collected):
+		// nothing of ours to post, but it should not happen.
+		logger.WithField("amount", amount.String()).Warn("pawaPay fee on a failed prompt; not reported")
+		p.report.Unexpected++
 		return
 	default:
 		p.report.Skipped++
@@ -446,7 +483,7 @@ func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
 		// Two fees on one deposit: each keyed by the deposit and its kind,
 		// so every pull reports each alike.
 		collection.ExtraFeeID:     depositID + "/" + feeKind(row),
-		collection.ExtraFeeAmount: row.Amount.String(),
+		collection.ExtraFeeAmount: amount.String(),
 		// The fee is taken from the wallet, in the wallet's currency.
 		collection.ExtraFeeCurrency: p.wallet.Currency,
 	}
@@ -465,7 +502,8 @@ func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
 func (p *walletPull) reportSettlement(ctx context.Context, row *client.StatementRow) {
 	ref := row.TransactionID
 	logger := util.Log(ctx).WithField("transaction_id", ref).WithField("type", row.Type)
-	if row.MetadataString("entityType") == events.EntityTypePayment && row.MetadataString("paymentId") != "" {
+	if paymentID := row.MetadataString("paymentId"); row.MetadataString("entityType") == events.EntityTypePayment &&
+		paymentID != "" && strings.EqualFold(ref, client.PaymentUUID(paymentID)) {
 		// One of our payouts, posted as a payout.
 		logger.Debug("pawaPay withdrawal row is one of our payouts; not a settlement")
 		p.report.Unrecognised++

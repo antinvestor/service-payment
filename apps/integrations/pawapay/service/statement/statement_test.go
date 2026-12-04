@@ -52,10 +52,10 @@ type payments struct {
 	failNext bool
 }
 
-func (p *payments) hold(promptID, depositID string, status commonv1.STATUS) {
+func (p *payments) hold(promptID string, status commonv1.STATUS) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	extras := data.JSONMap{"deposit_id": depositID}
+	extras := data.JSONMap{"deposit_id": client.PaymentUUID(promptID)}
 	p.statuses[promptID] = &commonv1.StatusResponse{Id: promptID, Status: status, Extras: extras.ToProtoStruct()}
 }
 
@@ -105,15 +105,23 @@ func setup(t *testing.T, mutate func(*config.PawapayConfig)) (*pawapaytest.Serve
 	cfg := &config.PawapayConfig{
 		APIToken: pawapaytest.APIToken, Environment: "sandbox", BaseURL: fake.URL,
 		CallbackBaseURL: "https://api.example.test/pawapay/", StatementIntervalSeconds: 60,
-		StatementLookbackDays: 7, StatementWallets: "uga:ugx",
+		StatementLookbackDays: 7, StatementWallets: "uga:ugx", StatementPollSeconds: 1, StatementWaitSeconds: 20,
 	}
 	if mutate != nil {
 		mutate(cfg)
 	}
 	p := &payments{statuses: map[string]*commonv1.StatusResponse{}}
 	r := statement.NewReporter(client.NewClient(), credentials.NewResolver(nil, cfg), p, cfg,
-		func() time.Time { return now })
+		func() time.Time { return now }, statement.WithPollInterval(time.Millisecond))
 	return fake, p, r
+}
+
+// dep is the pawaPay deposit id the prompt worker uses for a prompt.
+func dep(promptID string) string { return client.PaymentUUID(promptID) }
+
+// deposit is the statement rows of the deposit made for a prompt.
+func deposit(promptID, amount, fee, passThrough string, at time.Time) []pawapaytest.StatementRow {
+	return pawapaytest.DepositRows(dep(promptID), metadata(promptID), amount, fee, passThrough, at)
 }
 
 func metadata(promptID string) map[string]string {
@@ -127,8 +135,8 @@ func TestReporter_ReportsEachDepositFeeOnceInItsPartition(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
 	fake.SetStatementPolls(2)
-	p.hold("prompt-paid", "dep-1", commonv1.STATUS_SUCCESSFUL)
-	fake.AddStatementRows(uganda, pawapaytest.DepositRows("dep-1", metadata("prompt-paid"),
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, deposit("prompt-paid",
 		"1,000.00", "10.00", "20.00", now.Add(-time.Hour))...)
 
 	report, err := r.Run(t.Context())
@@ -153,18 +161,18 @@ func TestReporter_ReportsEachDepositFeeOnceInItsPartition(t *testing.T) {
 	require.Equal(t, now, requests[0].End)
 
 	require.Len(t, p.updates, 2)
-	require.Equal(t, []string{"part-1", "part-1"}, p.tenancy, "fees post in the partition the metadata names")
+	require.Equal(t, []string{"part-1", "part-1"}, p.tenancy, "the lookup and report carry the metadata's tenancy")
 	byFee := map[string]map[string]any{}
 	for _, u := range p.updates {
 		require.Equal(t, "prompt-paid", u.GetId())
-		require.Equal(t, "dep-1", u.GetExternalId())
+		require.Equal(t, dep("prompt-paid"), u.GetExternalId())
 		require.Equal(t, commonv1.STATUS_SUCCESSFUL, u.GetStatus())
 		extras := u.GetExtras().AsMap()
 		byFee[extras[collection.ExtraFeeID].(string)] = extras
 	}
-	require.Contains(t, byFee, "dep-1/pawapay_fee")
-	require.Contains(t, byFee, "dep-1/pass_through_fee")
-	for kind, amount := range map[string]string{"dep-1/pawapay_fee": "10.00", "dep-1/pass_through_fee": "20.00"} {
+	require.Contains(t, byFee, dep("prompt-paid")+"/pawapay_fee")
+	require.Contains(t, byFee, dep("prompt-paid")+"/pass_through_fee")
+	for kind, amount := range map[string]string{dep("prompt-paid") + "/pawapay_fee": "10.00", dep("prompt-paid") + "/pass_through_fee": "20.00"} {
 		extras := byFee[kind]
 		require.Equal(t, amount, extras[collection.ExtraFeeAmount])
 		require.Equal(t, "UGX", extras[collection.ExtraFeeCurrency])
@@ -176,8 +184,8 @@ func TestReporter_ReportsEachDepositFeeOnceInItsPartition(t *testing.T) {
 func TestReporter_AReplayReportsTheSameFeesAlike(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
-	p.hold("prompt-paid", "dep-1", commonv1.STATUS_SUCCESSFUL)
-	fake.AddStatementRows(uganda, pawapaytest.DepositRows("dep-1", metadata("prompt-paid"),
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, deposit("prompt-paid",
 		"1,000.00", "10.00", "20.00", now.Add(-time.Hour))...)
 
 	_, err := r.Run(t.Context())
@@ -194,26 +202,26 @@ func TestReporter_AReplayReportsTheSameFeesAlike(t *testing.T) {
 func TestReporter_ReportsOnlyFeesOfOurSettledPrompts(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
-	p.hold("prompt-pending", "dep-pending", commonv1.STATUS_IN_PROCESS)
-	p.hold("prompt-failed", "dep-failed", commonv1.STATUS_FAILED)
-	p.hold("prompt-other", "dep-real", commonv1.STATUS_SUCCESSFUL)
+	p.hold("prompt-pending", commonv1.STATUS_IN_PROCESS)
+	p.hold("prompt-failed", commonv1.STATUS_FAILED)
+	p.hold("prompt-other", commonv1.STATUS_SUCCESSFUL)
 	at := now.Add(-2 * time.Hour)
-	rows := pawapaytest.DepositRows("dep-pending", metadata("prompt-pending"), "100", "1", "2", at)
-	rows = append(rows, pawapaytest.DepositRows("dep-failed", metadata("prompt-failed"), "100", "1", "2", at)...)
-	rows = append(rows, pawapaytest.DepositRows("dep-unknown", metadata("prompt-unknown"), "100", "1", "2", at)...)
+	rows := deposit("prompt-pending", "100", "1", "2", at)
+	rows = append(rows, deposit("prompt-failed", "100", "1", "2", at)...)
+	rows = append(rows, deposit("prompt-unknown", "100", "1", "2", at)...)
 	// Metadata naming our prompt on another deposit.
-	rows = append(rows, pawapaytest.DepositRows("dep-forged", metadata("prompt-other"), "100", "1", "2", at)...)
+	rows = append(rows, pawapaytest.DepositRows(dep("prompt-elsewhere"), metadata("prompt-other"), "100", "1", "2", at)...)
 	payout := metadata("payment-1")
 	payout["entityType"] = "payment"
-	rows = append(rows, pawapaytest.DepositRows("dep-payout-md", payout, "100", "1", "2", at)...)
+	rows = append(rows, pawapaytest.DepositRows(dep("payment-1"), payout, "100", "1", "2", at)...)
 	rows = append(rows,
 		pawapaytest.StatementRow{Created: at, TransactionID: "top-1", Amount: "10,000.00", Type: "Top up"},
 		pawapaytest.StatementRow{Created: at, TransactionID: "cb-1", Amount: "5.00", Type: "Cashback",
 			Metadata: "not json"},
 		pawapaytest.StatementRow{Created: at, TransactionID: "fee-1", Amount: "5.00", Type: "Deposit pawaPay fees",
 			Metadata: "{\"foo\":\"bar\"}"},
-		pawapaytest.StatementRow{Created: at, TransactionID: "dep-real", Amount: "-5.00", Type: "Deposit pawaPay fees",
-			Metadata: `{"entityType":"prompt","paymentId":"prompt-other"}`},
+		pawapaytest.StatementRow{Created: at, TransactionID: dep("prompt-other"), Amount: "0.00",
+			Type: "Deposit pawaPay fees", Metadata: `{"entityType":"prompt","paymentId":"prompt-other"}`},
 	)
 	fake.AddStatementRows(uganda, rows...)
 
@@ -223,7 +231,8 @@ func TestReporter_ReportsOnlyFeesOfOurSettledPrompts(t *testing.T) {
 	require.Empty(t, p.updates)
 	require.Equal(t, 2, report.Skipped, "the pending prompt's two fees are read again next pull")
 	require.Equal(t, 4, report.Foreign, "an unknown prompt and a prompt paid by another deposit")
-	require.Equal(t, 5, report.Unrecognised, "payout metadata (2), foreign metadata, an unknown type, a reversed fee")
+	require.Equal(t, 4, report.Unrecognised, "payout metadata (2), foreign metadata, an unknown type")
+	require.Equal(t, 3, report.Unexpected, "fees on a failed prompt (2), a zero fee")
 	require.Equal(t, 1, report.Unmodelled, "the top up")
 }
 
@@ -231,8 +240,8 @@ func TestReporter_ReadsALongLookbackAsStatementsOfAtMost31Days(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, func(c *config.PawapayConfig) { c.StatementLookbackDays = 70 })
 	fake.SetWrapStatementStatus(true)
-	p.hold("prompt-old", "dep-old", commonv1.STATUS_SUCCESSFUL)
-	fake.AddStatementRows(uganda, pawapaytest.DepositRows("dep-old", metadata("prompt-old"),
+	p.hold("prompt-old", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, deposit("prompt-old",
 		"100", "1", "2", now.Add(-60*24*time.Hour))...)
 
 	report, err := r.Run(t.Context())
@@ -259,13 +268,17 @@ func TestReporter_ReportsWithdrawalsOfConfiguredTypesAsSettlements(t *testing.T)
 	})
 	at := time.Date(2026, 12, 3, 9, 30, 0, 0, time.UTC)
 	payout := `{"entityType":"payment","paymentId":"payment-9"}`
+	unbound := `{"entityType":"payment","paymentId":"payment-8"}`
 	fake.AddStatementRows(uganda,
 		pawapaytest.StatementRow{Created: at, MSISDN: "0123456789", TransactionID: "wd-1", Amount: "50,000.00",
 			Type: "Withdrawal"},
 		pawapaytest.StatementRow{Created: at, MSISDN: "5555", TransactionID: "wd-elsewhere", Amount: "10.00",
 			Type: "Withdrawal"},
-		pawapaytest.StatementRow{Created: at, MSISDN: "0123456789", TransactionID: "po-1", Amount: "10.00",
-			Type: "settlement", Metadata: payout},
+		pawapaytest.StatementRow{Created: at, MSISDN: "0123456789", TransactionID: dep("payment-9"),
+			Amount: "10.00", Type: "settlement", Metadata: payout},
+		// Payout metadata on a row that is not that payout's: a withdrawal.
+		pawapaytest.StatementRow{Created: at, MSISDN: "0123456789", TransactionID: "wd-2", Amount: "(5.00)",
+			Type: "Withdrawal", Metadata: unbound},
 		pawapaytest.StatementRow{Created: at, MSISDN: "0123456789", TransactionID: "wd-" + strings.Repeat("x", 50),
 			Amount: "10.00", Type: "Withdrawal"},
 	)
@@ -274,7 +287,7 @@ func TestReporter_ReportsWithdrawalsOfConfiguredTypesAsSettlements(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, 1, report.Settlements)
 	require.Equal(t, 2, report.Unrecognised, "a withdrawal to another account, and our payout")
-	require.Equal(t, 1, report.Skipped, "an id too long for the payment service")
+	require.Equal(t, 2, report.Skipped, "an id too long for the payment service, a negative amount")
 	require.Len(t, p.updates, 1)
 	require.Equal(t, []string{"c2f4j7au6s7f91uqnokg"}, p.tenancy, "settlements post in the configured partition")
 	got := p.updates[0]
@@ -312,8 +325,8 @@ func TestReporter_AStatementNotReadyIsReadNextPull(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
 	fake.SetStatementPolls(1000)
-	p.hold("prompt-paid", "dep-1", commonv1.STATUS_SUCCESSFUL)
-	fake.AddStatementRows(uganda, pawapaytest.DepositRows("dep-1", metadata("prompt-paid"),
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, deposit("prompt-paid",
 		"100", "1", "2", now.Add(-time.Hour))...)
 	report, err := r.Run(t.Context())
 	require.ErrorIs(t, err, statement.ErrStatementNotReady)
@@ -324,24 +337,112 @@ func TestReporter_AStatementNotReadyIsReadNextPull(t *testing.T) {
 func TestReporter_AFailedReportIsCountedAndRetriedNextPull(t *testing.T) {
 	t.Parallel()
 	fake, p, r := setup(t, nil)
-	p.hold("prompt-paid", "dep-1", commonv1.STATUS_SUCCESSFUL)
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
 	p.failNext = true
-	fake.AddStatementRows(uganda, pawapaytest.DepositRows("dep-1", metadata("prompt-paid"),
+	fake.AddStatementRows(uganda, deposit("prompt-paid",
 		"100", "1", "2", now.Add(-time.Hour))...)
 	report, err := r.Run(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 1, report.Fees)
 	require.Equal(t, 1, report.Skipped)
+
+	report, err = r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Fees, "the next pull reports the fee that failed")
+	require.Zero(t, report.Skipped)
+	distinct := map[string]bool{}
+	for _, id := range p.feeIDs() {
+		distinct[id] = true
+	}
+	require.Equal(t, map[string]bool{
+		"prompt-paid " + dep("prompt-paid") + "/pawapay_fee":      true,
+		"prompt-paid " + dep("prompt-paid") + "/pass_through_fee": true,
+	}, distinct, "both fees end up reported, keyed alike")
 }
 
-func TestReporter_StopsWhenCancelled(t *testing.T) {
+func TestReporter_StopsWhenCancelledWhilePolling(t *testing.T) {
 	t.Parallel()
-	_, p, r := setup(t, func(c *config.PawapayConfig) { c.StatementPollSeconds, c.StatementWaitSeconds = 1, 60 })
+	fake, p, _ := setup(t, nil)
+	fake.SetStatementPolls(1000)
+	cfg := &config.PawapayConfig{
+		APIToken: pawapaytest.APIToken, BaseURL: fake.URL, CallbackBaseURL: "https://api.example.test",
+		StatementIntervalSeconds: 60, StatementLookbackDays: 7, StatementWallets: "UGA:UGX",
+		StatementPollSeconds: 1, StatementWaitSeconds: 600,
+	}
+	r := statement.NewReporter(client.NewClient(), credentials.NewResolver(nil, cfg), p, cfg,
+		func() time.Time { return now })
 	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Run(ctx)
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return len(fake.StatementRequests()) == 1 }, 5*time.Second, 5*time.Millisecond,
+		"the statement is created, then polled every second")
 	cancel()
-	_, err := r.Run(ctx)
-	require.ErrorIs(t, err, context.Canceled)
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pull did not stop when cancelled")
+	}
 	require.Empty(t, p.updates)
+}
+
+func TestReporter_AFailedOrIncompleteStatementIsAnError(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		status          string
+		withoutDownload bool
+	}{
+		"failed":             {status: client.StatementStatusFailed},
+		"unknown status":     {status: "REJECTED"},
+		"completed, no link": {withoutDownload: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake, p, r := setup(t, nil)
+			fake.SetStatementOutcome(tc.status, tc.withoutDownload)
+			p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+			fake.AddStatementRows(uganda, deposit("prompt-paid", "100", "1", "2", now.Add(-time.Hour))...)
+			report, err := r.Run(t.Context())
+			require.ErrorIs(t, err, statement.ErrStatementFailed)
+			require.Zero(t, report.Statements)
+			require.Empty(t, p.updates)
+		})
+	}
+}
+
+func TestReporter_ReadsSignedFeesByTheirSize(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, deposit("prompt-paid", "1,000.00", "-10.00", "(20.00)", now.Add(-time.Hour))...)
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Fees)
+	amounts := map[string]string{}
+	for _, u := range p.updates {
+		extras := u.GetExtras().AsMap()
+		amounts[extras[collection.ExtraFeeID].(string)] = extras[collection.ExtraFeeAmount].(string)
+	}
+	require.Equal(t, map[string]string{
+		dep("prompt-paid") + "/pawapay_fee": "10.00", dep("prompt-paid") + "/pass_through_fee": "20.00",
+	}, amounts, "the type says fees are debits; a sign does not drop them")
+}
+
+func TestReporter_KeysFeesByTheLowerCaseDepositID(t *testing.T) {
+	t.Parallel()
+	fake, p, r := setup(t, nil)
+	p.hold("prompt-paid", commonv1.STATUS_SUCCESSFUL)
+	fake.AddStatementRows(uganda, pawapaytest.DepositRows(strings.ToUpper(dep("prompt-paid")), metadata("prompt-paid"),
+		"100", "1", "2", now.Add(-time.Hour))...)
+	report, err := r.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Fees)
+	for _, u := range p.updates {
+		require.True(t, strings.HasPrefix(u.GetExtras().AsMap()[collection.ExtraFeeID].(string), dep("prompt-paid")+"/"))
+	}
 }
 
 func TestReporter_Enabled(t *testing.T) {

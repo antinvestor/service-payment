@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -200,15 +201,28 @@ func ParseStatement(r io.Reader) (*StatementFile, error) {
 	}
 }
 
-// statementAmount reads an amount written with thousands separators.
+// statementAmountPattern is an amount as pawaPay writes it: a decimal point
+// and optional comma thousands separators ("1,000.00", "1000.5"), with an
+// optional minus. Anything else (a decimal comma such as "10,50") is not
+// guessed at.
+var statementAmountPattern = regexp.MustCompile(`^-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$`)
+
+// statementAmount reads an amount; "(10.00)" is read as -10.00.
 func statementAmount(raw string) (decimalx.Decimal, bool) {
-	raw = strings.NewReplacer(",", "", " ", "", " ", "").Replace(raw)
-	if raw == "" {
+	raw = strings.TrimSpace(raw)
+	negative := false
+	if strings.HasPrefix(raw, "(") && strings.HasSuffix(raw, ")") {
+		raw, negative = strings.TrimSpace(raw[1:len(raw)-1]), true
+	}
+	if !statementAmountPattern.MatchString(raw) || (negative && strings.HasPrefix(raw, "-")) {
 		return decimalx.Zero(), false
 	}
-	v, err := decimalx.NewFromString(raw)
+	v, err := decimalx.NewFromString(strings.ReplaceAll(raw, ",", ""))
 	if err != nil {
 		return decimalx.Zero(), false
+	}
+	if negative {
+		v = v.Neg()
 	}
 	return v, true
 }

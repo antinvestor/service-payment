@@ -63,6 +63,19 @@ type statementState struct {
 	StatementPolls int
 	// WrapStatementStatus answers status checks as {"status":"FOUND","data":...}.
 	WrapStatementStatus bool
+	// finalStatus replaces COMPLETED as the outcome (e.g. FAILED);
+	// omitDownload answers COMPLETED without a download link.
+	finalStatus  string
+	omitDownload bool
+}
+
+// SetStatementOutcome makes statements end with status instead of
+// COMPLETED ("" restores COMPLETED); withoutDownload leaves the download
+// link out of a COMPLETED answer.
+func (s *Server) SetStatementOutcome(status string, withoutDownload bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statements.finalStatus, s.statements.omitDownload = status, withoutDownload
 }
 
 // AddStatementRows adds rows to a wallet's statements.
@@ -167,9 +180,13 @@ func (s *Server) getStatement(id string) (int, any) {
 		return http.StatusOK, map[string]any{"status": client.SearchStatusNotFound}
 	}
 	out := client.Statement{StatementID: st.ID, Status: client.StatementStatusProcessing, Wallet: st.Wallet}
-	if st.pending > 0 {
+	switch {
+	case st.pending > 0:
 		st.pending--
-	} else {
+	case s.statements.finalStatus != "":
+		out.Status = s.statements.finalStatus
+		out.FailureReason = &client.FailureReason{FailureCode: "UNKNOWN_ERROR"}
+	default:
 		file := s.statementFile(st)
 		now := time.Now().UTC()
 		out.Status = client.StatementStatusCompleted
@@ -177,6 +194,9 @@ func (s *Server) getStatement(id string) (int, any) {
 		out.DownloadURLExpiresAt = now.Add(time.Hour).Format(time.RFC3339)
 		out.FileSize = int64(len(file))
 		out.CompletedAt = now.Format(time.RFC3339)
+		if s.statements.omitDownload {
+			out.DownloadURL = ""
+		}
 	}
 	if s.statements.WrapStatementStatus {
 		return http.StatusOK, map[string]any{"status": client.SearchStatusFound, "data": out}

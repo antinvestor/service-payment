@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -44,6 +45,10 @@ const MaxStatementDays = 31
 // maxStatementFileBytes bounds a downloaded statement file. A 31-row file
 // is about 10 KB; this leaves room for a busy wallet's month.
 const maxStatementFileBytes = 64 << 20
+
+// maxErrorDrainBytes is how much of a failed download's body is read
+// before the connection is closed.
+const maxErrorDrainBytes = 4 << 10
 
 // ErrStatementFileTooLarge reports a statement file over the download bound.
 var ErrStatementFileTooLarge = errors.New("pawaPay statement file too large")
@@ -121,14 +126,14 @@ func (c *client) CreateStatement(
 func (c *client) GetStatement(ctx context.Context, creds *Credentials, statementID string) (*Statement, error) {
 	var resp statementLookup
 	endpoint := "/v2/statements/" + url.PathEscape(statementID)
-	if err := c.doRequest(ctx, creds, http.MethodGet, endpoint, nil, &resp, "statement status"); err != nil {
+	if err := c.doRequest(ctx, creds, http.MethodGet, endpoint, nil, &resp, statementStatusLog); err != nil {
 		return nil, err
 	}
 	if resp.Data != nil {
 		return resp.Data, nil
 	}
 	if resp.Status == SearchStatusNotFound {
-		return nil, &APIError{Operation: "statement status", Status: http.StatusNotFound, Body: SearchStatusNotFound}
+		return nil, &APIError{Operation: statementStatusLog, Status: http.StatusNotFound, Body: SearchStatusNotFound}
 	}
 	return &resp.Statement, nil
 }
@@ -137,10 +142,15 @@ func (c *client) GetStatement(ctx context.Context, creds *Credentials, statement
 // (MSISDN), so its body is never logged. The bearer token goes only to the
 // pawaPay API host: a download link elsewhere is pre-signed and must not
 // receive it.
-//
-//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
 func (c *client) DownloadStatement(
 	ctx context.Context, creds *Credentials, downloadURL string,
+) (*StatementFile, error) {
+	return c.downloadStatement(ctx, creds, downloadURL, maxStatementFileBytes)
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *client) downloadStatement(
+	ctx context.Context, creds *Credentials, downloadURL string, limit int64,
 ) (file *StatementFile, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "statement download")
 	defer func() { done(retErr) }()
@@ -167,14 +177,14 @@ func (c *client) DownloadStatement(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxStatementFileBytes))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorDrainBytes))
 		return nil, &APIError{Operation: "statement download", Status: resp.StatusCode}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatementFileBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, collection.Uncertain(fmt.Errorf("read statement: %w", err))
 	}
-	if len(body) > maxStatementFileBytes {
+	if int64(len(body)) > limit {
 		return nil, ErrStatementFileTooLarge
 	}
 	return ParseStatement(bytes.NewReader(body))
@@ -205,4 +215,22 @@ func statementMetadata(raw string) map[string]any {
 		}
 	}
 	return out
+}
+
+// statementStatusLog is the operation name doRequest logs the statement
+// status under; its response is logged through redactResponse.
+const statementStatusLog = "statement status"
+
+// downloadURLPattern finds the pre-signed download link in a statement
+// status body.
+var downloadURLPattern = regexp.MustCompile(`("downloadUrl"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+
+// redactResponse is a response body as doRequest may log it: a statement
+// status names the pre-signed link to a file of payers' numbers, so the
+// link is replaced.
+func redactResponse(logType string, body []byte) string {
+	if logType != statementStatusLog {
+		return string(body)
+	}
+	return downloadURLPattern.ReplaceAllString(string(body), `$1"[redacted]"`)
 }

@@ -171,6 +171,14 @@ back to Fincra.
    does not match; with `PAWAPAY_REQUIRE_SIGNED_CALLBACKS=true` an unsigned
    callback is refused too.
 
+**Approve-on-phone.** The worker reports the operator's payer-facing name
+(`network_name`: "MTN MoMo", "Airtel Money", "M-PESA", "Orange Money",
+"Moov Money", else pawaPay's display name) and, when pawaPay's active
+configuration publishes them, the operator's own steps to reach or revive
+the PIN prompt (`payment_fallback`, from `pinPromptInstructions`, USSD
+first). pawaPay documents no approval window; the route keeps the 120 s
+prompt window in `pkg/collection/prompt_window.go`.
+
 **Amount rule.** pawaPay collects the amount requested and deducts its fees
 later, so the deposit's `amount` is what the payer paid. The worker and the
 webhook report what pawaPay's API says (never the callback body):

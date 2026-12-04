@@ -131,7 +131,7 @@ func DefaultConfiguration() *client.ActiveConfiguration {
 			{Currency: currency, OperationTypes: ops(decimals, minAmount, maxAmount)},
 		}}
 	}
-	return &client.ActiveConfiguration{
+	conf := &client.ActiveConfiguration{
 		CompanyName:            "Stawi test",
 		SignatureConfiguration: client.SignatureConfiguration{SignedCallbacks: true},
 		Countries: []client.CountryConfig{
@@ -148,6 +148,20 @@ func DefaultConfiguration() *client.ActiveConfiguration {
 			}},
 		},
 	}
+	// MTN Ghana publishes how to revive the PIN prompt by USSD, as in
+	// pawaPay's active-configuration example.
+	mtn := conf.Countries[1].Providers[0].Currencies[0]
+	dep := mtn.OperationTypes["DEPOSIT"]
+	dep.PinPromptInstructions = &client.PinPromptInstructions{Channels: []client.InstructionChannel{{
+		Type: "USSD",
+		Instructions: map[string]json.RawMessage{
+			"en": json.RawMessage(`[{"text":"Dial *170# on your phone","template":"Dial {{shortCode}} on your phone"},` +
+				`{"text":"Choose My Wallet, then My Approvals"}]`),
+		},
+	}}}
+	mtn.OperationTypes["DEPOSIT"] = dep
+	conf.Countries[1].Providers[1].DisplayName = "Telecel Cash"
+	return conf
 }
 
 // Credentials are client credentials pointing at this server.

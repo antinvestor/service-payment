@@ -15,6 +15,7 @@
 package client
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -395,6 +396,9 @@ type OperationConfig struct {
 	CallbackURL      string `json:"callbackUrl"`
 	AuthType         string `json:"authType"`  // deposits: PROVIDER_AUTH, PREAUTH or REDIRECT_AUTH
 	PinPrompt        string `json:"pinPrompt"` // deposits: AUTOMATIC or MANUAL
+	// PinPromptInstructions: deposits; how the payer reaches the PIN prompt
+	// (MANUAL) or brings it back (revivable), e.g. by dialling a USSD code.
+	PinPromptInstructions *PinPromptInstructions `json:"pinPromptInstructions,omitempty"`
 }
 
 // CurrencyConfig describes a currency supported by a provider in the active configuration.
@@ -507,4 +511,59 @@ func (e *APIError) Transient() bool {
 // Unauthorized reports an answer refusing our credentials.
 func (e *APIError) Unauthorized() bool {
 	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
+// PinPromptInstructions are the operator's own steps to reach or revive the
+// PIN prompt (https://docs.pawapay.io/v2/docs/deposits).
+type PinPromptInstructions struct {
+	Channels []InstructionChannel `json:"channels"`
+}
+
+// UnmarshalJSON reads the instructions fail-soft: they only describe the
+// prompt to the payer, so a shape pawaPay changes leaves them empty instead
+// of failing the whole active configuration (and with it every route).
+func (p *PinPromptInstructions) UnmarshalJSON(data []byte) error {
+	type plain PinPromptInstructions
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		*p = PinPromptInstructions{}
+		return nil //nolint:nilerr // optional, descriptive data: never fail the configuration on it
+	}
+	*p = PinPromptInstructions(v)
+	return nil
+}
+
+// InstructionChannel is one way to reach the prompt (USSD or APP). Only
+// what the worker uses is read.
+type InstructionChannel struct {
+	Type         string                     `json:"type"`
+	Instructions map[string]json.RawMessage `json:"instructions"`
+}
+
+type instructionStep struct {
+	Text string `json:"text"`
+}
+
+// Steps are the channel's instruction texts in lang ("en", "fr"): pawaPay
+// documents a single step object and shows a list, so both are read.
+func (c InstructionChannel) Steps(lang string) []string {
+	raw, ok := c.Instructions[lang]
+	if !ok {
+		return nil
+	}
+	var list []instructionStep
+	if err := json.Unmarshal(raw, &list); err != nil {
+		var one instructionStep
+		if json.Unmarshal(raw, &one) != nil {
+			return nil
+		}
+		list = []instructionStep{one}
+	}
+	out := make([]string, 0, len(list))
+	for _, step := range list {
+		if t := strings.TrimSpace(step.Text); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

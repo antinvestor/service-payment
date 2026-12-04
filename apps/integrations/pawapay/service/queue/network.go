@@ -57,6 +57,11 @@ type mmoRoute struct {
 	MSISDN   string // the payer's number as pawaPay sanitised it
 	Country  string // ISO 3166-1 alpha-3
 	Amount   string // amount in pawaPay's format for this provider
+	// NetworkName is the operator's payer-facing name ("MTN MoMo").
+	NetworkName string
+	// Fallback is how the payer reaches or revives the PIN prompt when it
+	// does not show (the operator's USSD steps), or "".
+	Fallback string
 }
 
 // networks picks the operator of a payer's number and checks the account
@@ -134,10 +139,12 @@ func (n *networks) route(
 		return nil, err
 	}
 	return &mmoRoute{
-		Provider: provider.Provider,
-		MSISDN:   firstNonEmpty(prediction.PhoneNumber, number),
-		Country:  country.Country,
-		Amount:   amount,
+		Provider:    provider.Provider,
+		MSISDN:      firstNonEmpty(prediction.PhoneNumber, number),
+		Country:     country.Country,
+		Amount:      amount,
+		NetworkName: networkName(provider),
+		Fallback:    promptFallback(op),
 	}, nil
 }
 
@@ -229,6 +236,51 @@ func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+// operatorFamilies name pawaPay operator codes the way payers know them;
+// any other operator takes pawaPay's display name.
+//
+//nolint:gochecknoglobals // immutable lookup table.
+var operatorFamilies = []struct{ prefix, name string }{
+	{"MTN_MOMO_", "MTN MoMo"},
+	{"AIRTEL_", "Airtel Money"},
+	{"MPESA_", "M-PESA"},
+	{"VODACOM_MPESA_", "M-PESA"},
+	{"ORANGE_", "Orange Money"},
+	{"MOOV_", "Moov Money"},
+	{"WAVE_", "Wave"},
+	{"ECOCASH_", "EcoCash"},
+}
+
+// networkName is the payer-facing name of a pawaPay operator.
+func networkName(provider *client.ProviderConfig) string {
+	code := strings.ToUpper(provider.Provider)
+	for _, f := range operatorFamilies {
+		if strings.HasPrefix(code, f.prefix) {
+			return f.name
+		}
+	}
+	return firstNonEmpty(provider.DisplayName, provider.Provider)
+}
+
+// promptFallback joins the operator's English steps to reach or revive the
+// PIN prompt (USSD first), when pawaPay publishes them.
+func promptFallback(op client.OperationConfig) string {
+	if op.PinPromptInstructions == nil {
+		return ""
+	}
+	for _, kind := range []string{"USSD", "APP"} {
+		for _, ch := range op.PinPromptInstructions.Channels {
+			if !strings.EqualFold(ch.Type, kind) {
+				continue
+			}
+			if steps := ch.Steps("en"); len(steps) > 0 {
+				return strings.Join(steps, ". ")
+			}
 		}
 	}
 	return ""

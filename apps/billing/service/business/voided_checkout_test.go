@@ -15,9 +15,11 @@
 package business_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	checkoutBusiness "github.com/antinvestor/service-payments/apps/checkout/service/business"
@@ -225,10 +227,15 @@ func (ts *SelfCollectedSubscriptionSuite) TestPaymentAfterCancel_IsFlaggedForRef
 		_, invoice := env.suspendUnpaid(t, sub, time.Now().Add(-time.Hour))
 		link, err := env.collection.CollectPayment(ctx, business.CollectPaymentInput{InvoiceID: invoice.GetID()})
 		require.NoError(t, err)
-		// Ended without voiding its invoice (an older path).
+		// Ended (a minute ago) without voiding its invoice (an older path).
 		_, err = env.subBiz.CancelSubscription(ctx, sub.GetID())
 		require.NoError(t, err)
-		time.Sleep(1100 * time.Millisecond) // the payment comes after the cancel
+		_, _, err = env.subBiz.UpdateSubscription(ctx, sub.GetID(), func(cur *models.Subscription) bool {
+			at := time.Now().Add(-time.Minute).UTC()
+			cur.CancelledAt = &at
+			return true
+		})
+		require.NoError(t, err)
 
 		env.session(t, link.SessionRef).Status = checkoutModels.SessionStatusCompleted
 		res, err := env.collection.ConfirmPayment(ctx, link.SessionRef)
@@ -289,6 +296,40 @@ func (ts *SelfCollectedSubscriptionSuite) TestCancelSuspended_PaidPageSettlesThe
 		soft, err := env.subBiz.GetSubscription(ctx, sub.GetID())
 		require.NoError(t, err)
 		assert.Equal(t, true, soft.Data[models.SubDataCancelAtPeriodEnd])
+	})
+}
+
+// unreachableCheckout answers every session call with Unavailable.
+type unreachableCheckout struct{}
+
+func (unreachableCheckout) SessionState(context.Context, string) (*business.CheckoutSessionState, error) {
+	return nil, connect.NewError(connect.CodeUnavailable, "checkout down")
+}
+
+func (unreachableCheckout) CancelSession(context.Context, string) (*business.CheckoutSessionState, error) {
+	return nil, connect.NewError(connect.CodeUnavailable, "checkout down")
+}
+
+// TestExpiry_CheckoutUnreachable_DoesNotVoid: billing cannot tell whether
+// the page may still be paid, so it does not void yet.
+func (ts *SelfCollectedSubscriptionSuite) TestExpiry_CheckoutUnreachable_DoesNotVoid() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		cfg := business.NewRenewalConfigFromEnv(24, 4, "", "")
+		env := ts.newEnv(t, dep, cfg)
+		renewals := business.NewRenewalSweeper(
+			env.subBiz, env.resources.PlanRepo, env.resources.ComponentRepo, env.resources.BillingRunRepo,
+			env.resources.InvoiceRepo, env.resources.InvoiceEngine, nil, nil, cfg, business.NoopRenewalScheduler{},
+			business.CheckoutSessionReader(unreachableCheckout{}),
+		)
+		sub, _ := env.startAndActivate(t)
+		invoice, _ := env.expireLongSuspended(t, sub)
+
+		res, err := renewals.ProcessSubscription(env.ctx, sub.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "checkout_payment_pending", res.Reason)
+		open, err := env.resources.InvoiceRepo.GetByID(env.ctx, invoice.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, models.InvoiceStateIssued, open.State)
 	})
 }
 

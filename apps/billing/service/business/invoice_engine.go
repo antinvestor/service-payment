@@ -400,11 +400,13 @@ func (e *invoiceEngine) RecordPayment(
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
 	var becamePaid *InvoicePaid
+	heldForRefund := false
 	record := func() error {
 		becamePaid = nil
+		heldForRefund = false
 		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 			var txErr error
-			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid)
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid, &heldForRefund)
 			return txErr
 		})
 	}
@@ -425,6 +427,10 @@ func (e *invoiceEngine) RecordPayment(
 		RequestDelivery(ctx, e.events, DocumentKindReceipt, &receipt.BaseModel, receipt.GetID())
 	}
 	e.publishPaid(ctx, becamePaid)
+	if heldForRefund {
+		// Received after the void: held for refund.
+		reportRefundDue(ctx, result)
+	}
 	return result, receipt, nil
 }
 

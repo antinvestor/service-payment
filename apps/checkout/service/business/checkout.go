@@ -775,8 +775,8 @@ func (b *CheckoutBusiness) CancelSession(ctx context.Context, ref string) (*mode
 			}
 		}
 		if b.paymentMayStillSucceed(session) {
-			err = ErrPaymentInProgress
-			return session, err
+			// Expected: the caller tries again later.
+			return nil, ErrPaymentInProgress
 		}
 		closed, closeErr := b.sessionRepo.ExpireUnattempted(ctx, ref, session.Attempts)
 		if closeErr != nil {
@@ -791,8 +791,7 @@ func (b *CheckoutBusiness) CancelSession(ctx context.Context, ref string) (*mode
 		}
 		// An attempt claimed it or its state moved: look again.
 	}
-	err = ErrPaymentInProgress
-	return nil, err
+	return nil, ErrPaymentInProgress
 }
 
 // paymentMayStillSucceed reports whether the session's latest attempt may

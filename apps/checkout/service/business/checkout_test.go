@@ -88,7 +88,6 @@ func (f *fakeSessionRepo) Update(
 	return 1, nil
 }
 
-// ClaimAttempt is the compare-and-set on the stored attempt count.
 // ExpireUnattempted is the compare-and-set close against ClaimAttempt.
 func (f *fakeSessionRepo) ExpireUnattempted(_ context.Context, ref string, readAttempts int) (bool, error) {
 	s, ok := f.sessions[ref]
@@ -99,6 +98,7 @@ func (f *fakeSessionRepo) ExpireUnattempted(_ context.Context, ref string, readA
 	return true, nil
 }
 
+// ClaimAttempt is the compare-and-set on the stored attempt count.
 func (f *fakeSessionRepo) ClaimAttempt(_ context.Context, ref string, readAttempts int, at time.Time) (bool, error) {
 	s, ok := f.sessions[ref]
 	if ok && f.beforeClaim != nil {

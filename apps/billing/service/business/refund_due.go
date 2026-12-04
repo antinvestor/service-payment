@@ -17,8 +17,10 @@ package business
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
@@ -29,8 +31,7 @@ import (
 //
 // InvoiceDataRefundDue marks such an invoice (RFC3339 time it was
 // flagged); InvoiceDataRefundDueReason says why. Operations refund the
-// payment and record it with a refund credit note (IssueCreditNote, or the
-// refund watch when the payment service reports the refund).
+// payment and record it with a refund credit note (IssueCreditNote).
 const (
 	InvoiceDataRefundDue       = "refundDue"
 	InvoiceDataRefundDueReason = "refundDueReason"
@@ -100,14 +101,26 @@ func closeInvoiceCheckout(ctx context.Context, closer CheckoutSessionCloser, inv
 		return false, nil
 	}
 	st, err := closer.CancelSession(ctx, ref)
-	switch {
-	case errors.Is(err, ErrCheckoutPaymentInFlight):
-		return false, err
-	case err != nil:
-		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).WithField("session_ref", ref).
-			Warn("could not close the invoice's checkout session before voiding it")
+	if err == nil {
+		return st.Completed, nil
+	}
+	log := util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).WithField("session_ref", ref)
+	switch connect.CodeOf(err) {
+	case connect.CodeNotFound:
+		return false, nil // no such session: nothing to close
+	case connect.CodeUnimplemented, connect.CodePermissionDenied:
+		// Checkout cannot close sessions for billing yet (older checkout,
+		// or checkout_session_cancel not granted): void anyway; a payment
+		// that still completes is receipted and held for refund.
+		log.Error("could not close the invoice's checkout session (not supported or not granted); voiding anyway")
 		return false, nil
 	default:
-		return st.Completed, nil
+		// Unreachable or failing: the payment may still succeed, so the
+		// void waits (expiry and cancel are retried).
+		log.Warn("could not close the invoice's checkout session; not voiding yet")
+		if errors.Is(err, ErrCheckoutPaymentInFlight) {
+			return false, err
+		}
+		return false, fmt.Errorf("%w: %w", ErrCheckoutPaymentInFlight, err)
 	}
 }

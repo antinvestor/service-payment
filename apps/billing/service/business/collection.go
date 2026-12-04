@@ -462,9 +462,6 @@ func (b *collectionBusiness) ConfirmPayment(
 	// A payment completed on an invoice voided meanwhile: receipted and
 	// held for refund; it activates and renews nothing.
 	if invoice.State == models.InvoiceStateVoided {
-		if refundDue(invoice) {
-			reportRefundDue(ctx, invoice)
-		}
 		if b.settleSched != nil {
 			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
 		}
@@ -533,6 +530,14 @@ func (b *collectionBusiness) flagPaymentOfEndedSubscription(
 	}
 	if ended == nil || !invoice.PaidAt.After(*ended) {
 		return false // paid while it ran: the payment was used
+	}
+	// Only a payment that would have opened service (signup or renewal);
+	// a usage or arrears invoice pays for service already given.
+	signupID, _ := fresh.Data[models.SubDataSignupInvoiceID].(string)
+	if signupID != invoice.GetID() {
+		if renewal, rErr := b.isRenewalInvoice(ctx, invoice); rErr != nil || !renewal {
+			return false
+		}
 	}
 	if refundDue(invoice) {
 		return true

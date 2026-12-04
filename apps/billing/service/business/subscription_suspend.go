@@ -212,6 +212,10 @@ func (s *renewalProcessor) expire(
 				return out, nil
 			}
 		}
+		if paidThere {
+			log.WithField("invoice_id", invoice.GetID()).
+				Error("renewal: the expiring subscription's pay page was paid but cannot be settled; settle it by hand")
+		}
 		if closeErr != nil || paidThere {
 			s.syncReminder(ctx, sub.GetID())
 			out.Action = "skipped"

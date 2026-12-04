@@ -205,6 +205,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 	issuer Issuer,
 	now time.Time,
 	becamePaid **InvoicePaid,
+	heldForRefund *bool,
 ) (*models.Receipt, error) {
 	inv, err := lockInvoice(tx, invoiceID)
 	if err != nil {
@@ -318,6 +319,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 	}
 	switch {
 	case unapplied:
+		*heldForRefund = true
 		updates["overpaid"] = true
 		inv.Data = markRefundDue(inv.Data, RefundDueVoidedInvoice, now)
 		updates["data"] = inv.Data

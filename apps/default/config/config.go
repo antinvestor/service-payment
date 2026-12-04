@@ -36,6 +36,11 @@ type PaymentConfig struct {
 	// Example: {"mpesa":"nats://…mpesa.prompts","fincra":"nats://…fincra.prompts"}
 	// Publisher reference becomes "prompt.<route>". Unlisted routes fall back to default.
 	InitiatePromptRouteURIs string `env:"INITIATE_PROMPT_ROUTE_URIS"`
+	// RefundRouteURIs is the JSON map of route key → refund queue URI of the
+	// integrations that execute refunds (collection.RefundRequest). A
+	// payment on a route not listed cannot be refunded through Refund.
+	// Example: {"pawapay":"nats://…pawapay.refunds"}
+	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
 	// PaymentRoutes is the JSON list of payment routes the setup Job writes
 	// (repository.RouteConfig): which queue receives and sends payments, by
 	// partition, mode and contact kind.
@@ -49,6 +54,8 @@ type PaymentConfig struct {
 	InvoicePaidQueueURI string `envDefault:"" env:"INVOICE_PAID_QUEUE_URI"`
 	// LedgerReconcileIntervalSeconds is how often the ledger reconciliation
 	// job runs (docs/ledger-money-movement.md); 0 turns it off.
+	// Each run also sends refund requests still queued after 15 minutes to
+	// their integration again, so 0 turns that off too.
 	LedgerReconcileIntervalSeconds int `envDefault:"900" env:"LEDGER_RECONCILE_INTERVAL_SECONDS"`
 	// LedgerReconcileLookbackHours is how far back each run checks
 	// successful prompts.

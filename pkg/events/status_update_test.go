@@ -72,6 +72,10 @@ func (s *stubPaymentClient) Reconcile(context.Context, *paymentv1.ReconcileReque
 	panic("unexpected")
 }
 
+func (s *stubPaymentClient) Refund(context.Context, *paymentv1.RefundRequest) (*paymentv1.RefundResponse, error) {
+	panic("unexpected")
+}
+
 func TestPaymentStatusUpdate_PropagatesStatusUpdateError(t *testing.T) {
 	t.Parallel()
 	cli := &stubPaymentClient{statusUpdateErr: errors.New("permission_denied: payment_status_update")}

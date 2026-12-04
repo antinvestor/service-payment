@@ -411,7 +411,11 @@ func (ts *CatalogSuite) TestPublishCatalogVersion_EffectiveAt() {
 				assert.WithinDuration(t, firstPublished.AsTime(), got.GetData().GetPublishedAt().AsTime(),
 					time.Microsecond, "publishing again keeps published_at")
 
-				effective, err := resources.CatalogBusiness.GetEffectiveCatalog(ctx, fx.cv.GetCatalogId(), time.Now())
+				// Asked in the test zone, not UTC: a lookup that compares a
+				// non-UTC wall clock to the UTC columns fails here even when
+				// the process runs in UTC.
+				effective, err := resources.CatalogBusiness.GetEffectiveCatalog(
+					ctx, fx.cv.GetCatalogId(), time.Now().In(nairobi))
 				if tc.effectiveNow {
 					require.NoError(t, err)
 					assert.Equal(t, fx.cv.GetId(), effective.GetID())

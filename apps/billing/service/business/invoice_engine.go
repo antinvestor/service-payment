@@ -70,6 +70,7 @@ type invoiceEngine struct {
 	receiptRepo    repository.ReceiptRepository
 	creditNoteRepo repository.CreditNoteRepository
 	issuers        IssuerSource
+	layaway        LayawayPolicySource
 	events         EventEmitter
 	paidEvents     EventEmitter
 	now            func() time.Time
@@ -85,6 +86,16 @@ func WithIssuerSource(src IssuerSource) InvoiceEngineOption {
 	return func(e *invoiceEngine) {
 		if src != nil {
 			e.issuers = src
+		}
+	}
+}
+
+// WithLayawayPolicies sets where partitions' layaway policies come from.
+// Without it, layaway invoices are refused (no partition offers layaway).
+func WithLayawayPolicies(src LayawayPolicySource) InvoiceEngineOption {
+	return func(e *invoiceEngine) {
+		if src != nil {
+			e.layaway = src
 		}
 	}
 }
@@ -126,6 +137,7 @@ func NewInvoiceEngine(
 		receiptRepo:    repository.NewReceiptRepository(context.Background(), dbPool, workMan),
 		creditNoteRepo: repository.NewCreditNoteRepository(context.Background(), dbPool, workMan),
 		issuers:        StaticIssuerSource{},
+		layaway:        StaticLayawayPolicySource{Policy: DefaultLayawayPolicy()},
 		now:            func() time.Time { return time.Now().UTC() },
 		obs:            observability.NewMetrics(),
 	}

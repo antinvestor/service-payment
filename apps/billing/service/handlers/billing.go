@@ -37,6 +37,9 @@ func toConnectError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if lerr := layawayError(err); lerr != nil {
+		return lerr
+	}
 
 	if errors.Is(err, business.ErrSubscriptionCurrencyMismatch) {
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
@@ -131,6 +134,8 @@ type BillingServer struct {
 	CreditNoteSearch repository.CreditNoteRepository
 	// Documents gives documents their hosted links (nil: no links).
 	Documents *business.DocumentService
+	// Layaway quotes plans and serves the layaway policy (nil: Unimplemented).
+	Layaway *business.LayawayService
 	// Functions checks a caller's functional permission inside a method
 	// (an anonymous-customer invoice needs payment_record). nil: refused.
 	Functions FunctionChecker

@@ -15,6 +15,7 @@
 package business
 
 import (
+	"fmt"
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -132,6 +133,10 @@ func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
 		Extra: data.JSONMap{"provider": "card-provider"}})
 	got := status()
 	s.NotContains(got, collection.ExtraRefundState, "a paid prompt with no refund has no refund state")
+	promptAmount, err := decimalx.NewFromString(fmt.Sprint(got[collection.ExtraPromptAmount]))
+	s.Require().NoError(err, "the status carries the amount the prompt asked for")
+	s.True(promptAmount.Equal(decimalx.NewFromInt64(10)), "prompt amount %s", promptAmount)
+	s.Equal("USD", got[collection.ExtraPromptCurrency])
 
 	save(refundStatus("refund_1", "4.00", collection.RefundReasonRefund))
 	got = status()

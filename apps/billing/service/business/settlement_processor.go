@@ -142,7 +142,10 @@ func (s *settlementProcessor) ProcessInvoice(
 	// settle polls last: a payment that completes after the void is
 	// receipted and held for refund, never lost.
 	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" && !refundDue(inv)
-	if inv.State != models.InvoiceStateIssued && !watchVoided {
+	// A plan is paid in instalments: its live session is settled in any
+	// payable state (issued, part paid, overdue).
+	planOpen := inv.HasPlan() && payable(inv.State)
+	if inv.State != models.InvoiceStateIssued && !watchVoided && !planOpen {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		out.Action = "skipped"
 		out.Reason = "not_issued:" + inv.State
@@ -194,6 +197,16 @@ func (s *settlementProcessor) ProcessInvoice(
 		util.Log(ctx).WithField("invoice_id", invoiceID).
 			WithField("session_ref", sessionRef).
 			Info("settlement: invoice settled via trustage reminder")
+		return out, nil
+	}
+
+	if confirmed != nil && planOpen {
+		// One instalment is receipted; the plan's next payment opens its
+		// own session.
+		_ = s.scheduler.CancelReminder(ctx, invoiceID)
+		out.Action = "settled"
+		util.Log(ctx).WithField("invoice_id", invoiceID).WithField("session_ref", sessionRef).
+			Info("settlement: plan instalment settled via trustage reminder")
 		return out, nil
 	}
 

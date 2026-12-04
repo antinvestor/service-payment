@@ -472,11 +472,46 @@ func (pb *paymentBusiness) Status(
 	}
 	resp := status.ToAPI()
 	if entityType == entityTypePrompt {
+		if err = pb.addPromptAmount(ctx, statusReq.GetId(), resp); err != nil {
+			return nil, err
+		}
 		if err = pb.addRefundSummary(ctx, statusReq.GetId(), resp); err != nil {
 			return nil, err
 		}
 	}
 	return resp, nil
+}
+
+// addPromptAmount adds the prompt's amount and currency to its status
+// (collection.ExtraPromptAmount / ExtraPromptCurrency): what the payment
+// asked the payer for, which a variable checkout session's settlement
+// receipts.
+func (pb *paymentBusiness) addPromptAmount(ctx context.Context, promptID string, resp *commonv1.StatusResponse) error {
+	if pb.promptRepo == nil {
+		return nil
+	}
+	prompt, err := pb.promptRepo.GetByID(ctx, promptID)
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return nil
+		}
+		return fmt.Errorf("amount of prompt %s: %w", promptID, err)
+	}
+	if prompt.Amount == nil {
+		return nil
+	}
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	fields[collection.ExtraPromptAmount] = prompt.Amount.String()
+	fields[collection.ExtraPromptCurrency] = prompt.Extra.GetString("currency")
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("amount of prompt %s: %w", promptID, err)
+	}
+	resp.Extras = extras
+	return nil
 }
 
 // addRefundSummary adds the prompt's refund total and state to its status

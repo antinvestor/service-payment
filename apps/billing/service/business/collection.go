@@ -38,6 +38,10 @@ const (
 	CollectionSourceSubscription  = "subscription"
 )
 
+// ErrInvoiceUpdateConflict: the invoice kept changing while an update was
+// retried; the caller may try again.
+var ErrInvoiceUpdateConflict = errors.New("invoice changed concurrently")
+
 // ErrPlanHasNoUpfrontCharge is returned when StartSubscription finds no flat fee
 // and the caller expected a checkout URL. Callers should treat already_complete=true
 // as success instead.
@@ -265,6 +269,10 @@ func (b *collectionBusiness) CollectPayment(
 			SubscriptionID:  invoice.SubscriptionID,
 			AlreadyComplete: true,
 		}, nil
+	}
+
+	if invoice.HasPlan() {
+		return b.collectPlanPayment(ctx, invoice.GetID(), in)
 	}
 
 	if invoice.State != models.InvoiceStateIssued {
@@ -937,20 +945,33 @@ func (b *collectionBusiness) persistCheckoutSession(
 		return nil
 	}
 	// Re-load to avoid overwriting concurrent changes with a stale pointer.
-	fresh, err := b.invoiceRepo.GetByID(ctx, invoice.GetID())
-	if err != nil {
-		return err
-	}
-	if fresh.Data == nil {
-		fresh.Data = make(data.JSONMap)
-	}
-	fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
-	if source != "" {
-		fresh.Data[InvoiceDataCollectionSource] = source
-	}
-	_, err = b.invoiceRepo.Update(ctx, fresh)
-	if err != nil {
-		return err
+	// The update is optimistic on the invoice's version: a concurrent write
+	// (a payment, another session) leaves 0 rows, so re-read and retry
+	// rather than drop the session.
+	var fresh *models.Invoice
+	for attempt := 0; ; attempt++ {
+		var err error
+		if fresh, err = b.invoiceRepo.GetByID(ctx, invoice.GetID()); err != nil {
+			return err
+		}
+		if fresh.Data == nil {
+			fresh.Data = make(data.JSONMap)
+		}
+		fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
+		if source != "" {
+			fresh.Data[InvoiceDataCollectionSource] = source
+		}
+		rows, err := b.invoiceRepo.Update(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		if rows > 0 {
+			break
+		}
+		if attempt+1 >= invoiceUpdateAttempts {
+			return fmt.Errorf("%w: invoice %s changed while its checkout session was saved",
+				ErrInvoiceUpdateConflict, invoice.GetID())
+		}
 	}
 	// Per-invoice Trustage settle one-shot (abandoned browser recovery).
 	if b.settleSched != nil {

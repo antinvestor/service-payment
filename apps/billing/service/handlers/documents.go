@@ -106,6 +106,11 @@ func (s *BillingServer) CreateInvoice(
 		AllowPartPayment: req.GetAllowPartPayment(),
 		Data:             structToJSONMap(req.GetData()),
 	}
+	layaway, err := layawayTermsFromProto(req.GetLayaway(), req.GetCurrency())
+	if err != nil {
+		return nil, err
+	}
+	in.Layaway = layaway
 	for _, l := range req.GetLines() {
 		qty, err := decimalFromString(l.GetQuantity())
 		if err != nil {

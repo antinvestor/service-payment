@@ -16,6 +16,8 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"slices"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -45,6 +47,43 @@ func NewInvoiceRepository(ctx context.Context, dbPool pool.Pool, workMan workerp
 			ctx, dbPool, workMan, func() *models.Invoice { return &models.Invoice{} },
 		),
 	}
+}
+
+// lockedPlanColumns are never written by Update: the plan is immutable after
+// issue, and its state and next-attention time change only under the
+// invoice lock (business layer, UpdateColumns in the same transaction).
+//
+//nolint:gochecknoglobals // immutable list of column names.
+var lockedPlanColumns = []string{
+	models.InvoiceColumnPlan, models.InvoiceColumnPlanState, models.InvoiceColumnPlanNextAt,
+}
+
+// Update is BaseRepository.Update (optimistic on version) that never writes
+// the plan columns, whether the caller names fields or not.
+func (r *invoiceRepository) Update(ctx context.Context, entity *models.Invoice, affectedFields ...string) (int64, error) {
+	if entity.GetID() == "" {
+		return 0, errors.New("entity ID is required")
+	}
+	fields := slices.DeleteFunc(slices.Clone(affectedFields), func(f string) bool {
+		return slices.Contains(lockedPlanColumns, f)
+	})
+	if len(affectedFields) > 0 && len(fields) == 0 {
+		return 0, nil // only plan columns were named: nothing this helper may write
+	}
+	for _, f := range fields {
+		if err := r.IsFieldAllowed(f); err != nil {
+			return 0, err
+		}
+	}
+	query := r.Pool().DB(ctx, false).Model(entity).
+		Where("id = ? AND version = ?", entity.GetID(), entity.GetVersion())
+	if len(fields) > 0 {
+		query = query.Select(fields)
+	} else {
+		query = query.Omit(append(slices.Clone(r.FieldsImmutable()), lockedPlanColumns...)...)
+	}
+	result := query.Updates(entity)
+	return result.RowsAffected, result.Error
 }
 
 func (r *invoiceRepository) GetByBillingRunID(ctx context.Context, billingRunID string) (*models.Invoice, error) {

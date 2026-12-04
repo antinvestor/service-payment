@@ -32,7 +32,6 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
-	utilmoney "github.com/pitabwire/util/moneyx"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 )
@@ -46,6 +45,9 @@ var ErrCheckoutNotCompleted = errors.New("checkout session is not completed")
 type InvoiceCheckout struct {
 	SessionRef string
 	PageURL    string
+	// AmountMin / AmountMax are a plan session's bounds (empty otherwise).
+	AmountMin string
+	AmountMax string
 }
 
 // CheckoutOptions customises CreateInvoiceCheckout.
@@ -147,7 +149,28 @@ type checkoutIntegration struct {
 	invoiceRepo repository.InvoiceRepository
 	invoiceEng  InvoiceEngine
 	returnURL   string
+	prompts     PromptAmountReader
+	now         func() time.Time
 	obs         *observability.Metrics
+}
+
+// CheckoutIntegrationOption configures the checkout integration.
+type CheckoutIntegrationOption func(*checkoutIntegration)
+
+// WithPromptAmounts reads what a payment took from the payment service, so
+// a variable-amount session is receipted at its payment's amount, not the
+// session's current one. Without it the session's amount is used.
+func WithPromptAmounts(r PromptAmountReader) CheckoutIntegrationOption {
+	return func(c *checkoutIntegration) { c.prompts = r }
+}
+
+// WithCheckoutClock overrides the integration's clock (tests).
+func WithCheckoutClock(now func() time.Time) CheckoutIntegrationOption {
+	return func(c *checkoutIntegration) {
+		if now != nil {
+			c.now = now
+		}
+	}
 }
 
 // NewCheckoutIntegration returns a CheckoutIntegration that calls the checkout
@@ -157,14 +180,20 @@ func NewCheckoutIntegration(
 	invoiceRepo repository.InvoiceRepository,
 	invoiceEng InvoiceEngine,
 	returnURL string,
+	opts ...CheckoutIntegrationOption,
 ) CheckoutIntegration {
-	return &checkoutIntegration{
+	c := &checkoutIntegration{
 		checkoutCli: checkoutCli,
 		invoiceRepo: invoiceRepo,
 		invoiceEng:  invoiceEng,
 		returnURL:   returnURL,
+		now:         func() time.Time { return time.Now().UTC() },
 		obs:         observability.NewMetrics(),
 	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
 }
 
 // CreateInvoiceCheckout creates a hosted checkout session for an issued
@@ -190,13 +219,26 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		return nil, err
 	}
 
-	if invoice.State != models.InvoiceStateIssued {
+	var plan *planCheckout
+	if invoice.HasPlan() {
+		// A plan is paid in instalments: a variable session bounded by the
+		// next instalment and the balance.
+		if !payable(invoice.State) {
+			return nil, apperrors.ErrInvoiceNotPayable
+		}
+		if plan, err = planCheckoutOf(invoice, c.now()); err != nil {
+			return nil, err
+		}
+	} else if invoice.State != models.InvoiceStateIssued {
 		return nil, apperrors.ErrInvoiceNotPayable
 	}
 
-	money, err := moneyFromDecimal(invoice.TotalAmount, invoice.Currency)
-	if err != nil {
-		return nil, fmt.Errorf("cannot build checkout amount: %w", err)
+	var money *commonv1.Money
+	if plan == nil {
+		money, err = moneyFromDecimal(invoice.TotalAmount, invoice.Currency)
+		if err != nil {
+			return nil, fmt.Errorf("cannot build checkout amount: %w", err)
+		}
 	}
 
 	metadata := map[string]string{
@@ -220,6 +262,7 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		Methods:      opts.Methods,
 		Alternatives: checkoutAlternatives(opts.Alternatives),
 	}
+	plan.applyTo(req)
 
 	if invoice.ProfileID != "" {
 		req.Payer = &checkoutv1.PayerPrefill{
@@ -248,10 +291,14 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 		WithField("session_ref", data.GetRef()).
 		Info("checkout session created for invoice")
 
-	return &InvoiceCheckout{
+	out := &InvoiceCheckout{
 		SessionRef: data.GetRef(),
 		PageURL:    data.GetPageUrl(),
-	}, nil
+	}
+	if plan != nil {
+		out.AmountMin, out.AmountMax = plan.min.String(), plan.max.String()
+	}
+	return out, nil
 }
 
 // invoiceWithLines loads the invoice with its lines (the session is named
@@ -528,15 +575,28 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		}
 	}
 
-	// Verify session amount matches invoice total.
-	if !moneyMatchesDecimal(session.GetAmount(), invoice.TotalAmount, invoice.Currency) {
-		return nil, fmt.Errorf(
-			"amount mismatch: checkout session amount does not match invoice total for invoice %s",
-			invoiceID,
-		)
+	var paidAmount decimalx.Decimal
+	if isVariable(session) || invoice.HasPlan() {
+		// A variable session (a plan instalment) pays what its payment
+		// took: receipted as it moved, never refused here. More than the
+		// balance takes the overpaid path.
+		var currency string
+		if paidAmount, currency, err = c.paidAmount(ctx, session, promptID); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(currency, invoice.Currency) {
+			return nil, ErrCurrencyMismatch
+		}
+	} else {
+		// Verify session amount matches invoice total.
+		if !moneyMatchesDecimal(session.GetAmount(), invoice.TotalAmount, invoice.Currency) {
+			return nil, fmt.Errorf(
+				"amount mismatch: checkout session amount does not match invoice total for invoice %s",
+				invoiceID,
+			)
+		}
+		paidAmount = decimalx.DerefOr(invoice.TotalAmount, decimalx.Zero())
 	}
-
-	paidAmount := decimalx.DerefOr(invoice.TotalAmount, decimalx.Zero())
 	invoice, _, err = c.invoiceEng.RecordPayment(ctx, invoiceID, PaymentEvidence{
 		Kind:               models.ReceiptKindPayment,
 		Amount:             &paidAmount,
@@ -591,8 +651,8 @@ func (c *checkoutIntegration) paymentReceipted(
 
 // PaymentEvidence verifies a completed checkout session paid invoice: the
 // session's order is the invoice (or the product order it invoices), and
-// it was paid in the invoice's currency. The amount is what the session
-// charged.
+// it was paid in the invoice's currency. The amount is what the payment
+// took (paidAmount).
 func (c *checkoutIntegration) PaymentEvidence(
 	ctx context.Context,
 	sessionRef string,
@@ -613,14 +673,16 @@ func (c *checkoutIntegration) PaymentEvidence(
 	if orderRef == "" || (orderRef != invoice.GetID() && (invoice.SourceRef == "" || orderRef != invoice.SourceRef)) {
 		return PaymentEvidence{}, ErrSessionNotForInvoice
 	}
-	amount := session.GetAmount()
-	if amount == nil || !strings.EqualFold(amount.GetCurrencyCode(), invoice.Currency) {
-		return PaymentEvidence{}, ErrCurrencyMismatch
-	}
-	paid := utilmoney.FromMoney(amount)
 	promptID := session.GetPromptId()
 	if promptID == "" {
 		promptID = session.GetPaymentId()
+	}
+	paid, currency, err := c.paidAmount(ctx, session, promptID)
+	if err != nil {
+		return PaymentEvidence{}, err
+	}
+	if !strings.EqualFold(currency, invoice.Currency) {
+		return PaymentEvidence{}, ErrCurrencyMismatch
 	}
 	return PaymentEvidence{
 		Kind:               models.ReceiptKindPayment,

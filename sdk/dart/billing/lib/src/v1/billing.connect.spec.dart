@@ -200,6 +200,15 @@ abstract final class BillingService {
     idempotency: connect.Idempotency.idempotent,
   );
 
+  /// RefundInvoicePayment returns money paid on an invoice to the payer.
+  static const refundInvoicePayment = connect.Spec(
+    '/$name/RefundInvoicePayment',
+    connect.StreamType.unary,
+    v1billing.RefundInvoicePaymentRequest.new,
+    v1billing.RefundInvoicePaymentResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
   /// GetReceipt retrieves a receipt by ID.
   static const getReceipt = connect.Spec(
     '/$name/GetReceipt',

@@ -408,6 +408,24 @@ extension type BillingServiceClient (connect.Transport _transport) {
     );
   }
 
+  /// RefundInvoicePayment returns money paid on an invoice to the payer.
+  Future<v1billing.RefundInvoicePaymentResponse> refundInvoicePayment(
+    v1billing.RefundInvoicePaymentRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.BillingService.refundInvoicePayment,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
   /// GetReceipt retrieves a receipt by ID.
   Future<v1billing.GetReceiptResponse> getReceipt(
     v1billing.GetReceiptRequest input, {

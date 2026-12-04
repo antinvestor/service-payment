@@ -1734,6 +1734,175 @@ class CreatePaymentLinkResponse extends $pb.GeneratedMessage {
   $0.StatusResponse ensureData() => $_ensure(0);
 }
 
+/// RefundRequest returns money from a settled prompt to the payer, through
+/// the provider that collected it. Part of the payment may be returned, and
+/// a payment may be refunded several times until nothing is left.
+class RefundRequest extends $pb.GeneratedMessage {
+  factory RefundRequest({
+    $core.String? id,
+    $core.String? reference,
+    $1.Money? amount,
+    $core.String? reason,
+  }) {
+    final result = RefundRequest._();
+    if (id != null) result.id = id;
+    if (reference != null) result.reference = reference;
+    if (amount != null) result.amount = amount;
+    if (reason != null) result.reason = reason;
+    return result;
+  }
+
+  RefundRequest._();
+
+  factory RefundRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundRequest()..mergeFromBuffer(data, registry);
+  factory RefundRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RefundRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'payment.v1'),
+      createEmptyInstance: RefundRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aOS(2, _omitFieldNames ? '' : 'reference')
+    ..aOM<$1.Money>(3, _omitFieldNames ? '' : 'amount',
+        subBuilder: $1.Money.$_createMessage)
+    ..aOS(4, _omitFieldNames ? '' : 'reason')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundRequest copyWith(void Function(RefundRequest) updates) =>
+      super.copyWith((message) => updates(message as RefundRequest))
+          as RefundRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use RefundRequest() / RefundRequest.new instead')
+  static RefundRequest create() => RefundRequest._();
+  static $pb.GeneratedMessage $_createMessage() => RefundRequest._();
+  @$core.override
+  RefundRequest createEmptyInstance() => RefundRequest._();
+  @$core.pragma('dart2js:noInline')
+  static RefundRequest getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<RefundRequest>(
+          RefundRequest.$_createMessage);
+  static RefundRequest? _defaultInstance;
+
+  /// Prompt whose payment is returned. It must have succeeded and collected money.
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  /// Caller's idempotency key: a retry with the same reference returns the
+  /// same refund instead of starting another.
+  @$pb.TagNumber(2)
+  $core.String get reference => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set reference($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasReference() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearReference() => $_clearField(2);
+
+  /// Amount to return, in the prompt's currency. Omitted, everything still
+  /// refundable is returned. It may not exceed what is still refundable.
+  @$pb.TagNumber(3)
+  $1.Money get amount => $_getN(2);
+  @$pb.TagNumber(3)
+  set amount($1.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasAmount() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearAmount() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $1.Money ensureAmount() => $_ensure(2);
+
+  /// Why the money is returned (shown to operators, kept on the refund).
+  @$pb.TagNumber(4)
+  $core.String get reason => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set reason($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasReason() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearReason() => $_clearField(4);
+}
+
+/// RefundResponse reports the refund. Its id is the refund id the provider
+/// reports back (refund_id), its status QUEUED until the provider settles
+/// it, then SUCCESSFUL or FAILED. Extras carry prompt_id, refund_amount,
+/// refund_currency and reference.
+class RefundResponse extends $pb.GeneratedMessage {
+  factory RefundResponse({
+    $0.StatusResponse? data,
+  }) {
+    final result = RefundResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  RefundResponse._();
+
+  factory RefundResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundResponse()..mergeFromBuffer(data, registry);
+  factory RefundResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RefundResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'payment.v1'),
+      createEmptyInstance: RefundResponse.$_createMessage)
+    ..aOM<$0.StatusResponse>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: $0.StatusResponse.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundResponse copyWith(void Function(RefundResponse) updates) =>
+      super.copyWith((message) => updates(message as RefundResponse))
+          as RefundResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use RefundResponse() / RefundResponse.new instead')
+  static RefundResponse create() => RefundResponse._();
+  static $pb.GeneratedMessage $_createMessage() => RefundResponse._();
+  @$core.override
+  RefundResponse createEmptyInstance() => RefundResponse._();
+  @$core.pragma('dart2js:noInline')
+  static RefundResponse getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<RefundResponse>(
+          RefundResponse.$_createMessage);
+  static RefundResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $0.StatusResponse get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data($0.StatusResponse value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  $0.StatusResponse ensureData() => $_ensure(0);
+}
+
 /// PaymentService handles payment processing and reconciliation.
 /// All RPCs require authentication via Bearer token.
 class PaymentServiceApi {
@@ -1803,6 +1972,13 @@ class PaymentServiceApi {
           $pb.ClientContext? ctx, ReconcileRequest request) =>
       _client.invoke<ReconcileResponse>(
           ctx, 'PaymentService', 'Reconcile', request, ReconcileResponse());
+
+  /// Refund returns part or all of a settled prompt's payment to the payer
+  /// through the provider that collected it.
+  $async.Future<RefundResponse> refund(
+          $pb.ClientContext? ctx, RefundRequest request) =>
+      _client.invoke<RefundResponse>(
+          ctx, 'PaymentService', 'Refund', request, RefundResponse());
 }
 
 const $core.bool _omitFieldNames =

@@ -236,6 +236,36 @@ message CreatePaymentLinkResponse {
   common.v1.StatusResponse data = 1; // Status response with link
 }
 
+// RefundRequest returns money from a settled prompt to the payer, through
+// the provider that collected it. Part of the payment may be returned, and
+// a payment may be refunded several times until nothing is left.
+message RefundRequest {
+  // Prompt whose payment is returned. It must have succeeded and collected money.
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 50
+  ];
+  // Caller's idempotency key: a retry with the same reference returns the
+  // same refund instead of starting another.
+  string reference = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ];
+  // Amount to return, in the prompt's currency. Omitted, everything still
+  // refundable is returned. It may not exceed what is still refundable.
+  common.v1.Money amount = 3;
+  // Why the money is returned (shown to operators, kept on the refund).
+  string reason = 4 [(buf.validate.field).string.max_len = 500];
+}
+
+// RefundResponse reports the refund. Its id is the refund id the provider
+// reports back (refund_id), its status QUEUED until the provider settles
+// it, then SUCCESSFUL or FAILED. Extras carry prompt_id, refund_amount,
+// refund_currency and reference.
+message RefundResponse {
+  common.v1.StatusResponse data = 1;
+}
+
 // -----------------------------------------------------
 // Payment Service
 // -----------------------------------------------------
@@ -254,7 +284,8 @@ service PaymentService {
       "payment_release",
       "prompt_initiate",
       "payment_link_create",
-      "reconcile"
+      "reconcile",
+      "payment_refund"
     ]
     role_bindings: [
       {
@@ -268,7 +299,8 @@ service PaymentService {
           "payment_release",
           "prompt_initiate",
           "payment_link_create",
-          "reconcile"
+          "reconcile",
+          "payment_refund"
         ]
       },
       {
@@ -282,7 +314,8 @@ service PaymentService {
           "payment_release",
           "prompt_initiate",
           "payment_link_create",
-          "reconcile"
+          "reconcile",
+          "payment_refund"
         ]
       },
       {
@@ -322,7 +355,8 @@ service PaymentService {
           "payment_release",
           "prompt_initiate",
           "payment_link_create",
-          "reconcile"
+          "reconcile",
+          "payment_refund"
         ]
       }
     ]
@@ -453,6 +487,21 @@ service PaymentService {
       summary: "Reconcile external transaction"
       description: "Reconciles an external transaction (from mobile money provider, bank statement) with internal payment records. Matches based on external transaction ID, amount, and route."
       tags: "Reconciliation"
+    };
+  }
+
+  // Refund returns part or all of a settled prompt's payment to the payer
+  // through the provider that collected it.
+  rpc Refund(RefundRequest) returns (RefundResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["payment_refund"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "refundPayment"
+      summary: "Refund a payment"
+      description: "Returns part or all of a settled prompt's payment to the payer through the provider that collected it. Idempotent on the caller's reference; the amount may not exceed what is still refundable. The refund is reported on the prompt's status (refund_* extras) once the provider settles it, and reversed in the ledger."
+      tags: "Payments"
     };
   }
 }

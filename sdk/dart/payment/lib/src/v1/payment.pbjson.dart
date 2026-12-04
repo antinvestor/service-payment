@@ -574,6 +574,50 @@ final $typed_data.Uint8List createPaymentLinkResponseDescriptor =
         'ChlDcmVhdGVQYXltZW50TGlua1Jlc3BvbnNlEi0KBGRhdGEYASABKAsyGS5jb21tb24udjEuU3'
         'RhdHVzUmVzcG9uc2VSBGRhdGE=');
 
+@$core.Deprecated('Use refundRequestDescriptor instead')
+const RefundRequest$json = {
+  '1': 'RefundRequest',
+  '2': [
+    {'1': 'id', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'id'},
+    {'1': 'reference', '3': 2, '4': 1, '5': 9, '8': {}, '10': 'reference'},
+    {
+      '1': 'amount',
+      '3': 3,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amount'
+    },
+    {'1': 'reason', '3': 4, '4': 1, '5': 9, '8': {}, '10': 'reason'},
+  ],
+};
+
+/// Descriptor for `RefundRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List refundRequestDescriptor = $convert.base64Decode(
+    'Cg1SZWZ1bmRSZXF1ZXN0EhkKAmlkGAEgASgJQgm6SAZyBBADGDJSAmlkEicKCXJlZmVyZW5jZR'
+    'gCIAEoCUIJukgGcgQQARhkUglyZWZlcmVuY2USKAoGYW1vdW50GAMgASgLMhAuY29tbW9uLnYx'
+    'Lk1vbmV5UgZhbW91bnQSIAoGcmVhc29uGAQgASgJQgi6SAVyAxj0A1IGcmVhc29u');
+
+@$core.Deprecated('Use refundResponseDescriptor instead')
+const RefundResponse$json = {
+  '1': 'RefundResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.StatusResponse',
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `RefundResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List refundResponseDescriptor = $convert.base64Decode(
+    'Cg5SZWZ1bmRSZXNwb25zZRItCgRkYXRhGAEgASgLMhkuY29tbW9uLnYxLlN0YXR1c1Jlc3Bvbn'
+    'NlUgRkYXRh');
+
 const $core.Map<$core.String, $core.dynamic> PaymentServiceBase$json = {
   '1': 'PaymentService',
   '2': [
@@ -632,6 +676,12 @@ const $core.Map<$core.String, $core.dynamic> PaymentServiceBase$json = {
       '3': '.payment.v1.ReconcileResponse',
       '4': {}
     },
+    {
+      '1': 'Refund',
+      '2': '.payment.v1.RefundRequest',
+      '3': '.payment.v1.RefundResponse',
+      '4': {'34': 2},
+    },
   ],
   '3': {},
 };
@@ -668,6 +718,8 @@ const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
   '.payment.v1.SearchResponse': SearchResponse$json,
   '.payment.v1.ReconcileRequest': ReconcileRequest$json,
   '.payment.v1.ReconcileResponse': ReconcileResponse$json,
+  '.payment.v1.RefundRequest': RefundRequest$json,
+  '.payment.v1.RefundResponse': RefundResponse$json,
 };
 
 /// Descriptor for `PaymentService`. Decode as a `google.protobuf.ServiceDescriptorProto`.
@@ -727,19 +779,29 @@ final $typed_data.Uint8List paymentServiceDescriptor = $convert.base64Decode(
     'b20gbW9iaWxlIG1vbmV5IHByb3ZpZGVyLCBiYW5rIHN0YXRlbWVudCkgd2l0aCBpbnRlcm5hbC'
     'BwYXltZW50IHJlY29yZHMuIE1hdGNoZXMgYmFzZWQgb24gZXh0ZXJuYWwgdHJhbnNhY3Rpb24g'
     'SUQsIGFtb3VudCwgYW5kIHJvdXRlLioQcmVjb25jaWxlUGF5bWVudIK1GAsKCXJlY29uY2lsZR'
-    'rqBoK1GOUGCg9zZXJ2aWNlX3BheW1lbnQSDHBheW1lbnRfc2VuZBIPcGF5bWVudF9yZWNlaXZl'
-    'Eg5wYXltZW50X3NlYXJjaBITcGF5bWVudF9zdGF0dXNfdmlldxIVcGF5bWVudF9zdGF0dXNfdX'
-    'BkYXRlEg9wYXltZW50X3JlbGVhc2USD3Byb21wdF9pbml0aWF0ZRITcGF5bWVudF9saW5rX2Ny'
-    'ZWF0ZRIJcmVjb25jaWxlGp8BCAESDHBheW1lbnRfc2VuZBIPcGF5bWVudF9yZWNlaXZlEg5wYX'
-    'ltZW50X3NlYXJjaBITcGF5bWVudF9zdGF0dXNfdmlldxIVcGF5bWVudF9zdGF0dXNfdXBkYXRl'
-    'Eg9wYXltZW50X3JlbGVhc2USD3Byb21wdF9pbml0aWF0ZRITcGF5bWVudF9saW5rX2NyZWF0ZR'
-    'IJcmVjb25jaWxlGp8BCAISDHBheW1lbnRfc2VuZBIPcGF5bWVudF9yZWNlaXZlEg5wYXltZW50'
-    'X3NlYXJjaBITcGF5bWVudF9zdGF0dXNfdmlldxIVcGF5bWVudF9zdGF0dXNfdXBkYXRlEg9wYX'
-    'ltZW50X3JlbGVhc2USD3Byb21wdF9pbml0aWF0ZRITcGF5bWVudF9saW5rX2NyZWF0ZRIJcmVj'
-    'b25jaWxlGn0IAxIMcGF5bWVudF9zZW5kEg9wYXltZW50X3JlY2VpdmUSDnBheW1lbnRfc2Vhcm'
-    'NoEhNwYXltZW50X3N0YXR1c192aWV3Eg9wYXltZW50X3JlbGVhc2USD3Byb21wdF9pbml0aWF0'
-    'ZRITcGF5bWVudF9saW5rX2NyZWF0ZRonCAQSDnBheW1lbnRfc2VhcmNoEhNwYXltZW50X3N0YX'
-    'R1c192aWV3GicIBRIOcGF5bWVudF9zZWFyY2gSE3BheW1lbnRfc3RhdHVzX3ZpZXcanwEIBhIM'
-    'cGF5bWVudF9zZW5kEg9wYXltZW50X3JlY2VpdmUSDnBheW1lbnRfc2VhcmNoEhNwYXltZW50X3'
-    'N0YXR1c192aWV3EhVwYXltZW50X3N0YXR1c191cGRhdGUSD3BheW1lbnRfcmVsZWFzZRIPcHJv'
-    'bXB0X2luaXRpYXRlEhNwYXltZW50X2xpbmtfY3JlYXRlEglyZWNvbmNpbGU=');
+    'LFAwoGUmVmdW5kEhkucGF5bWVudC52MS5SZWZ1bmRSZXF1ZXN0GhoucGF5bWVudC52MS5SZWZ1'
+    'bmRSZXNwb25zZSKDA5ACArpH6AIKCFBheW1lbnRzEhBSZWZ1bmQgYSBwYXltZW50GroCUmV0dX'
+    'JucyBwYXJ0IG9yIGFsbCBvZiBhIHNldHRsZWQgcHJvbXB0J3MgcGF5bWVudCB0byB0aGUgcGF5'
+    'ZXIgdGhyb3VnaCB0aGUgcHJvdmlkZXIgdGhhdCBjb2xsZWN0ZWQgaXQuIElkZW1wb3RlbnQgb2'
+    '4gdGhlIGNhbGxlcidzIHJlZmVyZW5jZTsgdGhlIGFtb3VudCBtYXkgbm90IGV4Y2VlZCB3aGF0'
+    'IGlzIHN0aWxsIHJlZnVuZGFibGUuIFRoZSByZWZ1bmQgaXMgcmVwb3J0ZWQgb24gdGhlIHByb2'
+    '1wdCdzIHN0YXR1cyAocmVmdW5kXyogZXh0cmFzKSBvbmNlIHRoZSBwcm92aWRlciBzZXR0bGVz'
+    'IGl0LCBhbmQgcmV2ZXJzZWQgaW4gdGhlIGxlZGdlci4qDXJlZnVuZFBheW1lbnSCtRgQCg5wYX'
+    'ltZW50X3JlZnVuZBqqB4K1GKUHCg9zZXJ2aWNlX3BheW1lbnQSDHBheW1lbnRfc2VuZBIPcGF5'
+    'bWVudF9yZWNlaXZlEg5wYXltZW50X3NlYXJjaBITcGF5bWVudF9zdGF0dXNfdmlldxIVcGF5bW'
+    'VudF9zdGF0dXNfdXBkYXRlEg9wYXltZW50X3JlbGVhc2USD3Byb21wdF9pbml0aWF0ZRITcGF5'
+    'bWVudF9saW5rX2NyZWF0ZRIJcmVjb25jaWxlEg5wYXltZW50X3JlZnVuZBqvAQgBEgxwYXltZW'
+    '50X3NlbmQSD3BheW1lbnRfcmVjZWl2ZRIOcGF5bWVudF9zZWFyY2gSE3BheW1lbnRfc3RhdHVz'
+    'X3ZpZXcSFXBheW1lbnRfc3RhdHVzX3VwZGF0ZRIPcGF5bWVudF9yZWxlYXNlEg9wcm9tcHRfaW'
+    '5pdGlhdGUSE3BheW1lbnRfbGlua19jcmVhdGUSCXJlY29uY2lsZRIOcGF5bWVudF9yZWZ1bmQa'
+    'rwEIAhIMcGF5bWVudF9zZW5kEg9wYXltZW50X3JlY2VpdmUSDnBheW1lbnRfc2VhcmNoEhNwYX'
+    'ltZW50X3N0YXR1c192aWV3EhVwYXltZW50X3N0YXR1c191cGRhdGUSD3BheW1lbnRfcmVsZWFz'
+    'ZRIPcHJvbXB0X2luaXRpYXRlEhNwYXltZW50X2xpbmtfY3JlYXRlEglyZWNvbmNpbGUSDnBheW'
+    '1lbnRfcmVmdW5kGn0IAxIMcGF5bWVudF9zZW5kEg9wYXltZW50X3JlY2VpdmUSDnBheW1lbnRf'
+    'c2VhcmNoEhNwYXltZW50X3N0YXR1c192aWV3Eg9wYXltZW50X3JlbGVhc2USD3Byb21wdF9pbm'
+    'l0aWF0ZRITcGF5bWVudF9saW5rX2NyZWF0ZRonCAQSDnBheW1lbnRfc2VhcmNoEhNwYXltZW50'
+    'X3N0YXR1c192aWV3GicIBRIOcGF5bWVudF9zZWFyY2gSE3BheW1lbnRfc3RhdHVzX3ZpZXcarw'
+    'EIBhIMcGF5bWVudF9zZW5kEg9wYXltZW50X3JlY2VpdmUSDnBheW1lbnRfc2VhcmNoEhNwYXlt'
+    'ZW50X3N0YXR1c192aWV3EhVwYXltZW50X3N0YXR1c191cGRhdGUSD3BheW1lbnRfcmVsZWFzZR'
+    'IPcHJvbXB0X2luaXRpYXRlEhNwYXltZW50X2xpbmtfY3JlYXRlEglyZWNvbmNpbGUSDnBheW1l'
+    'bnRfcmVmdW5k');

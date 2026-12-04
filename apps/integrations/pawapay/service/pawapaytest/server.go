@@ -152,9 +152,8 @@ func DefaultConfiguration() *client.ActiveConfiguration {
 	// pawaPay's active-configuration example.
 	mtn := conf.Countries[1].Providers[0].Currencies[0]
 	dep := mtn.OperationTypes["DEPOSIT"]
-	dep.PinPromptRevivable = true
 	dep.PinPromptInstructions = &client.PinPromptInstructions{Channels: []client.InstructionChannel{{
-		Type: "USSD", QuickLink: "tel:*170%23", Variables: map[string]string{"shortCode": "*170#"},
+		Type: "USSD",
 		Instructions: map[string]json.RawMessage{
 			"en": json.RawMessage(`[{"text":"Dial *170# on your phone","template":"Dial {{shortCode}} on your phone"},` +
 				`{"text":"Choose My Wallet, then My Approvals"}]`),

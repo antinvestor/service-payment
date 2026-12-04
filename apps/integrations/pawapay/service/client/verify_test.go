@@ -97,3 +97,19 @@ func TestInstructionSteps(t *testing.T) {
 	assert.Nil(t, ch.Steps("sw"))
 	assert.Nil(t, ch.Steps("de"))
 }
+
+// TestActiveConfigurationSurvivesOddPromptInstructions: an instruction
+// shape pawaPay changes leaves the instructions empty and the rest of the
+// configuration (limits, status) intact.
+func TestActiveConfigurationSurvivesOddPromptInstructions(t *testing.T) {
+	raw := `{"countries":[{"country":"GHA","prefix":"233","providers":[{"provider":"MTN_MOMO_GHA",` +
+		`"currencies":[{"currency":"GHS","operationTypes":{"DEPOSIT":{"minAmount":"1","maxAmount":"5000",` +
+		`"status":"OPERATIONAL","pinPromptInstructions":{"channels":{"type":["USSD"]},"quickLink":{"href":"tel:*170#"}}}}}]}]}]}`
+	var conf ActiveConfiguration
+	require.NoError(t, json.Unmarshal([]byte(raw), &conf))
+	op := conf.Countries[0].Providers[0].Currencies[0].OperationTypes["DEPOSIT"]
+	assert.Equal(t, "5000", op.MaxAmount)
+	assert.Equal(t, "OPERATIONAL", op.Status)
+	require.NotNil(t, op.PinPromptInstructions)
+	assert.Empty(t, op.PinPromptInstructions.Channels)
+}

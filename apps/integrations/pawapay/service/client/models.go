@@ -396,8 +396,6 @@ type OperationConfig struct {
 	CallbackURL      string `json:"callbackUrl"`
 	AuthType         string `json:"authType"`  // deposits: PROVIDER_AUTH, PREAUTH or REDIRECT_AUTH
 	PinPrompt        string `json:"pinPrompt"` // deposits: AUTOMATIC or MANUAL
-	// PinPromptRevivable: deposits; the payer can bring the PIN prompt back.
-	PinPromptRevivable bool `json:"pinPromptRevivable"`
 	// PinPromptInstructions: deposits; how the payer reaches the PIN prompt
 	// (MANUAL) or brings it back (revivable), e.g. by dialling a USSD code.
 	PinPromptInstructions *PinPromptInstructions `json:"pinPromptInstructions,omitempty"`
@@ -521,12 +519,24 @@ type PinPromptInstructions struct {
 	Channels []InstructionChannel `json:"channels"`
 }
 
-// InstructionChannel is one way to reach the prompt (USSD or APP).
+// UnmarshalJSON reads the instructions fail-soft: they only describe the
+// prompt to the payer, so a shape pawaPay changes leaves them empty instead
+// of failing the whole active configuration (and with it every route).
+func (p *PinPromptInstructions) UnmarshalJSON(data []byte) error {
+	type plain PinPromptInstructions
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		*p = PinPromptInstructions{}
+		return nil //nolint:nilerr // optional, descriptive data: never fail the configuration on it
+	}
+	*p = PinPromptInstructions(v)
+	return nil
+}
+
+// InstructionChannel is one way to reach the prompt (USSD or APP). Only
+// what the worker uses is read.
 type InstructionChannel struct {
 	Type         string                     `json:"type"`
-	DisplayName  map[string]string          `json:"displayName"`
-	QuickLink    string                     `json:"quickLink"`
-	Variables    map[string]string          `json:"variables"`
 	Instructions map[string]json.RawMessage `json:"instructions"`
 }
 

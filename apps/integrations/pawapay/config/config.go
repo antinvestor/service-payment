@@ -89,6 +89,42 @@ type PawapayConfig struct {
 	// RFC-9421 request signing.
 	PrivateKeyPEM string `env:"PAWAPAY_PRIVATE_KEY_PEM"`
 
+	// Wallet statement pull (docs/ledger-money-movement.md §7): the fees
+	// pawaPay takes from the wallet per deposit, and withdrawals to our
+	// bank, are read from the default account's wallet statements and
+	// reported to the payment service.
+	// StatementIntervalSeconds is the time between pulls; 0 turns it off.
+	StatementIntervalSeconds int `envDefault:"3600" env:"PAWAPAY_STATEMENT_INTERVAL_SECONDS"`
+	// StatementLookbackDays is how many days back each pull reads; reports
+	// are idempotent, so overlapping pulls are harmless. Longer than 31
+	// days is read as several statements.
+	StatementLookbackDays int `envDefault:"7" env:"PAWAPAY_STATEMENT_LOOKBACK_DAYS"`
+	// StatementWallets are the wallets to read, COUNTRY:CURRENCY entries
+	// comma separated (alpha-3 countries), e.g. "UGA:UGX,GHA:GHS". Empty
+	// turns the pull off.
+	StatementWallets string `env:"PAWAPAY_STATEMENT_WALLETS"`
+	// StatementPollSeconds is the time between status checks of a
+	// statement pawaPay is still building; StatementWaitSeconds is how long
+	// one pull waits for it before trying again next pull.
+	StatementPollSeconds int `envDefault:"5"   env:"PAWAPAY_STATEMENT_POLL_SECONDS"`
+	StatementWaitSeconds int `envDefault:"600" env:"PAWAPAY_STATEMENT_WAIT_SECONDS"`
+	// StatementCallbackURL is the callbackUrl pawaPay requires on each
+	// statement request. Empty, PAWAPAY_CALLBACK_BASE_URL plus
+	// /webhook/pawapay/statements; the pull polls either way.
+	StatementCallbackURL string `env:"PAWAPAY_STATEMENT_CALLBACK_URL"`
+	// SettlementTypes are the statement row types that are withdrawals from
+	// the wallet to our bank (comma separated, not yet confirmed by
+	// pawaPay); empty, no row is read as a settlement.
+	SettlementTypes string `env:"PAWAPAY_SETTLEMENT_TYPES"`
+	// SettlementAccounts optionally narrows settlements to withdrawals whose
+	// MSISDN column (the receiving account) is one of these.
+	SettlementAccounts string `env:"PAWAPAY_SETTLEMENT_ACCOUNTS"`
+	// SettlementTenantID / SettlementPartitionID own the account's
+	// settlements (the Stawi Labs root partition for the shared account);
+	// without both, settlements are logged and not reported.
+	SettlementTenantID    string `env:"PAWAPAY_SETTLEMENT_TENANT_ID"`
+	SettlementPartitionID string `env:"PAWAPAY_SETTLEMENT_PARTITION_ID"`
+
 	// Queue configuration - payment queue for payouts (disbursements)
 	QueuePaymentName string `envDefault:"pawapay.payments.dequeue"       env:"QUEUE_PAWAPAY_PAYMENT_NAME"`
 	QueuePaymentURI  string `envDefault:"mem://pawapay.payments.dequeue" env:"QUEUE_PAWAPAY_PAYMENT_URI"`

@@ -204,6 +204,13 @@ A refund raised on the dashboard must name the deposit; one naming nothing
 of ours is acknowledged and logged (`webhook_rejected{reason=unmatched}`)
 for manual reconciliation.
 
+**Fees and settlements.** pawaPay takes its fees from the wallet after a
+deposit, as statement rows of their own. The worker pulls the wallet
+statements every `PAWAPAY_STATEMENT_INTERVAL_SECONDS` and reports each
+deposit's `Deposit pawaPay fees` and `Deposit pass through fees` as two fees
+on its prompt, and wallet-to-bank withdrawals as settlements once their row
+type is configured ([ledger money movement §7](ledger-money-movement.md#7-fees-and-settlements-per-provider)).
+
 **Renewals.** pawaPay pushes a deposit to a saved number off-session
 (`RecurringPush`), so with `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` a
 subscription first paid by `mobile_money` on `pawapay` from the payer's
@@ -220,6 +227,12 @@ the number's (M-Pesa Kenya: KES).
 | `PAWAPAY_REQUIRE_SIGNED_CALLBACKS` | `true` once "signed callbacks" is on in the dashboard |
 | `PAWAPAY_ALLOWED_MARKETS` | Optional: narrows the markets pawaPay enables (above), e.g. `UGA,GHA,NGA`. Unset: every enabled market |
 | `PAWAPAY_SIGNATURE_KEY_ID` / `PAWAPAY_PRIVATE_KEY_PEM` | Sign our financial requests (RFC-9421, `ecdsa-p256-sha256`, PKCS#8 or SEC1 P-256 key; the key id pawaPay assigns when the public key is uploaded to the dashboard). Both set: every POST is signed; required once the account accepts only signed requests |
+| `PAWAPAY_STATEMENT_WALLETS` | Wallets whose statements are pulled for fees and settlements, `COUNTRY:CURRENCY` comma separated, e.g. `UGA:UGX,GHA:GHS`. Empty: no pull |
+| `PAWAPAY_STATEMENT_INTERVAL_SECONDS` / `PAWAPAY_STATEMENT_LOOKBACK_DAYS` | Time between pulls (default 3600; 0 turns it off) and days read back each pull (default 7; read in statements of at most 31 days) |
+| `PAWAPAY_STATEMENT_POLL_SECONDS` / `PAWAPAY_STATEMENT_WAIT_SECONDS` | How often a statement pawaPay is building is checked (default 5) and how long a pull waits for it (default 600) |
+| `PAWAPAY_STATEMENT_CALLBACK_URL` | The callback URL pawaPay requires on statement requests. Default `PAWAPAY_CALLBACK_BASE_URL` + `/webhook/pawapay/statements`; the callback is acknowledged, the pull polls |
+| `PAWAPAY_SETTLEMENT_TYPES` / `PAWAPAY_SETTLEMENT_ACCOUNTS` | Statement row types that are withdrawals to our bank, and optionally our receiving accounts. Unset (until confirmed at go-live): no settlement is reported |
+| `PAWAPAY_SETTLEMENT_TENANT_ID` / `PAWAPAY_SETTLEMENT_PARTITION_ID` | Partition the shared account's settlements post into: the Stawi Labs root, `c2f4j7au6s7f91uqnojg` / `c2f4j7au6s7f91uqnokg` |
 | `QUEUE_PAWAPAY_PROMPT_URI` | Must be the `pawapay` entry in `INITIATE_PROMPT_ROUTE_URIS` |
 | `QUEUE_PAWAPAY_PAYMENT_URI` | Payout queue (route `pawapay` in `PAYMENT_ROUTES`, when payouts are enabled) |
 

@@ -289,6 +289,11 @@ func (b *CheckoutBusiness) PartitionAllowlist(partitionID string) []string {
 	return b.partitions.ForPartition(partitionID)
 }
 
+// Now is the business clock (the pages compare plan dates against it).
+func (b *CheckoutBusiness) Now() time.Time {
+	return b.now()
+}
+
 // WithClock returns a copy of b with an injectable clock for tests.
 func (b *CheckoutBusiness) WithClock(now func() time.Time) *CheckoutBusiness {
 	cp := *b

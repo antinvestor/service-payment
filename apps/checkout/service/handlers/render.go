@@ -94,6 +94,8 @@ type PageData struct {
 	// no minor unit (UGX), so the field takes whole numbers only.
 	AmountValue string
 	WholeAmount bool
+	// AmountInvalid: the amount was refused; the field is marked invalid.
+	AmountInvalid bool
 	// Bounds is a bounded variable session's min / max and quick choices.
 	Bounds *AmountBounds
 	// Plan is the payment plan card shown above the amount (layaway).
@@ -341,6 +343,8 @@ var translations = map[string]map[string]string{
 		"amount_min_only":      "Minimum {min}",
 		"amount_max_only":      "Maximum {max}",
 		"amount_out_of_range":  "Enter an amount between the minimum and the maximum shown",
+		"amount_whole_only":    "Enter a whole amount: this currency has no cents",
+		"plan_grace_over":      "Overdue — the grace period ended on {date}",
 		"plan_label":           "Payment plan",
 		"plan_paying":          "Paying instalment {entry} of {entries}",
 		"plan_paid_of":         "{paid} of {total} paid",
@@ -530,6 +534,8 @@ var translations = map[string]map[string]string{
 		"amount_min_only":              "Minimum {min}",
 		"amount_max_only":              "Maximum {max}",
 		"amount_out_of_range":          "Saisissez un montant entre le minimum et le maximum indiqués",
+		"amount_whole_only":            "Saisissez un montant entier : cette devise n’a pas de centimes",
+		"plan_grace_over":              "En retard — le délai de grâce a pris fin le {date}",
 		"plan_label":                   "Plan de paiement",
 		"plan_paying":                  "Paiement de l’échéance {entry} sur {entries}",
 		"plan_paid_of":                 "{paid} payés sur {total}",

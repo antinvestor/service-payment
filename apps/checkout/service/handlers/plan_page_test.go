@@ -114,6 +114,69 @@ func TestPayPage_PlanCard_Overdue(t *testing.T) {
 	assert.NotContains(t, body, "due 18 Dec 2026", "an overdue plan shows the grace date, not the due date")
 }
 
+func TestPayPage_PlanCard_GraceOver(t *testing.T) {
+	h := newHarness(t)
+	s := h.addPlanSession("sess-plan-over", true)
+	s.Progress["grace_ends_at"] = "2026-01-10T00:00:00+03:00" // before fixedNow
+
+	_, body := h.get(t, "/c/sess-plan-over")
+	assert.Contains(t, body, "Overdue — the grace period ended on 10 Jan 2026")
+	assert.NotContains(t, body, "pay by 10 Jan 2026")
+}
+
+func TestPayPage_Bounds_NoSuggestionDefaultsToNextInstalment(t *testing.T) {
+	h := newHarness(t)
+	s := h.addPlanSession("sess-plan-nosugg", false)
+	s.Amount = ""
+
+	_, body := h.get(t, "/c/sess-plan-nosugg")
+	assert.Contains(t, body, `name="amount_choice" value="min" data-amount="3000" checked`)
+	assert.NotContains(t, body, `value="other" checked`)
+}
+
+func TestPayPage_Bounds_SingleBoundFieldRequired(t *testing.T) {
+	h := newHarness(t)
+	s := h.addPlanSession("sess-min-only", false)
+	s.AmountMax = ""
+
+	_, body := h.get(t, "/c/sess-min-only")
+	assert.NotContains(t, body, "amount_choice")
+	assert.Contains(t, body, "Minimum KES 3,000</p>")
+	assert.Regexp(t, `id="amount"[^>]* required`, body)
+}
+
+func TestHandlePay_OutOfRange_KeepsTheTypedAmount(t *testing.T) {
+	h := newHarness(t)
+	h.addPlanSession("sess-keep", false)
+
+	rec := h.postPay(t, "sess-keep", url.Values{
+		"method": {"mpesa"}, "phone": {"254712345678"}, "amount_choice": {"other"}, "amount": {"7000"},
+	})
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	body := plainSpaces(rec.Body.String())
+	assert.Contains(t, body, `value="7000" aria-invalid="true" aria-describedby="pay-error amount-bounds"`)
+	assert.Contains(t, body, `name="amount_choice" value="other" checked`)
+	assert.Contains(t, body, `id="pay-error"`)
+}
+
+func TestHandlePay_UGXFraction_SaysWholeAmount(t *testing.T) {
+	h := newHarness(t)
+	h.sessionRepo.sessions["sess-ugx-frac"] = &models.CheckoutSession{
+		Ref: "sess-ugx-frac", Name: "Shop", Currency: "UGX", Amount: "50000", AmountMin: "50000", AmountMax: "150000",
+		AmountOption: models.AmountOptionVariable, Status: models.SessionStatusPending,
+		ExpiresAt: fixedNow().Add(30 * time.Minute),
+	}
+
+	rec := h.postPay(t, "sess-ugx-frac", url.Values{
+		"method": {"mtn_momo"}, "phone": {"256772123456"}, "amount_choice": {"other"}, "amount": {"60000.50"},
+	})
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Enter a whole amount: this currency has no cents")
+	assert.Zero(t, h.payCli.promptCount)
+}
+
 func TestPayPage_PlanCard_EscapesLabel(t *testing.T) {
 	h := newHarness(t)
 	s := h.addPlanSession("sess-plan-xss", false)

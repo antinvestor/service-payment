@@ -15,7 +15,9 @@
 package handlers
 
 import (
+	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
@@ -37,8 +39,10 @@ type PlanView struct {
 	// NextAmount is the next instalment (amount_min) when known.
 	NextAmount Amount
 	NextDue    string
-	// GraceEnds is set while an instalment is overdue.
+	// GraceEnds is set while an instalment is overdue; GraceOver once
+	// that date has passed.
 	GraceEnds string
+	GraceOver bool
 	Schedule  []PlanEntryView
 }
 
@@ -69,7 +73,7 @@ type AmountBounds struct {
 const amountChoiceOther = "other"
 
 // planViewFor builds the plan card; nil when the session has no plan.
-func planViewFor(session *models.CheckoutSession, lang string) *PlanView {
+func planViewFor(session *models.CheckoutSession, lang string, now time.Time) *PlanView {
 	p := business.SessionProgress(session)
 	if p == nil {
 		return nil
@@ -91,8 +95,12 @@ func planViewFor(session *models.CheckoutSession, lang string) *PlanView {
 	total, totalOK := minorOf(p.Total, session.Currency)
 	if paidOK && totalOK && total > 0 {
 		const full = 100
-		v.Percent = int(min(paid*full/total, full))
+		// float64: paid*100 could overflow int64 for a huge total.
+		v.Percent = int(min(float64(paid)/float64(total)*full, full))
 		v.Balance = displayAmount(minorString(total-paid, session.Currency), session.Currency, lang)
+	}
+	if grace, err := time.Parse(time.RFC3339, p.GraceEndsAt); err == nil && now.After(grace) {
+		v.GraceOver = true
 	}
 	if session.AmountMin != "" {
 		v.NextAmount, _ = formatAmount(session.AmountMin, session.Currency, lang)
@@ -117,15 +125,34 @@ func amountBoundsFor(session *models.CheckoutSession, lang string) *AmountBounds
 	hi, hiOK := minorOf(session.AmountMax, session.Currency)
 	b.Choices = loOK && hiOK && lo < hi
 	b.Selected = amountChoiceOther
-	if cur, ok := minorOf(session.Amount, session.Currency); ok && b.Choices {
-		switch cur {
-		case lo:
-			b.Selected = business.AmountChoiceMin
-		case hi:
-			b.Selected = business.AmountChoiceMax
-		}
+	if !b.Choices {
+		return b
+	}
+	cur, ok := minorOf(session.Amount, session.Currency)
+	switch {
+	case !ok || cur == lo:
+		// No suggestion: the next instalment is the default.
+		b.Selected = business.AmountChoiceMin
+	case cur == hi:
+		b.Selected = business.AmountChoiceMax
 	}
 	return b
+}
+
+// keepPostedAmount puts the refused amount and choice back on the page so
+// the payer can correct them, and marks the field invalid.
+func keepPostedAmount(data *PageData, r *http.Request) {
+	const maxEcho = 40
+	data.AmountInvalid = true
+	if amount := strings.TrimSpace(r.FormValue("amount")); len(amount) <= maxEcho {
+		data.AmountValue = amount
+	}
+	if data.Bounds != nil && data.Bounds.Choices {
+		switch choice := r.FormValue("amount_choice"); choice {
+		case business.AmountChoiceMin, business.AmountChoiceMax, amountChoiceOther:
+			data.Bounds.Selected = choice
+		}
+	}
 }
 
 // displayAmount formats a decimal amount, showing "0" as zero.

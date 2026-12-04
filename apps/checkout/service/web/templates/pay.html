@@ -51,7 +51,7 @@
         {{- end}}
         <div class="field amount-field">
           <label for="amount">{{t .Lang "amount_label"}} <span class="label-aside">{{.Currency}}</span></label>
-          <input id="amount" name="amount" type="text" inputmode="{{if .WholeAmount}}numeric{{else}}decimal{{end}}" autocomplete="transaction-amount"{{if not .Bounds}} required{{end}} placeholder="0" pattern="{{if .WholeAmount}}[0-9]+{{else}}[0-9]+(\.[0-9]{1,2})?{{end}}"{{with .AmountValue}} value="{{.}}"{{end}}{{if .Bounds}} aria-describedby="amount-bounds"{{end}}>
+          <input id="amount" name="amount" type="text" inputmode="{{if .WholeAmount}}numeric{{else}}decimal{{end}}" autocomplete="transaction-amount"{{if not (and .Bounds .Bounds.Choices)}} required{{end}} placeholder="0" pattern="{{if .WholeAmount}}[0-9]+{{else}}[0-9]+(\.[0-9]{1,2})?{{end}}"{{with .AmountValue}} value="{{.}}"{{end}}{{if .AmountInvalid}} aria-invalid="true"{{end}}{{if .Bounds}} aria-describedby="{{if .AmountInvalid}}pay-error {{end}}amount-bounds"{{else if .AmountInvalid}} aria-describedby="pay-error"{{end}}>
           {{- with .Bounds}}
           <p class="field-hint amount-bounds" id="amount-bounds">{{if and .Min.Number .Max.Number}}{{fill (t $.Lang "amount_bounds") "min" .Min.String "max" .Max.String}}{{else if .Min.Number}}{{fill (t $.Lang "amount_min_only") "min" .Min.String}}{{else}}{{fill (t $.Lang "amount_max_only") "max" .Max.String}}{{end}}</p>
           {{- end}}
@@ -205,7 +205,7 @@
           {{- end}}
         </dl>
         {{- if $p.GraceEnds}}
-        <p class="plan-overdue">{{template "icon_alert"}}<span>{{fill (t $d.Lang "plan_overdue") "date" $p.GraceEnds}}</span></p>
+        <p class="plan-overdue">{{template "icon_alert"}}<span>{{if $p.GraceOver}}{{fill (t $d.Lang "plan_grace_over") "date" $p.GraceEnds}}{{else}}{{fill (t $d.Lang "plan_overdue") "date" $p.GraceEnds}}{{end}}</span></p>
         {{- end}}
         {{- if $p.Schedule}}
         <details class="plan-schedule">

@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -135,6 +136,15 @@ func (s *BoundsSuite) TestCreate_RefusesInvalidBounds() {
 		{"unknown schedule status", func(r *checkoutv1.CreateCheckoutSessionRequest) {
 			r.Progress.Schedule[0].Status = "late"
 		}},
+		{"schedule number beyond entries", func(r *checkoutv1.CreateCheckoutSessionRequest) {
+			r.Progress.Schedule[3].Number = 5
+		}},
+		{"duplicate schedule number", func(r *checkoutv1.CreateCheckoutSessionRequest) {
+			r.Progress.Schedule[1].Number = 1
+		}},
+		{"label longer than 40 characters", func(r *checkoutv1.CreateCheckoutSessionRequest) {
+			r.Progress.Label = strings.Repeat("a", 41)
+		}},
 	}
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := s.env(t, dep)
@@ -147,6 +157,18 @@ func (s *BoundsSuite) TestCreate_RefusesInvalidBounds() {
 				assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), err.Error())
 			})
 		}
+	})
+}
+
+// TestCreate_AccentedLabelCountsCharacters: the 40 limit is characters, not
+// bytes.
+func (s *BoundsSuite) TestCreate_AccentedLabelCountsCharacters() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		req := workedExample()
+		req.Progress.Label = strings.Repeat("é", 40)
+		_, err := e.rpc.CreateCheckoutSession(e.ctx, req)
+		require.NoError(t, err)
 	})
 }
 
@@ -188,7 +210,8 @@ func (s *BoundsSuite) TestPay_EnforcesBounds() {
 		{name: "UGX exact max", currency: "UGX", min: "50000", max: "150000", amount: "150000", wantUnits: 150000},
 		{name: "UGX below min", currency: "UGX", min: "50000", max: "150000", amount: "49999", wantErr: business.ErrAmountOutOfRange},
 		{name: "UGX above max", currency: "UGX", min: "50000", max: "150000", amount: "150001", wantErr: business.ErrAmountOutOfRange},
-		{name: "UGX fraction refused, not rounded into range", currency: "UGX", min: "50000", max: "150000", amount: "49999.50", wantErr: business.ErrAmountRequired},
+		{name: "UGX fraction refused, not rounded into range", currency: "UGX", min: "50000", max: "150000", amount: "49999.50", wantErr: business.ErrAmountPrecision},
+		{name: "huge amount refused, not wrapped into range", currency: "KES", min: "1500", max: "12000", amount: "4611686018427390904", wantErr: business.ErrAmountRequired},
 		{name: "min only", currency: "KES", min: "3000", amount: "99999", wantUnits: 99999},
 		{name: "max only, below", currency: "KES", max: "6000", amount: "1", wantUnits: 1},
 		{name: "max only, above", currency: "KES", max: "6000", amount: "6001", wantErr: business.ErrAmountOutOfRange},

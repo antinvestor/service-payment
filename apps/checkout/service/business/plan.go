@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
@@ -30,6 +31,10 @@ import (
 // ErrAmountOutOfRange is returned by Pay when a variable session's amount
 // falls outside its [amount_min, amount_max] bounds. No payment is started.
 var ErrAmountOutOfRange = errors.New("amount is outside the allowed range")
+
+// ErrAmountPrecision is returned by Pay for an amount finer than the
+// session currency allows (UGX 3000.50). It is an ErrAmountRequired.
+var ErrAmountPrecision = fmt.Errorf("%w: the currency takes whole amounts only", ErrAmountRequired)
 
 // ErrInvalidBounds is returned by CreateSession for unusable amount bounds
 // or plan progress.
@@ -152,7 +157,7 @@ func validateProgress(p *InstalmentProgress, currency string) error {
 	if p == nil {
 		return nil
 	}
-	if len(p.Label) > maxPlanLabelLen {
+	if utf8.RuneCountInString(p.Label) > maxPlanLabelLen {
 		return fmt.Errorf("%w: progress label longer than %d", ErrInvalidBounds, maxPlanLabelLen)
 	}
 	if p.Entries < 1 || p.Entries > maxPlanEntries || p.Entry < 1 || p.Entry > p.Entries {
@@ -179,7 +184,12 @@ func validateProgress(p *InstalmentProgress, currency string) error {
 			return fmt.Errorf("%w: progress paid exceeds total", ErrInvalidBounds)
 		}
 	}
+	seen := make(map[int]bool, len(p.Schedule))
 	for _, e := range p.Schedule {
+		if e.Number < 1 || e.Number > p.Entries || seen[e.Number] {
+			return fmt.Errorf("%w: schedule number %d", ErrInvalidBounds, e.Number)
+		}
+		seen[e.Number] = true
 		switch e.Status {
 		case InstalmentPaid, InstalmentPartPaid, InstalmentDue, InstalmentMissed, InstalmentUpcoming:
 		default:
@@ -242,6 +252,9 @@ func checkAmountBounds(session *models.CheckoutSession, amount string) error {
 		return nil
 	}
 	got, err := amountMinor(amount, session.Currency)
+	if errors.Is(err, collection.ErrFractionalAmount) {
+		return fmt.Errorf("%w: %w", ErrAmountPrecision, err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrAmountRequired, err)
 	}

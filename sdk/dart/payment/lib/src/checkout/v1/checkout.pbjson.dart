@@ -180,6 +180,30 @@ const CheckoutSession$json = {
     {'1': 'paid_route', '3': 17, '4': 1, '5': 9, '10': 'paidRoute'},
     {'1': 'paid_method_type', '3': 18, '4': 1, '5': 9, '10': 'paidMethodType'},
     {'1': 'paid_contact_id', '3': 19, '4': 1, '5': 9, '10': 'paidContactId'},
+    {
+      '1': 'amount_min',
+      '3': 20,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amountMin'
+    },
+    {
+      '1': 'amount_max',
+      '3': 21,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amountMax'
+    },
+    {
+      '1': 'progress',
+      '3': 22,
+      '4': 1,
+      '5': 11,
+      '6': '.checkout.v1.InstalmentProgress',
+      '10': 'progress'
+    },
   ],
   '3': [CheckoutSession_MetadataEntry$json],
 };
@@ -209,8 +233,11 @@ final $typed_data.Uint8List checkoutSessionDescriptor = $convert.base64Decode(
     'bF91cmwYDyABKAlSCWNhbmNlbFVybBIfCgtwYWlkX21ldGhvZBgQIAEoCVIKcGFpZE1ldGhvZB'
     'IdCgpwYWlkX3JvdXRlGBEgASgJUglwYWlkUm91dGUSKAoQcGFpZF9tZXRob2RfdHlwZRgSIAEo'
     'CVIOcGFpZE1ldGhvZFR5cGUSJgoPcGFpZF9jb250YWN0X2lkGBMgASgJUg1wYWlkQ29udGFjdE'
-    'lkGjsKDU1ldGFkYXRhRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZh'
-    'bHVlOgI4AQ==');
+    'lkEi8KCmFtb3VudF9taW4YFCABKAsyEC5jb21tb24udjEuTW9uZXlSCWFtb3VudE1pbhIvCgph'
+    'bW91bnRfbWF4GBUgASgLMhAuY29tbW9uLnYxLk1vbmV5UglhbW91bnRNYXgSOwoIcHJvZ3Jlc3'
+    'MYFiABKAsyHy5jaGVja291dC52MS5JbnN0YWxtZW50UHJvZ3Jlc3NSCHByb2dyZXNzGjsKDU1l'
+    'dGFkYXRhRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZhbHVlOgI4AQ'
+    '==');
 
 @$core.Deprecated('Use checkoutLinkDescriptor instead')
 const CheckoutLink$json = {
@@ -317,8 +344,44 @@ const CreateCheckoutSessionRequest$json = {
     },
     {'1': 'methods', '3': 9, '4': 3, '5': 9, '10': 'methods'},
     {'1': 'cancel_url', '3': 10, '4': 1, '5': 9, '8': {}, '10': 'cancelUrl'},
+    {
+      '1': 'alternatives',
+      '3': 11,
+      '4': 3,
+      '5': 11,
+      '6': '.checkout.v1.PaymentAlternative',
+      '8': {},
+      '10': 'alternatives'
+    },
+    {
+      '1': 'amount_min',
+      '3': 12,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'amountMin'
+    },
+    {
+      '1': 'amount_max',
+      '3': 13,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'amountMax'
+    },
+    {
+      '1': 'progress',
+      '3': 14,
+      '4': 1,
+      '5': 11,
+      '6': '.checkout.v1.InstalmentProgress',
+      '10': 'progress'
+    },
   ],
   '3': [CreateCheckoutSessionRequest_MetadataEntry$json],
+  '7': {},
 };
 
 @$core.Deprecated('Use createCheckoutSessionRequestDescriptor instead')
@@ -341,9 +404,127 @@ final $typed_data.Uint8List createCheckoutSessionRequestDescriptor = $convert.ba
     'V0LnYxLkNyZWF0ZUNoZWNrb3V0U2Vzc2lvblJlcXVlc3QuTWV0YWRhdGFFbnRyeVIIbWV0YWRh'
     'dGESJwoKcmV0dXJuX3VybBgHIAEoCUIIukgFcgOIAQFSCXJldHVyblVybBIvCgVwYXllchgIIA'
     'EoCzIZLmNoZWNrb3V0LnYxLlBheWVyUHJlZmlsbFIFcGF5ZXISGAoHbWV0aG9kcxgJIAMoCVIH'
-    'bWV0aG9kcxIqCgpjYW5jZWxfdXJsGAogASgJQgu6SAjYAQFyA4gBAVIJY2FuY2VsVXJsGjsKDU'
-    '1ldGFkYXRhRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZhbHVlOgI4'
-    'AQ==');
+    'bWV0aG9kcxIqCgpjYW5jZWxfdXJsGAogASgJQgu6SAjYAQFyA4gBAVIJY2FuY2VsVXJsEk0KDG'
+    'FsdGVybmF0aXZlcxgLIAMoCzIfLmNoZWNrb3V0LnYxLlBheW1lbnRBbHRlcm5hdGl2ZUIIukgF'
+    'kgECEAVSDGFsdGVybmF0aXZlcxKpAQoKYW1vdW50X21pbhgMIAEoCzIQLmNvbW1vbi52MS5Nb2'
+    '5leUJ4ukh1ugFyChxjaGVja291dC5hbW91bnRfbWluX3Bvc2l0aXZlEhthbW91bnRfbWluIG11'
+    'c3QgYmUgcG9zaXRpdmUaNXRoaXMudW5pdHMgPiAwIHx8ICh0aGlzLnVuaXRzID09IDAgJiYgdG'
+    'hpcy5uYW5vcyA+IDApUglhbW91bnRNaW4SqQEKCmFtb3VudF9tYXgYDSABKAsyEC5jb21tb24u'
+    'djEuTW9uZXlCeLpIdboBcgocY2hlY2tvdXQuYW1vdW50X21heF9wb3NpdGl2ZRIbYW1vdW50X2'
+    '1heCBtdXN0IGJlIHBvc2l0aXZlGjV0aGlzLnVuaXRzID4gMCB8fCAodGhpcy51bml0cyA9PSAw'
+    'ICYmIHRoaXMubmFub3MgPiAwKVIJYW1vdW50TWF4EjsKCHByb2dyZXNzGA4gASgLMh8uY2hlY2'
+    'tvdXQudjEuSW5zdGFsbWVudFByb2dyZXNzUghwcm9ncmVzcxo7Cg1NZXRhZGF0YUVudHJ5EhAK'
+    'A2tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE6pQS6SKEEGq4BCh9jaG'
+    'Vja291dC5hbW91bnRfYm91bmRzX3ZhcmlhYmxlEjphbW91bnRfbWluIGFuZCBhbW91bnRfbWF4'
+    'IGFyZSBmb3IgdmFyaWFibGUtYW1vdW50IHNlc3Npb25zGk8oaGFzKHRoaXMuYW1vdW50X21pbi'
+    'kgfHwgaGFzKHRoaXMuYW1vdW50X21heCkpID8gdGhpcy5hbW91bnRfb3B0aW9uID09IDEgOiB0'
+    'cnVlGu0CChxjaGVja291dC5hbW91bnRfYm91bmRzX29yZGVyEjthbW91bnRfbWluIG11c3Qgbm'
+    '90IGV4Y2VlZCBhbW91bnRfbWF4LCBpbiB0aGUgc2FtZSBjdXJyZW5jeRqPAmhhcyh0aGlzLmFt'
+    'b3VudF9taW4pICYmIGhhcyh0aGlzLmFtb3VudF9tYXgpID8gKHRoaXMuYW1vdW50X21pbi5jdX'
+    'JyZW5jeV9jb2RlID09IHRoaXMuYW1vdW50X21heC5jdXJyZW5jeV9jb2RlICYmICh0aGlzLmFt'
+    'b3VudF9taW4udW5pdHMgPCB0aGlzLmFtb3VudF9tYXgudW5pdHMgfHwgKHRoaXMuYW1vdW50X2'
+    '1pbi51bml0cyA9PSB0aGlzLmFtb3VudF9tYXgudW5pdHMgJiYgdGhpcy5hbW91bnRfbWluLm5h'
+    'bm9zIDw9IHRoaXMuYW1vdW50X21heC5uYW5vcykpKSA6IHRydWU=');
+
+@$core.Deprecated('Use instalmentProgressDescriptor instead')
+const InstalmentProgress$json = {
+  '1': 'InstalmentProgress',
+  '2': [
+    {'1': 'label', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'label'},
+    {'1': 'entry', '3': 2, '4': 1, '5': 5, '8': {}, '10': 'entry'},
+    {'1': 'entries', '3': 3, '4': 1, '5': 5, '8': {}, '10': 'entries'},
+    {
+      '1': 'paid',
+      '3': 4,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'paid'
+    },
+    {
+      '1': 'total',
+      '3': 5,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '8': {},
+      '10': 'total'
+    },
+    {'1': 'next_due_at', '3': 6, '4': 1, '5': 9, '8': {}, '10': 'nextDueAt'},
+    {
+      '1': 'grace_ends_at',
+      '3': 7,
+      '4': 1,
+      '5': 9,
+      '8': {},
+      '10': 'graceEndsAt'
+    },
+    {
+      '1': 'schedule',
+      '3': 8,
+      '4': 3,
+      '5': 11,
+      '6': '.checkout.v1.InstalmentProgressEntry',
+      '8': {},
+      '10': 'schedule'
+    },
+  ],
+  '7': {},
+};
+
+/// Descriptor for `InstalmentProgress`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List instalmentProgressDescriptor = $convert.base64Decode(
+    'ChJJbnN0YWxtZW50UHJvZ3Jlc3MSHQoFbGFiZWwYASABKAlCB7pIBHICGChSBWxhYmVsEh8KBW'
+    'VudHJ5GAIgASgFQgm6SAYaBBg0KAFSBWVudHJ5EiMKB2VudHJpZXMYAyABKAVCCbpIBhoEGDQo'
+    'AVIHZW50cmllcxIsCgRwYWlkGAQgASgLMhAuY29tbW9uLnYxLk1vbmV5Qga6SAPIAQFSBHBhaW'
+    'QSLgoFdG90YWwYBSABKAsyEC5jb21tb24udjEuTW9uZXlCBrpIA8gBAVIFdG90YWwSJwoLbmV4'
+    'dF9kdWVfYXQYBiABKAlCB7pIBHICGChSCW5leHREdWVBdBIrCg1ncmFjZV9lbmRzX2F0GAcgAS'
+    'gJQge6SARyAhgoUgtncmFjZUVuZHNBdBJKCghzY2hlZHVsZRgIIAMoCzIkLmNoZWNrb3V0LnYx'
+    'Lkluc3RhbG1lbnRQcm9ncmVzc0VudHJ5Qgi6SAWSAQIQNFIIc2NoZWR1bGU6arpIZxplCihpbn'
+    'N0YWxtZW50X3Byb2dyZXNzLmVudHJ5X3dpdGhpbl9lbnRyaWVzEh1lbnRyeSBtdXN0IG5vdCBl'
+    'eGNlZWQgZW50cmllcxoadGhpcy5lbnRyeSA8PSB0aGlzLmVudHJpZXM=');
+
+@$core.Deprecated('Use instalmentProgressEntryDescriptor instead')
+const InstalmentProgressEntry$json = {
+  '1': 'InstalmentProgressEntry',
+  '2': [
+    {'1': 'number', '3': 1, '4': 1, '5': 5, '10': 'number'},
+    {'1': 'due_at', '3': 2, '4': 1, '5': 9, '8': {}, '10': 'dueAt'},
+    {
+      '1': 'amount',
+      '3': 3,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amount'
+    },
+    {'1': 'status', '3': 4, '4': 1, '5': 9, '8': {}, '10': 'status'},
+  ],
+};
+
+/// Descriptor for `InstalmentProgressEntry`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List instalmentProgressEntryDescriptor = $convert.base64Decode(
+    'ChdJbnN0YWxtZW50UHJvZ3Jlc3NFbnRyeRIWCgZudW1iZXIYASABKAVSBm51bWJlchIeCgZkdW'
+    'VfYXQYAiABKAlCB7pIBHICGChSBWR1ZUF0EigKBmFtb3VudBgDIAEoCzIQLmNvbW1vbi52MS5N'
+    'b25leVIGYW1vdW50EkUKBnN0YXR1cxgEIAEoCUItukgqcihSBHBhaWRSCXBhcnRfcGFpZFIDZH'
+    'VlUgZtaXNzZWRSCHVwY29taW5nUgZzdGF0dXM=');
+
+@$core.Deprecated('Use paymentAlternativeDescriptor instead')
+const PaymentAlternative$json = {
+  '1': 'PaymentAlternative',
+  '2': [
+    {'1': 'method_type', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'methodType'},
+    {'1': 'label', '3': 2, '4': 1, '5': 9, '8': {}, '10': 'label'},
+    {'1': 'url', '3': 3, '4': 1, '5': 9, '8': {}, '10': 'url'},
+  ],
+};
+
+/// Descriptor for `PaymentAlternative`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List paymentAlternativeDescriptor = $convert.base64Decode(
+    'ChJQYXltZW50QWx0ZXJuYXRpdmUSKgoLbWV0aG9kX3R5cGUYASABKAlCCbpIBnIEEAEYIFIKbW'
+    'V0aG9kVHlwZRIdCgVsYWJlbBgCIAEoCUIHukgEcgIYUFIFbGFiZWwSGgoDdXJsGAMgASgJQgi6'
+    'SAVyA4gBAVIDdXJs');
 
 @$core.Deprecated('Use createCheckoutSessionResponseDescriptor instead')
 const CreateCheckoutSessionResponse$json = {
@@ -400,6 +581,41 @@ final $typed_data.Uint8List getCheckoutSessionResponseDescriptor =
     $convert.base64Decode(
         'ChpHZXRDaGVja291dFNlc3Npb25SZXNwb25zZRIwCgRkYXRhGAEgASgLMhwuY2hlY2tvdXQudj'
         'EuQ2hlY2tvdXRTZXNzaW9uUgRkYXRh');
+
+@$core.Deprecated('Use cancelCheckoutSessionRequestDescriptor instead')
+const CancelCheckoutSessionRequest$json = {
+  '1': 'CancelCheckoutSessionRequest',
+  '2': [
+    {'1': 'ref', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'ref'},
+  ],
+};
+
+/// Descriptor for `CancelCheckoutSessionRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List cancelCheckoutSessionRequestDescriptor =
+    $convert.base64Decode(
+        'ChxDYW5jZWxDaGVja291dFNlc3Npb25SZXF1ZXN0EhsKA3JlZhgBIAEoCUIJukgGcgQQCBhAUg'
+        'NyZWY=');
+
+@$core.Deprecated('Use cancelCheckoutSessionResponseDescriptor instead')
+const CancelCheckoutSessionResponse$json = {
+  '1': 'CancelCheckoutSessionResponse',
+  '2': [
+    {
+      '1': 'data',
+      '3': 1,
+      '4': 1,
+      '5': 11,
+      '6': '.checkout.v1.CheckoutSession',
+      '10': 'data'
+    },
+  ],
+};
+
+/// Descriptor for `CancelCheckoutSessionResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List cancelCheckoutSessionResponseDescriptor =
+    $convert.base64Decode(
+        'Ch1DYW5jZWxDaGVja291dFNlc3Npb25SZXNwb25zZRIwCgRkYXRhGAEgASgLMhwuY2hlY2tvdX'
+        'QudjEuQ2hlY2tvdXRTZXNzaW9uUgRkYXRh');
 
 @$core.Deprecated('Use createCheckoutLinkRequestDescriptor instead')
 const CreateCheckoutLinkRequest$json = {
@@ -561,6 +777,12 @@ const $core.Map<$core.String, $core.dynamic> CheckoutServiceBase$json = {
       '4': {'34': 1},
     },
     {
+      '1': 'CancelCheckoutSession',
+      '2': '.checkout.v1.CancelCheckoutSessionRequest',
+      '3': '.checkout.v1.CancelCheckoutSessionResponse',
+      '4': {'34': 2},
+    },
+    {
       '1': 'ListPaymentMethods',
       '2': '.checkout.v1.ListPaymentMethodsRequest',
       '3': '.checkout.v1.ListPaymentMethodsResponse',
@@ -586,6 +808,9 @@ const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
       CreateCheckoutSessionRequest_MetadataEntry$json,
   '.checkout.v1.PayerPrefill': PayerPrefill$json,
   '.checkout.v1.PayerContact': PayerContact$json,
+  '.checkout.v1.PaymentAlternative': PaymentAlternative$json,
+  '.checkout.v1.InstalmentProgress': InstalmentProgress$json,
+  '.checkout.v1.InstalmentProgressEntry': InstalmentProgressEntry$json,
   '.checkout.v1.CreateCheckoutSessionResponse':
       CreateCheckoutSessionResponse$json,
   '.checkout.v1.CheckoutSession': CheckoutSession$json,
@@ -593,6 +818,10 @@ const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
       CheckoutSession_MetadataEntry$json,
   '.checkout.v1.GetCheckoutSessionRequest': GetCheckoutSessionRequest$json,
   '.checkout.v1.GetCheckoutSessionResponse': GetCheckoutSessionResponse$json,
+  '.checkout.v1.CancelCheckoutSessionRequest':
+      CancelCheckoutSessionRequest$json,
+  '.checkout.v1.CancelCheckoutSessionResponse':
+      CancelCheckoutSessionResponse$json,
   '.checkout.v1.ListPaymentMethodsRequest': ListPaymentMethodsRequest$json,
   '.checkout.v1.ListPaymentMethodsRequest.MetadataEntry':
       ListPaymentMethodsRequest_MetadataEntry$json,
@@ -613,12 +842,15 @@ final $typed_data.Uint8List checkoutServiceDescriptor = $convert.base64Decode(
     'a291dFNlc3Npb25SZXNwb25zZSIdgrUYGQoXY2hlY2tvdXRfc2Vzc2lvbl9jcmVhdGUShQEKEk'
     'dldENoZWNrb3V0U2Vzc2lvbhImLmNoZWNrb3V0LnYxLkdldENoZWNrb3V0U2Vzc2lvblJlcXVl'
     'c3QaJy5jaGVja291dC52MS5HZXRDaGVja291dFNlc3Npb25SZXNwb25zZSIekAIBgrUYFwoVY2'
-    'hlY2tvdXRfc2Vzc2lvbl92aWV3EoUBChJMaXN0UGF5bWVudE1ldGhvZHMSJi5jaGVja291dC52'
-    'MS5MaXN0UGF5bWVudE1ldGhvZHNSZXF1ZXN0GicuY2hlY2tvdXQudjEuTGlzdFBheW1lbnRNZX'
-    'Rob2RzUmVzcG9uc2UiHpACAYK1GBcKFWNoZWNrb3V0X3Nlc3Npb25fdmlldxKBAQoSQ3JlYXRl'
-    'Q2hlY2tvdXRMaW5rEiYuY2hlY2tvdXQudjEuQ3JlYXRlQ2hlY2tvdXRMaW5rUmVxdWVzdBonLm'
-    'NoZWNrb3V0LnYxLkNyZWF0ZUNoZWNrb3V0TGlua1Jlc3BvbnNlIhqCtRgWChRjaGVja291dF9s'
-    'aW5rX2NyZWF0ZRqnAYK1GKIBChBzZXJ2aWNlX2NoZWNrb3V0EhdjaGVja291dF9zZXNzaW9uX2'
-    'NyZWF0ZRIVY2hlY2tvdXRfc2Vzc2lvbl92aWV3EhRjaGVja291dF9saW5rX2NyZWF0ZRpICAES'
-    'F2NoZWNrb3V0X3Nlc3Npb25fY3JlYXRlEhVjaGVja291dF9zZXNzaW9uX3ZpZXcSFGNoZWNrb3'
-    'V0X2xpbmtfY3JlYXRl');
+    'hlY2tvdXRfc2Vzc2lvbl92aWV3EpABChVDYW5jZWxDaGVja291dFNlc3Npb24SKS5jaGVja291'
+    'dC52MS5DYW5jZWxDaGVja291dFNlc3Npb25SZXF1ZXN0GiouY2hlY2tvdXQudjEuQ2FuY2VsQ2'
+    'hlY2tvdXRTZXNzaW9uUmVzcG9uc2UiIJACAoK1GBkKF2NoZWNrb3V0X3Nlc3Npb25fY2FuY2Vs'
+    'EoUBChJMaXN0UGF5bWVudE1ldGhvZHMSJi5jaGVja291dC52MS5MaXN0UGF5bWVudE1ldGhvZH'
+    'NSZXF1ZXN0GicuY2hlY2tvdXQudjEuTGlzdFBheW1lbnRNZXRob2RzUmVzcG9uc2UiHpACAYK1'
+    'GBcKFWNoZWNrb3V0X3Nlc3Npb25fdmlldxKBAQoSQ3JlYXRlQ2hlY2tvdXRMaW5rEiYuY2hlY2'
+    'tvdXQudjEuQ3JlYXRlQ2hlY2tvdXRMaW5rUmVxdWVzdBonLmNoZWNrb3V0LnYxLkNyZWF0ZUNo'
+    'ZWNrb3V0TGlua1Jlc3BvbnNlIhqCtRgWChRjaGVja291dF9saW5rX2NyZWF0ZRrZAYK1GNQBCh'
+    'BzZXJ2aWNlX2NoZWNrb3V0EhdjaGVja291dF9zZXNzaW9uX2NyZWF0ZRIVY2hlY2tvdXRfc2Vz'
+    'c2lvbl92aWV3EhRjaGVja291dF9saW5rX2NyZWF0ZRIXY2hlY2tvdXRfc2Vzc2lvbl9jYW5jZW'
+    'waYQgBEhdjaGVja291dF9zZXNzaW9uX2NyZWF0ZRIVY2hlY2tvdXRfc2Vzc2lvbl92aWV3EhRj'
+    'aGVja291dF9saW5rX2NyZWF0ZRIXY2hlY2tvdXRfc2Vzc2lvbl9jYW5jZWw=');

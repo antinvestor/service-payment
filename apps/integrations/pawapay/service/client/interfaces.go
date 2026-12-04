@@ -19,6 +19,8 @@ import "context"
 // PawapayClient defines the interface for pawaPay Merchant API v2 operations.
 // See https://docs.pawapay.io/v2/api-reference for the full specification.
 type PawapayClient interface {
+	StatementClient
+
 	// InitiateDeposit requests a payment from a customer's mobile money wallet (collection).
 	InitiateDeposit(ctx context.Context, creds *Credentials, req *DepositRequest) (*DepositInitiationResponse, error)
 

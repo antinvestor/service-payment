@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -27,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
@@ -65,6 +67,9 @@ func main() {
 	if _, err = client.ParseMarkets(cfg.AllowedMarkets); err != nil {
 		logger.WithError(err).Fatal("invalid PAWAPAY_ALLOWED_MARKETS")
 	}
+	if _, err = statement.ParseWallets(cfg.StatementWallets); err != nil {
+		logger.WithError(err).Fatal("invalid PAWAPAY_STATEMENT_WALLETS")
+	}
 
 	pawapayCli := client.NewClient()
 	credsResolver := credentials.NewResolver(settingsCli, &cfg)
@@ -82,6 +87,9 @@ func main() {
 	}
 
 	svc.Init(ctx, serviceOptions...)
+
+	reporter := statement.NewReporter(pawapayCli, credsResolver, paymentCli, &cfg, nil)
+	go runStatementPull(ctx, time.Duration(cfg.StatementIntervalSeconds)*time.Second, reporter, svc.WorkManager())
 
 	logger.Info("Initiating pawaPay integration server operations")
 	err = svc.Run(ctx, "")

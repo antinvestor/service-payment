@@ -1,0 +1,9 @@
+Type,Amount,Transaction ID,Metadata,MSISDN,Creation date,Balance,Reason,MNO,Extra column
+Deposit pawaPay fees,"1,234,567.89",aaaaaaaa-0000-4000-8000-000000000001,"[{""paymentId"":""prompt-2""},{""entityType"":""prompt""},{""tenantId"":""ten-2"",""isPII"":false}]",233240000000,2026-12-03 10:00:00,"5,000.00",,MTN_MOMO_GHA,x
+Deposit pass through fees,2.50,bbbbbbbb-0000-4000-8000-000000000002,not json at all,233240000000,2026-12-03 10:00:00,,,MTN_MOMO_GHA,x
+Settlement to bank,"50,000.00",cccccccc-0000-4000-8000-000000000003,,0123456789,2026-12-03 12:30:00,"1,000.00",Withdrawal,,x
+Cashback,5.00,dddddddd-0000-4000-8000-000000000004,"{""foo"":1}",,2026-12-03 13:00:00,,,,x
+Deposit,abc,eeeeeeee-0000-4000-8000-000000000005,,,2026-12-03 14:00:00,,,,x
+Deposit,1.00,,,,2026-12-03 14:00:00,,,,x
+,,,,,,,,,
+

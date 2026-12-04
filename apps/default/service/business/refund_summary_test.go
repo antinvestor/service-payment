@@ -20,6 +20,7 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -162,4 +163,39 @@ func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
 	s.Equal("USD", byID["refund_1"][collection.ExtraRefundCurrency])
 	s.Equal(collection.RefundReasonRefund, byID["refund_1"][collection.ExtraRefundReason])
 	s.Equal("6.00", byID["refund_2"][collection.ExtraRefundAmount])
+}
+
+// TestStatusOfAPromptWithNoAmountOrCurrency: a prompt saved without an
+// amount adds no prompt_amount, and one without a currency adds no
+// prompt_currency; the rest of the status is unchanged.
+func (s *paymentTenancySuite) TestStatusOfAPromptWithNoAmountOrCurrency() {
+	f := s.fixture()
+	owner := userCaller(f.ctx, tenantA, partitionA)
+	status := func(promptID string) map[string]any {
+		extras, err := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+		s.Require().NoError(err)
+		resp, err := f.pb.Status(owner, &commonv1.StatusRequest{Id: promptID, Extras: extras})
+		s.Require().NoError(err)
+		return resp.GetExtras().AsMap()
+	}
+	newPrompt := func(amount *decimalx.Decimal, extra data.JSONMap) string {
+		p := &models.Prompt{SourceID: "payer-1", RecipientID: "payer-1", Amount: amount, Route: "fincra",
+			AccountID: f.prompt.AccountID, Extra: extra}
+		p.ID = util.IDString()
+		s.Require().NoError(f.pb.promptRepo.Create(owner, p))
+		s.Require().NoError(f.pb.statusRepo.Create(owner, &models.Status{
+			EntityID: p.ID, EntityType: "prompt",
+			State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_IN_PROCESS.Number()),
+		}))
+		return p.ID
+	}
+
+	got := status(newPrompt(nil, data.JSONMap{"currency": "USD"}))
+	s.NotContains(got, collection.ExtraPromptAmount, "no amount, no prompt_amount")
+	s.NotContains(got, collection.ExtraPromptCurrency, "nor a currency without an amount")
+
+	seven := decimalx.NewFromInt64(7)
+	got = status(newPrompt(&seven, data.JSONMap{}))
+	s.Equal("7", got[collection.ExtraPromptAmount])
+	s.NotContains(got, collection.ExtraPromptCurrency, "no currency on the prompt, no prompt_currency")
 }

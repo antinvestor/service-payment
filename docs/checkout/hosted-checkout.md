@@ -121,6 +121,47 @@ start — for its window plus 30 s for the operator's answer, never longer than
 Adding a provider whose JS runs on the page: add its adapter file and its
 origins to `providerCSP` (`handlers/security.go`). Nothing else changes.
 
+## Payment plans (layaway)
+
+A variable-amount session can carry `amount_min`, `amount_max` and
+`progress` (`InstalmentProgress`) on `CreateCheckoutSession`
+([layaway design](../layaway.md) §3.2, §5.1). `GetCheckoutSession` echoes
+all three.
+
+- **Bounds.** Variable sessions only. Each bound is in the session currency
+  (the amount's, else the bounds'), with no more precision than the
+  currency has; `amount_min <= amount_max`; a suggested `amount` must lie
+  within them. Anything else is `InvalidArgument`.
+- **Checked on Pay, before any prompt.** Amounts are compared in the
+  currency's minor units. An amount outside the bounds is refused with
+  `ErrAmountOutOfRange` (metric reason `amount_out_of_range`); a fraction
+  the currency does not have (UGX 3000.50) is refused as an invalid amount,
+  never rounded into range. Neither counts as an attempt. Fixed sessions
+  and sessions without bounds are unchanged.
+- **The page.** When `progress` is set, a plan card sits above the amount:
+  the label, "Paying instalment 3 of 4", "KES 6,000 of 12,000 paid" with a
+  `<progress>` bar, the balance, the next instalment and its due date (or
+  "Overdue — pay by … to keep your plan" while `grace_ends_at` is set), and
+  the schedule in a `<details>` list (paid ✓, part paid, due, missed,
+  upcoming). The amount field is pre-filled with the suggestion and shows
+  "Minimum … · Maximum …". With both bounds, three choices sit above it:
+  "Next instalment" (`amount_min`), "Pay it all" (`amount_max`) and
+  "Another amount". They are radios posted as `amount_choice`, so they work
+  without JavaScript (a chosen bound wins over the typed amount); with
+  JavaScript a choice fills the field and typing a different amount picks
+  "Another amount". UGX and other zero-decimal currencies take whole
+  numbers only.
+
+| Phone, light | Phone, dark |
+|---|---|
+| ![Plan, phone, light](screenshots/layaway-plan-phone-light.png) | ![Plan, phone, dark](screenshots/layaway-plan-phone-dark.png) |
+
+![Plan, desktop, light](screenshots/layaway-plan-desktop-light.png)
+
+![Plan, desktop, dark](screenshots/layaway-plan-desktop-dark.png)
+
+Overdue, in grace: [phone, light](screenshots/layaway-overdue-phone-light.png).
+
 ## Content-Security-Policy
 
 `CHECKOUT_CSP_MODE` = `enforce` (default), `report-only` or `off`.
@@ -152,7 +193,8 @@ for provider field libraries that style the elements they inject, and
   resume after reload, reduced motion; approve on your phone (help after
   20 s announced once, countdown to confirming, expired prompt sent again to
   success, declined with the ways forward, countdown resumed after reload,
-  operator from a network code, a still phone with reduced motion);
+  operator from a network code, a still phone with reduced motion); the
+  layaway plan card and its quick choices;
   screenshots of every state at 390 px and 1280 px, light and dark
   (`SCREENSHOT_DIR`). Seeded sessions take `?reset` to restart their clock.
 

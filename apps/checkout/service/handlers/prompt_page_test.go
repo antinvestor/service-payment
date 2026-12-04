@@ -55,6 +55,14 @@ func (h *testHarness) addPhonePrompt(ref string, sentAgo time.Duration) *models.
 	return s
 }
 
+// newHarnessWithMethods is newHarness serving a CHECKOUT_METHODS catalog.
+func newHarnessWithMethods(t *testing.T, methodsJSON string) *testHarness {
+	t.Helper()
+	reg, err := business.ParseMethodRegistry(methodsJSON)
+	require.NoError(t, err)
+	return newHarnessWith(t, reg)
+}
+
 func getPage(t *testing.T, h *testHarness, target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, target, nil)

@@ -213,6 +213,9 @@ func (s *postingSuite) startPaymentCore(
 		events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
 		events.NewLedgerDeposit(poster, metrics.NewMetrics()),
 		events.NewLedgerRefund(poster, metrics.NewMetrics()),
+		events.NewLedgerFee(poster, metrics.NewMetrics()),
+		events.NewLedgerPayout(poster, metrics.NewMetrics()),
+		events.NewLedgerSettlement(poster, metrics.NewMetrics()),
 	))
 	s.Require().NoError(svc.Run(ctx, ""))
 

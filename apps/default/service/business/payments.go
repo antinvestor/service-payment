@@ -600,6 +600,10 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
+	if err = checkLedgerOnlyEntity(ctx, req, entityType, extras); err != nil {
+		logger.WithError(err).WithField("entity_type", entityType).Warn("status update refused")
+		return nil, err
+	}
 	owner, err := pb.requireStatusEntity(ctx, req.GetId(), entityType)
 	if err != nil {
 		logger.WithError(err).WithField("entity_type", entityType).Warn("status update for no record in the caller's tenancy")
@@ -621,6 +625,14 @@ func (pb *paymentBusiness) StatusUpdate(
 	if latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil && latest != nil &&
 		isTerminal(commonv1.STATUS(latest.Status)) {
 		switch {
+		case feeReport(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
+			// A fee reported after the success (a provider statement, or the
+			// webhook after the worker's answer). It is saved as a fee status
+			// so the success's own row and extras stay as they are.
+			if err = checkFeeReport(req, entityType, extras); err != nil {
+				return nil, err
+			}
+			return latest.ToAPI(), pb.recordFeeReport(ctx, req, entityType, owner, latest, extras)
 		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
 			logger.WithField("entity_type", entityType).
 				Warn("prompt reported successful after it failed; recording the late success")
@@ -655,6 +667,147 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// feeReport reports a fee carried by a success reported again on a settled
+// successful prompt or payment.
+func feeReport(entityType string, settled, update commonv1.STATUS, extras data.JSONMap) bool {
+	return (entityType == entityTypePrompt || entityType == entityTypePayment) &&
+		settled == commonv1.STATUS_SUCCESSFUL && update == commonv1.STATUS_SUCCESSFUL &&
+		extras.GetString(collection.ExtraRefundID) == "" && hasExtra(extras, collection.ExtraFeeAmount)
+}
+
+// hasExtra reports an extra that is set and, when a string, not blank.
+func hasExtra(extras data.JSONMap, key string) bool {
+	switch v := extras[key].(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	default:
+		return true
+	}
+}
+
+// recordFeeReport saves a later fee report as a status of entity type fee
+// (collection.EntityTypeFee) in the record owner's tenancy; saving it
+// posts the fee.
+func (pb *paymentBusiness) recordFeeReport(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
+	owner *data.BaseModel, latest *models.Status, extras data.JSONMap,
+) error {
+	known, err := pb.feeAlreadyRecorded(ctx, req, entityType, latest, extras)
+	if err != nil {
+		return err
+	}
+	if known {
+		// A statement pulled again, a webhook after the worker: one row per fee.
+		return nil
+	}
+	fee := data.JSONMap{}
+	for k, v := range extras {
+		fee[k] = v
+	}
+	fee["entity_type"] = collection.EntityTypeFee
+	fee[collection.ExtraFeeOf] = entityType
+	status := &models.Status{
+		EntityID:   req.GetId(),
+		EntityType: collection.EntityTypeFee,
+		State:      int32(req.GetState()),
+		Status:     int32(req.GetStatus()),
+		Extra:      fee,
+	}
+	status.GenID(ctx)
+	if owner != nil {
+		status.TenantID, status.PartitionID, status.AccessID = owner.TenantID, owner.PartitionID, owner.AccessID
+	}
+	if err := pb.eventMan.Emit(ctx, events.EventNameStatusSave, status); err != nil {
+		return fmt.Errorf("record fee report of %s %s: %w", entityType, req.GetId(), err)
+	}
+	util.Log(ctx).WithField("entity_id", req.GetId()).WithField("entity_type", entityType).
+		Info("fee reported after settlement; recorded for the ledger")
+	return nil
+}
+
+// feeAlreadyRecorded reports whether the success itself or an earlier fee
+// report already holds this fee (same fee id and amount). Fee rows are saved
+// through an event, so two reports racing within that latency can both add
+// a row; the ledger posting is keyed per fee, so the books are unaffected.
+func (pb *paymentBusiness) feeAlreadyRecorded(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
+	latest *models.Status, extras data.JSONMap,
+) (bool, error) {
+	incoming, ok := events.FeeOf(&models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}, "")
+	if !ok {
+		return false, nil
+	}
+	same := func(st *models.Status) bool {
+		held, found := events.FeeOf(st, "")
+		return found && held.FeeID == incoming.FeeID && held.Amount.Equal(incoming.Amount) &&
+			strings.EqualFold(held.Currency, incoming.Currency)
+	}
+	if latest != nil && same(latest) {
+		return true, nil
+	}
+	reports, err := pb.statusRepo.ListByEntity(ctx, req.GetId(), collection.EntityTypeFee)
+	if err != nil {
+		return false, fmt.Errorf("fee reports of %s %s: %w", entityType, req.GetId(), err)
+	}
+	for _, st := range reports {
+		if st.Extra.GetString(collection.ExtraFeeOf) == entityType && same(st) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkLedgerOnlyEntity refuses status updates the core keeps for itself or
+// for integrations: a fee status is only ever written by the core, and a
+// settlement moves money into the bank account of the partition it names,
+// so only an internal service account naming that partition may report one.
+func checkLedgerOnlyEntity(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap,
+) error {
+	switch entityType {
+	case collection.EntityTypeFee:
+		return connect.NewError(connect.CodeInvalidArgument, "fee statuses are recorded by the payment service only")
+	case collection.EntityTypeSettlement:
+		claims := security.ClaimsFromContext(ctx)
+		if claims == nil || !claims.IsInternalSystem() {
+			return connect.NewError(connect.CodePermissionDenied, "only an integration service account may report a settlement")
+		}
+		if util.GetTenancy(ctx) == nil || claims.GetPartitionID() == "" {
+			return connect.NewError(connect.CodeInvalidArgument, "a settlement must name the partition it settles")
+		}
+		// Refused now, not dropped later: once recorded as settled, a
+		// corrected resend under the same id would be ignored.
+		report := &models.Status{
+			EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+		}
+		if settlement, ok := events.SettlementOf(report); ok {
+			if err := settlement.Validate(); err != nil {
+				return connect.NewError(connect.CodeInvalidArgument, err.Error())
+			}
+		}
+	}
+	return nil
+}
+
+// checkFeeReport refuses a later fee report the ledger could never post.
+func checkFeeReport(req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap) error {
+	report := &models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}
+	fee, ok := events.FeeOf(report, "")
+	if !ok {
+		return connect.NewError(connect.CodeInvalidArgument, "a fee report needs fee_amount and no refund_id without fee_id")
+	}
+	if err := fee.Validate(); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	return nil
 }
 
 // lateSuccess reports a prompt reported successful after it had failed:

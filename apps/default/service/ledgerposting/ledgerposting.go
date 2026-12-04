@@ -17,8 +17,12 @@
 // Received money is recorded as a receipt in its partition's system ledgers
 // (pkg/ledgerchart):
 //
-//	DR operator: the float a mobile operator holds    (pay_assets)
+//	DR clr_<provider>: the money that provider holds  (pay_assets)
 //	CR suspense: deposits not yet matched to a member (pay_liabilities)
+//
+// Fees, payouts and settlements to the bank draw the clearing account down
+// (fee.go, payout.go, settlement.go); docs/ledger-money-movement.md is the
+// chart and the contract.
 //
 // The accounts are opened on first use, one per currency. A payment an
 // integration reports through Receive posts pending; money a successful
@@ -87,7 +91,10 @@ type Deposit struct {
 	Amount       decimalx.Decimal `json:"amount"`
 	TransactedAt time.Time        `json:"transacted_at"`
 	// Cleared posts the receipt as settled: the money is known collected.
-	Cleared     bool   `json:"cleared,omitempty"`
+	Cleared bool `json:"cleared,omitempty"`
+	// Provider names the integration that collected the money; it picks the
+	// clearing account (ClearingCode). Empty posts to operator.
+	Provider    string `json:"provider,omitempty"`
 	SenderTel   string `json:"sender_tel,omitempty"`
 	MemberName  string `json:"member_name,omitempty"`
 	GroupName   string `json:"group_name,omitempty"`
@@ -118,10 +125,28 @@ func DepositOf(p *models.Payment) *Deposit {
 	}
 }
 
+// ExtraProvider is the payment extra naming the provider that moved its
+// money (collection.ExtraProvider).
+const ExtraProvider = "provider"
+
+// ProviderOf is the provider a prompt's payment moved through, as recorded
+// on it from the prompt's success. Only the prompt path sets
+// Deposit.Provider from it: a Receive receipt always posts to operator,
+// whatever its extras say.
+func ProviderOf(p *models.Payment) string {
+	return strings.TrimSpace(p.Extra.GetString(ExtraProvider))
+}
+
+// Transaction key suffixes of a payment's postings.
+const (
+	depositKeySuffix = "/deposit-step1"
+	payoutKeySuffix  = "/payout"
+)
+
 // TransactionID is the ledger transaction id of the deposit's receipt in
 // partitionID: a digest of the payment id, reserved for the partition.
 func (d *Deposit) TransactionID(partitionID string) (string, error) {
-	return ledgerchart.TransactionID(partitionID, d.PaymentID+"/deposit-step1")
+	return ledgerchart.TransactionID(partitionID, d.PaymentID+depositKeySuffix)
 }
 
 // Validate reports whether the deposit can be posted at all.
@@ -168,8 +193,7 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		return err
 	}
 
-	operator, err := p.ensureAccount(ctx, partitionID, ledgerchart.LedgerPaymentsAssets,
-		AccountMobileOperator, d.Currency)
+	clearing, err := p.clearingFor(ctx, partitionID, d.PaymentID, d.Provider, d.Currency)
 	if err != nil {
 		return err
 	}
@@ -195,12 +219,15 @@ func (p *Poster) PostDeposit(ctx context.Context, partitionID string, d *Deposit
 		"external_ref": d.PaymentID,
 		"source":       "service_payment",
 	}
+	if d.Provider != "" {
+		extra["provider"] = d.Provider
+	}
 
-	// DR the operator float (the provider holds the money), CR unidentified
-	// deposits (owed to whoever it is matched to).
+	// DR the provider's clearing account (the provider holds the money), CR
+	// unidentified deposits (owed to whoever it is matched to).
 	if err = p.post(ctx, partitionID, posting{
 		txID: txID, currency: d.Currency, amount: d.Amount, at: d.TransactedAt,
-		cleared: d.Cleared, debit: operator, credit: suspense, data: extra,
+		cleared: d.Cleared, debit: clearing, credit: suspense, data: extra,
 	}); err != nil {
 		return err
 	}
@@ -490,4 +517,28 @@ func (p *Poster) UnbalancedCurrencies(ctx context.Context) ([]string, error) {
 		}
 	}
 	return unbalanced, nil
+}
+
+// NegativeClearing returns the clearing accounts (provider clearing and
+// operator) of the caller's partition whose balance is below zero, by id.
+func (p *Poster) NegativeClearing(ctx context.Context, partitionID string) (map[string]decimalx.Decimal, error) {
+	ledgerID, err := ledgerchart.LedgerID(partitionID, ledgerchart.LedgerPaymentsAssets)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := p.ledgerCli.GetTrialBalance(ctx, &ledgerv1.GetTrialBalanceRequest{LedgerId: ledgerID})
+	if err != nil {
+		return nil, fmt.Errorf("trial balance of %s: %w", ledgerID, err)
+	}
+	negative := map[string]decimalx.Decimal{}
+	for _, line := range resp.GetLines() {
+		_, code, _, ok := ledgerchart.ParseAccountID(line.GetAccountId())
+		if !ok || !IsClearingCode(code) {
+			continue
+		}
+		if balance := utilmoney.FromMoney(line.GetNetBalance()); balance.IsNegative() {
+			negative[line.GetAccountId()] = balance
+		}
+	}
+	return negative, nil
 }

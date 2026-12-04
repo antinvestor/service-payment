@@ -51,7 +51,10 @@ import (
 
 const (
 	providerName = "fincra"
-	perPage      = 100
+	// perPage is the largest page GET /wallets/logs/statement accepts: the
+	// API answers 422 VALIDATION_FAILED "perPage must be less than or equal
+	// to 50" above it (sandbox, 2026-12-04).
+	perPage = 50
 	// maxPages bounds one currency's pull.
 	maxPages = 50
 	day      = 24 * time.Hour

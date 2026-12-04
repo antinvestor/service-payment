@@ -156,7 +156,11 @@ func (s *Server) AddStatementEntry(currency string, entry map[string]any) {
 	s.statement[currency] = append(s.statement[currency], entry)
 }
 
-// statementPage answers GET /wallets/logs/statement, paged by perPage.
+// maxStatementPerPage is the largest perPage Fincra's statement accepts.
+const maxStatementPerPage = 50
+
+// statementPage answers GET /wallets/logs/statement, paged by perPage. Like
+// Fincra, a perPage above 50 is refused (422 VALIDATION_FAILED).
 func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Get("dateFrom") == "" || q.Get("dateTo") == "" || q.Get("currency") == "" || q.Get("perPage") == "" {
@@ -165,6 +169,11 @@ func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
 	}
 	entries := s.statement[q.Get("currency")]
 	perPage, _ := strconv.Atoi(q.Get("perPage"))
+	if perPage > maxStatementPerPage {
+		writeError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED",
+			"Error occurred during payload validation. perPage must be less than or equal to 50")
+		return
+	}
 	page, _ := strconv.Atoi(q.Get("page"))
 	if perPage <= 0 {
 		perPage = 20

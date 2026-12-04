@@ -25,6 +25,8 @@ abstract class CheckoutServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $1.CreateCheckoutSessionRequest request);
   $async.Future<$1.GetCheckoutSessionResponse> getCheckoutSession(
       $pb.ServerContext ctx, $1.GetCheckoutSessionRequest request);
+  $async.Future<$1.CancelCheckoutSessionResponse> cancelCheckoutSession(
+      $pb.ServerContext ctx, $1.CancelCheckoutSessionRequest request);
   $async.Future<$1.ListPaymentMethodsResponse> listPaymentMethods(
       $pb.ServerContext ctx, $1.ListPaymentMethodsRequest request);
   $async.Future<$1.CreateCheckoutLinkResponse> createCheckoutLink(
@@ -36,6 +38,8 @@ abstract class CheckoutServiceBase extends $pb.GeneratedService {
         return $1.CreateCheckoutSessionRequest();
       case 'GetCheckoutSession':
         return $1.GetCheckoutSessionRequest();
+      case 'CancelCheckoutSession':
+        return $1.CancelCheckoutSessionRequest();
       case 'ListPaymentMethods':
         return $1.ListPaymentMethodsRequest();
       case 'CreateCheckoutLink':
@@ -53,6 +57,9 @@ abstract class CheckoutServiceBase extends $pb.GeneratedService {
             ctx, request as $1.CreateCheckoutSessionRequest);
       case 'GetCheckoutSession':
         return getCheckoutSession(ctx, request as $1.GetCheckoutSessionRequest);
+      case 'CancelCheckoutSession':
+        return cancelCheckoutSession(
+            ctx, request as $1.CancelCheckoutSessionRequest);
       case 'ListPaymentMethods':
         return listPaymentMethods(ctx, request as $1.ListPaymentMethodsRequest);
       case 'CreateCheckoutLink':

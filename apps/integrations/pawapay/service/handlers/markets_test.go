@@ -122,3 +122,67 @@ func TestCapabilityFailsClosedWhenTheConfigurationCannotBeRead(t *testing.T) {
 	router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, collection.CapabilityPath, nil))
 	assert.Equal(t, http.StatusBadGateway, rr.Code, "no capability rather than a default one")
 }
+
+// usdConf is the fake's default configuration plus DRC (USD and CDF) and
+// Zimbabwe (USD, deposits in zweDeposit status).
+func usdConf(zweDeposit string) *client.ActiveConfiguration {
+	deposit := map[string]client.OperationConfig{"DEPOSIT": {Status: "OPERATIONAL"}}
+	conf := pawapaytest.DefaultConfiguration()
+	conf.Countries = append(conf.Countries,
+		client.CountryConfig{Country: "COD", Prefix: "243", Providers: []client.ProviderConfig{
+			{Provider: "VODACOM_MPESA_COD", Currencies: []client.CurrencyConfig{
+				{Currency: "USD", OperationTypes: deposit}, {Currency: "CDF", OperationTypes: deposit},
+			}},
+		}},
+		client.CountryConfig{Country: "ZWE", Prefix: "263", Providers: []client.ProviderConfig{
+			{Provider: "ECOCASH_ZWE", Currencies: []client.CurrencyConfig{{
+				Currency: "USD", OperationTypes: map[string]client.OperationConfig{"DEPOSIT": {Status: zweDeposit}},
+			}}},
+		}},
+	)
+	return conf
+}
+
+// TestCapabilityListsUSDOnlyWhereAnOperatorCollectsIt: USD is listed for a
+// country only when an enabled operator there deposits in USD (DRC,
+// Zimbabwe), never for a country collecting only its own currency, so
+// checkout can pair a payer's country with a USD session.
+func TestCapabilityListsUSDOnlyWhereAnOperatorCollectsIt(t *testing.T) {
+	kenya := collection.Locality{Country: "KE", Prefix: "254", Currencies: []string{"KES"}}
+	ghana := collection.Locality{Country: "GH", Prefix: "233", Currencies: []string{"GHS"}}
+	uganda := collection.Locality{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}}
+	tests := []struct {
+		name        string
+		allowed     string
+		zweDeposit  string
+		want        []collection.Locality
+		wantBlocked []string
+	}{
+		{name: "every enabled market", zweDeposit: "OPERATIONAL", want: []collection.Locality{
+			kenya, ghana, uganda,
+			{Country: "CD", Prefix: "243", Currencies: []string{"CDF", "USD"}},
+			{Country: "ZW", Prefix: "263", Currencies: []string{"USD"}},
+		}},
+		{name: "Zimbabwe deposits closed: no Zimbabwe", zweDeposit: "CLOSED", want: []collection.Locality{
+			kenya, ghana, uganda,
+			{Country: "CD", Prefix: "243", Currencies: []string{"CDF", "USD"}},
+		}},
+		{name: "DRC allowed in CDF only drops its USD", allowed: "KEN,COD:CDF", zweDeposit: "OPERATIONAL",
+			want: []collection.Locality{kenya, {Country: "CD", Prefix: "243", Currencies: []string{"CDF"}}},
+			wantBlocked: []string{
+				"COD:USD:VODACOM_MPESA_COD", "GHA:GHS:MTN_MOMO_GHA", "GHA:GHS:VODAFONE_GHA",
+				"UGA:UGX:AIRTEL_OAPI_UGA", "UGA:UGX:MTN_MOMO_UGA", "ZWE:USD:ECOCASH_ZWE",
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			markets, err := client.ParseMarkets(tt.allowed)
+			require.NoError(t, err)
+
+			got, blocked := handlers.Capability(usdConf(tt.zweDeposit), markets)
+
+			assert.Equal(t, tt.want, got.Localities)
+			assert.Equal(t, tt.wantBlocked, blocked)
+		})
+	}
+}

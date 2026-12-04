@@ -47,28 +47,26 @@ type RenewalPlan struct {
 // PlanRenewalReminder decides the next Trustage reminder from sub.Data / state.
 //
 // Rules:
-//   - not ACTIVE → cancel
+//   - not ACTIVE or SUSPENDED → cancel
 //   - cancelAtPeriodEnd → ensure at period end (finalize); if already past → cancel
 //     (caller ProcessSubscription finalizes first)
-//   - renewAttemptCount >= maxAttempts → cancel (past_due, no more auto-tries)
-//   - else ensure at AttemptDueAt(periodEnd, attemptCount)
-//   - if that time is in the past, schedule ASAP (now + 1m) so Trustage catches up
+//   - ACTIVE: ensure at the next attempt (AttemptDueAt), but never later
+//     than the period end while it is ahead: the run at period end suspends
+//     an unpaid subscription. Attempts used up → ensure at the period end.
+//   - SUSPENDED: ensure at the next attempt, but never later than the
+//     expiry (suspendedAt + SuspendedExpiry); attempts used up → ensure at
+//     the expiry.
+//   - a time in the past is scheduled ASAP (now + 1m) so Trustage catches up
 func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.Time) RenewalPlan {
 	if sub == nil {
 		return RenewalPlan{Action: ReminderNone, Reason: "nil_subscription"}
 	}
 	now = now.UTC()
-	if sub.State != models.SubscriptionStateActive {
+	if sub.State != models.SubscriptionStateActive && sub.State != models.SubscriptionStateSuspended {
 		return RenewalPlan{Action: ReminderCancel, Reason: "not_active:" + sub.State}
 	}
 
-	periodEnd := currentPeriodEnd(sub)
-	if periodEnd.IsZero() {
-		periodEnd = sub.BillingAnchor.UTC().AddDate(0, 1, 0)
-		if periodEnd.IsZero() || periodEnd.Before(sub.StartAt) {
-			periodEnd = sub.StartAt.UTC().AddDate(0, 1, 0)
-		}
-	}
+	periodEnd := renewalPeriodEnd(sub)
 
 	// Soft-cancel: no rebill — only a finalize reminder at period end.
 	if cancelAtPeriodEnd(sub.Data) {
@@ -85,39 +83,78 @@ func PlanRenewalReminder(sub *models.Subscription, cfg RenewalConfig, now time.T
 		}
 	}
 
-	attempts := renewAttemptCount(sub.Data)
-	if attempts >= cfg.MaxAttempts && lastAttemptAwaited(sub.Data) {
-		// The last attempt's charge has not ended: come back to record it
-		// if it is paid, or to declare the subscription past due.
-		return RenewalPlan{
-			Action: ReminderEnsure,
-			NextAt: now.Add(awaitAttemptInterval),
-			Reason: "await_last_attempt",
-			Kind:   "renew",
-		}
+	// The deadline no reminder may pass: the period end of an active
+	// subscription (suspend it when unpaid), the expiry of a suspended one.
+	deadline, deadlineReason := periodEnd, "suspend_at_period_end"
+	if sub.State == models.SubscriptionStateSuspended {
+		deadline, deadlineReason = suspensionExpiresAt(sub, cfg), "expire_suspended"
 	}
-	if attempts >= cfg.MaxAttempts {
-		return RenewalPlan{Action: ReminderCancel, Reason: fmt.Sprintf("max_attempts:%d", attempts)}
+	if sub.State == models.SubscriptionStateActive && !periodEnd.After(now) {
+		// The period is over and the subscription not yet suspended: the
+		// next run suspends it (or records the payment that renewed it).
+		deadline = now
 	}
 
-	dueAt, ok := cfg.AttemptDueAt(periodEnd, attempts)
-	if !ok {
-		return RenewalPlan{Action: ReminderCancel, Reason: "no_attempt_slot"}
-	}
-	// Missed fire / catch-up: don't leave forever in the past.
-	if dueAt.Before(now) {
-		dueAt = now.Add(time.Minute)
-		if lastAttemptAwaited(sub.Data) {
-			// The overdue run only waits on a running charge.
-			dueAt = now.Add(awaitAttemptInterval)
+	next, reason := deadline, deadlineReason
+	attempts := renewAttemptCount(sub.Data)
+	switch {
+	case attempts >= cfg.MaxAttempts && lastAttemptAwaited(sub.Data):
+		// The last attempt's charge has not ended: come back to record it
+		// if it is paid, or to declare the subscription past due.
+		next, reason = now.Add(awaitAttemptInterval), "await_last_attempt"
+	case attempts >= cfg.MaxAttempts:
+		reason = fmt.Sprintf("max_attempts:%d:%s", attempts, deadlineReason)
+	default:
+		dueAt, ok := cfg.AttemptDueAt(periodEnd, attempts)
+		if ok {
+			next, reason = dueAt, fmt.Sprintf("renew_attempt_%d", attempts)
+			// Missed fire / catch-up: don't leave forever in the past.
+			if dueAt.Before(now) {
+				next = now.Add(time.Minute)
+				if lastAttemptAwaited(sub.Data) {
+					// The overdue run only waits on a running charge.
+					next = now.Add(awaitAttemptInterval)
+				}
+				// A catch-up retry still keeps its spacing from the last
+				// attempt (AttemptDue): fire when it is allowed, not every
+				// minute until then.
+				if last := lastRenewAttemptAt(sub.Data); attempts > 0 && last != nil {
+					if gapEnd := last.Add(cfg.retryGap(attempts)); gapEnd.After(next) {
+						next = gapEnd
+					}
+				}
+			}
 		}
+	}
+	if held := renewHeldUntil(sub); held.After(next) {
+		// A checkout session of the renewal invoice is open until then.
+		next, reason = held, "checkout_open"
+	}
+	if deadline.Before(next) {
+		next, reason = deadline, deadlineReason
+	}
+	if next.Before(now.Add(time.Minute)) {
+		next = now.Add(time.Minute)
 	}
 	return RenewalPlan{
 		Action: ReminderEnsure,
-		NextAt: dueAt.UTC(),
-		Reason: fmt.Sprintf("renew_attempt_%d", attempts),
+		NextAt: next.UTC(),
+		Reason: reason,
 		Kind:   "renew",
 	}
+}
+
+// renewalPeriodEnd is the end of the subscription's current paid period,
+// with the same fallbacks the renewal run uses.
+func renewalPeriodEnd(sub *models.Subscription) time.Time {
+	periodEnd := currentPeriodEnd(sub)
+	if periodEnd.IsZero() {
+		periodEnd = sub.BillingAnchor.UTC().AddDate(0, 1, 0)
+		if periodEnd.IsZero() || periodEnd.Before(sub.StartAt) {
+			periodEnd = sub.StartAt.UTC().AddDate(0, 1, 0)
+		}
+	}
+	return periodEnd.UTC()
 }
 
 // awaitAttemptInterval spaces the checks on a last attempt still charging.

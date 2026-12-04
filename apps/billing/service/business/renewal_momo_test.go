@@ -624,7 +624,11 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_LastAttemptNotA
 		after := e.run(t)
 		assert.Equal(t, "max_attempts", after.Reason)
 		assert.Equal(t, 1, e.rail.chargeCalls(), "nothing pushed beyond the last attempt")
-		assert.Nil(t, e.trustage.activeReminder(e.sub.GetID()))
+		// Attempts are used up: the only reminder left suspends the
+		// subscription at its period end if it is still unpaid then.
+		suspendAt := e.trustage.activeReminder(e.sub.GetID())
+		require.NotNil(t, suspendAt)
+		assert.Equal(t, business.CronForOneShot(periodEndOf(t, e.current(t))), cronOf(suspendAt))
 	})
 }
 

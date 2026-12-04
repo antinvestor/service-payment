@@ -74,51 +74,134 @@ func TestPlanRenewalReminder_RetrySpread(t *testing.T) {
 	assert.Equal(t, firstDue.Add(24*time.Hour), plan.NextAt)
 }
 
-func TestPlanRenewalReminder_MaxAttemptsCancels(t *testing.T) {
+// TestPlanRenewalReminder_MaxAttemptsWaitsForPeriodEnd: attempts used up
+// before the period ends leave one reminder, at the period end, to suspend
+// the subscription if it is still unpaid then.
+func TestPlanRenewalReminder_MaxAttemptsWaitsForPeriodEnd(t *testing.T) {
 	t.Parallel()
 	cfg := business.NewRenewalConfigFromEnv(24, 4, "0,24,72,168", "card-provider")
+	now := time.Now().UTC().Truncate(time.Second)
+	pe := now.Add(48 * time.Hour)
 	sub := &models.Subscription{
 		State: models.SubscriptionStateActive,
 		Data: data.JSONMap{
-			models.SubDataCurrentPeriodEnd:  time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339),
+			models.SubDataCurrentPeriodEnd:  pe.Format(time.RFC3339),
 			models.SubDataRenewAttemptCount: 4,
 		},
 	}
-	plan := business.PlanRenewalReminder(sub, cfg, time.Now().UTC())
-	assert.Equal(t, business.ReminderCancel, plan.Action)
+	plan := business.PlanRenewalReminder(sub, cfg, now)
+	require.Equal(t, business.ReminderEnsure, plan.Action)
+	assert.Equal(t, pe, plan.NextAt)
 	assert.Contains(t, plan.Reason, "max_attempts")
 }
 
 // TestPlanRenewalReminder_LastAttemptStillCharging: the last attempt's
 // charge has not ended (a prompt, no failure recorded): keep checking it.
+// Declined, the next reminder is the period-end suspension.
 func TestPlanRenewalReminder_LastAttemptStillCharging(t *testing.T) {
 	t.Parallel()
 	cfg := business.NewRenewalConfigFromEnv(24, 4, "0,24,72,168", "card-provider")
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Second)
+	pe := now.Add(48 * time.Hour)
 	for _, tt := range []struct {
 		name    string
 		failure string
-		action  business.RenewalReminderAction
+		reason  string
+		nextAt  time.Time
 	}{
-		{name: "still charging", action: business.ReminderEnsure},
-		{name: "declined", failure: "charge_FAILED", action: business.ReminderCancel},
+		{name: "still charging", reason: "await_last_attempt", nextAt: now.Add(time.Hour)},
+		{name: "declined", failure: "charge_FAILED", reason: "max_attempts:4:suspend_at_period_end", nextAt: pe},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sub := &models.Subscription{
 				State: models.SubscriptionStateActive,
 				Data: data.JSONMap{
-					models.SubDataCurrentPeriodEnd:  now.Add(48 * time.Hour).Format(time.RFC3339),
+					models.SubDataCurrentPeriodEnd:  pe.Format(time.RFC3339),
 					models.SubDataRenewAttemptCount: 4,
 					models.SubDataLastRenewPromptID: "d7gi6lkpf2t67dlsqrg0",
 					models.SubDataLastRenewError:    tt.failure,
 				},
 			}
 			plan := business.PlanRenewalReminder(sub, cfg, now)
-			assert.Equal(t, tt.action, plan.Action)
-			if tt.action == business.ReminderEnsure {
-				assert.Equal(t, "await_last_attempt", plan.Reason)
-				assert.True(t, plan.NextAt.After(now))
+			require.Equal(t, business.ReminderEnsure, plan.Action)
+			assert.Equal(t, tt.reason, plan.Reason)
+			assert.Equal(t, tt.nextAt, plan.NextAt)
+		})
+	}
+}
+
+// TestPlanRenewalReminder_SuspensionAndExpiry: no reminder of an active
+// subscription goes past its period end (the suspension run), and none of
+// a suspended one past its expiry.
+func TestPlanRenewalReminder_SuspensionAndExpiry(t *testing.T) {
+	t.Parallel()
+	cfg := business.NewRenewalConfigFromEnv(24, 4, "0,24,72,168", "card-provider")
+	cfg.SuspendedExpiry = 60 * 24 * time.Hour
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	future := now.Add(20 * time.Hour) // attempt 2 (+72h from first due) falls after it
+	past := now.Add(-50 * time.Hour)  // first due 74h ago
+	suspendedAt := past
+	expiry := suspendedAt.Add(cfg.SuspendedExpiry)
+	for _, tt := range []struct {
+		name     string
+		state    string
+		end      time.Time
+		attempts int
+		extra    data.JSONMap
+		action   business.RenewalReminderAction
+		nextAt   time.Time
+		reason   string
+	}{
+		{
+			name: "active: retry after the period end is pulled to the period end", state: models.SubscriptionStateActive,
+			end: future, attempts: 2, action: business.ReminderEnsure, nextAt: future, reason: "suspend_at_period_end",
+		},
+		{
+			name: "active: period over and not suspended yet: run now", state: models.SubscriptionStateActive,
+			end: past, attempts: 1, action: business.ReminderEnsure, nextAt: now.Add(time.Minute), reason: "suspend_at_period_end",
+		},
+		{
+			name: "suspended: the next retry stays on its slot", state: models.SubscriptionStateSuspended,
+			end: past, attempts: 3, extra: data.JSONMap{models.SubDataSuspendedAt: suspendedAt.Format(time.RFC3339)},
+			action: business.ReminderEnsure, nextAt: past.Add(-24 * time.Hour).Add(168 * time.Hour), reason: "renew_attempt_3",
+		},
+		{
+			name: "suspended: attempts used up wait for the expiry", state: models.SubscriptionStateSuspended,
+			end: past, attempts: 4, extra: data.JSONMap{models.SubDataSuspendedAt: suspendedAt.Format(time.RFC3339)},
+			action: business.ReminderEnsure, nextAt: expiry, reason: "max_attempts:4:expire_suspended",
+		},
+		{
+			name: "suspended past its expiry: run now", state: models.SubscriptionStateSuspended,
+			end: now.Add(-90 * 24 * time.Hour), attempts: 4,
+			extra:  data.JSONMap{models.SubDataSuspendedAt: now.Add(-61 * 24 * time.Hour).Format(time.RFC3339)},
+			action: business.ReminderEnsure, nextAt: now.Add(time.Minute), reason: "max_attempts:4:expire_suspended",
+		},
+		{
+			name: "active: an open checkout holds the retry to its expiry", state: models.SubscriptionStateActive,
+			end: future, attempts: 0,
+			extra:  data.JSONMap{models.SubDataRenewHeldUntil: now.Add(30 * time.Minute).Format(time.RFC3339)},
+			action: business.ReminderEnsure, nextAt: now.Add(30 * time.Minute), reason: "checkout_open",
+		},
+		{
+			name: "expired: no reminder", state: models.SubscriptionStateExpired,
+			end: past, action: business.ReminderCancel,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := data.JSONMap{
+				models.SubDataCurrentPeriodEnd:  tt.end.Format(time.RFC3339),
+				models.SubDataRenewAttemptCount: tt.attempts,
 			}
+			for k, v := range tt.extra {
+				d[k] = v
+			}
+			plan := business.PlanRenewalReminder(&models.Subscription{State: tt.state, Data: d}, cfg, now)
+			require.Equal(t, tt.action, plan.Action)
+			if tt.action != business.ReminderEnsure {
+				return
+			}
+			assert.Equal(t, tt.nextAt, plan.NextAt)
+			assert.Equal(t, tt.reason, plan.Reason)
 		})
 	}
 }

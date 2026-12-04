@@ -52,6 +52,15 @@ type SubscriptionBusiness interface {
 		id string,
 		mutate func(sub *models.Subscription) map[string]any,
 	) (sub *models.Subscription, applied bool, err error)
+	// UpdateSubscription is UpdateSubscriptionData for any field: mutate
+	// changes the freshest row in place and returns false to leave it
+	// alone; the write is guarded by the row version and retried on a
+	// concurrent change. applied reports whether this call wrote it.
+	UpdateSubscription(
+		ctx context.Context,
+		id string,
+		mutate func(sub *models.Subscription) bool,
+	) (sub *models.Subscription, applied bool, err error)
 	// NotifyBilled emits subscription.billed to external integrators after invoice pay.
 	NotifyBilled(ctx context.Context, sub *models.Subscription, invoiceID string)
 	// NotifyLifecycle emits an arbitrary lifecycle event (payment_failed, past_due, …).
@@ -190,23 +199,25 @@ func (b *subscriptionBusiness) CancelSubscription(
 		return nil, ErrSubscriptionIDRequired
 	}
 
-	var sub *models.Subscription
-	sub, err = b.subRepo.GetByID(ctx, id)
+	// A suspended subscription (period ended unpaid) can be cancelled too:
+	// it ends now, as it gives no service. The write is a compare-and-set,
+	// so a concurrent reactivation or renewal is never overwritten.
+	notActive := false
+	sub, _, err := b.UpdateSubscription(ctx, id, func(cur *models.Subscription) bool {
+		notActive = cur.State != models.SubscriptionStateActive && cur.State != models.SubscriptionStateSuspended
+		if notActive {
+			return false
+		}
+		now := time.Now().UTC()
+		cur.State = models.SubscriptionStateCancelled
+		cur.CancelledAt = &now
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if sub.State != models.SubscriptionStateActive {
+	if notActive {
 		return nil, apperrors.ErrSubscriptionNotActive
-	}
-
-	now := time.Now().UTC()
-	sub.State = models.SubscriptionStateCancelled
-	sub.CancelledAt = &now
-
-	_, err = b.subRepo.Update(ctx, sub)
-	if err != nil {
-		return nil, err
 	}
 
 	b.notifyLifecycle(ctx, models.SubscriptionEventCancelled, sub, "")
@@ -244,8 +255,9 @@ func (b *subscriptionBusiness) ActivateSubscription(
 		return nil, err
 	}
 
-	// Idempotent: already active is success.
-	if sub.State == models.SubscriptionStateActive {
+	// Idempotent: already active is success. A suspended subscription is
+	// reactivated by applying its paid renewal invoice, not here.
+	if sub.State == models.SubscriptionStateActive || sub.State == models.SubscriptionStateSuspended {
 		return sub, nil
 	}
 	if sub.State != models.SubscriptionStatePending {
@@ -377,6 +389,28 @@ func (b *subscriptionBusiness) UpdateSubscriptionData(
 	id string,
 	mutate func(sub *models.Subscription) map[string]any,
 ) (sub *models.Subscription, applied bool, err error) {
+	return b.UpdateSubscription(ctx, id, func(sub *models.Subscription) bool {
+		patch := mutate(sub)
+		if len(patch) == 0 {
+			return false
+		}
+		if sub.Data == nil {
+			sub.Data = make(map[string]any, len(patch))
+		}
+		maps.Copy(sub.Data, patch)
+		return true
+	})
+}
+
+// UpdateSubscription is a compare-and-set on the whole subscription row
+// (see SubscriptionBusiness.UpdateSubscription).
+//
+//nolint:nonamedreturns // documents the (row, applied, err) contract
+func (b *subscriptionBusiness) UpdateSubscription(
+	ctx context.Context,
+	id string,
+	mutate func(sub *models.Subscription) bool,
+) (sub *models.Subscription, applied bool, err error) {
 	if id == "" {
 		return nil, false, ErrSubscriptionIDRequired
 	}
@@ -385,19 +419,12 @@ func (b *subscriptionBusiness) UpdateSubscriptionData(
 		if err != nil {
 			return nil, false, err
 		}
-		patch := mutate(sub)
-		if len(patch) == 0 {
+		if !mutate(sub) {
 			return sub, false, nil
-		}
-		if sub.Data == nil {
-			sub.Data = make(map[string]any, len(patch))
-		}
-		for k, v := range patch {
-			sub.Data[k] = v
 		}
 		rows, updErr := b.subRepo.Update(ctx, sub)
 		if updErr != nil {
-			return nil, false, fmt.Errorf("update subscription data: %w", updErr)
+			return nil, false, fmt.Errorf("update subscription: %w", updErr)
 		}
 		if rows > 0 {
 			return sub, true, nil

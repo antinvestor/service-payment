@@ -145,6 +145,11 @@ func aggregationTypeFromProto(at billingv1.AggregationType) string {
 	}
 }
 
+// subscriptionSuspendedProto is SUBSCRIPTION_SUSPENDED in
+// proto/billing/v1/billing.proto. The published stubs this module builds
+// against predate it; use the generated name once they are bumped.
+const subscriptionSuspendedProto billingv1.SubscriptionState = 4
+
 func subscriptionStateToProto(state string) billingv1.SubscriptionState {
 	switch state {
 	case models.SubscriptionStateActive:
@@ -155,6 +160,8 @@ func subscriptionStateToProto(state string) billingv1.SubscriptionState {
 		return billingv1.SubscriptionState_SUBSCRIPTION_EXPIRED
 	case models.SubscriptionStatePending:
 		return billingv1.SubscriptionState_SUBSCRIPTION_PENDING
+	case models.SubscriptionStateSuspended:
+		return subscriptionSuspendedProto
 	default:
 		return billingv1.SubscriptionState_SUBSCRIPTION_PENDING
 	}

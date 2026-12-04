@@ -83,6 +83,9 @@ const (
 	ErrorCodeInvoiceNotIssuable   = 123
 	ErrorCodeInvoiceNotVoidable   = 124
 	ErrorCodeInvoiceNotPayable    = 125
+	// ErrorCodeInvoicePaymentInFlight: a charge of the invoice is still
+	// awaiting the payer (a PIN request on their phone).
+	ErrorCodeInvoicePaymentInFlight = 126
 
 	// Billing credit error codes (131-140).
 	ErrorCodeCreditGrantNotFound     = 131
@@ -276,6 +279,11 @@ var (
 	// ErrInvoiceNotPayable indicates the invoice must be issued before payment can be recorded.
 	ErrInvoiceNotPayable = NewApplicationError(
 		ErrorCodeInvoiceNotPayable, "Invoice must be in issued state to record payment")
+	// ErrInvoicePaymentInFlight indicates a charge of the invoice is still
+	// awaiting the payer, so a second way to pay it is not opened.
+	ErrInvoicePaymentInFlight = NewApplicationError(ErrorCodeInvoicePaymentInFlight,
+		"A payment request for this invoice is awaiting approval on the payer's phone; "+
+			"approve it or try again in a few minutes")
 	// ErrCreditGrantNotFound indicates the requested credit grant does not exist.
 	ErrCreditGrantNotFound = NewApplicationError(ErrorCodeCreditGrantNotFound, "Credit grant not found")
 	// ErrCreditInsufficientFunds indicates insufficient credit balance.

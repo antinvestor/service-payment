@@ -549,7 +549,9 @@ func (ts *SelfCollectedSubscriptionSuite) TestSelfCollectedMonthlyPlan_UnpaidRen
 		require.NoError(t, err)
 		assert.Equal(t, "skipped", exhausted.Action)
 		assert.Equal(t, "max_attempts", exhausted.Reason)
-		assert.Nil(t, env.trustage.activeReminder(sub.GetID()), "dunning exhausted: no more reminders")
+		suspendAt := env.trustage.activeReminder(sub.GetID())
+		require.NotNil(t, suspendAt, "dunning exhausted: the period-end suspension remains")
+		assert.Equal(t, business.CronForOneShot(periodStart), cronOf(suspendAt))
 
 		// The payer still pays the open invoice through the link.
 		link, err := env.collection.CollectPayment(ctx, business.CollectPaymentInput{InvoiceID: failed[0].InvoiceID})

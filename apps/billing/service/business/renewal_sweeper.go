@@ -79,8 +79,11 @@ type renewalProcessor struct {
 	collector   PaymentCollector
 	scheduler   RenewalScheduler
 	refundWatch RenewalRefundWatch
-	cfg         RenewalConfig
-	obs         *observability.Metrics
+	// sessions reads the renewal invoice's checkout session (optional):
+	// no charge is raised while the payer may be paying it there.
+	sessions CheckoutSessionReader
+	cfg      RenewalConfig
+	obs      *observability.Metrics
 }
 
 // RenewalRefundWatch arms refund checks on a renewal invoice paid by a
@@ -92,8 +95,8 @@ type RenewalRefundWatch struct {
 }
 
 // NewRenewalSweeper constructs the single-subscription rebill worker.
-// Optional trailing args: a RenewalScheduler (nil → NoopRenewalScheduler)
-// and/or a RenewalRefundWatch.
+// Optional trailing args: a RenewalScheduler (nil → NoopRenewalScheduler),
+// a RenewalRefundWatch and/or a CheckoutSessionReader.
 // There is no bulk subscription list — only ProcessSubscription(id).
 func NewRenewalSweeper(
 	subBiz SubscriptionBusiness,
@@ -109,6 +112,7 @@ func NewRenewalSweeper(
 ) RenewalProcessor {
 	var sched RenewalScheduler = NoopRenewalScheduler{}
 	var refundWatch RenewalRefundWatch
+	var sessions CheckoutSessionReader
 	for _, o := range optional {
 		switch v := o.(type) {
 		case RenewalScheduler:
@@ -117,6 +121,8 @@ func NewRenewalSweeper(
 			}
 		case RenewalRefundWatch:
 			refundWatch = v
+		case CheckoutSessionReader:
+			sessions = v
 		}
 	}
 	return &renewalProcessor{
@@ -130,6 +136,7 @@ func NewRenewalSweeper(
 		collector:   collector,
 		scheduler:   sched,
 		refundWatch: refundWatch,
+		sessions:    sessions,
 		cfg:         cfg,
 		obs:         observability.NewMetrics(),
 	}
@@ -184,39 +191,79 @@ func (s *renewalProcessor) ProcessSubscription(
 		return out, nil
 	}
 
-	if sub.State != models.SubscriptionStateActive {
+	switch sub.State {
+	case models.SubscriptionStateActive:
+	case models.SubscriptionStateSuspended:
+		if paid, payErr := s.applySuspendedPaid(ctx, sub); payErr != nil || paid {
+			if paid {
+				out.Action = "renewed"
+				out.Collected = true
+			}
+			s.syncReminder(ctx, subscriptionID)
+			return out, payErr
+		}
+		if !now.Before(suspensionExpiresAt(sub, s.cfg)) {
+			return s.expire(ctx, sub, now, out)
+		}
+	default:
 		_ = s.scheduler.CancelReminder(ctx, subscriptionID)
 		out.Action = "skipped"
 		out.Reason = "not_active:" + sub.State
 		return out, nil
 	}
 
-	if skip, reason := s.shouldSkip(sub, now); skip {
-		out.Action = "skipped"
-		out.Reason = reason
-		if reason == "max_attempts" {
-			_ = s.scheduler.CancelReminder(ctx, subscriptionID)
-		} else {
-			// Not due yet — keep / re-arm Trustage for the planned next fire.
-			s.syncReminder(ctx, subscriptionID)
-		}
-		return out, nil
+	outcome := &processOutcome{}
+	skip, skipReason := s.shouldSkip(sub, now)
+	var procErr error
+	if !skip {
+		procErr = s.processOne(ctx, sub, now, outcome)
 	}
 
-	outcome := &processOutcome{}
-	if procErr := s.processOne(ctx, sub, now, outcome); procErr != nil {
+	// The period is over and this run did not find it paid: service stops
+	// now (no free days); the renewal stays payable and reactivates it.
+	suspended := false
+	if sub.State == models.SubscriptionStateActive && !outcome.collected && !now.Before(renewalPeriodEnd(sub)) {
+		var susErr error
+		suspended, susErr = s.suspend(ctx, sub, renewalPeriodEnd(sub), now)
+		if susErr != nil && procErr == nil {
+			procErr = susErr
+		}
+	}
+
+	switch {
+	case procErr != nil:
 		out.Action = "failed"
 		out.Failed = true
 		out.Reason = procErr.Error()
-		s.syncReminder(ctx, subscriptionID)
-		return out, procErr
+	case skip:
+		out.Action = "skipped"
+		out.Reason = skipReason
+	default:
+		s.reportOutcome(ctx, subscriptionID, outcome, out)
 	}
+	if suspended {
+		if out.Reason == "" {
+			out.Reason = out.Action
+		}
+		out.Action = "suspended"
+	}
+	s.syncReminder(ctx, subscriptionID)
+	if reloaded, gErr := s.subBiz.GetSubscription(ctx, subscriptionID); gErr == nil && reloaded.Data != nil {
+		if n, ok := reloaded.Data[models.SubDataNextRenewAt].(string); ok && n != "" {
+			out.NextRenewAt = n
+		}
+	}
+	return out, procErr
+}
 
-	fresh, _ := s.subBiz.GetSubscription(ctx, subscriptionID)
-	if fresh == nil {
-		fresh = sub
+// reportOutcome fills the run result from how its charge attempt went.
+func (s *renewalProcessor) reportOutcome(
+	ctx context.Context, subscriptionID string, outcome *processOutcome, out *SubscriptionRenewResult,
+) {
+	attempts := 0
+	if fresh, err := s.subBiz.GetSubscription(ctx, subscriptionID); err == nil {
+		attempts = renewAttemptCount(fresh.Data)
 	}
-	attempts := renewAttemptCount(fresh.Data)
 	switch {
 	case outcome.collected:
 		out.Action = "renewed"
@@ -241,13 +288,6 @@ func (s *renewalProcessor) ProcessSubscription(
 	default:
 		out.Action = "skipped"
 	}
-	s.syncReminder(ctx, subscriptionID)
-	if reloaded, gErr := s.subBiz.GetSubscription(ctx, subscriptionID); gErr == nil && reloaded.Data != nil {
-		if n, ok := reloaded.Data[models.SubDataNextRenewAt].(string); ok && n != "" {
-			out.NextRenewAt = n
-		}
-	}
-	return out, nil
 }
 
 func (s *renewalProcessor) syncReminder(ctx context.Context, subscriptionID string) {
@@ -299,6 +339,10 @@ func (s *renewalProcessor) shouldSkip(sub *models.Subscription, now time.Time) (
 // did not approve within the charge wait. The pay link goes out, but the
 // push is still awaited: it may yet be approved.
 const renewNotApproved = "charge_not_approved"
+
+// renewCheckoutOpen: the renewal invoice's checkout session may still be
+// paid, so no charge is raised on the saved instrument.
+const renewCheckoutOpen = "checkout_open"
 
 // renewalInstrument picks what this renewal charges with no payer present,
 // and on which route: the card kept on file when silent card renewals are
@@ -425,6 +469,18 @@ func (s *renewalProcessor) processOne(
 	attemptPrompt := promptID
 	if inst == nil {
 		attemptPrompt = ""
+	} else if open, until := s.checkoutOpen(ctx, invoice, now); open {
+		// The payer may be paying on the hosted page: a charge now could
+		// be paid on top of it. The next look is when the page closes.
+		out.waiting = renewCheckoutOpen
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("invoice_id", invoice.GetID()).
+			Info("renewal: the invoice's checkout session is open; not raising a charge")
+		if _, err := s.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{
+			models.SubDataRenewHeldUntil: until.UTC().Format(time.RFC3339),
+		}); err != nil {
+			return fmt.Errorf("record the held renewal: %w", err)
+		}
+		return nil
 	}
 
 	// Raising the same prompt again is the same attempt, until it has gone

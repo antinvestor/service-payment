@@ -2366,6 +2366,7 @@ components:
         - SUBSCRIPTION_CANCELLED
         - SUBSCRIPTION_EXPIRED
         - SUBSCRIPTION_PENDING
+        - SUBSCRIPTION_SUSPENDED
       description: |-
         SubscriptionState defines the lifecycle state of a subscription.
          buf:lint:ignore ENUM_VALUE_PREFIX

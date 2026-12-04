@@ -45,6 +45,20 @@ type RenewalConfig struct {
 	// the next run on the invoice, before it charges again; a mobile money
 	// push not approved by then also sends the pay link.
 	ChargeWait time.Duration
+	// SuspendedExpiry is how long a subscription stays SUSPENDED after its
+	// period ended unpaid before it expires (default 60 days).
+	SuspendedExpiry time.Duration
+}
+
+// DefaultSuspendedExpiry is how long an unpaid subscription stays
+// suspended before it expires, when not configured.
+const DefaultSuspendedExpiry = 60 * 24 * time.Hour
+
+func (c RenewalConfig) suspendedExpiry() time.Duration {
+	if c.SuspendedExpiry > 0 {
+		return c.SuspendedExpiry
+	}
+	return DefaultSuspendedExpiry
 }
 
 func (c RenewalConfig) chargeWait() time.Duration {
@@ -141,13 +155,19 @@ func (c RenewalConfig) AttemptDue(now, periodEnd time.Time, attemptIndex int, la
 	}
 	// Avoid thrashing: require spacing from last attempt for retries > 0.
 	if attemptIndex > 0 && lastAttemptAt != nil {
-		minGap := c.RetryDelays[attemptIndex] - c.RetryDelays[attemptIndex-1]
-		if minGap < time.Hour {
-			minGap = time.Hour
-		}
-		if now.Before(lastAttemptAt.Add(minGap)) {
+		if now.Before(lastAttemptAt.Add(c.retryGap(attemptIndex))) {
 			return false
 		}
 	}
 	return true
+}
+
+// retryGap is the least time between attempt attemptIndex-1 and
+// attemptIndex (at least an hour).
+func (c RenewalConfig) retryGap(attemptIndex int) time.Duration {
+	minGap := c.RetryDelays[attemptIndex] - c.RetryDelays[attemptIndex-1]
+	if minGap < time.Hour {
+		minGap = time.Hour
+	}
+	return minGap
 }

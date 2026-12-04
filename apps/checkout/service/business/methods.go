@@ -706,7 +706,7 @@ func phoneLocalMethodKeys(
 		if !methodMatchesAnyLocality(m, phones, country) {
 			continue
 		}
-		if !MethodAcceptsCurrency(m, currency) {
+		if !MethodAcceptsCurrency(m, currency) || !localityAccepts(m, phones, country, currency) {
 			continue
 		}
 		if !methodInList(partitionAllow, m) {
@@ -947,7 +947,10 @@ func methodIsUniversal(m Method) bool {
 // localityAccepts pairs currency with the payer's locality on a method with
 // localities: the localities serving the payer's numbers (else country)
 // must collect the currency, so a Ghanaian number is not offered a rail in
-// a currency it collects only in another country.
+// a currency it collects only in another country. A payer whose numbers
+// and country no locality serves cannot be charged on the rail (a US number
+// is not offered pawaPay because DRC collects USD); only a payer with no
+// locality signal is matched against every locality.
 func localityAccepts(m Method, phones []string, country, currency string) bool {
 	if len(m.Localities) == 0 || strings.TrimSpace(currency) == "" {
 		return true
@@ -969,6 +972,9 @@ func localityAccepts(m Method, phones []string, country, currency string) bool {
 		}
 	}
 	if len(matched) == 0 {
+		if len(phones) > 0 || country != "" {
+			return false
+		}
 		matched = m.Localities
 	}
 	for _, l := range matched {

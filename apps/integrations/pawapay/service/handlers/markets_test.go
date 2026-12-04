@@ -122,3 +122,49 @@ func TestCapabilityFailsClosedWhenTheConfigurationCannotBeRead(t *testing.T) {
 	router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, collection.CapabilityPath, nil))
 	assert.Equal(t, http.StatusBadGateway, rr.Code, "no capability rather than a default one")
 }
+
+// TestCapabilityListsUSDOnlyWhereAnOperatorCollectsIt: USD is listed for a
+// country only when an enabled operator there deposits in USD (DRC,
+// Zimbabwe), never for a country collecting only its own currency, so
+// checkout can pair a payer's country with a USD session.
+func TestCapabilityListsUSDOnlyWhereAnOperatorCollectsIt(t *testing.T) {
+	deposit := map[string]client.OperationConfig{"DEPOSIT": {Status: "OPERATIONAL"}}
+	conf := pawapaytest.DefaultConfiguration()
+	conf.Countries = append(conf.Countries,
+		client.CountryConfig{Country: "COD", Prefix: "243", Providers: []client.ProviderConfig{
+			{Provider: "VODACOM_MPESA_COD", Currencies: []client.CurrencyConfig{
+				{Currency: "USD", OperationTypes: deposit}, {Currency: "CDF", OperationTypes: deposit},
+			}},
+		}},
+		client.CountryConfig{Country: "ZWE", Prefix: "263", Providers: []client.ProviderConfig{
+			{Provider: "ECOCASH_ZWE", Currencies: []client.CurrencyConfig{{Currency: "USD", OperationTypes: deposit}}},
+		}},
+	)
+	tests := []struct {
+		name    string
+		allowed string
+		want    []collection.Locality
+	}{
+		{name: "every enabled market", want: []collection.Locality{
+			{Country: "KE", Prefix: "254", Currencies: []string{"KES"}},
+			{Country: "GH", Prefix: "233", Currencies: []string{"GHS"}},
+			{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}},
+			{Country: "CD", Prefix: "243", Currencies: []string{"CDF", "USD"}},
+			{Country: "ZW", Prefix: "263", Currencies: []string{"USD"}},
+		}},
+		{name: "DRC allowed in CDF only drops its USD", allowed: "KEN,COD:CDF", want: []collection.Locality{
+			{Country: "KE", Prefix: "254", Currencies: []string{"KES"}},
+			{Country: "CD", Prefix: "243", Currencies: []string{"CDF"}},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			markets, err := client.ParseMarkets(tt.allowed)
+			require.NoError(t, err)
+
+			got, _ := handlers.Capability(conf, markets)
+
+			assert.Equal(t, tt.want, got.Localities)
+		})
+	}
+}

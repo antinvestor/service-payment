@@ -78,6 +78,7 @@ func (b *collectionBusiness) guardRenewalCharge(
 		return nil, nil
 	case st == commonv1.STATUS_SUCCESSFUL:
 		paid, _, payErr := b.invoiceEng.RecordPayment(ctx, invoice.GetID(), savedChargeEvidence(sub, prompt))
+		paidHere := payErr == nil
 		if payErr != nil {
 			// A concurrent settle may have recorded it first.
 			fresh, getErr := b.invoiceRepo.GetByID(ctx, invoice.GetID())
@@ -86,7 +87,9 @@ func (b *collectionBusiness) guardRenewalCharge(
 			}
 			paid = fresh
 		}
-		b.watchSavedChargeRefund(ctx, paid, prompt)
+		if paidHere {
+			b.watchSavedChargeRefund(ctx, paid, prompt)
+		}
 		b.applyPaidInvoice(ctx, sub, paid)
 		log.Info("collect: the renewal charge was paid; no pay link needed")
 		return &CollectionResult{

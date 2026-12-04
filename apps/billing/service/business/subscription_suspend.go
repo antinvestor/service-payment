@@ -125,7 +125,13 @@ func (s *renewalProcessor) applySuspendedPaid(ctx context.Context, sub *models.S
 	if markErr := s.markPeriodPaid(ctx, sub, invoice, invoice.PeriodEnd); markErr != nil {
 		return false, markErr
 	}
-	return true, nil
+	// Reactivated only if it applied: otherwise the regular run (and the
+	// expiry) still handle the subscription.
+	fresh, err := s.subBiz.GetSubscription(ctx, sub.GetID())
+	if err != nil {
+		return false, fmt.Errorf("reload reactivated subscription: %w", err)
+	}
+	return fresh.State == models.SubscriptionStateActive, nil
 }
 
 // renewalInvoiceFor raises (or finds) the renewal invoice of the

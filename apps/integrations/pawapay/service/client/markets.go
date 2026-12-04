@@ -19,29 +19,27 @@ import (
 	"strings"
 )
 
-// Markets is the owner's allow-list of pawaPay markets (PAWAPAY_ALLOWED_MARKETS).
-// Collecting in a market can require registering a legal entity there, so a
-// market pawaPay enables for the account is used only when it is listed too.
+// Markets is the owner's optional allow-list of pawaPay markets
+// (PAWAPAY_ALLOWED_MARKETS), intersected with what pawaPay enables for the
+// account. Unset, every enabled market is used.
 //
 // Entries are comma separated, each COUNTRY[:CURRENCY[:OPERATOR]]: an ISO
 // 3166-1 alpha-3 country as pawaPay names it, optionally narrowed to an ISO
 // 4217 currency and a pawaPay operator code, e.g. "UGA,GHA:GHS,NGA:NGN:MTN_MOMO_NGA".
 type Markets struct {
 	entries []market
-	// openWhenUnset lets an empty list mean "every market the account has
-	// enabled" (sandbox only); otherwise an empty list allows nothing.
-	openWhenUnset bool
+	// closed allows nothing (a list that did not parse).
+	closed bool
 }
 
 type market struct {
 	country, currency, operator string
 }
 
-// ParseMarkets parses PAWAPAY_ALLOWED_MARKETS. An empty list allows every
-// enabled market only when openWhenUnset (the sandbox); in production it
-// allows nothing (fail closed).
-func ParseMarkets(raw string, openWhenUnset bool) (Markets, error) {
-	m := Markets{openWhenUnset: openWhenUnset}
+// ParseMarkets parses PAWAPAY_ALLOWED_MARKETS; an empty list allows every
+// market the account enables.
+func ParseMarkets(raw string) (Markets, error) {
+	m := Markets{}
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -70,17 +68,20 @@ func ParseMarkets(raw string, openWhenUnset bool) (Markets, error) {
 	return m, nil
 }
 
+// ClosedMarkets allows no market (a configuration that could not be read).
+func ClosedMarkets() Markets { return Markets{closed: true} }
+
 // Configured reports whether the owner listed any market.
 func (m Markets) Configured() bool { return len(m.entries) > 0 }
-
-// Open reports whether every enabled market is allowed (empty list in the sandbox).
-func (m Markets) Open() bool { return !m.Configured() && m.openWhenUnset }
 
 // Allows reports whether a market (pawaPay country, currency, operator) may
 // be used. It never widens what the account has enabled: callers check the
 // active configuration first.
 func (m Markets) Allows(country, currency, operator string) bool {
-	if m.Open() {
+	if m.closed {
+		return false
+	}
+	if !m.Configured() {
 		return true
 	}
 	for _, e := range m.entries {

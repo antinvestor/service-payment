@@ -218,7 +218,7 @@ the number's (M-Pesa Kenya: KES).
 | `PAWAPAY_ENVIRONMENT` | `sandbox` (`api.sandbox.pawapay.io`) or `production` (`api.pawapay.io`) |
 | `PAWAPAY_CALLBACK_BASE_URL` | Public origin the callbacks are registered on, e.g. `https://api.stawi.org` (plus any path prefix the gateway strips); signatures cover its host and path |
 | `PAWAPAY_REQUIRE_SIGNED_CALLBACKS` | `true` once "signed callbacks" is on in the dashboard |
-| `PAWAPAY_ALLOWED_MARKETS` | Owner's markets, intersected with what pawaPay enables (above). Required in production; e.g. `UGA,GHA,NGA` |
+| `PAWAPAY_ALLOWED_MARKETS` | Optional: narrows the markets pawaPay enables (above), e.g. `UGA,GHA,NGA`. Unset: every enabled market |
 | `PAWAPAY_SIGNATURE_KEY_ID` / `PAWAPAY_PRIVATE_KEY_PEM` | Sign our financial requests (RFC-9421, `ecdsa-p256-sha256`, PKCS#8 or SEC1 P-256 key; the key id pawaPay assigns when the public key is uploaded to the dashboard). Both set: every POST is signed; required once the account accepts only signed requests |
 | `QUEUE_PAWAPAY_PROMPT_URI` | Must be the `pawapay` entry in `INITIATE_PROMPT_ROUTE_URIS` |
 | `QUEUE_PAWAPAY_PAYMENT_URI` | Payout queue (route `pawapay` in `PAYMENT_ROUTES`, when payouts are enabled) |
@@ -226,34 +226,33 @@ the number's (M-Pesa Kenya: KES).
 `PAWAPAY_PROVIDER` and `PAWAPAY_COUNTRY` are gone: the operator comes from
 each payer's number.
 
-**Markets: enabled AND allowed.** pawaPay is used only in markets the
-account's active configuration enables for the operation (deposits for
-collections, payouts for payouts; not `CLOSED`; within limits) **and** the
-owner lists in `PAWAPAY_ALLOWED_MARKETS`. pawaPay's general availability is
-never consulted. Collecting in a market can require registering a legal
-entity there, so whether to use a market is an owner decision: **adding a
-market means registering there (where required) and adding it to the
-list**, even if pawaPay already enables it.
+**Markets: only what the account enables.** pawaPay is used only in
+markets the account's active configuration enables for the operation
+(deposits for collections, payouts for payouts; not `CLOSED`; within
+limits). pawaPay's general availability is never consulted. Where pawaPay
+has no channel for the payer, checkout offers the next method (another
+mobile money rail, then card).
 
-- Format: comma-separated `COUNTRY[:CURRENCY[:OPERATOR]]`, countries in
-  alpha-3 as pawaPay names them, e.g. `UGA,GHA,NGA`, `COD:CDF`,
-  `NGA:NGN:MTN_MOMO_NGA`. A malformed list stops the worker at start.
-- Unset in production: nothing is offered or collected (logged at start).
-  Unset in the sandbox: every enabled market.
-- Markets pawaPay enables that the list leaves out are logged on each
-  capability read ("pawaPay enables markets PAWAPAY_ALLOWED_MARKETS does not
-  list") and counted in `payment_integration/markets_enabled_not_allowed_total{market}`,
-  so the owner sees a market that would need registering.
-- A prompt for a market not allowed fails `market_not_allowed`; one the
+- `PAWAPAY_ALLOWED_MARKETS` optionally narrows that further (owner's
+  choice, e.g. where registering an entity is required first). Unset (the
+  default), every enabled market is used. Format: comma-separated
+  `COUNTRY[:CURRENCY[:OPERATOR]]`, alpha-3 countries as pawaPay names them,
+  e.g. `UGA,GHA,NGA`, `COD:CDF`, `NGA:NGN:MTN_MOMO_NGA`. A malformed list
+  stops the worker at start.
+- With a list set, markets pawaPay enables that it leaves out are logged
+  and counted in `payment_integration/markets_enabled_not_allowed_total{market}`
+  once each time that set changes.
+- A prompt for a market not listed fails `market_not_allowed`; one the
   account does not enable fails `unsupported_network`.
 - Fail closed: the worker caches the active configuration for 10 minutes and
   never answers from a default when pawaPay cannot be read (`/capability`
-  answers 502, prompts are retried or fail); checkout stops offering a
-  capability method whose last answer is older than an hour.
+  answers 502, prompts are retried or fail); checkout offers a capability
+  method only from a live answer no older than an hour, so without one the
+  payer gets the other methods.
 
 **Capability.** `GET /capability` on the worker (not routed publicly)
 answers what the account collects now, derived from the cached active
-configuration (deposits not `CLOSED`) and limited to `PAWAPAY_ALLOWED_MARKETS`: `{"route":"pawapay",
+configuration (deposits not `CLOSED`), narrowed by `PAWAPAY_ALLOWED_MARKETS` when set: `{"route":"pawapay",
 "method_type":"mobile_money","localities":[{"country":"GH","prefix":"233",
 "currencies":["GHS"]},…]}`. Checkout reads it so pawaPay is offered, first,
 exactly where the account is active.

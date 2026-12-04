@@ -59,13 +59,11 @@ type PawapayConfig struct {
 	// @path of the URL pawaPay called, which the worker rebuilds from it.
 	CallbackBaseURL string `env:"PAWAPAY_CALLBACK_BASE_URL"`
 
-	// AllowedMarkets is the owner's allow-list of markets, intersected with
-	// what pawaPay has enabled for the account: COUNTRY[:CURRENCY[:OPERATOR]]
-	// entries, comma separated (alpha-3 countries as pawaPay names them),
-	// e.g. "UGA,GHA,NGA". Some markets require registering a legal entity
-	// there first, so a market pawaPay enables is used only once listed.
-	// Unset in production nothing is offered; unset in the sandbox every
-	// enabled market is.
+	// AllowedMarkets optionally narrows the markets pawaPay enables for the
+	// account: COUNTRY[:CURRENCY[:OPERATOR]] entries, comma separated
+	// (alpha-3 countries as pawaPay names them), e.g. "UGA,GHA,NGA". Unset
+	// (the default), every market the account's active configuration
+	// enables is used.
 	AllowedMarkets string `env:"PAWAPAY_ALLOWED_MARKETS"`
 
 	// RequireSignedCallbacks refuses callbacks without a valid RFC-9421

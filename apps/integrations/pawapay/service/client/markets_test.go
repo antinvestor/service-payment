@@ -29,7 +29,6 @@ func TestMarkets(t *testing.T) {
 	tests := []struct {
 		name   string
 		raw    string
-		open   bool
 		checks []check
 	}{
 		{name: "countries", raw: "UGA, gha", checks: []check{
@@ -41,15 +40,13 @@ func TestMarkets(t *testing.T) {
 		{name: "one operator", raw: "NGA:NGN:MTN_MOMO_NGA", checks: []check{
 			{"NGA", "NGN", "MTN_MOMO_NGA", true}, {"NGA", "NGN", "AIRTEL_NGA", false},
 		}},
-		{name: "unset in production allows nothing", raw: "", checks: []check{{"UGA", "UGX", "MTN_MOMO_UGA", false}}},
-		{name: "unset in the sandbox allows what is enabled", raw: " ", open: true,
-			checks: []check{{"UGA", "UGX", "MTN_MOMO_UGA", true}}},
-		{name: "a list in the sandbox still narrows", raw: "UGA", open: true,
-			checks: []check{{"GHA", "GHS", "MTN_MOMO_GHA", false}}},
+		{name: "unset allows every enabled market", raw: " ", checks: []check{
+			{"UGA", "UGX", "MTN_MOMO_UGA", true}, {"NGA", "NGN", "AIRTEL_NGA", true},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m, err := ParseMarkets(tt.raw, tt.open)
+			m, err := ParseMarkets(tt.raw)
 			require.NoError(t, err)
 			for _, c := range tt.checks {
 				assert.Equal(t, c.want, m.Allows(c.country, c.currency, c.operator), "%+v", c)
@@ -60,7 +57,11 @@ func TestMarkets(t *testing.T) {
 
 func TestParseMarketsRefusesMalformedEntries(t *testing.T) {
 	for _, raw := range []string{"UG", "UGANDA", "UGA:UG", "UGA:UGX:", "UGA:UGX:MTN:X"} {
-		_, err := ParseMarkets(raw, false)
+		_, err := ParseMarkets(raw)
 		assert.Error(t, err, raw)
 	}
+}
+
+func TestClosedMarketsAllowNothing(t *testing.T) {
+	assert.False(t, ClosedMarkets().Allows("UGA", "UGX", "MTN_MOMO_UGA"))
 }

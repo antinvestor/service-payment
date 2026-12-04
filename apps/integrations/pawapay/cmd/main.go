@@ -62,13 +62,8 @@ func main() {
 		logger.WithError(err).Warn("could not setup settings client — per-tenant credentials disabled")
 	}
 
-	markets, err := client.ParseMarkets(cfg.AllowedMarkets, cfg.Environment != "production")
-	if err != nil {
+	if _, err = client.ParseMarkets(cfg.AllowedMarkets); err != nil {
 		logger.WithError(err).Fatal("invalid PAWAPAY_ALLOWED_MARKETS")
-	}
-	if !markets.Configured() && !markets.Open() {
-		logger.Error("PAWAPAY_ALLOWED_MARKETS is unset in production: pawaPay offers and collects in no market " +
-			"until the owner lists the markets the business is registered for")
 	}
 
 	pawapayCli := client.NewClient()

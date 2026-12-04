@@ -217,3 +217,17 @@ func TestResolve_StaleCapabilityFailsClosed(t *testing.T) {
 	reg.RefreshCapabilities(t.Context(), answer)
 	assert.Equal(t, "mobile_money", reg.Resolve(filter).Selected.Key, "offered again once it answers")
 }
+
+// TestResolve_CapabilityNeverAnsweredIgnoresStaticLocalities: static
+// countries and prefixes on a capability method never stand in for a live
+// answer.
+func TestResolve_CapabilityNeverAnsweredIgnoresStaticLocalities(t *testing.T) {
+	reg, err := business.BuildMethodRegistry("fincra", `[{"key":"mobile_money","route":"pawapay",`+
+		`"method_type":"mobile_money","capability_url":"http://pawapay/capability",`+
+		`"countries":["GH"],"prefixes":["233"],"currencies":["GHS"]},`+
+		`{"key":"card","route":"fincra","method_type":"card","redirect":true}]`)
+	require.NoError(t, err)
+
+	res := reg.Resolve(business.MethodFilter{Currency: "GHS", Phone: "233241234567"})
+	assert.Equal(t, []string{"card"}, methodKeys(res.Available))
+}

@@ -49,33 +49,27 @@ func TestCapabilityOffersOnlyAllowedEnabledMarkets(t *testing.T) {
 	tests := []struct {
 		name        string
 		allowed     string
-		environment string
 		want        []collection.Locality
 		wantBlocked []string
 	}{
 		{
-			name: "enabled but not allowed is not offered", allowed: "UGA", environment: "production",
+			name: "enabled but not allowed is not offered", allowed: "UGA",
 			want:        []collection.Locality{{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}}},
 			wantBlocked: []string{"GHA:GHS:MTN_MOMO_GHA", "GHA:GHS:VODAFONE_GHA", "KEN:KES:MPESA_KEN"},
 		},
 		{
-			name:    "allowed but not enabled is not offered (Nigeria: refunds and payouts only)",
-			allowed: "UGA,NGA", environment: "production",
+			name:        "allowed but not enabled is not offered (Nigeria: refunds and payouts only)",
+			allowed:     "UGA,NGA",
 			want:        []collection.Locality{{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}}},
 			wantBlocked: []string{"GHA:GHS:MTN_MOMO_GHA", "GHA:GHS:VODAFONE_GHA", "KEN:KES:MPESA_KEN"},
 		},
 		{
-			name: "one operator of a country", allowed: "GHA:GHS:VODAFONE_GHA", environment: "production",
+			name: "one operator of a country", allowed: "GHA:GHS:VODAFONE_GHA",
 			want:        []collection.Locality{{Country: "GH", Prefix: "233", Currencies: []string{"GHS"}}},
 			wantBlocked: []string{"GHA:GHS:MTN_MOMO_GHA", "KEN:KES:MPESA_KEN", "UGA:UGX:AIRTEL_OAPI_UGA", "UGA:UGX:MTN_MOMO_UGA"},
 		},
 		{
-			name: "unset in production offers nothing", environment: "production",
-			want:        []collection.Locality{},
-			wantBlocked: []string{"GHA:GHS:MTN_MOMO_GHA", "GHA:GHS:VODAFONE_GHA", "KEN:KES:MPESA_KEN", "UGA:UGX:AIRTEL_OAPI_UGA", "UGA:UGX:MTN_MOMO_UGA"},
-		},
-		{
-			name: "unset in the sandbox offers what is enabled", environment: "sandbox",
+			name: "unset offers every enabled market",
 			want: []collection.Locality{
 				{Country: "KE", Prefix: "254", Currencies: []string{"KES"}},
 				{Country: "GH", Prefix: "233", Currencies: []string{"GHS"}},
@@ -85,7 +79,7 @@ func TestCapabilityOffersOnlyAllowedEnabledMarkets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			markets, err := client.ParseMarkets(tt.allowed, tt.environment != "production")
+			markets, err := client.ParseMarkets(tt.allowed)
 			require.NoError(t, err)
 			got, blocked := handlers.Capability(marketsConf(), markets)
 			assert.Equal(t, tt.want, got.Localities)
@@ -100,7 +94,7 @@ func TestCapabilityEndpointUsesTheDeploymentsMarkets(t *testing.T) {
 	fake := pawapaytest.New(t)
 	fake.Conf = marketsConf()
 	resolver := credentials.NewResolver(nil, &config.PawapayConfig{
-		APIToken: pawapaytest.APIToken, Environment: "production", BaseURL: fake.URL, AllowedMarkets: "GHA",
+		APIToken: pawapaytest.APIToken, Environment: "sandbox", BaseURL: fake.URL, AllowedMarkets: "GHA",
 	})
 	router := handlers.NewPawapayWebhookServer(&fakePaymentClient{}, client.NewClient(), resolver).NewRouterV1()
 

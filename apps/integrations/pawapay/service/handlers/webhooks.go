@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -73,6 +74,7 @@ type PawapayWebhookServer struct {
 	requireSigned bool
 	publicKeys    cache.Cache[string, string]
 	confCache     *client.ConfigurationCache
+	lastBlocked   atomic.Pointer[string] // markets last reported as enabled but not allowed
 	now           func() time.Time
 }
 

@@ -82,7 +82,7 @@ func NewMetrics(provider string) *Metrics {
 		),
 		marketsBlocked: bm.Counter(
 			"markets_enabled_not_allowed_total",
-			"Markets the provider account enables that the owner has not allowed (seen per capability read)",
+			"Markets the provider account enables that the owner has not allowed (counted when the set changes)",
 		),
 	}
 }

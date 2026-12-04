@@ -55,11 +55,16 @@ func (s *PawapayWebhookServer) HandleCapability(w http.ResponseWriter, r *http.R
 		return
 	}
 	capability, blocked := Capability(conf, s.credsResolver.Markets())
+	// Reported when the set changes (pawaPay enabled a market the list
+	// leaves out), not on every read.
 	if len(blocked) > 0 {
-		util.Log(r.Context()).WithField("markets", blocked).
-			Warn("pawaPay enables markets PAWAPAY_ALLOWED_MARKETS does not list; they are not offered")
-		for _, m := range blocked {
-			s.metrics.MarketNotAllowed(r.Context(), m)
+		key := strings.Join(blocked, ",")
+		if prev := s.lastBlocked.Swap(&key); prev == nil || *prev != key {
+			util.Log(r.Context()).WithField("markets", blocked).
+				Warn("pawaPay enables markets PAWAPAY_ALLOWED_MARKETS does not list; they are not offered")
+			for _, m := range blocked {
+				s.metrics.MarketNotAllowed(r.Context(), m)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

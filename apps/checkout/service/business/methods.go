@@ -65,8 +65,8 @@ type Method struct {
 	// (collection.Capability, e.g. http://service-payment-pawapay/capability).
 	// When set, where the method is offered follows it: its Localities are
 	// refreshed from the provider account, narrowed by Currencies and
-	// Countries when those are configured too. Until the first answer the
-	// static Prefixes/Countries apply; with none, the method is not offered.
+	// Countries when those are configured too. Without a live answer (none
+	// yet, or older than CapabilityMaxAge) the method is not offered.
 	CapabilityURL string `json:"capability_url,omitempty"`
 	// Localities pair a country and its phone prefix with the currencies the
 	// method collects there (from CapabilityURL).
@@ -138,9 +138,9 @@ func (r *MethodRegistry) clock() time.Time {
 }
 
 // current is the catalog with each capability method's live localities.
-// A capability method is left out rather than offered everywhere when its
-// capability is unknown (never answered, nothing static configured), empty,
-// or older than CapabilityMaxAge (fail closed).
+// A capability method is offered only from a live answer: never answered,
+// empty, or older than CapabilityMaxAge, it is left out (its static
+// prefixes and countries never stand in), and the other methods remain.
 func (r *MethodRegistry) current() []Method {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -148,14 +148,11 @@ func (r *MethodRegistry) current() []Method {
 	out := make([]Method, 0, len(r.Methods))
 	for _, m := range r.Methods {
 		if m.CapabilityURL != "" {
-			if live, ok := r.live[m.Key]; ok {
-				if len(live.localities) == 0 || now.Sub(live.at) > CapabilityMaxAge {
-					continue
-				}
-				m.Localities = live.localities
-			} else if methodIsUniversal(m) {
+			live, ok := r.live[m.Key]
+			if !ok || len(live.localities) == 0 || now.Sub(live.at) > CapabilityMaxAge {
 				continue
 			}
+			m.Localities = live.localities
 		}
 		out = append(out, m)
 	}

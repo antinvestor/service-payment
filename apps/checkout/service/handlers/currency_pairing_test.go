@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,16 +44,6 @@ func usdPawapayRegistry(t *testing.T) *business.MethodRegistry {
 		}}, nil
 	})
 	return reg
-}
-
-func (h *testHarness) postPay(t *testing.T, ref string, form url.Values) *httptest.ResponseRecorder {
-	t.Helper()
-	form.Set("csrf", validCSRF(ref))
-	req := httptest.NewRequest(http.MethodPost, "/c/"+ref+"/pay", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	h.router.ServeHTTP(rec, req)
-	return rec
 }
 
 // TestPay_GuestInDRC_NumberMustBeServedInTheCurrency: a guest located in

@@ -408,7 +408,8 @@ func (s *WebhookServer) recordRefundFailed(ctx context.Context, res *outcome) in
 		ExternalId: res.externalID, Extras: res.extras.ToProtoStruct(),
 	})
 	switch connect.CodeOf(err) {
-	case connect.CodeNotFound, connect.CodePermissionDenied, connect.CodeInvalidArgument:
+	case connect.CodeNotFound, connect.CodeInvalidArgument:
+		// Not a refund of this tenancy: a redelivery cannot change that.
 		util.Log(ctx).WithError(err).WithField("refund_id", res.entityID).
 			Warn("failed refund not recorded by the payment service")
 		return http.StatusOK

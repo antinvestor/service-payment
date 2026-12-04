@@ -160,4 +160,10 @@ func TestDownloadStatement_SendsTheTokenOnlyToThePawapayHost(t *testing.T) {
 
 	_, err = cli.DownloadStatement(t.Context(), elsewhere, "file:///etc/passwd")
 	require.Error(t, err)
+
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	_, err = cli.DownloadStatement(t.Context(), elsewhere, gone.URL+"/s.csv?X-Amz-Signature=secret")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret", "the pre-signed link is never in the error")
 }

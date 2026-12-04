@@ -66,7 +66,9 @@ type StatementRow struct {
 	Line          int
 	CreatedAt     string
 	TransactionID string
-	// Amount is unsigned: the Type says which way it moved.
+	// Amount is as written: pawaPay writes it unsigned and the Type says
+	// which way it moved. A signed amount is kept so a reversal is not
+	// read as a new movement.
 	Amount   decimalx.Decimal
 	MNO      string
 	Type     string
@@ -190,7 +192,7 @@ func ParseStatement(r io.Reader) (*StatementFile, error) {
 			file.Malformed++
 			continue
 		}
-		row.Amount = amount.Abs()
+		row.Amount = amount
 		if balance, balanceOK := statementAmount(field(record, statementColumnBalance)); balanceOK {
 			row.Balance = balance
 		}

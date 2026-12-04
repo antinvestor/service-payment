@@ -404,6 +404,9 @@ func (p *walletPull) reportFee(ctx context.Context, row *client.StatementRow) {
 	}
 	logger = logger.WithField("prompt_id", promptID)
 	if !row.Amount.IsPositive() {
+		// Zero, or a signed (reversed) fee: not a fee taken.
+		logger.WithField("amount", row.Amount.String()).Debug("pawaPay fee row is not a positive fee; not reported")
+		p.report.Unrecognised++
 		return
 	}
 	ctx = tenancyOf(ctx, row)

@@ -158,7 +158,12 @@ func (c *client) DownloadStatement(
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, collection.Uncertain(fmt.Errorf("download statement: %w", err))
+		// The url.Error names the pre-signed link: keep only the cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, collection.Uncertain(fmt.Errorf("download statement from %s: %w", target.Host, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {

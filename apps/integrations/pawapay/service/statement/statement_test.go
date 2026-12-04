@@ -212,6 +212,8 @@ func TestReporter_ReportsOnlyFeesOfOurSettledPrompts(t *testing.T) {
 			Metadata: "not json"},
 		pawapaytest.StatementRow{Created: at, TransactionID: "fee-1", Amount: "5.00", Type: "Deposit pawaPay fees",
 			Metadata: "{\"foo\":\"bar\"}"},
+		pawapaytest.StatementRow{Created: at, TransactionID: "dep-real", Amount: "-5.00", Type: "Deposit pawaPay fees",
+			Metadata: `{"entityType":"prompt","paymentId":"prompt-other"}`},
 	)
 	fake.AddStatementRows(uganda, rows...)
 
@@ -221,7 +223,7 @@ func TestReporter_ReportsOnlyFeesOfOurSettledPrompts(t *testing.T) {
 	require.Empty(t, p.updates)
 	require.Equal(t, 2, report.Skipped, "the pending prompt's two fees are read again next pull")
 	require.Equal(t, 4, report.Foreign, "an unknown prompt and a prompt paid by another deposit")
-	require.Equal(t, 4, report.Unrecognised, "payout metadata (2), foreign metadata, an unknown type")
+	require.Equal(t, 5, report.Unrecognised, "payout metadata (2), foreign metadata, an unknown type, a reversed fee")
 	require.Equal(t, 1, report.Unmodelled, "the top up")
 }
 

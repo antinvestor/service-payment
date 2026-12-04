@@ -221,7 +221,7 @@ created, and the invoice snapshots what it needs (below).
 | `billing_layaway_min_payment_percent` | `10` | Flexible mode: the smallest single payment, as a share of the total |
 | `billing_layaway_grace_days` | `7` | Days after a missed due date before the plan is forfeited |
 | `billing_layaway_reminder_days` | `-3,0,1` | When reminders go out, in days from each due date. A final notice is always sent one day before grace ends. |
-| `billing_layaway_cancellation_fee_percent` | `0` | Share of the **total** kept when a plan is cancelled or forfeited. It is capped at the amount paid. |
+| `billing_layaway_cancellation_fee_percent` | `0` | Share of the **amount paid** kept when a plan is cancelled or forfeited (D2). |
 | `billing_layaway_missed_outcome` | `refund` | What happens to the money paid when a plan ends early. `refund` is the only value in the first build. `store_credit` is phase 2 (§10). |
 | `billing_layaway_customer_cancel` | `true` | The customer can cancel at any time |
 
@@ -243,9 +243,29 @@ the same rule commerce applies to its order policy snapshot.
   seller partition must also have `billing_layaway_enabled`.
 - The console's layaway card reads the partition's policy with
   `GetLayawayPolicy`.
-- When the partition is off, the card says so and names who can turn it
-  on: whoever manages the partition's properties in tenancy today. Billing
-  gets no write path to tenancy (D1).
+- A shop owner or admin can turn layaway on and set the policy from the
+  same card (D1). The card calls billing's `UpdateLayawayPolicy`.
+  - Billing checks that the caller holds the new `layaway_policy_manage`
+    permission. Through tenancy roles, that is the partition's owner, admin
+    or service.
+  - It validates every value against the bounds below.
+  - It writes the `billing_layaway_*` keys through tenancy's existing
+    partition-properties API (`UpdatePartition`). The other properties
+    are kept as they are.
+
+  **Bounds for edits:**
+
+  | Setting | Allowed |
+  |---------|---------|
+  | Minimum deposit | 0–90% |
+  | Maximum term | 7–365 days |
+  | Frequencies | A non-empty subset of the three |
+  | Maximum instalments | 2–24 |
+  | Deposit window | 1–168 hours |
+  | Minimum payment | 1–100% |
+  | Grace | 0–30 days |
+  | Reminder days | −14 to 14, at most 5 |
+  | Cancellation fee | 0–50% |
 
 ## 3. Lifecycle
 
@@ -352,8 +372,8 @@ from the payment as above.
 runs in one transaction under the invoice lock. `SYSTEM` is used only by
 the plan workflow, for forfeiture.
 
-1. **The fee.** `fee = min(total × cancellation_fee_percent, amount_paid)`,
-   rounded to the currency.
+1. **The fee.** `fee = amount_paid × cancellation_fee_percent` (D2),
+   rounded down to the currency.
 2. **The unpaid part.** A **CANCELLATION credit note** is issued for
    `total − amount_paid`, when that is positive.
 3. **The money paid, less the fee** (`amount_paid − fee`), is flagged
@@ -501,7 +521,7 @@ today.
 | Each instalment received | DR `clr_<provider>` / CR `suspense` (a liability: customer deposits not yet earned) | payment core, as for any payment |
 | Plan paid in full | DR `suspense` / CR `revenue` (+ CR `vat_pay`), key `invoice/<id>/revenue`, once | payment core, on `billing.invoice.paid` (#389) |
 | Plan cancelled or forfeited: a provider refund | DR `suspense` / CR clearing, key `<payment id>/refund/<refund id>` | payment core (existing) |
-| Plan cancelled or forfeited: a payout refund | DR `suspense` / CR clearing, key `<payment id>/payout` | payment core: ledger follow-up 2, **a prerequisite** for commerce refunds |
+| Plan cancelled or forfeited: a payout refund | DR `suspense` / CR clearing, key `<payment id>/payout` (`ledgerposting.PayoutTransactionID`) | payment core, already shipped (#390) |
 | Cancellation fee | DR `suspense` / CR `revenue`, key `invoice/<id>/revenue` | payment core, on the `layaway_fee` message |
 
 #389 already gives the liability behaviour: the paid message is sent only
@@ -587,7 +607,7 @@ choices sit under it: "Next instalment (KES 3,000)" and "Pay it all
 | Commerce storefront widget (`web/ai-shop-module`) | Product and cart: a "Pay with layaway" option showing "Deposit KES 3,000 today, then 3 × KES 3,000 weekly", from `QuoteLayaway`. Order page: the plan card, a "Pay next instalment" button and a "Cancel plan" button (when allowed, with a confirmation that says what is refunded). |
 | Commerce Flutter console, order | A "Layaway · 50% paid" chip on the order list. The order detail's payment panel gains the plan card, the schedule and the staff actions: record an offline payment, cancel the plan. |
 | Commerce Flutter console, staff | A **Layaway plans** view (an orders filter, not a new module): active, due this week, overdue (in grace), completed and cancelled (with refund pending). Each row shows the customer, progress, next due date and balance. Totals at the top: deposits held and the balance outstanding. |
-| Commerce console, shop settings | A layaway card in the payment policy editor: the toggle, the shop's frequencies and number of instalments within the partition policy, and the partition policy shown read-only |
+| Commerce console, shop settings | A layaway card in the payment policy editor: the toggle, the shop's frequencies and number of instalments within the partition policy, and the partition policy, which owners and admins can edit |
 | Stawi CV | None for now (§8) |
 
 ### 5.4 Notifications
@@ -634,6 +654,9 @@ as invoicing follow-up 3, so the buyer never hears twice.
   The `SYSTEM` initiator is refused from callers; only the plan step
   uses it.
 - **`GetLayawayPolicy`** needs `invoice_view`.
+- **`UpdateLayawayPolicy`** needs the new `layaway_policy_manage`
+  permission (owner, admin, service). It writes the partition's
+  properties through tenancy (D1).
 - **`SearchInvoices`** accepts `plan_status` and `plan_next_at` ranges
   for the staff views.
 - **`ProcessPlan`** is internal: the Trustage fire, with the same shape
@@ -649,8 +672,12 @@ and `plan_kind`.
 `amount_max` and `progress` (`InstalmentProgress`). They are echoed on
 `CheckoutSession`.
 
-**Permissions** are tenancy roles only, with billing's existing
-permissions. There are no new permissions and no raw Keto tuples.
+**Permissions** are tenancy roles only, with no raw Keto tuples. The
+RPCs use billing's existing permissions, except the new
+`layaway_policy_manage`.
+
+**Deployment.** Billing's service account needs tenancy's permission to
+update partitions.
 
 ## 7. Commerce integration
 
@@ -708,7 +735,7 @@ invoices in billing. Layaway extends them.
   | Instalment the shop records (cash) | DR `receivable` / CR `suspense` (the shop holds the cash, and the customer is owed the goods) |
   | Order fully paid that day | DR `suspense` / CR `sales` for **the whole order** |
   | Cancelled or forfeited: fee | DR `suspense` / CR `sales` for the fee |
-  | Cancelled or forfeited: refund paid out through the payment service | Nothing in commerce. It is **not** the sale-refund leg (DR `sales` / CR `suspense`), because sales were never credited. The core's payout posting relieves `suspense` (ledger follow-up 2, a prerequisite). |
+  | Cancelled or forfeited: refund paid out through the payment service | Nothing in commerce. It is **not** the sale-refund leg (DR `sales` / CR `suspense`), because sales were never credited. The core's payout posting (#390) relieves `suspense`. |
   | Cancelled or forfeited: cash staff paid back | DR `suspense` / CR `receivable` |
 
   Non-layaway instalment orders keep today's cash-basis posting (D3).
@@ -749,11 +776,11 @@ candidate is employer posting packs above a price threshold (D5).
 |---|------|---------|
 | 1 | service-payment | This document |
 | 2 | service-payment | Proto (§6): billing, collection and checkout. Additive. Merged so the BSR modules exist. |
-| 3 | service-payment | Billing core: the plan columns and their immutability; the policy; `BuildLayawaySchedule`; `CreateInvoice` with `layaway`; `QuoteLayaway`; `GetLayawayPolicy`. Plan-aware `CollectPayment`, `CreateInvoiceCheckout`, settlement and `RecordPayment`. The receipt amount from the payment; the live-session handling; part payments allowed by the plan; the receipt's plan data; `GetInvoice` / `SearchInvoices` plan fields. |
+| 3 | service-payment | Billing core: the plan columns and their immutability; the policy and `UpdateLayawayPolicy`; `BuildLayawaySchedule`; `CreateInvoice` with `layaway`; `QuoteLayaway`; `GetLayawayPolicy`. Plan-aware `CollectPayment`, `CreateInvoiceCheckout`, settlement and `RecordPayment`. The receipt amount from the payment; the live-session handling; part payments allowed by the plan; the receipt's plan data; `GetInvoice` / `SearchInvoices` plan fields. |
 | 4 | service-payment | Billing lifecycle: the plan workflow (Trustage) and re-arm on read; reminders and notification templates; grace; `CancelLayaway` and forfeiture; the terminal-state credit-note rule; payments after the plan ended; `refundDueAmount`; the refund watcher over every receipt; the refund check; the fee message. |
 | 5 | service-payment | Checkout: bounds enforcement on `Pay`, the plan card and quick amounts. Screenshots. |
 | 6 | service-payment | Documents: the invoice's plan section, the receipt's instalment line, the cancelled-plan banner, PDF. Screenshots. |
-| 7 | service-commerce | Proto (`LayawayOffer`); synchronous plan creation; bounds at checkout; stock; cancel; forfeiture through `ReconcilePayments`; end-of-day deferral; messages. Depends on ledger follow-up 2 (payout postings) for refunds to relieve `suspense`. |
+| 7 | service-commerce | Proto (`LayawayOffer`); synchronous plan creation; bounds at checkout; stock; cancel; forfeiture through `ReconcilePayments`; end-of-day deferral; messages. A test checks that a layaway refund paid out clears `suspense` through the #390 payout posting. |
 | 8 | service-commerce | UI: console (order panel, layaway plans view, settings card) and storefront widget. Screenshots, phone and desktop, light and dark. |
 | later | service-payment | Phase 2: autopay (§3.5), store credit (§10) |
 
@@ -791,18 +818,23 @@ testing-go. The tests cover:
 - **Tenancy.** Plans, quotes and cancellations are refused across
   partitions. The policy is read per partition.
 
-## 10. Owner decisions and phase 2
+## 10. Owner decisions (approved 2026-12-04) and phase 2
 
-The defaults above are used unless the owner decides otherwise.
+The owner approved the design ("The plan is sold, build it in"). The
+decisions are recorded here.
 
-| # | Question | Default chosen |
-|---|----------|----------------|
-| D1 | Turning layaway on: partition properties are set in tenancy by whoever manages them today, and billing gets no write path. Should the commerce console be able to turn it on for a shop owner? That would need billing or commerce to write tenancy properties. | No write path. The console shows the policy read-only. |
-| D2 | Cancellation fee base: a share of the **total** (capped at the amount paid), or a share of the amount paid? | The total, capped at the amount paid; 0% by default |
-| D3 | Should existing non-layaway instalment orders (pay in bits, `fulfil_at_percent` < 100) also defer revenue? | No: only layaway orders defer. Others keep cash-basis. |
-| D4 | Refunds for non-commerce partitions: billing flags refund due with its amount and the issuer pays it (the existing model). Should billing push mobile-money refunds itself? | Flag and report |
-| D5 | Stawi CV: no layaway now. Revisit for employer posting packs above a threshold once one-time items use billing invoices? | Not now |
-| D6 | Autopay and store credit come in phase 2 (below). Is that order right? | Yes |
+| # | Decision |
+|---|----------|
+| D1 | **Yes.** Shop owners and admins can turn layaway on and configure it from the commerce console. The edit goes through billing's `UpdateLayawayPolicy`, which writes tenancy partition properties. It is checked by `layaway_policy_manage` through tenancy roles and validated against the bounds in §2. |
+| D2 | The cancellation fee is a share of the **amount paid**. The default is 0%. |
+| D3 | **No.** Regular (non-layaway) instalment orders keep their current revenue timing. Only layaway defers. |
+| D4 | Refunds for non-commerce sellers are flagged only: refund due with its amount. Billing does not pay them out for now. |
+| D5 | Stawi CV: no layaway now. |
+| D6 | Refund only first. Automatic instalments and store credit come in phase 2. |
+
+The payout posting (#390, `<payment>/payout`, DR suspense / CR
+`clr_<provider>`) has already shipped, so commerce layaway refunds clear
+`suspense`.
 
 **Phase 2: store credit** (`missed_outcome = store_credit`). Billing's
 credit grants cannot hold a layaway's money today:

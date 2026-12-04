@@ -58,6 +58,10 @@ const (
 	// PlanStateRetiredSessions lists sessions closed with a payment started
 	// on them, still read for a while ({ref, prompt_id, retired_at}).
 	PlanStateRetiredSessions = "retired_sessions"
+	// PlanStateUnsettledPayments lists retired sessions whose payment could
+	// not be settled within the watch window ({ref, prompt_id, error,
+	// retired_at, flagged_at}), for operations.
+	PlanStateUnsettledPayments = "unsettled_payments"
 )
 
 // planEnded reports whether a plan status is terminal.

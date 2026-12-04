@@ -15,6 +15,7 @@
 package business
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -140,11 +142,18 @@ const sessionStatusExpired = "expired"
 // its amount (methods, return URL, alternatives): a live session is reused
 // only for the same ones.
 func sessionOptionsKey(in CollectPaymentInput) string {
+	// The same options in another order are the same page.
+	methods := slices.Clone(in.Methods)
+	slices.Sort(methods)
+	alternatives := slices.Clone(in.Alternatives)
+	slices.SortFunc(alternatives, func(a, b CheckoutAlternative) int {
+		return cmp.Or(cmp.Compare(a.MethodType, b.MethodType), cmp.Compare(a.Label, b.Label), cmp.Compare(a.URL, b.URL))
+	})
 	raw, err := json.Marshal(struct {
 		Methods      []string              `json:"m"`
 		ReturnURL    string                `json:"r"`
 		Alternatives []CheckoutAlternative `json:"a"`
-	}{in.Methods, in.ReturnURL, in.Alternatives})
+	}{methods, in.ReturnURL, alternatives})
 	if err != nil {
 		return ""
 	}
@@ -240,7 +249,7 @@ func (b *collectionBusiness) swapPlanSession(
 		state[PlanStateSessionMax] = checkout.AmountMax
 		state[PlanStateSessionProgress] = checkout.ProgressKey
 		state[PlanStateSessionOptions] = optionsKey
-		setRetiredSessions(state, retiredSessionsOf(state).add(retired).watched(now))
+		setRetiredSessions(state, retiredSessionsOf(state).add(retired).kept(now))
 		invData := maps.Clone(locked.Data)
 		if invData == nil {
 			invData = data.JSONMap{}
@@ -269,13 +278,23 @@ func (b *collectionBusiness) swapPlanSession(
 // payment started on it is still read for that payment completing.
 const RetiredSessionWatchWindow = 72 * time.Hour
 
+// retiredSessionPollInterval is how often a plan's retired sessions are
+// read while they are watched.
+const retiredSessionPollInterval = time.Hour
+
 // retiredSession is a plan session closed with a payment started on it
-// (plan_state.retired_sessions).
+// (plan_state.retired_sessions). LastError is why the last attempt to
+// settle it failed, other than its payment not being complete (empty:
+// none failed).
 type retiredSession struct {
 	Ref       string
 	PromptID  string
 	RetiredAt time.Time
+	LastError string
 }
+
+// watchEnds is when the session stops being read.
+func (r retiredSession) watchEnds() time.Time { return r.RetiredAt.Add(RetiredSessionWatchWindow) }
 
 type retiredSessions []retiredSession
 
@@ -292,11 +311,12 @@ func retiredSessionsOf(state data.JSONMap) retiredSessions {
 		ref, _ := m["ref"].(string)
 		prompt, _ := m["prompt_id"].(string)
 		at, _ := m["retired_at"].(string)
+		lastErr, _ := m["last_error"].(string)
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if ref == "" || err != nil {
 			continue
 		}
-		out = append(out, retiredSession{Ref: ref, PromptID: prompt, RetiredAt: t.UTC()})
+		out = append(out, retiredSession{Ref: ref, PromptID: prompt, RetiredAt: t.UTC(), LastError: lastErr})
 	}
 	return out
 }
@@ -318,22 +338,56 @@ func (rs retiredSessions) add(r *retiredSession) retiredSessions {
 func (rs retiredSessions) watched(now time.Time) retiredSessions {
 	out := make(retiredSessions, 0, len(rs))
 	for _, r := range rs {
-		if now.Before(r.RetiredAt.Add(RetiredSessionWatchWindow)) {
+		if now.Before(r.watchEnds()) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// without returns the entries whose ref is not in refs.
-func (rs retiredSessions) without(refs map[string]bool) retiredSessions {
+// kept returns the entries a session swap keeps: those still watched, and
+// those whose window ended after a failed settle, which the settlement
+// one-shot reports before dropping them.
+func (rs retiredSessions) kept(now time.Time) retiredSessions {
 	out := make(retiredSessions, 0, len(rs))
 	for _, r := range rs {
-		if !refs[r.Ref] {
+		if now.Before(r.watchEnds()) || r.LastError != "" {
 			out = append(out, r)
 		}
 	}
 	return out
+}
+
+// retiredWatchNext is when the settlement one-shot must fire next for the
+// retired sessions watched at now: within the poll interval, never after
+// the last window ends (zero: none watched).
+func retiredWatchNext(rs retiredSessions, now time.Time) time.Time {
+	var last time.Time
+	for _, r := range rs.watched(now) {
+		if end := r.watchEnds(); end.After(last) {
+			last = end
+		}
+	}
+	if last.IsZero() {
+		return time.Time{}
+	}
+	next := now.Add(retiredSessionPollInterval)
+	if next.After(last) {
+		next = last
+	}
+	return next
+}
+
+// watchingRetired returns sched kept armed for inv's watched retired
+// sessions (keepArmedScheduler), or sched when none is watched.
+func watchingRetired(sched SettlementScheduler, inv *models.Invoice, now time.Time) SettlementScheduler {
+	if sched == nil || inv == nil || !inv.HasPlan() {
+		return sched
+	}
+	if next := retiredWatchNext(retiredSessionsOf(inv.PlanState), now); !next.IsZero() {
+		return keepArmedScheduler{SettlementScheduler: sched, until: next}
+	}
+	return sched
 }
 
 // setRetiredSessions writes rs into state (removing the key when empty).
@@ -344,9 +398,29 @@ func setRetiredSessions(state data.JSONMap, rs retiredSessions) {
 	}
 	list := make([]any, 0, len(rs))
 	for _, r := range rs {
-		list = append(list, map[string]any{
+		entry := map[string]any{
 			"ref": r.Ref, "prompt_id": r.PromptID, "retired_at": r.RetiredAt.UTC().Format(time.RFC3339Nano),
-		})
+		}
+		if r.LastError != "" {
+			entry["last_error"] = r.LastError
+		}
+		list = append(list, entry)
 	}
 	state[PlanStateRetiredSessions] = list
+}
+
+// unsettledPayment is a retired session's payment that could not be
+// settled within its window (plan_state.unsettled_payments): operations
+// settle or refund it by hand.
+func appendUnsettledPayment(state data.JSONMap, r retiredSession, now time.Time) {
+	list, _ := state[PlanStateUnsettledPayments].([]any)
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok && m["ref"] == r.Ref {
+			return
+		}
+	}
+	state[PlanStateUnsettledPayments] = append(list, map[string]any{
+		"ref": r.Ref, "prompt_id": r.PromptID, "error": r.LastError,
+		"retired_at": r.RetiredAt.UTC().Format(time.RFC3339Nano), "flagged_at": now.UTC().Format(time.RFC3339Nano),
+	})
 }

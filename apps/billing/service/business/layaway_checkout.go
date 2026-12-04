@@ -119,7 +119,14 @@ func (c *checkoutIntegration) paidAmount(
 	}
 	amount, currency, found, err := c.prompts.PromptAmount(ctx, promptID)
 	if err != nil {
-		return decimalx.Zero(), "", fmt.Errorf("%w: %w", ErrPromptAmountUnavailable, err)
+		switch connect.CodeOf(err) {
+		case connect.CodePermissionDenied, connect.CodeUnauthenticated:
+			// Billing may not read the prompt: a grant or credential to fix,
+			// reported as it is rather than as a passing outage.
+			return decimalx.Zero(), "", err
+		default:
+			return decimalx.Zero(), "", fmt.Errorf("%w: %w", ErrPromptAmountUnavailable, err)
+		}
 	}
 	if !found {
 		return decimalx.Zero(), "", fmt.Errorf("%w: prompt %s has no amount", ErrPromptAmountUnavailable, promptID)

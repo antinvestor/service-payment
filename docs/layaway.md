@@ -350,7 +350,15 @@ paid session after it expired.
 The plan workflow's settlement step polls the live session, as the
 settlement reminder does today. An abandoned browser is still settled.
 It also reads each retired session for 72 hours and settles one that
-completed through `SettleFromCheckout` (idempotent on the prompt).
+completed through `SettleFromCheckout` (idempotent on the prompt); the
+one-shot stays armed while any is watched, whoever settles the live
+session. A retired payment that keeps failing to settle until its window
+ends is logged at error, counted and listed in
+`plan_state.unsettled_payments` for operations.
+
+A payment that moved money in another currency than the invoice's is not
+receipted: it is listed in the invoice's `data.heldPayments` (prompt,
+session, amount, currency, reason) and the invoice is flagged refund-due.
 
 **Recording the payment.** Each settlement runs in one transaction,
 under the existing invoice lock:

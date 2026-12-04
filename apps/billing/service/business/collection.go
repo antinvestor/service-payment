@@ -461,9 +461,10 @@ func (b *collectionBusiness) ConfirmPayment(
 	var held *PaymentHeldForRefundError
 	if errors.As(err, &held) {
 		// The payment cannot apply to its invoice (another currency):
-		// nothing was receipted, the invoice is flagged and polling stops.
-		if b.settleSched != nil {
-			_ = b.settleSched.CancelReminder(ctx, held.Invoice.GetID())
+		// nothing was receipted, the invoice is flagged and polling stops
+		// (a plan's retired sessions are still watched).
+		if sched := watchingRetired(b.settleSched, held.Invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, held.Invoice.GetID())
 		}
 		return &ConfirmPaymentResult{
 			InvoiceID: held.Invoice.GetID(), InvoiceState: held.Invoice.State,
@@ -476,12 +477,13 @@ func (b *collectionBusiness) ConfirmPayment(
 
 	if invoice.State == models.InvoiceStatePaid {
 		// Paid → no more settlement polls; a watched invoice keeps its
-		// one-shot for refund checks instead.
-		if b.settleSched != nil {
+		// one-shot for refund checks instead. A plan's retired sessions
+		// keep it armed while they are watched (the earlier fire wins).
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
 			if b.refundWatch > 0 {
-				armRefundWatch(ctx, b.settleSched, b.refundWatch, invoice)
+				armRefundWatch(ctx, sched, b.refundWatch, invoice)
 			} else {
-				_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+				_ = sched.CancelReminder(ctx, invoice.GetID())
 			}
 		}
 	}
@@ -489,8 +491,8 @@ func (b *collectionBusiness) ConfirmPayment(
 	// A payment completed on an invoice voided meanwhile: receipted and
 	// held for refund; it activates and renews nothing.
 	if invoice.State == models.InvoiceStateVoided {
-		if b.settleSched != nil {
-			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, invoice.GetID())
 		}
 		return &ConfirmPaymentResult{
 			InvoiceID: invoice.GetID(), InvoiceState: invoice.State,

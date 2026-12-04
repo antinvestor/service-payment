@@ -614,3 +614,264 @@ func (ts *LayawaySuite) TestCreateInvoice_PlanOfAFreeSaleIsAPricingError() {
 		assert.Contains(t, err.Error(), "lines price to")
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Retired sessions, held payments (second review)
+// ---------------------------------------------------------------------------
+
+// retire opens S0, fails a prompt on it, moves the bounds and collects
+// again: S0 is cancelled with promptID on it and S1 is live.
+func (e *layawayEnv) retire(
+	t *testing.T, coll business.CollectionBusiness, invoiceID, promptID string,
+) (s0, s1 string) {
+	t.Helper()
+	first, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: invoiceID})
+	require.NoError(t, err)
+	e.checkout.fail(first.SessionRef, promptID)
+	e.record(t, invoiceID, "1000")
+	next, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: invoiceID})
+	require.NoError(t, err)
+	require.True(t, e.checkout.wasCanceled(first.SessionRef))
+	return first.SessionRef, next.SessionRef
+}
+
+// collectionWith is the env's collection over integ with sched.
+func (e *layawayEnv) collectionWith(
+	integ business.CheckoutIntegration, sched business.SettlementScheduler,
+) business.CollectionBusiness {
+	return business.NewCollectionBusiness(integ, e.engine, e.resources.InvoiceRepo, e.resources.SubscriptionBusiness,
+		e.resources.PlanRepo, e.resources.CatalogVersionRepo, e.resources.ComponentRepo, e.resources.BillingRunRepo,
+		e.resources.PricingEngine, business.CollectionOptions{SettlementScheduler: sched})
+}
+
+func heldPayments(t *testing.T, inv *models.Invoice) []map[string]any {
+	t.Helper()
+	raw, _ := inv.Data[business.InvoiceDataHeldPayments].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		require.True(t, ok)
+		out = append(out, m)
+	}
+	return out
+}
+
+func (ts *LayawaySuite) TestConfirmPayment_KeepsTheRetiredWatchArmed() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		sched := &recordingScheduler{}
+		coll := e.collectionWith(e.integ, sched)
+		inv := e.plan(t)
+		s0, s1 := e.retire(t, coll, inv.GetID(), "prompt-s0")
+
+		// S1 pays the plan off; the payer's return calls ConfirmPayment.
+		e.checkout.pay(s1, "prompt-s1", "11000")
+		e.prompts.set("prompt-s1", "11000")
+		before := time.Now().UTC()
+		confirmed, err := coll.ConfirmPayment(e.ctx, s1)
+		require.NoError(t, err)
+		require.True(t, confirmed.Paid)
+		at, canceled := sched.last()
+		assert.Zero(t, canceled, "the one-shot is not cancelled while S0 is watched")
+		assert.WithinDuration(t, before.Add(time.Hour), at, time.Minute)
+
+		// S0's payment completes later and the one-shot receipts it.
+		e.checkout.pay(s0, "prompt-s0", "3000")
+		e.prompts.set("prompt-s0", "3000")
+		_, err = business.NewSettlementProcessor(e.resources.InvoiceRepo, coll,
+			business.NewSettlementConfigFromEnv(0, ""), sched).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		got := e.reload(t, inv.GetID())
+		requireDec(t, "15000", got.AmountPaid, "S0's late payment is receipted on the paid plan")
+		assert.True(t, got.Overpaid, "as an overpayment")
+		assert.NotContains(t, got.PlanState, business.PlanStateRetiredSessions)
+	})
+}
+
+func (ts *LayawaySuite) TestSettlementOneShot_FlagsARetiredPaymentThatNeverSettles() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		inv := e.plan(t)
+		s0, _ := e.retire(t, e.collection, inv.GetID(), "prompt-lost")
+		// Checkout completes S0, but its amount cannot be read.
+		e.checkout.pay(s0, "prompt-lost", "3000")
+		procAt := func(at time.Time) business.SettlementProcessor {
+			return business.NewSettlementProcessor(e.resources.InvoiceRepo, e.collection,
+				business.NewSettlementConfigFromEnv(0, ""), business.SettlementClock(func() time.Time { return at }))
+		}
+		_, err := procAt(time.Now().UTC()).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		got := e.reload(t, inv.GetID())
+		retired, _ := got.PlanState[business.PlanStateRetiredSessions].([]any)
+		require.Len(t, retired, 1)
+		entry, _ := retired[0].(map[string]any)
+		assert.Contains(t, entry["last_error"], "not available", "the settle error is kept on the entry")
+
+		_, err = procAt(time.Now().UTC().Add(business.RetiredSessionWatchWindow+time.Hour)).
+			ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		got = e.reload(t, inv.GetID())
+		assert.NotContains(t, got.PlanState, business.PlanStateRetiredSessions, "no longer watched")
+		unsettled, _ := got.PlanState[business.PlanStateUnsettledPayments].([]any)
+		require.Len(t, unsettled, 1, "but listed for operations, not dropped silently")
+		flagged, _ := unsettled[0].(map[string]any)
+		assert.Equal(t, s0, flagged["ref"])
+		assert.Equal(t, "prompt-lost", flagged["prompt_id"])
+		assert.NotEmpty(t, flagged["error"])
+		requireDec(t, "1000", got.AmountPaid, "nothing was receipted")
+	})
+}
+
+func (ts *LayawaySuite) TestSettlementOneShot_ExpiredRetiredSessionWithNoPaymentIsDropped() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		inv := e.plan(t)
+		e.retire(t, e.collection, inv.GetID(), "prompt-abandoned")
+		_, err := business.NewSettlementProcessor(e.resources.InvoiceRepo, e.collection,
+			business.NewSettlementConfigFromEnv(0, ""), business.SettlementClock(func() time.Time {
+				return time.Now().UTC().Add(business.RetiredSessionWatchWindow + time.Hour)
+			})).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		got := e.reload(t, inv.GetID())
+		assert.NotContains(t, got.PlanState, business.PlanStateRetiredSessions)
+		assert.NotContains(t, got.PlanState, business.PlanStateUnsettledPayments, "a payment that never completed is not flagged")
+	})
+}
+
+func (ts *LayawaySuite) TestSettlementOneShot_AttemptsRunOutWhileTheAmountIsUnavailable() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		inv := e.plan(t)
+		res, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		e.checkout.pay(res.SessionRef, "prompt-unread", "3000")
+		sched := &recordingScheduler{}
+		proc := business.NewSettlementProcessor(e.resources.InvoiceRepo, e.collection,
+			business.NewSettlementConfigFromEnv(2, ""), sched)
+		out, err := proc.ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "pending", out.Action)
+		assert.Contains(t, out.Reason, "not available")
+		out, err = proc.ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "exhausted", out.Action, "polls end after the configured attempts")
+		_, canceled := sched.last()
+		assert.Equal(t, 1, canceled)
+		requireDec(t, "0", e.reload(t, inv.GetID()).AmountPaid, "never settled at the session's amount")
+	})
+}
+
+func (ts *LayawaySuite) TestSettlementOneShot_HoldsARetiredPaymentInAnotherCurrency() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		pay := newFakePayment()
+		integ := business.NewCheckoutIntegration(e.checkout, e.resources.InvoiceRepo, e.engine, "",
+			business.WithPromptAmounts(business.NewPromptAmountReader(pay)), business.WithCheckoutClock(e.clock.Now))
+		coll := e.collectionWith(integ, nil)
+		inv := e.plan(t)
+		s0, s1 := e.retire(t, coll, inv.GetID(), "prompt-usd")
+		e.checkout.pay(s0, "prompt-usd", "3000")
+		pay.set("prompt-usd", map[string]any{collection.ExtraPromptAmount: "25", collection.ExtraPromptCurrency: "USD"})
+
+		_, err := business.NewSettlementProcessor(e.resources.InvoiceRepo, coll,
+			business.NewSettlementConfigFromEnv(0, "")).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		got := e.reload(t, inv.GetID())
+		requireDec(t, "1000", got.AmountPaid, "nothing receipted")
+		assert.NotContains(t, got.PlanState, business.PlanStateRetiredSessions, "settled as held")
+		held := heldPayments(t, got)
+		require.Len(t, held, 1)
+		assert.Equal(t, "prompt-usd", held[0]["prompt_id"])
+		assert.Equal(t, s0, held[0]["session_ref"])
+		assert.Equal(t, "25", held[0]["amount"])
+		assert.Equal(t, "USD", held[0]["currency"])
+		assert.Equal(t, business.RefundDueOtherCurrency, held[0]["reason"])
+		assert.Equal(t, s1, got.PlanState[business.PlanStateSessionRef], "the live session is untouched")
+	})
+}
+
+func (ts *LayawaySuite) TestHeldPayments_ListEveryPaymentAndKeepTheVoidWatch() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		pay := newFakePayment()
+		integ := business.NewCheckoutIntegration(e.checkout, e.resources.InvoiceRepo, e.engine, "",
+			business.WithPromptAmounts(business.NewPromptAmountReader(pay)), business.WithCheckoutClock(e.clock.Now))
+		coll := e.collectionWith(integ, nil)
+		inv := e.plan(t)
+		holdOne := func(promptID, amount string) string {
+			t.Helper()
+			res, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+			require.NoError(t, err)
+			e.checkout.pay(res.SessionRef, promptID, "3000")
+			pay.set(promptID, map[string]any{collection.ExtraPromptAmount: amount, collection.ExtraPromptCurrency: "USD"})
+			_, err = integ.SettleFromCheckout(e.ctx, res.SessionRef)
+			require.ErrorIs(t, err, business.ErrPaymentHeldForRefund)
+			_, err = integ.SettleFromCheckout(e.ctx, res.SessionRef)
+			require.ErrorIs(t, err, business.ErrPaymentHeldForRefund, "a replay")
+			return res.SessionRef
+		}
+		holdOne("prompt-usd-1", "25")
+		holdOne("prompt-usd-2", "40")
+		got := e.reload(t, inv.GetID())
+		held := heldPayments(t, got)
+		require.Len(t, held, 2, "each held payment is listed once, with its amount")
+		assert.Equal(t, "25", held[0]["amount"])
+		assert.Equal(t, "40", held[1]["amount"])
+		assert.Equal(t, business.RefundDueOtherCurrency, got.Data[business.InvoiceDataRefundDueReason])
+
+		// The plan lapses (voided) with a session open; a KES payment on it
+		// after the void is still receipted and held, although the invoice
+		// already carries a refund-due flag.
+		live, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		_, err = e.engine.VoidInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		e.checkout.pay(live.SessionRef, "prompt-after-void", "3000")
+		pay.set("prompt-after-void", map[string]any{collection.ExtraPromptAmount: "3000", collection.ExtraPromptCurrency: "KES"})
+		out, err := business.NewSettlementProcessor(e.resources.InvoiceRepo, coll,
+			business.NewSettlementConfigFromEnv(0, "")).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, "refund_due", out.Action, "the voided invoice's session is still watched")
+		got = e.reload(t, inv.GetID())
+		requireDec(t, "3000", got.AmountPaid, "receipted and held")
+		assert.True(t, got.Overpaid)
+	})
+}
+
+func (ts *LayawaySuite) TestCollectPayment_OptionsInAnotherOrderReuseTheSession() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		inv := e.plan(t)
+		usd := business.CheckoutAlternative{MethodType: "card", Label: "Card in USD", URL: "https://shop.test/usd"}
+		eur := business.CheckoutAlternative{MethodType: "card", Label: "Card in EUR", URL: "https://shop.test/eur"}
+		first, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID(),
+			Methods: []string{"mpesa", "card"}, Alternatives: []business.CheckoutAlternative{usd, eur}})
+		require.NoError(t, err)
+		again, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID(),
+			Methods: []string{"card", "mpesa"}, Alternatives: []business.CheckoutAlternative{eur, usd}})
+		require.NoError(t, err)
+		assert.Equal(t, first.SessionRef, again.SessionRef)
+	})
+}
+
+func (ts *LayawaySuite) TestSettle_PaymentServiceAuthorizationErrorsPassThrough() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		pay := newFakePayment()
+		integ := business.NewCheckoutIntegration(e.checkout, e.resources.InvoiceRepo, e.engine, "",
+			business.WithPromptAmounts(business.NewPromptAmountReader(pay)))
+		inv := e.plan(t)
+		res, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		e.checkout.pay(res.SessionRef, "prompt-denied", "3000")
+		for _, code := range []connect.Code{connect.CodePermissionDenied, connect.CodeUnauthenticated} {
+			pay.mu.Lock()
+			pay.errs["prompt-denied"] = connect.NewError(code, "no")
+			pay.mu.Unlock()
+			_, err = integ.SettleFromCheckout(e.ctx, res.SessionRef)
+			require.Error(t, err)
+			assert.Equal(t, code, connect.CodeOf(err))
+			assert.NotErrorIs(t, err, business.ErrPromptAmountUnavailable)
+		}
+	})
+}

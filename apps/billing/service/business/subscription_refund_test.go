@@ -62,6 +62,10 @@ type fakeRefundPayments struct {
 	unavailable map[string]bool
 	charged     []string
 	calls       int
+	// refundRequests are the Refund calls; refundStatuses where each
+	// requested refund stands.
+	refundRequests []*paymentv1.RefundRequest
+	refundStatuses map[string]commonv1.STATUS
 }
 
 func (f *fakeRefundPayments) setUnavailable(promptID string) {
@@ -108,6 +112,13 @@ func (f *fakeRefundPayments) Status(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if req.GetExtras().GetFields()["entity_type"].GetStringValue() == collection.EntityTypeRefund {
+		st, ok := f.refundStatuses[req.GetId()]
+		if !ok {
+			return nil, connect.NewError(connect.CodeNotFound, "no such refund")
+		}
+		return &commonv1.StatusResponse{Id: req.GetId(), Status: st}, nil
+	}
 	if f.unavailable[req.GetId()] {
 		return nil, connect.NewError(connect.CodeUnavailable, "payment service unavailable")
 	}

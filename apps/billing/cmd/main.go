@@ -298,6 +298,7 @@ func main() {
 			repository.NewReceiptRepository(ctx, dbPool, workMan),
 			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
 		handlers.WithDocumentService(documentSvc),
+		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
 		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(
 			service.SecurityManager().GetAuthorizer(ctx),
 			permissions.ForService(billingpb.File_v1_billing_proto.Services().ByName("BillingService")).Namespace)))

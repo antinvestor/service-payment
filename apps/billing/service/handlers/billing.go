@@ -121,6 +121,10 @@ func isBizValidationError(err error) bool {
 
 // BillingServer implements the billing ConnectRPC handler.
 type BillingServer struct {
+	// RPCs published in the API before this service implements them
+	// answer Unimplemented instead of breaking the build.
+	billingv1connect.UnimplementedBillingServiceHandler
+
 	Catalog        business.CatalogBusiness
 	Subscription   business.SubscriptionBusiness
 	Usage          business.UsageIngestionBusiness
@@ -141,6 +145,9 @@ type BillingServer struct {
 	CreditNoteSearch repository.CreditNoteRepository
 	// Documents gives documents their hosted links (nil: no links).
 	Documents *business.DocumentService
+	// Refunds refunds invoices' payments (nil: RefundInvoicePayment is
+	// unavailable).
+	Refunds business.InvoiceRefunder
 	// Functions checks a caller's functional permission inside a method
 	// (an anonymous-customer invoice needs payment_record). nil: refused.
 	Functions FunctionChecker
@@ -164,6 +171,13 @@ func WithDocumentService(docs *business.DocumentService) BillingServerOption {
 
 // BillingServerOption configures optional parts of the billing server.
 type BillingServerOption func(*BillingServer)
+
+// WithInvoiceRefunds wires RefundInvoicePayment.
+func WithInvoiceRefunds(refunds business.InvoiceRefunder) BillingServerOption {
+	return func(s *BillingServer) {
+		s.Refunds = refunds
+	}
+}
 
 // WithDocuments wires the documents API: checkout verification of
 // payments, and receipt and credit note search.

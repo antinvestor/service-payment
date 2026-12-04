@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/observability"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
@@ -111,6 +112,10 @@ type CheckoutIntegration interface {
 	SettleFromCheckout(ctx context.Context, sessionRef string) (*models.Invoice, error)
 	// SessionState reads a checkout session without settling anything.
 	SessionState(ctx context.Context, sessionRef string) (*CheckoutSessionState, error)
+	// CancelSession closes an unpaid session so it takes no payment and
+	// returns its final state (completed when it was paid). It returns
+	// ErrCheckoutPaymentInFlight while a payment on it may still succeed.
+	CancelSession(ctx context.Context, sessionRef string) (*CheckoutSessionState, error)
 	// PaymentEvidence verifies that the checkout session paid the invoice
 	// and describes that payment for its receipt.
 	PaymentEvidence(ctx context.Context, sessionRef string, invoice *models.Invoice) (PaymentEvidence, error)
@@ -401,6 +406,33 @@ func parseSessionExpiry(raw string) time.Time {
 		return time.Time{}
 	}
 	return t.UTC()
+}
+
+// ErrCheckoutPaymentInFlight: a payment on the checkout session may still
+// succeed, so it is not closed; try again later.
+var ErrCheckoutPaymentInFlight = errors.New("a payment on the checkout session may still succeed")
+
+// CancelSession implements CheckoutIntegration.
+func (c *checkoutIntegration) CancelSession(ctx context.Context, sessionRef string) (*CheckoutSessionState, error) {
+	if sessionRef == "" {
+		return nil, apperrors.ErrUnspecifiedReference
+	}
+	resp, err := c.checkoutCli.CancelCheckoutSession(ctx, &checkoutv1.CancelCheckoutSessionRequest{Ref: sessionRef})
+	if err != nil {
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			return nil, fmt.Errorf("%w: %w", ErrCheckoutPaymentInFlight, err)
+		}
+		return nil, fmt.Errorf("cancel checkout session: %w", err)
+	}
+	session := resp.GetData()
+	return &CheckoutSessionState{
+		Ref:       session.GetRef(),
+		Completed: session.GetStatus() == checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED,
+		Status:    sessionStatusName(session.GetStatus()),
+		OrderRef:  session.GetOrderRef(),
+		PromptID:  session.GetPromptId(),
+		ExpiresAt: parseSessionExpiry(session.GetExpiresAt()),
+	}, nil
 }
 
 // sessionStatusName maps the proto enum to the checkout status names.

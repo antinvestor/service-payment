@@ -87,10 +87,20 @@ func (f *fakeCheckoutSessionRepo) Update(
 	return 1, nil
 }
 
+// ExpireUnattempted is the compare-and-set close against ClaimAttempt.
+func (f *fakeCheckoutSessionRepo) ExpireUnattempted(_ context.Context, ref string, readAttempts int) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != readAttempts || s.IsTerminal() {
+		return false, nil
+	}
+	s.Status = checkoutModels.SessionStatusExpired
+	return true, nil
+}
+
 // ClaimAttempt is the compare-and-set on the stored attempt count.
 func (f *fakeCheckoutSessionRepo) ClaimAttempt(_ context.Context, ref string, read int, at time.Time) (bool, error) {
 	s, ok := f.sessions[ref]
-	if !ok || s.Attempts != read {
+	if !ok || s.Attempts != read || s.IsTerminal() {
 		return false, nil
 	}
 	s.Attempts, s.LastAttemptAt = read+1, &at

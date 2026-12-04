@@ -668,6 +668,44 @@ class FeatureSet_VisibilityFeature_DefaultSymbolVisibility
       super.value, super.name);
 }
 
+class FeatureSet_ProtoLimitsFeature_EnforceProtoLimits
+    extends $pb.ProtobufEnum {
+  static const FeatureSet_ProtoLimitsFeature_EnforceProtoLimits
+      PROTO_LIMITS_UNKNOWN = FeatureSet_ProtoLimitsFeature_EnforceProtoLimits._(
+          0, _omitEnumNames ? '' : 'PROTO_LIMITS_UNKNOWN');
+
+  /// Default pre-EDITION_2026: there are no limit enforcement at the protoc
+  /// level. Practical limits still exist, but they will tend to fail while
+  /// compiling protoc-generated code, and these limits tend to be language
+  /// or toolchain specific.
+  static const FeatureSet_ProtoLimitsFeature_EnforceProtoLimits
+      LEGACY_NO_EXPLICIT_LIMITS =
+      FeatureSet_ProtoLimitsFeature_EnforceProtoLimits._(
+          1, _omitEnumNames ? '' : 'LEGACY_NO_EXPLICIT_LIMITS');
+
+  /// A set of limits enforced by Edition 2026 by default. For a detailed
+  /// list of all the limits please consult the Edition 2026 documentation.
+  static const FeatureSet_ProtoLimitsFeature_EnforceProtoLimits
+      PROTO_LIMITS2026 = FeatureSet_ProtoLimitsFeature_EnforceProtoLimits._(
+          2, _omitEnumNames ? '' : 'PROTO_LIMITS2026');
+
+  static const $core.List<FeatureSet_ProtoLimitsFeature_EnforceProtoLimits>
+      values = <FeatureSet_ProtoLimitsFeature_EnforceProtoLimits>[
+    PROTO_LIMITS_UNKNOWN,
+    LEGACY_NO_EXPLICIT_LIMITS,
+    PROTO_LIMITS2026,
+  ];
+
+  static final $core.List<FeatureSet_ProtoLimitsFeature_EnforceProtoLimits?>
+      _byValue = $pb.ProtobufEnum.$_initByValueList(values, 2);
+  static FeatureSet_ProtoLimitsFeature_EnforceProtoLimits? valueOf(
+          $core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const FeatureSet_ProtoLimitsFeature_EnforceProtoLimits._(
+      super.value, super.name);
+}
+
 /// Represents the identified object's effect on the element in the original
 /// .proto file.
 class GeneratedCodeInfo_Annotation_Semantic extends $pb.ProtobufEnum {

@@ -278,4 +278,40 @@ abstract final class BillingService {
     v1billing.SearchDiscountsResponse.new,
     idempotency: connect.Idempotency.noSideEffects,
   );
+
+  /// QuoteLayaway returns the schedule a layaway sale would get now.
+  static const quoteLayaway = connect.Spec(
+    '/$name/QuoteLayaway',
+    connect.StreamType.unary,
+    v1billing.QuoteLayawayRequest.new,
+    v1billing.QuoteLayawayResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// CancelLayaway ends a layaway plan before it is paid in full.
+  static const cancelLayaway = connect.Spec(
+    '/$name/CancelLayaway',
+    connect.StreamType.unary,
+    v1billing.CancelLayawayRequest.new,
+    v1billing.CancelLayawayResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// GetLayawayPolicy reads the partition's layaway policy.
+  static const getLayawayPolicy = connect.Spec(
+    '/$name/GetLayawayPolicy',
+    connect.StreamType.unary,
+    v1billing.GetLayawayPolicyRequest.new,
+    v1billing.GetLayawayPolicyResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// UpdateLayawayPolicy sets the partition's layaway policy.
+  static const updateLayawayPolicy = connect.Spec(
+    '/$name/UpdateLayawayPolicy',
+    connect.StreamType.unary,
+    v1billing.UpdateLayawayPolicyRequest.new,
+    v1billing.UpdateLayawayPolicyResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
 }

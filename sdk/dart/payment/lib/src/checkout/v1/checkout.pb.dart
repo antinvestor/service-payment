@@ -377,6 +377,9 @@ class CheckoutSession extends $pb.GeneratedMessage {
     $core.String? paidRoute,
     $core.String? paidMethodType,
     $core.String? paidContactId,
+    $0.Money? amountMin,
+    $0.Money? amountMax,
+    InstalmentProgress? progress,
   }) {
     final result = CheckoutSession._();
     if (ref != null) result.ref = ref;
@@ -398,6 +401,9 @@ class CheckoutSession extends $pb.GeneratedMessage {
     if (paidRoute != null) result.paidRoute = paidRoute;
     if (paidMethodType != null) result.paidMethodType = paidMethodType;
     if (paidContactId != null) result.paidContactId = paidContactId;
+    if (amountMin != null) result.amountMin = amountMin;
+    if (amountMax != null) result.amountMax = amountMax;
+    if (progress != null) result.progress = progress;
     return result;
   }
 
@@ -441,6 +447,12 @@ class CheckoutSession extends $pb.GeneratedMessage {
     ..aOS(17, _omitFieldNames ? '' : 'paidRoute')
     ..aOS(18, _omitFieldNames ? '' : 'paidMethodType')
     ..aOS(19, _omitFieldNames ? '' : 'paidContactId')
+    ..aOM<$0.Money>(20, _omitFieldNames ? '' : 'amountMin',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOM<$0.Money>(21, _omitFieldNames ? '' : 'amountMax',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOM<InstalmentProgress>(22, _omitFieldNames ? '' : 'progress',
+        subBuilder: InstalmentProgress.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -642,6 +654,42 @@ class CheckoutSession extends $pb.GeneratedMessage {
   $core.bool hasPaidContactId() => $_has(18);
   @$pb.TagNumber(19)
   void clearPaidContactId() => $_clearField(19);
+
+  /// Bounds a variable session's amount must fall within (layaway
+  /// instalments). Unset means unbounded.
+  @$pb.TagNumber(20)
+  $0.Money get amountMin => $_getN(19);
+  @$pb.TagNumber(20)
+  set amountMin($0.Money value) => $_setField(20, value);
+  @$pb.TagNumber(20)
+  $core.bool hasAmountMin() => $_has(19);
+  @$pb.TagNumber(20)
+  void clearAmountMin() => $_clearField(20);
+  @$pb.TagNumber(20)
+  $0.Money ensureAmountMin() => $_ensure(19);
+
+  @$pb.TagNumber(21)
+  $0.Money get amountMax => $_getN(20);
+  @$pb.TagNumber(21)
+  set amountMax($0.Money value) => $_setField(21, value);
+  @$pb.TagNumber(21)
+  $core.bool hasAmountMax() => $_has(20);
+  @$pb.TagNumber(21)
+  void clearAmountMax() => $_clearField(21);
+  @$pb.TagNumber(21)
+  $0.Money ensureAmountMax() => $_ensure(20);
+
+  /// Payment plan progress shown above the amount (layaway).
+  @$pb.TagNumber(22)
+  InstalmentProgress get progress => $_getN(21);
+  @$pb.TagNumber(22)
+  set progress(InstalmentProgress value) => $_setField(22, value);
+  @$pb.TagNumber(22)
+  $core.bool hasProgress() => $_has(21);
+  @$pb.TagNumber(22)
+  void clearProgress() => $_clearField(22);
+  @$pb.TagNumber(22)
+  InstalmentProgress ensureProgress() => $_ensure(21);
 }
 
 class CheckoutLink extends $pb.GeneratedMessage {
@@ -847,6 +895,10 @@ class CreateCheckoutSessionRequest extends $pb.GeneratedMessage {
     PayerPrefill? payer,
     $core.Iterable<$core.String>? methods,
     $core.String? cancelUrl,
+    $core.Iterable<PaymentAlternative>? alternatives,
+    $0.Money? amountMin,
+    $0.Money? amountMax,
+    InstalmentProgress? progress,
   }) {
     final result = CreateCheckoutSessionRequest._();
     if (name != null) result.name = name;
@@ -859,6 +911,10 @@ class CreateCheckoutSessionRequest extends $pb.GeneratedMessage {
     if (payer != null) result.payer = payer;
     if (methods != null) result.methods.addAll(methods);
     if (cancelUrl != null) result.cancelUrl = cancelUrl;
+    if (alternatives != null) result.alternatives.addAll(alternatives);
+    if (amountMin != null) result.amountMin = amountMin;
+    if (amountMax != null) result.amountMax = amountMax;
+    if (progress != null) result.progress = progress;
     return result;
   }
 
@@ -892,6 +948,14 @@ class CreateCheckoutSessionRequest extends $pb.GeneratedMessage {
         subBuilder: PayerPrefill.$_createMessage)
     ..pPS(9, _omitFieldNames ? '' : 'methods')
     ..aOS(10, _omitFieldNames ? '' : 'cancelUrl')
+    ..pPM<PaymentAlternative>(11, _omitFieldNames ? '' : 'alternatives',
+        subBuilder: PaymentAlternative.$_createMessage)
+    ..aOM<$0.Money>(12, _omitFieldNames ? '' : 'amountMin',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOM<$0.Money>(13, _omitFieldNames ? '' : 'amountMax',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOM<InstalmentProgress>(14, _omitFieldNames ? '' : 'progress',
+        subBuilder: InstalmentProgress.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1004,6 +1068,382 @@ class CreateCheckoutSessionRequest extends $pb.GeneratedMessage {
   $core.bool hasCancelUrl() => $_has(9);
   @$pb.TagNumber(10)
   void clearCancelUrl() => $_clearField(10);
+
+  /// Other ways the product can take this payment when the session's own
+  /// methods cannot (e.g. card in USD for a KES session): the page offers
+  /// each one whose instrument class the session cannot take as a link.
+  @$pb.TagNumber(11)
+  $pb.PbList<PaymentAlternative> get alternatives => $_getList(10);
+
+  /// Variable sessions only: the smallest and largest amount the payer may
+  /// enter (e.g. the next layaway instalment and the balance). Checked on
+  /// pay; amount, when set, is the suggested amount.
+  @$pb.TagNumber(12)
+  $0.Money get amountMin => $_getN(11);
+  @$pb.TagNumber(12)
+  set amountMin($0.Money value) => $_setField(12, value);
+  @$pb.TagNumber(12)
+  $core.bool hasAmountMin() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearAmountMin() => $_clearField(12);
+  @$pb.TagNumber(12)
+  $0.Money ensureAmountMin() => $_ensure(11);
+
+  @$pb.TagNumber(13)
+  $0.Money get amountMax => $_getN(12);
+  @$pb.TagNumber(13)
+  set amountMax($0.Money value) => $_setField(13, value);
+  @$pb.TagNumber(13)
+  $core.bool hasAmountMax() => $_has(12);
+  @$pb.TagNumber(13)
+  void clearAmountMax() => $_clearField(13);
+  @$pb.TagNumber(13)
+  $0.Money ensureAmountMax() => $_ensure(12);
+
+  /// Payment plan progress to show the payer (layaway).
+  @$pb.TagNumber(14)
+  InstalmentProgress get progress => $_getN(13);
+  @$pb.TagNumber(14)
+  set progress(InstalmentProgress value) => $_setField(14, value);
+  @$pb.TagNumber(14)
+  $core.bool hasProgress() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearProgress() => $_clearField(14);
+  @$pb.TagNumber(14)
+  InstalmentProgress ensureProgress() => $_ensure(13);
+}
+
+/// InstalmentProgress is a payment plan's progress, shown on the page so
+/// the payer sees which instalment they are paying and what is left.
+class InstalmentProgress extends $pb.GeneratedMessage {
+  factory InstalmentProgress({
+    $core.String? label,
+    $core.int? entry,
+    $core.int? entries,
+    $0.Money? paid,
+    $0.Money? total,
+    $core.String? nextDueAt,
+    $core.String? graceEndsAt,
+    $core.Iterable<InstalmentProgressEntry>? schedule,
+  }) {
+    final result = InstalmentProgress._();
+    if (label != null) result.label = label;
+    if (entry != null) result.entry = entry;
+    if (entries != null) result.entries = entries;
+    if (paid != null) result.paid = paid;
+    if (total != null) result.total = total;
+    if (nextDueAt != null) result.nextDueAt = nextDueAt;
+    if (graceEndsAt != null) result.graceEndsAt = graceEndsAt;
+    if (schedule != null) result.schedule.addAll(schedule);
+    return result;
+  }
+
+  InstalmentProgress._();
+
+  factory InstalmentProgress.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InstalmentProgress()..mergeFromBuffer(data, registry);
+  factory InstalmentProgress.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InstalmentProgress()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'InstalmentProgress',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'checkout.v1'),
+      createEmptyInstance: InstalmentProgress.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'label')
+    ..aI(2, _omitFieldNames ? '' : 'entry')
+    ..aI(3, _omitFieldNames ? '' : 'entries')
+    ..aOM<$0.Money>(4, _omitFieldNames ? '' : 'paid',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOM<$0.Money>(5, _omitFieldNames ? '' : 'total',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOS(6, _omitFieldNames ? '' : 'nextDueAt')
+    ..aOS(7, _omitFieldNames ? '' : 'graceEndsAt')
+    ..pPM<InstalmentProgressEntry>(8, _omitFieldNames ? '' : 'schedule',
+        subBuilder: InstalmentProgressEntry.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InstalmentProgress clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InstalmentProgress copyWith(void Function(InstalmentProgress) updates) =>
+      super.copyWith((message) => updates(message as InstalmentProgress))
+          as InstalmentProgress;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use InstalmentProgress() / InstalmentProgress.new instead')
+  static InstalmentProgress create() => InstalmentProgress._();
+  static $pb.GeneratedMessage $_createMessage() => InstalmentProgress._();
+  @$core.override
+  InstalmentProgress createEmptyInstance() => InstalmentProgress._();
+  @$core.pragma('dart2js:noInline')
+  static InstalmentProgress getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<InstalmentProgress>(
+          InstalmentProgress.$_createMessage);
+  static InstalmentProgress? _defaultInstance;
+
+  /// Short label, e.g. "Layaway".
+  @$pb.TagNumber(1)
+  $core.String get label => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set label($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasLabel() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearLabel() => $_clearField(1);
+
+  /// The scheduled payment this one covers and how many there are.
+  @$pb.TagNumber(2)
+  $core.int get entry => $_getIZ(1);
+  @$pb.TagNumber(2)
+  set entry($core.int value) => $_setSignedInt32(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasEntry() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearEntry() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.int get entries => $_getIZ(2);
+  @$pb.TagNumber(3)
+  set entries($core.int value) => $_setSignedInt32(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasEntries() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearEntries() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $0.Money get paid => $_getN(3);
+  @$pb.TagNumber(4)
+  set paid($0.Money value) => $_setField(4, value);
+  @$pb.TagNumber(4)
+  $core.bool hasPaid() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearPaid() => $_clearField(4);
+  @$pb.TagNumber(4)
+  $0.Money ensurePaid() => $_ensure(3);
+
+  @$pb.TagNumber(5)
+  $0.Money get total => $_getN(4);
+  @$pb.TagNumber(5)
+  set total($0.Money value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasTotal() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearTotal() => $_clearField(5);
+  @$pb.TagNumber(5)
+  $0.Money ensureTotal() => $_ensure(4);
+
+  /// RFC3339; the next due date (empty when nothing more is scheduled).
+  @$pb.TagNumber(6)
+  $core.String get nextDueAt => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set nextDueAt($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasNextDueAt() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearNextDueAt() => $_clearField(6);
+
+  /// RFC3339; set while an instalment is overdue: pay by then to keep the plan.
+  @$pb.TagNumber(7)
+  $core.String get graceEndsAt => $_getSZ(6);
+  @$pb.TagNumber(7)
+  set graceEndsAt($core.String value) => $_setString(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasGraceEndsAt() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearGraceEndsAt() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $pb.PbList<InstalmentProgressEntry> get schedule => $_getList(7);
+}
+
+/// InstalmentProgressEntry is one scheduled payment in InstalmentProgress.
+class InstalmentProgressEntry extends $pb.GeneratedMessage {
+  factory InstalmentProgressEntry({
+    $core.int? number,
+    $core.String? dueAt,
+    $0.Money? amount,
+    $core.String? status,
+  }) {
+    final result = InstalmentProgressEntry._();
+    if (number != null) result.number = number;
+    if (dueAt != null) result.dueAt = dueAt;
+    if (amount != null) result.amount = amount;
+    if (status != null) result.status = status;
+    return result;
+  }
+
+  InstalmentProgressEntry._();
+
+  factory InstalmentProgressEntry.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InstalmentProgressEntry()..mergeFromBuffer(data, registry);
+  factory InstalmentProgressEntry.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InstalmentProgressEntry()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'InstalmentProgressEntry',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'checkout.v1'),
+      createEmptyInstance: InstalmentProgressEntry.$_createMessage)
+    ..aI(1, _omitFieldNames ? '' : 'number')
+    ..aOS(2, _omitFieldNames ? '' : 'dueAt')
+    ..aOM<$0.Money>(3, _omitFieldNames ? '' : 'amount',
+        subBuilder: $0.Money.$_createMessage)
+    ..aOS(4, _omitFieldNames ? '' : 'status')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InstalmentProgressEntry clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InstalmentProgressEntry copyWith(
+          void Function(InstalmentProgressEntry) updates) =>
+      super.copyWith((message) => updates(message as InstalmentProgressEntry))
+          as InstalmentProgressEntry;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use InstalmentProgressEntry() / InstalmentProgressEntry.new instead')
+  static InstalmentProgressEntry create() => InstalmentProgressEntry._();
+  static $pb.GeneratedMessage $_createMessage() => InstalmentProgressEntry._();
+  @$core.override
+  InstalmentProgressEntry createEmptyInstance() => InstalmentProgressEntry._();
+  @$core.pragma('dart2js:noInline')
+  static InstalmentProgressEntry getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<InstalmentProgressEntry>(
+          InstalmentProgressEntry.$_createMessage);
+  static InstalmentProgressEntry? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.int get number => $_getIZ(0);
+  @$pb.TagNumber(1)
+  set number($core.int value) => $_setSignedInt32(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasNumber() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearNumber() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get dueAt => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set dueAt($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasDueAt() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearDueAt() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $0.Money get amount => $_getN(2);
+  @$pb.TagNumber(3)
+  set amount($0.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasAmount() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearAmount() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $0.Money ensureAmount() => $_ensure(2);
+
+  /// paid | part_paid | due | missed | upcoming
+  @$pb.TagNumber(4)
+  $core.String get status => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set status($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasStatus() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearStatus() => $_clearField(4);
+}
+
+/// PaymentAlternative is a product page that takes the payment another way.
+class PaymentAlternative extends $pb.GeneratedMessage {
+  factory PaymentAlternative({
+    $core.String? methodType,
+    $core.String? label,
+    $core.String? url,
+  }) {
+    final result = PaymentAlternative._();
+    if (methodType != null) result.methodType = methodType;
+    if (label != null) result.label = label;
+    if (url != null) result.url = url;
+    return result;
+  }
+
+  PaymentAlternative._();
+
+  factory PaymentAlternative.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      PaymentAlternative()..mergeFromBuffer(data, registry);
+  factory PaymentAlternative.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      PaymentAlternative()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'PaymentAlternative',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'checkout.v1'),
+      createEmptyInstance: PaymentAlternative.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'methodType')
+    ..aOS(2, _omitFieldNames ? '' : 'label')
+    ..aOS(3, _omitFieldNames ? '' : 'url')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  PaymentAlternative clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  PaymentAlternative copyWith(void Function(PaymentAlternative) updates) =>
+      super.copyWith((message) => updates(message as PaymentAlternative))
+          as PaymentAlternative;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use PaymentAlternative() / PaymentAlternative.new instead')
+  static PaymentAlternative create() => PaymentAlternative._();
+  static $pb.GeneratedMessage $_createMessage() => PaymentAlternative._();
+  @$core.override
+  PaymentAlternative createEmptyInstance() => PaymentAlternative._();
+  @$core.pragma('dart2js:noInline')
+  static PaymentAlternative getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<PaymentAlternative>(
+          PaymentAlternative.$_createMessage);
+  static PaymentAlternative? _defaultInstance;
+
+  /// Instrument class offered there (card, mobile_money, ...).
+  @$pb.TagNumber(1)
+  $core.String get methodType => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set methodType($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasMethodType() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearMethodType() => $_clearField(1);
+
+  /// Payer-facing label, e.g. "Pay by card in USD (US$10)".
+  @$pb.TagNumber(2)
+  $core.String get label => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set label($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasLabel() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearLabel() => $_clearField(2);
+
+  /// Absolute http(s) URL of the product page that opens that payment.
+  @$pb.TagNumber(3)
+  $core.String get url => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set url($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasUrl() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearUrl() => $_clearField(3);
 }
 
 class CreateCheckoutSessionResponse extends $pb.GeneratedMessage {
@@ -1185,6 +1625,135 @@ class GetCheckoutSessionResponse extends $pb.GeneratedMessage {
       $pb.GeneratedMessage.$_defaultFor<GetCheckoutSessionResponse>(
           GetCheckoutSessionResponse.$_createMessage);
   static GetCheckoutSessionResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  CheckoutSession get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(CheckoutSession value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  CheckoutSession ensureData() => $_ensure(0);
+}
+
+class CancelCheckoutSessionRequest extends $pb.GeneratedMessage {
+  factory CancelCheckoutSessionRequest({
+    $core.String? ref,
+  }) {
+    final result = CancelCheckoutSessionRequest._();
+    if (ref != null) result.ref = ref;
+    return result;
+  }
+
+  CancelCheckoutSessionRequest._();
+
+  factory CancelCheckoutSessionRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelCheckoutSessionRequest()..mergeFromBuffer(data, registry);
+  factory CancelCheckoutSessionRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelCheckoutSessionRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CancelCheckoutSessionRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'checkout.v1'),
+      createEmptyInstance: CancelCheckoutSessionRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'ref')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelCheckoutSessionRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelCheckoutSessionRequest copyWith(
+          void Function(CancelCheckoutSessionRequest) updates) =>
+      super.copyWith(
+              (message) => updates(message as CancelCheckoutSessionRequest))
+          as CancelCheckoutSessionRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CancelCheckoutSessionRequest() / CancelCheckoutSessionRequest.new instead')
+  static CancelCheckoutSessionRequest create() =>
+      CancelCheckoutSessionRequest._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      CancelCheckoutSessionRequest._();
+  @$core.override
+  CancelCheckoutSessionRequest createEmptyInstance() =>
+      CancelCheckoutSessionRequest._();
+  @$core.pragma('dart2js:noInline')
+  static CancelCheckoutSessionRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CancelCheckoutSessionRequest>(
+          CancelCheckoutSessionRequest.$_createMessage);
+  static CancelCheckoutSessionRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get ref => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set ref($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasRef() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearRef() => $_clearField(1);
+}
+
+class CancelCheckoutSessionResponse extends $pb.GeneratedMessage {
+  factory CancelCheckoutSessionResponse({
+    CheckoutSession? data,
+  }) {
+    final result = CancelCheckoutSessionResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  CancelCheckoutSessionResponse._();
+
+  factory CancelCheckoutSessionResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelCheckoutSessionResponse()..mergeFromBuffer(data, registry);
+  factory CancelCheckoutSessionResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelCheckoutSessionResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CancelCheckoutSessionResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'checkout.v1'),
+      createEmptyInstance: CancelCheckoutSessionResponse.$_createMessage)
+    ..aOM<CheckoutSession>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: CheckoutSession.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelCheckoutSessionResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelCheckoutSessionResponse copyWith(
+          void Function(CancelCheckoutSessionResponse) updates) =>
+      super.copyWith(
+              (message) => updates(message as CancelCheckoutSessionResponse))
+          as CancelCheckoutSessionResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CancelCheckoutSessionResponse() / CancelCheckoutSessionResponse.new instead')
+  static CancelCheckoutSessionResponse create() =>
+      CancelCheckoutSessionResponse._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      CancelCheckoutSessionResponse._();
+  @$core.override
+  CancelCheckoutSessionResponse createEmptyInstance() =>
+      CancelCheckoutSessionResponse._();
+  @$core.pragma('dart2js:noInline')
+  static CancelCheckoutSessionResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CancelCheckoutSessionResponse>(
+          CancelCheckoutSessionResponse.$_createMessage);
+  static CancelCheckoutSessionResponse? _defaultInstance;
 
   @$pb.TagNumber(1)
   CheckoutSession get data => $_getN(0);
@@ -1626,6 +2195,17 @@ class CheckoutServiceApi {
           $pb.ClientContext? ctx, GetCheckoutSessionRequest request) =>
       _client.invoke<GetCheckoutSessionResponse>(ctx, 'CheckoutService',
           'GetCheckoutSession', request, GetCheckoutSessionResponse());
+
+  /// CancelCheckoutSession closes an unpaid session so it takes no payment
+  /// (the merchant voided what it was for). A session whose payment may
+  /// still succeed is never closed under it: its prompt is settled first,
+  /// and a prompt still awaiting the payer is answered FailedPrecondition
+  /// (retry later). Completed and expired sessions are returned as they
+  /// are. The response carries the session's final state.
+  $async.Future<CancelCheckoutSessionResponse> cancelCheckoutSession(
+          $pb.ClientContext? ctx, CancelCheckoutSessionRequest request) =>
+      _client.invoke<CancelCheckoutSessionResponse>(ctx, 'CheckoutService',
+          'CancelCheckoutSession', request, CancelCheckoutSessionResponse());
 
   /// ListPaymentMethods returns the rails available for the caller's
   /// partition and the given currency / amount / locality.

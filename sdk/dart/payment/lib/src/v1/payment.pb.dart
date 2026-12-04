@@ -1734,21 +1734,22 @@ class CreatePaymentLinkResponse extends $pb.GeneratedMessage {
   $0.StatusResponse ensureData() => $_ensure(0);
 }
 
-/// RefundRequest returns money from a settled prompt to the payer, through
-/// the provider that collected it. Part of the payment may be returned, and
-/// a payment may be refunded several times until nothing is left.
+/// RefundRequest asks to return money from a settled prompt to the payer,
+/// through the provider that collected it. Part of the payment may be
+/// returned, and a payment may be refunded several times until nothing is
+/// left.
 class RefundRequest extends $pb.GeneratedMessage {
   factory RefundRequest({
     $core.String? id,
     $core.String? reference,
     $1.Money? amount,
-    $core.String? reason,
+    $core.String? description,
   }) {
     final result = RefundRequest._();
     if (id != null) result.id = id;
     if (reference != null) result.reference = reference;
     if (amount != null) result.amount = amount;
-    if (reason != null) result.reason = reason;
+    if (description != null) result.description = description;
     return result;
   }
 
@@ -1769,7 +1770,7 @@ class RefundRequest extends $pb.GeneratedMessage {
     ..aOS(2, _omitFieldNames ? '' : 'reference')
     ..aOM<$1.Money>(3, _omitFieldNames ? '' : 'amount',
         subBuilder: $1.Money.$_createMessage)
-    ..aOS(4, _omitFieldNames ? '' : 'reason')
+    ..aOS(4, _omitFieldNames ? '' : 'description')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1805,7 +1806,8 @@ class RefundRequest extends $pb.GeneratedMessage {
   void clearId() => $_clearField(1);
 
   /// Caller's idempotency key: a retry with the same reference returns the
-  /// same refund instead of starting another.
+  /// same refund instead of starting another. The same reference with
+  /// another amount is refused (ALREADY_EXISTS).
   @$pb.TagNumber(2)
   $core.String get reference => $_getSZ(1);
   @$pb.TagNumber(2)
@@ -1815,8 +1817,9 @@ class RefundRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearReference() => $_clearField(2);
 
-  /// Amount to return, in the prompt's currency. Omitted, everything still
-  /// refundable is returned. It may not exceed what is still refundable.
+  /// Amount to return, in the prompt's currency (another currency is
+  /// refused with INVALID_ARGUMENT). Omitted, everything still refundable is
+  /// returned. More than is still refundable is refused (FAILED_PRECONDITION).
   @$pb.TagNumber(3)
   $1.Money get amount => $_getN(2);
   @$pb.TagNumber(3)
@@ -1828,27 +1831,38 @@ class RefundRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(3)
   $1.Money ensureAmount() => $_ensure(2);
 
-  /// Why the money is returned (shown to operators, kept on the refund).
+  /// Why the money is returned (kept on the refund, for the provider's records).
   @$pb.TagNumber(4)
-  $core.String get reason => $_getSZ(3);
+  $core.String get description => $_getSZ(3);
   @$pb.TagNumber(4)
-  set reason($core.String value) => $_setString(3, value);
+  set description($core.String value) => $_setString(3, value);
   @$pb.TagNumber(4)
-  $core.bool hasReason() => $_has(3);
+  $core.bool hasDescription() => $_has(3);
   @$pb.TagNumber(4)
-  void clearReason() => $_clearField(4);
+  void clearDescription() => $_clearField(4);
 }
 
-/// RefundResponse reports the refund. Its id is the refund id the provider
-/// reports back (refund_id), its status QUEUED until the provider settles
-/// it, then SUCCESSFUL or FAILED. Extras carry prompt_id, refund_amount,
-/// refund_currency and reference.
+/// RefundResponse is the refund. data is its status: QUEUED until the
+/// provider settles it, then SUCCESSFUL or FAILED; data.id is refund_id.
+/// Status with the refund id and extras entity_type "refund" reads it
+/// again. Once settled, the refund is listed on the prompt's status (the
+/// "refunds" extra, keyed by refund_id) and reversed in the ledger.
 class RefundResponse extends $pb.GeneratedMessage {
   factory RefundResponse({
     $0.StatusResponse? data,
+    $core.String? refundId,
+    $core.String? promptId,
+    $core.String? reference,
+    $1.Money? amount,
+    $1.Money? refundable,
   }) {
     final result = RefundResponse._();
     if (data != null) result.data = data;
+    if (refundId != null) result.refundId = refundId;
+    if (promptId != null) result.promptId = promptId;
+    if (reference != null) result.reference = reference;
+    if (amount != null) result.amount = amount;
+    if (refundable != null) result.refundable = refundable;
     return result;
   }
 
@@ -1867,6 +1881,13 @@ class RefundResponse extends $pb.GeneratedMessage {
       createEmptyInstance: RefundResponse.$_createMessage)
     ..aOM<$0.StatusResponse>(1, _omitFieldNames ? '' : 'data',
         subBuilder: $0.StatusResponse.$_createMessage)
+    ..aOS(2, _omitFieldNames ? '' : 'refundId')
+    ..aOS(3, _omitFieldNames ? '' : 'promptId')
+    ..aOS(4, _omitFieldNames ? '' : 'reference')
+    ..aOM<$1.Money>(5, _omitFieldNames ? '' : 'amount',
+        subBuilder: $1.Money.$_createMessage)
+    ..aOM<$1.Money>(6, _omitFieldNames ? '' : 'refundable',
+        subBuilder: $1.Money.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1901,6 +1922,61 @@ class RefundResponse extends $pb.GeneratedMessage {
   void clearData() => $_clearField(1);
   @$pb.TagNumber(1)
   $0.StatusResponse ensureData() => $_ensure(0);
+
+  /// The payment service's refund id (a lowercase UUID). Integrations pass
+  /// it to the provider as the refund's idempotency key and report the
+  /// refund under it.
+  @$pb.TagNumber(2)
+  $core.String get refundId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set refundId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasRefundId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearRefundId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get promptId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set promptId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasPromptId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearPromptId() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.String get reference => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set reference($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasReference() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearReference() => $_clearField(4);
+
+  /// Amount being returned.
+  @$pb.TagNumber(5)
+  $1.Money get amount => $_getN(4);
+  @$pb.TagNumber(5)
+  set amount($1.Money value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasAmount() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearAmount() => $_clearField(5);
+  @$pb.TagNumber(5)
+  $1.Money ensureAmount() => $_ensure(4);
+
+  /// What is still refundable on the prompt beyond this and every other
+  /// refund requested or reported.
+  @$pb.TagNumber(6)
+  $1.Money get refundable => $_getN(5);
+  @$pb.TagNumber(6)
+  set refundable($1.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasRefundable() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearRefundable() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $1.Money ensureRefundable() => $_ensure(5);
 }
 
 /// PaymentService handles payment processing and reconciliation.

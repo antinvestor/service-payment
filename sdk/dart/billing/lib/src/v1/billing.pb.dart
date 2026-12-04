@@ -1079,6 +1079,7 @@ class Invoice extends $pb.GeneratedMessage {
     $core.String? fiscalStatus,
     $core.String? fiscalRef,
     $core.bool? overpaid,
+    LayawayPlan? layaway,
   }) {
     final result = Invoice._();
     if (id != null) result.id = id;
@@ -1113,6 +1114,7 @@ class Invoice extends $pb.GeneratedMessage {
     if (fiscalStatus != null) result.fiscalStatus = fiscalStatus;
     if (fiscalRef != null) result.fiscalRef = fiscalRef;
     if (overpaid != null) result.overpaid = overpaid;
+    if (layaway != null) result.layaway = layaway;
     return result;
   }
 
@@ -1178,6 +1180,8 @@ class Invoice extends $pb.GeneratedMessage {
     ..aOS(30, _omitFieldNames ? '' : 'fiscalStatus')
     ..aOS(31, _omitFieldNames ? '' : 'fiscalRef')
     ..aOB(32, _omitFieldNames ? '' : 'overpaid')
+    ..aOM<LayawayPlan>(33, _omitFieldNames ? '' : 'layaway',
+        subBuilder: LayawayPlan.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1495,6 +1499,17 @@ class Invoice extends $pb.GeneratedMessage {
   $core.bool hasOverpaid() => $_has(31);
   @$pb.TagNumber(32)
   void clearOverpaid() => $_clearField(32);
+
+  @$pb.TagNumber(33)
+  LayawayPlan get layaway => $_getN(32);
+  @$pb.TagNumber(33)
+  set layaway(LayawayPlan value) => $_setField(33, value);
+  @$pb.TagNumber(33)
+  $core.bool hasLayaway() => $_has(32);
+  @$pb.TagNumber(33)
+  void clearLayaway() => $_clearField(33);
+  @$pb.TagNumber(33)
+  LayawayPlan ensureLayaway() => $_ensure(32);
 }
 
 /// InvoiceLine represents a line item on an invoice.
@@ -5794,6 +5809,7 @@ class CreateInvoiceRequest extends $pb.GeneratedMessage {
     $core.bool? deliver,
     $core.bool? allowPartPayment,
     $1.Struct? data,
+    LayawayTerms? layaway,
   }) {
     final result = CreateInvoiceRequest._();
     if (sourceType != null) result.sourceType = sourceType;
@@ -5807,6 +5823,7 @@ class CreateInvoiceRequest extends $pb.GeneratedMessage {
     if (deliver != null) result.deliver = deliver;
     if (allowPartPayment != null) result.allowPartPayment = allowPartPayment;
     if (data != null) result.data = data;
+    if (layaway != null) result.layaway = layaway;
     return result;
   }
 
@@ -5836,6 +5853,8 @@ class CreateInvoiceRequest extends $pb.GeneratedMessage {
     ..aOB(10, _omitFieldNames ? '' : 'allowPartPayment')
     ..aOM<$1.Struct>(11, _omitFieldNames ? '' : 'data',
         subBuilder: $1.Struct.$_createMessage)
+    ..aOM<LayawayTerms>(12, _omitFieldNames ? '' : 'layaway',
+        subBuilder: LayawayTerms.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -5955,6 +5974,19 @@ class CreateInvoiceRequest extends $pb.GeneratedMessage {
   void clearData() => $_clearField(11);
   @$pb.TagNumber(11)
   $1.Struct ensureData() => $_ensure(10);
+
+  /// Sell on layaway: issue with this payment plan. Needs issue = true and
+  /// the partition's layaway policy enabled.
+  @$pb.TagNumber(12)
+  LayawayTerms get layaway => $_getN(11);
+  @$pb.TagNumber(12)
+  set layaway(LayawayTerms value) => $_setField(12, value);
+  @$pb.TagNumber(12)
+  $core.bool hasLayaway() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearLayaway() => $_clearField(12);
+  @$pb.TagNumber(12)
+  LayawayTerms ensureLayaway() => $_ensure(11);
 }
 
 /// CreateInvoiceResponse returns the invoice (the existing one on a retry
@@ -6273,9 +6305,9 @@ class IssueCreditNoteResponse extends $pb.GeneratedMessage {
   Invoice ensureInvoice() => $_ensure(1);
 }
 
-/// RefundInvoicePaymentRequest returns money paid on an invoice to the
-/// payer, through the provider that collected it. The refund credit note is
-/// issued once the provider confirms the refund.
+/// RefundInvoicePaymentRequest asks to return money paid on an invoice to
+/// the payer, through the provider that collected it. The refund credit
+/// note is issued once the provider confirms the refund.
 class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
   factory RefundInvoicePaymentRequest({
     $core.String? invoiceId,
@@ -7533,6 +7565,1296 @@ class SearchDiscountsResponse extends $pb.GeneratedMessage {
   $pb.PbList<Discount> get data => $_getList(0);
 }
 
+/// LayawayTerms are what a product asks for when it sells on layaway. They
+/// must fit the issuing partition's LayawayPolicy.
+class LayawayTerms extends $pb.GeneratedMessage {
+  factory LayawayTerms({
+    LayawayFrequency? frequency,
+    $core.int? instalments,
+    $2.Money? deposit,
+    $core.bool? flexible,
+    $core.int? depositWindowHours,
+    $2.Money? minPayment,
+  }) {
+    final result = LayawayTerms._();
+    if (frequency != null) result.frequency = frequency;
+    if (instalments != null) result.instalments = instalments;
+    if (deposit != null) result.deposit = deposit;
+    if (flexible != null) result.flexible = flexible;
+    if (depositWindowHours != null)
+      result.depositWindowHours = depositWindowHours;
+    if (minPayment != null) result.minPayment = minPayment;
+    return result;
+  }
+
+  LayawayTerms._();
+
+  factory LayawayTerms.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayTerms()..mergeFromBuffer(data, registry);
+  factory LayawayTerms.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayTerms()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'LayawayTerms',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: LayawayTerms.$_createMessage)
+    ..aE<LayawayFrequency>(1, _omitFieldNames ? '' : 'frequency',
+        enumValues: LayawayFrequency.values)
+    ..aI(2, _omitFieldNames ? '' : 'instalments')
+    ..aOM<$2.Money>(3, _omitFieldNames ? '' : 'deposit',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOB(4, _omitFieldNames ? '' : 'flexible')
+    ..aI(5, _omitFieldNames ? '' : 'depositWindowHours')
+    ..aOM<$2.Money>(6, _omitFieldNames ? '' : 'minPayment',
+        subBuilder: $2.Money.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayTerms clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayTerms copyWith(void Function(LayawayTerms) updates) =>
+      super.copyWith((message) => updates(message as LayawayTerms))
+          as LayawayTerms;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use LayawayTerms() / LayawayTerms.new instead')
+  static LayawayTerms create() => LayawayTerms._();
+  static $pb.GeneratedMessage $_createMessage() => LayawayTerms._();
+  @$core.override
+  LayawayTerms createEmptyInstance() => LayawayTerms._();
+  @$core.pragma('dart2js:noInline')
+  static LayawayTerms getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<LayawayTerms>(
+          LayawayTerms.$_createMessage);
+  static LayawayTerms? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayFrequency get frequency => $_getN(0);
+  @$pb.TagNumber(1)
+  set frequency(LayawayFrequency value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasFrequency() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearFrequency() => $_clearField(1);
+
+  /// Scheduled payments, the deposit included.
+  @$pb.TagNumber(2)
+  $core.int get instalments => $_getIZ(1);
+  @$pb.TagNumber(2)
+  set instalments($core.int value) => $_setSignedInt32(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasInstalments() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearInstalments() => $_clearField(2);
+
+  /// Deposit asked for; raised to the policy minimum when lower. Defaults
+  /// to the policy minimum. The server checks its currency is the sale's
+  /// and that it is below the total.
+  @$pb.TagNumber(3)
+  $2.Money get deposit => $_getN(2);
+  @$pb.TagNumber(3)
+  set deposit($2.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasDeposit() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearDeposit() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $2.Money ensureDeposit() => $_ensure(2);
+
+  /// Any amount at or above the minimum payment, as long as each scheduled
+  /// cumulative target is reached by its due date.
+  @$pb.TagNumber(4)
+  $core.bool get flexible => $_getBF(3);
+  @$pb.TagNumber(4)
+  set flexible($core.bool value) => $_setBool(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasFlexible() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearFlexible() => $_clearField(4);
+
+  /// Hours to pay the deposit before the plan lapses; 0 uses the policy's.
+  /// Up to 30 days so a product can pass its own order payment window (the
+  /// policy's own default is bounded to 1-168 hours).
+  @$pb.TagNumber(5)
+  $core.int get depositWindowHours => $_getIZ(4);
+  @$pb.TagNumber(5)
+  set depositWindowHours($core.int value) => $_setSignedInt32(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasDepositWindowHours() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearDepositWindowHours() => $_clearField(5);
+
+  /// Flexible plans: smallest single payment asked for; raised to the
+  /// policy minimum when lower.
+  @$pb.TagNumber(6)
+  $2.Money get minPayment => $_getN(5);
+  @$pb.TagNumber(6)
+  set minPayment($2.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasMinPayment() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearMinPayment() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $2.Money ensureMinPayment() => $_ensure(5);
+}
+
+/// LayawayEntry is one scheduled payment of a plan. Payments count towards
+/// the cumulative amount, so paying ahead covers later entries.
+class LayawayEntry extends $pb.GeneratedMessage {
+  factory LayawayEntry({
+    $core.int? number,
+    $0.Timestamp? dueAt,
+    $2.Money? amount,
+    $2.Money? cumulative,
+    LayawayEntryStatus? status,
+  }) {
+    final result = LayawayEntry._();
+    if (number != null) result.number = number;
+    if (dueAt != null) result.dueAt = dueAt;
+    if (amount != null) result.amount = amount;
+    if (cumulative != null) result.cumulative = cumulative;
+    if (status != null) result.status = status;
+    return result;
+  }
+
+  LayawayEntry._();
+
+  factory LayawayEntry.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayEntry()..mergeFromBuffer(data, registry);
+  factory LayawayEntry.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayEntry()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'LayawayEntry',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: LayawayEntry.$_createMessage)
+    ..aI(1, _omitFieldNames ? '' : 'number')
+    ..aOM<$0.Timestamp>(2, _omitFieldNames ? '' : 'dueAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOM<$2.Money>(3, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(4, _omitFieldNames ? '' : 'cumulative',
+        subBuilder: $2.Money.$_createMessage)
+    ..aE<LayawayEntryStatus>(5, _omitFieldNames ? '' : 'status',
+        enumValues: LayawayEntryStatus.values)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayEntry clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayEntry copyWith(void Function(LayawayEntry) updates) =>
+      super.copyWith((message) => updates(message as LayawayEntry))
+          as LayawayEntry;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use LayawayEntry() / LayawayEntry.new instead')
+  static LayawayEntry create() => LayawayEntry._();
+  static $pb.GeneratedMessage $_createMessage() => LayawayEntry._();
+  @$core.override
+  LayawayEntry createEmptyInstance() => LayawayEntry._();
+  @$core.pragma('dart2js:noInline')
+  static LayawayEntry getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<LayawayEntry>(
+          LayawayEntry.$_createMessage);
+  static LayawayEntry? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.int get number => $_getIZ(0);
+  @$pb.TagNumber(1)
+  set number($core.int value) => $_setSignedInt32(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasNumber() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearNumber() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $0.Timestamp get dueAt => $_getN(1);
+  @$pb.TagNumber(2)
+  set dueAt($0.Timestamp value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasDueAt() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearDueAt() => $_clearField(2);
+  @$pb.TagNumber(2)
+  $0.Timestamp ensureDueAt() => $_ensure(1);
+
+  @$pb.TagNumber(3)
+  $2.Money get amount => $_getN(2);
+  @$pb.TagNumber(3)
+  set amount($2.Money value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasAmount() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearAmount() => $_clearField(3);
+  @$pb.TagNumber(3)
+  $2.Money ensureAmount() => $_ensure(2);
+
+  @$pb.TagNumber(4)
+  $2.Money get cumulative => $_getN(3);
+  @$pb.TagNumber(4)
+  set cumulative($2.Money value) => $_setField(4, value);
+  @$pb.TagNumber(4)
+  $core.bool hasCumulative() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearCumulative() => $_clearField(4);
+  @$pb.TagNumber(4)
+  $2.Money ensureCumulative() => $_ensure(3);
+
+  @$pb.TagNumber(5)
+  LayawayEntryStatus get status => $_getN(4);
+  @$pb.TagNumber(5)
+  set status(LayawayEntryStatus value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasStatus() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearStatus() => $_clearField(5);
+}
+
+/// LayawayPlan is an invoice's layaway schedule and progress.
+class LayawayPlan extends $pb.GeneratedMessage {
+  factory LayawayPlan({
+    LayawayTerms? terms,
+    $core.Iterable<LayawayEntry>? schedule,
+    LayawayStatus? status,
+    $core.int? entriesPaid,
+    $core.int? entries,
+    $0.Timestamp? nextDueAt,
+    $2.Money? nextMinimum,
+    $2.Money? balance,
+    $2.Money? paid,
+    $0.Timestamp? graceEndsAt,
+    $core.int? graceDays,
+    $2.Money? fee,
+    $2.Money? refundDue,
+    $2.Money? refunded,
+    $0.Timestamp? startedAt,
+    $0.Timestamp? endedAt,
+    $core.String? endReason,
+    $2.Money? minPayment,
+    LayawayCancelInitiator? endedBy,
+  }) {
+    final result = LayawayPlan._();
+    if (terms != null) result.terms = terms;
+    if (schedule != null) result.schedule.addAll(schedule);
+    if (status != null) result.status = status;
+    if (entriesPaid != null) result.entriesPaid = entriesPaid;
+    if (entries != null) result.entries = entries;
+    if (nextDueAt != null) result.nextDueAt = nextDueAt;
+    if (nextMinimum != null) result.nextMinimum = nextMinimum;
+    if (balance != null) result.balance = balance;
+    if (paid != null) result.paid = paid;
+    if (graceEndsAt != null) result.graceEndsAt = graceEndsAt;
+    if (graceDays != null) result.graceDays = graceDays;
+    if (fee != null) result.fee = fee;
+    if (refundDue != null) result.refundDue = refundDue;
+    if (refunded != null) result.refunded = refunded;
+    if (startedAt != null) result.startedAt = startedAt;
+    if (endedAt != null) result.endedAt = endedAt;
+    if (endReason != null) result.endReason = endReason;
+    if (minPayment != null) result.minPayment = minPayment;
+    if (endedBy != null) result.endedBy = endedBy;
+    return result;
+  }
+
+  LayawayPlan._();
+
+  factory LayawayPlan.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayPlan()..mergeFromBuffer(data, registry);
+  factory LayawayPlan.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayPlan()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'LayawayPlan',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: LayawayPlan.$_createMessage)
+    ..aOM<LayawayTerms>(1, _omitFieldNames ? '' : 'terms',
+        subBuilder: LayawayTerms.$_createMessage)
+    ..pPM<LayawayEntry>(2, _omitFieldNames ? '' : 'schedule',
+        subBuilder: LayawayEntry.$_createMessage)
+    ..aE<LayawayStatus>(3, _omitFieldNames ? '' : 'status',
+        enumValues: LayawayStatus.values)
+    ..aI(4, _omitFieldNames ? '' : 'entriesPaid')
+    ..aI(5, _omitFieldNames ? '' : 'entries')
+    ..aOM<$0.Timestamp>(6, _omitFieldNames ? '' : 'nextDueAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOM<$2.Money>(7, _omitFieldNames ? '' : 'nextMinimum',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(8, _omitFieldNames ? '' : 'balance',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(9, _omitFieldNames ? '' : 'paid',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$0.Timestamp>(10, _omitFieldNames ? '' : 'graceEndsAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aI(11, _omitFieldNames ? '' : 'graceDays')
+    ..aOM<$2.Money>(12, _omitFieldNames ? '' : 'fee',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(13, _omitFieldNames ? '' : 'refundDue',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(14, _omitFieldNames ? '' : 'refunded',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$0.Timestamp>(15, _omitFieldNames ? '' : 'startedAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOM<$0.Timestamp>(16, _omitFieldNames ? '' : 'endedAt',
+        subBuilder: $0.Timestamp.$_createMessage)
+    ..aOS(17, _omitFieldNames ? '' : 'endReason')
+    ..aOM<$2.Money>(18, _omitFieldNames ? '' : 'minPayment',
+        subBuilder: $2.Money.$_createMessage)
+    ..aE<LayawayCancelInitiator>(19, _omitFieldNames ? '' : 'endedBy',
+        enumValues: LayawayCancelInitiator.values)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayPlan clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayPlan copyWith(void Function(LayawayPlan) updates) =>
+      super.copyWith((message) => updates(message as LayawayPlan))
+          as LayawayPlan;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use LayawayPlan() / LayawayPlan.new instead')
+  static LayawayPlan create() => LayawayPlan._();
+  static $pb.GeneratedMessage $_createMessage() => LayawayPlan._();
+  @$core.override
+  LayawayPlan createEmptyInstance() => LayawayPlan._();
+  @$core.pragma('dart2js:noInline')
+  static LayawayPlan getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<LayawayPlan>(
+          LayawayPlan.$_createMessage);
+  static LayawayPlan? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayTerms get terms => $_getN(0);
+  @$pb.TagNumber(1)
+  set terms(LayawayTerms value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasTerms() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearTerms() => $_clearField(1);
+  @$pb.TagNumber(1)
+  LayawayTerms ensureTerms() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  $pb.PbList<LayawayEntry> get schedule => $_getList(1);
+
+  @$pb.TagNumber(3)
+  LayawayStatus get status => $_getN(2);
+  @$pb.TagNumber(3)
+  set status(LayawayStatus value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasStatus() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearStatus() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.int get entriesPaid => $_getIZ(3);
+  @$pb.TagNumber(4)
+  set entriesPaid($core.int value) => $_setSignedInt32(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasEntriesPaid() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearEntriesPaid() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.int get entries => $_getIZ(4);
+  @$pb.TagNumber(5)
+  set entries($core.int value) => $_setSignedInt32(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasEntries() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearEntries() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $0.Timestamp get nextDueAt => $_getN(5);
+  @$pb.TagNumber(6)
+  set nextDueAt($0.Timestamp value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasNextDueAt() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearNextDueAt() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $0.Timestamp ensureNextDueAt() => $_ensure(5);
+
+  @$pb.TagNumber(7)
+  $2.Money get nextMinimum => $_getN(6);
+  @$pb.TagNumber(7)
+  set nextMinimum($2.Money value) => $_setField(7, value);
+  @$pb.TagNumber(7)
+  $core.bool hasNextMinimum() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearNextMinimum() => $_clearField(7);
+  @$pb.TagNumber(7)
+  $2.Money ensureNextMinimum() => $_ensure(6);
+
+  @$pb.TagNumber(8)
+  $2.Money get balance => $_getN(7);
+  @$pb.TagNumber(8)
+  set balance($2.Money value) => $_setField(8, value);
+  @$pb.TagNumber(8)
+  $core.bool hasBalance() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearBalance() => $_clearField(8);
+  @$pb.TagNumber(8)
+  $2.Money ensureBalance() => $_ensure(7);
+
+  @$pb.TagNumber(9)
+  $2.Money get paid => $_getN(8);
+  @$pb.TagNumber(9)
+  set paid($2.Money value) => $_setField(9, value);
+  @$pb.TagNumber(9)
+  $core.bool hasPaid() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearPaid() => $_clearField(9);
+  @$pb.TagNumber(9)
+  $2.Money ensurePaid() => $_ensure(8);
+
+  @$pb.TagNumber(10)
+  $0.Timestamp get graceEndsAt => $_getN(9);
+  @$pb.TagNumber(10)
+  set graceEndsAt($0.Timestamp value) => $_setField(10, value);
+  @$pb.TagNumber(10)
+  $core.bool hasGraceEndsAt() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearGraceEndsAt() => $_clearField(10);
+  @$pb.TagNumber(10)
+  $0.Timestamp ensureGraceEndsAt() => $_ensure(9);
+
+  @$pb.TagNumber(11)
+  $core.int get graceDays => $_getIZ(10);
+  @$pb.TagNumber(11)
+  set graceDays($core.int value) => $_setSignedInt32(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasGraceDays() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearGraceDays() => $_clearField(11);
+
+  @$pb.TagNumber(12)
+  $2.Money get fee => $_getN(11);
+  @$pb.TagNumber(12)
+  set fee($2.Money value) => $_setField(12, value);
+  @$pb.TagNumber(12)
+  $core.bool hasFee() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearFee() => $_clearField(12);
+  @$pb.TagNumber(12)
+  $2.Money ensureFee() => $_ensure(11);
+
+  @$pb.TagNumber(13)
+  $2.Money get refundDue => $_getN(12);
+  @$pb.TagNumber(13)
+  set refundDue($2.Money value) => $_setField(13, value);
+  @$pb.TagNumber(13)
+  $core.bool hasRefundDue() => $_has(12);
+  @$pb.TagNumber(13)
+  void clearRefundDue() => $_clearField(13);
+  @$pb.TagNumber(13)
+  $2.Money ensureRefundDue() => $_ensure(12);
+
+  @$pb.TagNumber(14)
+  $2.Money get refunded => $_getN(13);
+  @$pb.TagNumber(14)
+  set refunded($2.Money value) => $_setField(14, value);
+  @$pb.TagNumber(14)
+  $core.bool hasRefunded() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearRefunded() => $_clearField(14);
+  @$pb.TagNumber(14)
+  $2.Money ensureRefunded() => $_ensure(13);
+
+  @$pb.TagNumber(15)
+  $0.Timestamp get startedAt => $_getN(14);
+  @$pb.TagNumber(15)
+  set startedAt($0.Timestamp value) => $_setField(15, value);
+  @$pb.TagNumber(15)
+  $core.bool hasStartedAt() => $_has(14);
+  @$pb.TagNumber(15)
+  void clearStartedAt() => $_clearField(15);
+  @$pb.TagNumber(15)
+  $0.Timestamp ensureStartedAt() => $_ensure(14);
+
+  @$pb.TagNumber(16)
+  $0.Timestamp get endedAt => $_getN(15);
+  @$pb.TagNumber(16)
+  set endedAt($0.Timestamp value) => $_setField(16, value);
+  @$pb.TagNumber(16)
+  $core.bool hasEndedAt() => $_has(15);
+  @$pb.TagNumber(16)
+  void clearEndedAt() => $_clearField(16);
+  @$pb.TagNumber(16)
+  $0.Timestamp ensureEndedAt() => $_ensure(15);
+
+  @$pb.TagNumber(17)
+  $core.String get endReason => $_getSZ(16);
+  @$pb.TagNumber(17)
+  set endReason($core.String value) => $_setString(16, value);
+  @$pb.TagNumber(17)
+  $core.bool hasEndReason() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearEndReason() => $_clearField(17);
+
+  @$pb.TagNumber(18)
+  $2.Money get minPayment => $_getN(17);
+  @$pb.TagNumber(18)
+  set minPayment($2.Money value) => $_setField(18, value);
+  @$pb.TagNumber(18)
+  $core.bool hasMinPayment() => $_has(17);
+  @$pb.TagNumber(18)
+  void clearMinPayment() => $_clearField(18);
+  @$pb.TagNumber(18)
+  $2.Money ensureMinPayment() => $_ensure(17);
+
+  @$pb.TagNumber(19)
+  LayawayCancelInitiator get endedBy => $_getN(18);
+  @$pb.TagNumber(19)
+  set endedBy(LayawayCancelInitiator value) => $_setField(19, value);
+  @$pb.TagNumber(19)
+  $core.bool hasEndedBy() => $_has(18);
+  @$pb.TagNumber(19)
+  void clearEndedBy() => $_clearField(19);
+}
+
+/// LayawayPolicy is a partition's layaway offer, stored as tenancy partition
+/// properties (billing_layaway_*). GetLayawayPolicy returns every field,
+/// with platform defaults for what the partition has not set.
+/// UpdateLayawayPolicy changes only the fields present in the request
+/// (explicit presence); empty repeated fields are left unchanged.
+class LayawayPolicy extends $pb.GeneratedMessage {
+  factory LayawayPolicy({
+    $core.bool? enabled,
+    $core.int? minDepositPercent,
+    $core.int? maxTermDays,
+    $core.Iterable<LayawayFrequency>? frequencies,
+    $core.int? maxInstalments,
+    $core.int? depositWindowHours,
+    $core.bool? flexible,
+    $core.int? minPaymentPercent,
+    $core.int? graceDays,
+    $core.Iterable<$core.int>? reminderDays,
+    $core.int? cancellationFeePercent,
+    $core.bool? customerCancel,
+  }) {
+    final result = LayawayPolicy._();
+    if (enabled != null) result.enabled = enabled;
+    if (minDepositPercent != null) result.minDepositPercent = minDepositPercent;
+    if (maxTermDays != null) result.maxTermDays = maxTermDays;
+    if (frequencies != null) result.frequencies.addAll(frequencies);
+    if (maxInstalments != null) result.maxInstalments = maxInstalments;
+    if (depositWindowHours != null)
+      result.depositWindowHours = depositWindowHours;
+    if (flexible != null) result.flexible = flexible;
+    if (minPaymentPercent != null) result.minPaymentPercent = minPaymentPercent;
+    if (graceDays != null) result.graceDays = graceDays;
+    if (reminderDays != null) result.reminderDays.addAll(reminderDays);
+    if (cancellationFeePercent != null)
+      result.cancellationFeePercent = cancellationFeePercent;
+    if (customerCancel != null) result.customerCancel = customerCancel;
+    return result;
+  }
+
+  LayawayPolicy._();
+
+  factory LayawayPolicy.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayPolicy()..mergeFromBuffer(data, registry);
+  factory LayawayPolicy.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      LayawayPolicy()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'LayawayPolicy',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: LayawayPolicy.$_createMessage)
+    ..aOB(1, _omitFieldNames ? '' : 'enabled')
+    ..aI(2, _omitFieldNames ? '' : 'minDepositPercent')
+    ..aI(3, _omitFieldNames ? '' : 'maxTermDays')
+    ..pc<LayawayFrequency>(
+        4, _omitFieldNames ? '' : 'frequencies', $pb.PbFieldType.KE,
+        valueOf: LayawayFrequency.valueOf,
+        enumValues: LayawayFrequency.values,
+        defaultEnumValue: LayawayFrequency.LAYAWAY_FREQUENCY_UNSPECIFIED)
+    ..aI(5, _omitFieldNames ? '' : 'maxInstalments')
+    ..aI(6, _omitFieldNames ? '' : 'depositWindowHours')
+    ..aOB(7, _omitFieldNames ? '' : 'flexible')
+    ..aI(8, _omitFieldNames ? '' : 'minPaymentPercent')
+    ..aI(9, _omitFieldNames ? '' : 'graceDays')
+    ..p<$core.int>(
+        10, _omitFieldNames ? '' : 'reminderDays', $pb.PbFieldType.K3)
+    ..aI(11, _omitFieldNames ? '' : 'cancellationFeePercent')
+    ..aOB(12, _omitFieldNames ? '' : 'customerCancel')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayPolicy clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  LayawayPolicy copyWith(void Function(LayawayPolicy) updates) =>
+      super.copyWith((message) => updates(message as LayawayPolicy))
+          as LayawayPolicy;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use LayawayPolicy() / LayawayPolicy.new instead')
+  static LayawayPolicy create() => LayawayPolicy._();
+  static $pb.GeneratedMessage $_createMessage() => LayawayPolicy._();
+  @$core.override
+  LayawayPolicy createEmptyInstance() => LayawayPolicy._();
+  @$core.pragma('dart2js:noInline')
+  static LayawayPolicy getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<LayawayPolicy>(
+          LayawayPolicy.$_createMessage);
+  static LayawayPolicy? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.bool get enabled => $_getBF(0);
+  @$pb.TagNumber(1)
+  set enabled($core.bool value) => $_setBool(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasEnabled() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearEnabled() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.int get minDepositPercent => $_getIZ(1);
+  @$pb.TagNumber(2)
+  set minDepositPercent($core.int value) => $_setSignedInt32(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasMinDepositPercent() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearMinDepositPercent() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.int get maxTermDays => $_getIZ(2);
+  @$pb.TagNumber(3)
+  set maxTermDays($core.int value) => $_setSignedInt32(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasMaxTermDays() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearMaxTermDays() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $pb.PbList<LayawayFrequency> get frequencies => $_getList(3);
+
+  @$pb.TagNumber(5)
+  $core.int get maxInstalments => $_getIZ(4);
+  @$pb.TagNumber(5)
+  set maxInstalments($core.int value) => $_setSignedInt32(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasMaxInstalments() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearMaxInstalments() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.int get depositWindowHours => $_getIZ(5);
+  @$pb.TagNumber(6)
+  set depositWindowHours($core.int value) => $_setSignedInt32(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasDepositWindowHours() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearDepositWindowHours() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.bool get flexible => $_getBF(6);
+  @$pb.TagNumber(7)
+  set flexible($core.bool value) => $_setBool(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasFlexible() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearFlexible() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.int get minPaymentPercent => $_getIZ(7);
+  @$pb.TagNumber(8)
+  set minPaymentPercent($core.int value) => $_setSignedInt32(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasMinPaymentPercent() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearMinPaymentPercent() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.int get graceDays => $_getIZ(8);
+  @$pb.TagNumber(9)
+  set graceDays($core.int value) => $_setSignedInt32(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasGraceDays() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearGraceDays() => $_clearField(9);
+
+  /// Reminder days relative to each due date (-3 = three days before). A
+  /// final notice before grace ends is always sent as well.
+  @$pb.TagNumber(10)
+  $pb.PbList<$core.int> get reminderDays => $_getList(9);
+
+  /// Share of the amount paid kept when a plan is cancelled or forfeited.
+  @$pb.TagNumber(11)
+  $core.int get cancellationFeePercent => $_getIZ(10);
+  @$pb.TagNumber(11)
+  set cancellationFeePercent($core.int value) => $_setSignedInt32(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasCancellationFeePercent() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearCancellationFeePercent() => $_clearField(11);
+
+  @$pb.TagNumber(12)
+  $core.bool get customerCancel => $_getBF(11);
+  @$pb.TagNumber(12)
+  set customerCancel($core.bool value) => $_setBool(11, value);
+  @$pb.TagNumber(12)
+  $core.bool hasCustomerCancel() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearCustomerCancel() => $_clearField(12);
+}
+
+class QuoteLayawayRequest extends $pb.GeneratedMessage {
+  factory QuoteLayawayRequest({
+    $2.Money? total,
+    LayawayTerms? terms,
+  }) {
+    final result = QuoteLayawayRequest._();
+    if (total != null) result.total = total;
+    if (terms != null) result.terms = terms;
+    return result;
+  }
+
+  QuoteLayawayRequest._();
+
+  factory QuoteLayawayRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      QuoteLayawayRequest()..mergeFromBuffer(data, registry);
+  factory QuoteLayawayRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      QuoteLayawayRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'QuoteLayawayRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: QuoteLayawayRequest.$_createMessage)
+    ..aOM<$2.Money>(1, _omitFieldNames ? '' : 'total',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<LayawayTerms>(2, _omitFieldNames ? '' : 'terms',
+        subBuilder: LayawayTerms.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  QuoteLayawayRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  QuoteLayawayRequest copyWith(void Function(QuoteLayawayRequest) updates) =>
+      super.copyWith((message) => updates(message as QuoteLayawayRequest))
+          as QuoteLayawayRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core
+      .Deprecated('Use QuoteLayawayRequest() / QuoteLayawayRequest.new instead')
+  static QuoteLayawayRequest create() => QuoteLayawayRequest._();
+  static $pb.GeneratedMessage $_createMessage() => QuoteLayawayRequest._();
+  @$core.override
+  QuoteLayawayRequest createEmptyInstance() => QuoteLayawayRequest._();
+  @$core.pragma('dart2js:noInline')
+  static QuoteLayawayRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<QuoteLayawayRequest>(
+          QuoteLayawayRequest.$_createMessage);
+  static QuoteLayawayRequest? _defaultInstance;
+
+  /// Price of the sale; its currency is the plan's.
+  @$pb.TagNumber(1)
+  $2.Money get total => $_getN(0);
+  @$pb.TagNumber(1)
+  set total($2.Money value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasTotal() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearTotal() => $_clearField(1);
+  @$pb.TagNumber(1)
+  $2.Money ensureTotal() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  LayawayTerms get terms => $_getN(1);
+  @$pb.TagNumber(2)
+  set terms(LayawayTerms value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasTerms() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearTerms() => $_clearField(2);
+  @$pb.TagNumber(2)
+  LayawayTerms ensureTerms() => $_ensure(1);
+}
+
+/// QuoteLayawayResponse is the schedule CreateInvoice would issue now.
+class QuoteLayawayResponse extends $pb.GeneratedMessage {
+  factory QuoteLayawayResponse({
+    LayawayPlan? data,
+    LayawayPolicy? policy,
+  }) {
+    final result = QuoteLayawayResponse._();
+    if (data != null) result.data = data;
+    if (policy != null) result.policy = policy;
+    return result;
+  }
+
+  QuoteLayawayResponse._();
+
+  factory QuoteLayawayResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      QuoteLayawayResponse()..mergeFromBuffer(data, registry);
+  factory QuoteLayawayResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      QuoteLayawayResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'QuoteLayawayResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: QuoteLayawayResponse.$_createMessage)
+    ..aOM<LayawayPlan>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: LayawayPlan.$_createMessage)
+    ..aOM<LayawayPolicy>(2, _omitFieldNames ? '' : 'policy',
+        subBuilder: LayawayPolicy.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  QuoteLayawayResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  QuoteLayawayResponse copyWith(void Function(QuoteLayawayResponse) updates) =>
+      super.copyWith((message) => updates(message as QuoteLayawayResponse))
+          as QuoteLayawayResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use QuoteLayawayResponse() / QuoteLayawayResponse.new instead')
+  static QuoteLayawayResponse create() => QuoteLayawayResponse._();
+  static $pb.GeneratedMessage $_createMessage() => QuoteLayawayResponse._();
+  @$core.override
+  QuoteLayawayResponse createEmptyInstance() => QuoteLayawayResponse._();
+  @$core.pragma('dart2js:noInline')
+  static QuoteLayawayResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<QuoteLayawayResponse>(
+          QuoteLayawayResponse.$_createMessage);
+  static QuoteLayawayResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayPlan get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(LayawayPlan value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  LayawayPlan ensureData() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  LayawayPolicy get policy => $_getN(1);
+  @$pb.TagNumber(2)
+  set policy(LayawayPolicy value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasPolicy() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearPolicy() => $_clearField(2);
+  @$pb.TagNumber(2)
+  LayawayPolicy ensurePolicy() => $_ensure(1);
+}
+
+class CancelLayawayRequest extends $pb.GeneratedMessage {
+  factory CancelLayawayRequest({
+    $core.String? id,
+    LayawayCancelInitiator? initiator,
+    $core.String? reason,
+  }) {
+    final result = CancelLayawayRequest._();
+    if (id != null) result.id = id;
+    if (initiator != null) result.initiator = initiator;
+    if (reason != null) result.reason = reason;
+    return result;
+  }
+
+  CancelLayawayRequest._();
+
+  factory CancelLayawayRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelLayawayRequest()..mergeFromBuffer(data, registry);
+  factory CancelLayawayRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelLayawayRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CancelLayawayRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CancelLayawayRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aE<LayawayCancelInitiator>(2, _omitFieldNames ? '' : 'initiator',
+        enumValues: LayawayCancelInitiator.values)
+    ..aOS(3, _omitFieldNames ? '' : 'reason')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelLayawayRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelLayawayRequest copyWith(void Function(CancelLayawayRequest) updates) =>
+      super.copyWith((message) => updates(message as CancelLayawayRequest))
+          as CancelLayawayRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CancelLayawayRequest() / CancelLayawayRequest.new instead')
+  static CancelLayawayRequest create() => CancelLayawayRequest._();
+  static $pb.GeneratedMessage $_createMessage() => CancelLayawayRequest._();
+  @$core.override
+  CancelLayawayRequest createEmptyInstance() => CancelLayawayRequest._();
+  @$core.pragma('dart2js:noInline')
+  static CancelLayawayRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CancelLayawayRequest>(
+          CancelLayawayRequest.$_createMessage);
+  static CancelLayawayRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  LayawayCancelInitiator get initiator => $_getN(1);
+  @$pb.TagNumber(2)
+  set initiator(LayawayCancelInitiator value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasInitiator() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearInitiator() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get reason => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set reason($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasReason() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearReason() => $_clearField(3);
+}
+
+class CancelLayawayResponse extends $pb.GeneratedMessage {
+  factory CancelLayawayResponse({
+    Invoice? data,
+  }) {
+    final result = CancelLayawayResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  CancelLayawayResponse._();
+
+  factory CancelLayawayResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelLayawayResponse()..mergeFromBuffer(data, registry);
+  factory CancelLayawayResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CancelLayawayResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CancelLayawayResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: CancelLayawayResponse.$_createMessage)
+    ..aOM<Invoice>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: Invoice.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelLayawayResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CancelLayawayResponse copyWith(
+          void Function(CancelLayawayResponse) updates) =>
+      super.copyWith((message) => updates(message as CancelLayawayResponse))
+          as CancelLayawayResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use CancelLayawayResponse() / CancelLayawayResponse.new instead')
+  static CancelLayawayResponse create() => CancelLayawayResponse._();
+  static $pb.GeneratedMessage $_createMessage() => CancelLayawayResponse._();
+  @$core.override
+  CancelLayawayResponse createEmptyInstance() => CancelLayawayResponse._();
+  @$core.pragma('dart2js:noInline')
+  static CancelLayawayResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CancelLayawayResponse>(
+          CancelLayawayResponse.$_createMessage);
+  static CancelLayawayResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  Invoice get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(Invoice value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  Invoice ensureData() => $_ensure(0);
+}
+
+class GetLayawayPolicyRequest extends $pb.GeneratedMessage {
+  factory GetLayawayPolicyRequest() => GetLayawayPolicyRequest._();
+
+  GetLayawayPolicyRequest._();
+
+  factory GetLayawayPolicyRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetLayawayPolicyRequest()..mergeFromBuffer(data, registry);
+  factory GetLayawayPolicyRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetLayawayPolicyRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetLayawayPolicyRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetLayawayPolicyRequest.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetLayawayPolicyRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetLayawayPolicyRequest copyWith(
+          void Function(GetLayawayPolicyRequest) updates) =>
+      super.copyWith((message) => updates(message as GetLayawayPolicyRequest))
+          as GetLayawayPolicyRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use GetLayawayPolicyRequest() / GetLayawayPolicyRequest.new instead')
+  static GetLayawayPolicyRequest create() => GetLayawayPolicyRequest._();
+  static $pb.GeneratedMessage $_createMessage() => GetLayawayPolicyRequest._();
+  @$core.override
+  GetLayawayPolicyRequest createEmptyInstance() => GetLayawayPolicyRequest._();
+  @$core.pragma('dart2js:noInline')
+  static GetLayawayPolicyRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<GetLayawayPolicyRequest>(
+          GetLayawayPolicyRequest.$_createMessage);
+  static GetLayawayPolicyRequest? _defaultInstance;
+}
+
+class GetLayawayPolicyResponse extends $pb.GeneratedMessage {
+  factory GetLayawayPolicyResponse({
+    LayawayPolicy? data,
+  }) {
+    final result = GetLayawayPolicyResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  GetLayawayPolicyResponse._();
+
+  factory GetLayawayPolicyResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetLayawayPolicyResponse()..mergeFromBuffer(data, registry);
+  factory GetLayawayPolicyResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      GetLayawayPolicyResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'GetLayawayPolicyResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: GetLayawayPolicyResponse.$_createMessage)
+    ..aOM<LayawayPolicy>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: LayawayPolicy.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetLayawayPolicyResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  GetLayawayPolicyResponse copyWith(
+          void Function(GetLayawayPolicyResponse) updates) =>
+      super.copyWith((message) => updates(message as GetLayawayPolicyResponse))
+          as GetLayawayPolicyResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use GetLayawayPolicyResponse() / GetLayawayPolicyResponse.new instead')
+  static GetLayawayPolicyResponse create() => GetLayawayPolicyResponse._();
+  static $pb.GeneratedMessage $_createMessage() => GetLayawayPolicyResponse._();
+  @$core.override
+  GetLayawayPolicyResponse createEmptyInstance() =>
+      GetLayawayPolicyResponse._();
+  @$core.pragma('dart2js:noInline')
+  static GetLayawayPolicyResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<GetLayawayPolicyResponse>(
+          GetLayawayPolicyResponse.$_createMessage);
+  static GetLayawayPolicyResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayPolicy get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(LayawayPolicy value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  LayawayPolicy ensureData() => $_ensure(0);
+}
+
+class UpdateLayawayPolicyRequest extends $pb.GeneratedMessage {
+  factory UpdateLayawayPolicyRequest({
+    LayawayPolicy? data,
+  }) {
+    final result = UpdateLayawayPolicyRequest._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  UpdateLayawayPolicyRequest._();
+
+  factory UpdateLayawayPolicyRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      UpdateLayawayPolicyRequest()..mergeFromBuffer(data, registry);
+  factory UpdateLayawayPolicyRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      UpdateLayawayPolicyRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'UpdateLayawayPolicyRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: UpdateLayawayPolicyRequest.$_createMessage)
+    ..aOM<LayawayPolicy>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: LayawayPolicy.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  UpdateLayawayPolicyRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  UpdateLayawayPolicyRequest copyWith(
+          void Function(UpdateLayawayPolicyRequest) updates) =>
+      super.copyWith(
+              (message) => updates(message as UpdateLayawayPolicyRequest))
+          as UpdateLayawayPolicyRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use UpdateLayawayPolicyRequest() / UpdateLayawayPolicyRequest.new instead')
+  static UpdateLayawayPolicyRequest create() => UpdateLayawayPolicyRequest._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      UpdateLayawayPolicyRequest._();
+  @$core.override
+  UpdateLayawayPolicyRequest createEmptyInstance() =>
+      UpdateLayawayPolicyRequest._();
+  @$core.pragma('dart2js:noInline')
+  static UpdateLayawayPolicyRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<UpdateLayawayPolicyRequest>(
+          UpdateLayawayPolicyRequest.$_createMessage);
+  static UpdateLayawayPolicyRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayPolicy get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(LayawayPolicy value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  LayawayPolicy ensureData() => $_ensure(0);
+}
+
+class UpdateLayawayPolicyResponse extends $pb.GeneratedMessage {
+  factory UpdateLayawayPolicyResponse({
+    LayawayPolicy? data,
+  }) {
+    final result = UpdateLayawayPolicyResponse._();
+    if (data != null) result.data = data;
+    return result;
+  }
+
+  UpdateLayawayPolicyResponse._();
+
+  factory UpdateLayawayPolicyResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      UpdateLayawayPolicyResponse()..mergeFromBuffer(data, registry);
+  factory UpdateLayawayPolicyResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      UpdateLayawayPolicyResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'UpdateLayawayPolicyResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: UpdateLayawayPolicyResponse.$_createMessage)
+    ..aOM<LayawayPolicy>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: LayawayPolicy.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  UpdateLayawayPolicyResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  UpdateLayawayPolicyResponse copyWith(
+          void Function(UpdateLayawayPolicyResponse) updates) =>
+      super.copyWith(
+              (message) => updates(message as UpdateLayawayPolicyResponse))
+          as UpdateLayawayPolicyResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use UpdateLayawayPolicyResponse() / UpdateLayawayPolicyResponse.new instead')
+  static UpdateLayawayPolicyResponse create() =>
+      UpdateLayawayPolicyResponse._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      UpdateLayawayPolicyResponse._();
+  @$core.override
+  UpdateLayawayPolicyResponse createEmptyInstance() =>
+      UpdateLayawayPolicyResponse._();
+  @$core.pragma('dart2js:noInline')
+  static UpdateLayawayPolicyResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<UpdateLayawayPolicyResponse>(
+          UpdateLayawayPolicyResponse.$_createMessage);
+  static UpdateLayawayPolicyResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  LayawayPolicy get data => $_getN(0);
+  @$pb.TagNumber(1)
+  set data(LayawayPolicy value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasData() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearData() => $_clearField(1);
+  @$pb.TagNumber(1)
+  LayawayPolicy ensureData() => $_ensure(0);
+}
+
 /// BillingService provides usage-based billing, subscription management, and invoicing.
 /// All RPCs require authentication via Bearer token.
 class BillingServiceApi {
@@ -7726,6 +9048,30 @@ class BillingServiceApi {
           $pb.ClientContext? ctx, $4.SearchRequest request) =>
       _client.invoke<SearchDiscountsResponse>(ctx, 'BillingService',
           'SearchDiscounts', request, SearchDiscountsResponse());
+
+  /// QuoteLayaway returns the schedule a layaway sale would get now.
+  $async.Future<QuoteLayawayResponse> quoteLayaway(
+          $pb.ClientContext? ctx, QuoteLayawayRequest request) =>
+      _client.invoke<QuoteLayawayResponse>(ctx, 'BillingService',
+          'QuoteLayaway', request, QuoteLayawayResponse());
+
+  /// CancelLayaway ends a layaway plan before it is paid in full.
+  $async.Future<CancelLayawayResponse> cancelLayaway(
+          $pb.ClientContext? ctx, CancelLayawayRequest request) =>
+      _client.invoke<CancelLayawayResponse>(ctx, 'BillingService',
+          'CancelLayaway', request, CancelLayawayResponse());
+
+  /// GetLayawayPolicy reads the partition's layaway policy.
+  $async.Future<GetLayawayPolicyResponse> getLayawayPolicy(
+          $pb.ClientContext? ctx, GetLayawayPolicyRequest request) =>
+      _client.invoke<GetLayawayPolicyResponse>(ctx, 'BillingService',
+          'GetLayawayPolicy', request, GetLayawayPolicyResponse());
+
+  /// UpdateLayawayPolicy sets the partition's layaway policy.
+  $async.Future<UpdateLayawayPolicyResponse> updateLayawayPolicy(
+          $pb.ClientContext? ctx, UpdateLayawayPolicyRequest request) =>
+      _client.invoke<UpdateLayawayPolicyResponse>(ctx, 'BillingService',
+          'UpdateLayawayPolicy', request, UpdateLayawayPolicyResponse());
 }
 
 const $core.bool _omitFieldNames =

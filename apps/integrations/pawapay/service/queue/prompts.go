@@ -172,5 +172,6 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	logger.WithField("status", resp.Status).Debug("deposit initiated")
 	return h.record(ctx, promptID, held{
 		providerID: depositID, status: resp.Status, provider: provider, created: resp.Created,
+		networkName: mmo.NetworkName, fallback: mmo.Fallback,
 	})
 }

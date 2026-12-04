@@ -53,6 +53,8 @@ var promptWindows = map[string]time.Duration{
 	// than an STK request.
 	"mtn": 120 * time.Second,
 	// pawaPay and Fincra reach many operators; the longest of them applies.
+	// pawaPay documents no approval window (its deposits guide only says the
+	// prompt "times out"); unapproved deposits end FAILED, reported by callback.
 	"pawapay": 120 * time.Second,
 	"fincra":  120 * time.Second,
 }

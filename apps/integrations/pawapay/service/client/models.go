@@ -15,6 +15,7 @@
 package client
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -395,6 +396,11 @@ type OperationConfig struct {
 	CallbackURL      string `json:"callbackUrl"`
 	AuthType         string `json:"authType"`  // deposits: PROVIDER_AUTH, PREAUTH or REDIRECT_AUTH
 	PinPrompt        string `json:"pinPrompt"` // deposits: AUTOMATIC or MANUAL
+	// PinPromptRevivable: deposits; the payer can bring the PIN prompt back.
+	PinPromptRevivable bool `json:"pinPromptRevivable"`
+	// PinPromptInstructions: deposits; how the payer reaches the PIN prompt
+	// (MANUAL) or brings it back (revivable), e.g. by dialling a USSD code.
+	PinPromptInstructions *PinPromptInstructions `json:"pinPromptInstructions,omitempty"`
 }
 
 // CurrencyConfig describes a currency supported by a provider in the active configuration.
@@ -507,4 +513,47 @@ func (e *APIError) Transient() bool {
 // Unauthorized reports an answer refusing our credentials.
 func (e *APIError) Unauthorized() bool {
 	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
+// PinPromptInstructions are the operator's own steps to reach or revive the
+// PIN prompt (https://docs.pawapay.io/v2/docs/deposits).
+type PinPromptInstructions struct {
+	Channels []InstructionChannel `json:"channels"`
+}
+
+// InstructionChannel is one way to reach the prompt (USSD or APP).
+type InstructionChannel struct {
+	Type         string                     `json:"type"`
+	DisplayName  map[string]string          `json:"displayName"`
+	QuickLink    string                     `json:"quickLink"`
+	Variables    map[string]string          `json:"variables"`
+	Instructions map[string]json.RawMessage `json:"instructions"`
+}
+
+type instructionStep struct {
+	Text string `json:"text"`
+}
+
+// Steps are the channel's instruction texts in lang ("en", "fr"): pawaPay
+// documents a single step object and shows a list, so both are read.
+func (c InstructionChannel) Steps(lang string) []string {
+	raw, ok := c.Instructions[lang]
+	if !ok {
+		return nil
+	}
+	var list []instructionStep
+	if err := json.Unmarshal(raw, &list); err != nil {
+		var one instructionStep
+		if json.Unmarshal(raw, &one) != nil {
+			return nil
+		}
+		list = []instructionStep{one}
+	}
+	out := make([]string, 0, len(list))
+	for _, step := range list {
+		if t := strings.TrimSpace(step.Text); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

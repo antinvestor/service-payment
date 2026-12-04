@@ -25,6 +25,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/pawapaytest"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/queue"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -77,26 +78,29 @@ func TestPromptWorkerRoutesEachPayerToTheirOperator(t *testing.T) {
 		wantPhone    string
 		wantAmount   string
 		wantFailCode string
+		wantNetwork  string
+		wantFallback string
 	}{
 		{
 			name:         "Kenyan M-Pesa number in KES",
 			prompt:       promptSpec{source: "+254 712 345 678", recipient: "contact-1", currency: "KES", units: 1300},
-			wantProvider: "MPESA_KEN", wantPhone: "254712345678", wantAmount: "1300",
+			wantProvider: "MPESA_KEN", wantPhone: "254712345678", wantAmount: "1300", wantNetwork: "M-PESA",
 		},
 		{
 			name:         "Ghana MTN number in GHS with pesewas",
 			prompt:       promptSpec{source: "233241234567", currency: "GHS", units: 150, nanos: 500_000_000},
-			wantProvider: "MTN_MOMO_GHA", wantPhone: "233241234567", wantAmount: "150.5",
+			wantProvider: "MTN_MOMO_GHA", wantPhone: "233241234567", wantAmount: "150.5", wantNetwork: "MTN MoMo",
+			wantFallback: "Dial *170# on your phone. Choose My Wallet, then My Approvals",
 		},
 		{
 			name:         "Ghana Vodafone number in GHS",
 			prompt:       promptSpec{source: "233201234567", currency: "GHS", units: 150},
-			wantProvider: "VODAFONE_GHA", wantPhone: "233201234567", wantAmount: "150",
+			wantProvider: "VODAFONE_GHA", wantPhone: "233201234567", wantAmount: "150", wantNetwork: "Telecel Cash",
 		},
 		{
 			name:         "Uganda Airtel number in whole UGX",
 			prompt:       promptSpec{source: "256701234567", currency: "UGX", units: 37000},
-			wantProvider: "AIRTEL_OAPI_UGA", wantPhone: "256701234567", wantAmount: "37000",
+			wantProvider: "AIRTEL_OAPI_UGA", wantPhone: "256701234567", wantAmount: "37000", wantNetwork: "Airtel Money",
 		},
 		{
 			name: "number on the recipient when the source holds a contact id",
@@ -172,6 +176,14 @@ func TestPromptWorkerRoutesEachPayerToTheirOperator(t *testing.T) {
 			}
 			assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
 			assert.Equal(t, tt.wantProvider, extras["network"])
+			if tt.wantNetwork != "" {
+				assert.Equal(t, tt.wantNetwork, extras[collection.ExtraNetworkName])
+			}
+			if tt.wantFallback != "" {
+				assert.Equal(t, tt.wantFallback, extras[collection.ExtraPaymentFallback])
+			} else {
+				assert.NotContains(t, extras, collection.ExtraPaymentFallback)
+			}
 			req := fake.LastDepositRequest()
 			require.NotNil(t, req)
 			payer, _ := req["payer"].(map[string]any)

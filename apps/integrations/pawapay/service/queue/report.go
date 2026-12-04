@@ -19,6 +19,7 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
 )
@@ -55,6 +56,10 @@ type held struct {
 	amount     string // what pawaPay collected or sent (final records)
 	currency   string
 	failure    *client.FailureReason
+	// networkName and fallback describe the PIN prompt to the payer
+	// (collection.ExtraNetworkName, ExtraPaymentFallback); initiation only.
+	networkName string
+	fallback    string
 }
 
 // record reports what pawaPay holds for an initiated deposit or payout.
@@ -75,6 +80,12 @@ func (r *reporter) record(ctx context.Context, id string, h held) error {
 	}
 	if h.created != "" {
 		extras["created"] = h.created
+	}
+	if h.networkName != "" {
+		extras[collection.ExtraNetworkName] = h.networkName
+	}
+	if h.fallback != "" {
+		extras[collection.ExtraPaymentFallback] = h.fallback
 	}
 	mapped := client.Settled(h.status, h.amount)
 	switch mapped {

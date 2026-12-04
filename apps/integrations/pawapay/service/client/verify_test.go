@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -81,4 +82,18 @@ func TestVerifyCallbackFreshness(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestInstructionSteps reads pawaPay's instruction steps as the list its
+// example shows or the single object its schema declares.
+func TestInstructionSteps(t *testing.T) {
+	ch := InstructionChannel{Instructions: map[string]json.RawMessage{
+		"en": json.RawMessage(`[{"text":"Dial *182#"},{"text":" Approve "}]`),
+		"fr": json.RawMessage(`{"text":"Composez *182#"}`),
+		"sw": json.RawMessage(`"bad"`),
+	}}
+	assert.Equal(t, []string{"Dial *182#", "Approve"}, ch.Steps("en"))
+	assert.Equal(t, []string{"Composez *182#"}, ch.Steps("fr"))
+	assert.Nil(t, ch.Steps("sw"))
+	assert.Nil(t, ch.Steps("de"))
 }

@@ -244,6 +244,11 @@ func (s *postingSuite) TestLocalityCheckout_GHSMobileMoneyThroughPawapay() {
 	s.Equal("150", req["amount"])
 	s.Equal("GHS", req["currency"])
 
+	// The page names the operator and how to revive the PIN prompt.
+	pending := s.promptStatus(env, promptID).GetExtras().AsMap()
+	s.Equal("MTN MoMo", pending[collection.ExtraNetworkName])
+	s.Equal("Dial *170# on your phone. Choose My Wallet, then My Approvals", pending[collection.ExtraPaymentFallback])
+
 	env.pawapay.CompleteDeposit(depositID, "150")
 	s.postPawapayCallback(env, "deposits", env.pawapay.DepositCallback(depositID))
 	final := s.awaitPromptStatus(env, promptID, commonv1.STATUS_SUCCESSFUL)

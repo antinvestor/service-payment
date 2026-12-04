@@ -78,12 +78,14 @@ func main() {
 		handlers.WithCallbackSignatures(cfg.CallbackBaseURL, cfg.RequireSignedCallbacks))
 	paymentWorker := queue.NewPaymentHandler(eventsMan, pawapayCli, credsResolver)
 	promptWorker := queue.NewPromptHandler(eventsMan, pawapayCli, credsResolver)
+	refundWorker := queue.NewRefundHandler(eventsMan, pawapayCli, credsResolver)
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
 		frame.WithRegisterEvents(events.NewPaymentStatusUpdate(ctx, paymentCli)),
 		frame.WithRegisterSubscriber(cfg.QueuePaymentName, cfg.QueuePaymentURI, paymentWorker),
 		frame.WithRegisterSubscriber(cfg.QueuePromptName, cfg.QueuePromptURI, promptWorker),
+		frame.WithRegisterSubscriber(cfg.QueueRefundName, cfg.QueueRefundURI, refundWorker),
 	}
 
 	svc.Init(ctx, serviceOptions...)

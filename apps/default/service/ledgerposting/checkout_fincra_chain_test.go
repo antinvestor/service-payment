@@ -60,6 +60,7 @@ import (
 	fincraHandlers "github.com/antinvestor/service-payments/apps/integrations/fincra/service/handlers"
 	fincraQueue "github.com/antinvestor/service-payments/apps/integrations/fincra/service/queue"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/pawapaytest"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	pkgEvents "github.com/antinvestor/service-payments/pkg/events"
 )
 
@@ -167,6 +168,7 @@ type paymentCore struct {
 	*paymentEnv
 	newPayCli func(service string) paymentv1connect.PaymentServiceClient
 	promptURI string
+	refundURI string
 }
 
 // startPaymentCore starts the payment service for prompts on route.
@@ -176,6 +178,7 @@ func (s *postingSuite) startPaymentCore(
 	l *ledgerEnv, route string, profiles profilev1connect.ProfileServiceClient,
 ) *paymentCore {
 	promptURI := "mem://" + route + "-prompts-" + util.RandomAlphaNumericString(8)
+	refundURI := "mem://" + route + "-refunds-" + util.RandomAlphaNumericString(8)
 	// Payment service: events (with ledger posting), the prompt publisher
 	// for route fincra, and its Connect API.
 	ctx := s.T().Context()
@@ -191,7 +194,8 @@ func (s *postingSuite) startPaymentCore(
 	useOwnEventsQueue(&cfg)
 	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithName("payment-under-test"), frame.WithConfig(&cfg),
 		frame.WithTenancyProvider(rlsProv), frametests.WithNoopDriver(), frame.WithDatastore(),
-		frame.WithRegisterPublisher("prompt."+route, promptURI))
+		frame.WithRegisterPublisher("prompt."+route, promptURI),
+		frame.WithRegisterPublisher(collection.RefundPublisherRef(route), refundURI))
 	s.T().Cleanup(func() { svc.Stop(ctx) })
 	s.Require().NoError(prepository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
 	s.enableRLS(ctx, dsn, rlsProv)
@@ -223,7 +227,7 @@ func (s *postingSuite) startPaymentCore(
 		paymentRepo, statusRepo, costRepo, accountRepo,
 		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
-	pb = pb.WithPromptRoutes([]string{route})
+	pb = pb.WithPromptRoutes([]string{route}).WithRefundRoutes([]string{route})
 
 	server := connect.NewServer(asServiceAccount())
 	paymentv1connect.RegisterPaymentServiceHandler(server, handlers.NewPaymentServer(pb, nil, l.client, nil))
@@ -245,6 +249,7 @@ func (s *postingSuite) startPaymentCore(
 			statuses: statusRepo, accounts: accountRepo},
 		newPayCli: newPayCli,
 		promptURI: promptURI,
+		refundURI: refundURI,
 	}
 }
 

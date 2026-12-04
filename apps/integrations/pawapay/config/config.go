@@ -132,4 +132,8 @@ type PawapayConfig struct {
 	// Queue configuration - prompt queue for deposits (collections)
 	QueuePromptName string `envDefault:"pawapay.prompts.dequeue"       env:"QUEUE_PAWAPAY_PROMPT_NAME"`
 	QueuePromptURI  string `envDefault:"mem://pawapay.prompts.dequeue" env:"QUEUE_PAWAPAY_PROMPT_URI"`
+	// QueueRefund is the payment service's refund queue for pawaPay
+	// (REFUND_ROUTE_URIS["pawapay"] there): refund requests to execute.
+	QueueRefundName string `envDefault:"pawapay.refunds.dequeue"       env:"QUEUE_PAWAPAY_REFUND_NAME"`
+	QueueRefundURI  string `envDefault:"mem://pawapay.refunds.dequeue" env:"QUEUE_PAWAPAY_REFUND_URI"`
 }

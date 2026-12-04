@@ -33,6 +33,7 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/statement"
@@ -266,8 +267,15 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 	refund := result.Data
 	logger = logger.WithField("status", refund.Status)
 	if client.Settled(refund.Status, refund.Amount) != commonv1.STATUS_SUCCESSFUL {
-		// A failed refund returned nothing; callbacks only come for final states.
+		// A failed refund returned nothing; callbacks only come for final
+		// states. One the payment service asked for is reported failed, so
+		// the amount it held is refundable again.
 		logger.Info("refund did not complete; nothing returned to the payer")
+		if err = s.reportRefundFailed(r.Context(), refund); err != nil {
+			logger.WithError(err).Error("could not report the failed refund")
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -328,6 +336,47 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// reportRefundFailed reports a failed refund the payment service asked
+// for (its metadata names the refund request) as FAILED on that request.
+// A refund raised elsewhere is only logged.
+func (s *PawapayWebhookServer) reportRefundFailed(ctx context.Context, refund *client.Refund) error {
+	refundID := metadataString(refund.Metadata, "refundId", "")
+	if refundID == "" {
+		return nil
+	}
+	code, message := "", ""
+	if refund.FailureReason != nil {
+		code, message = refund.FailureReason.FailureCode, refund.FailureReason.FailureMessage
+	}
+	extras := data.JSONMap{
+		events.ExtraEntityType:         collection.EntityTypeRefund,
+		collection.ExtraProvider:       "pawapay",
+		collection.ExtraRefundPromptID: metadataString(refund.Metadata, "paymentId", ""),
+		collection.ExtraRefundFailure:  code,
+		events.ExtraError:              message,
+	}
+	// Tenancy only from the verified record, as for a settled refund.
+	if tenantID := metadataString(refund.Metadata, "tenantId", ""); tenantID != "" {
+		claims := &security.AuthenticationClaims{
+			TenantID: tenantID, PartitionID: metadataString(refund.Metadata, "partitionId", ""),
+		}
+		ctx = claims.ClaimsToContext(ctx)
+	}
+	_, err := s.paymentCli.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
+		Id:     refundID,
+		State:  events.StateFor(commonv1.STATUS_FAILED),
+		Status: commonv1.STATUS_FAILED,
+		Extras: extras.ToProtoStruct(),
+	})
+	switch connect.CodeOf(err) {
+	case connect.CodeNotFound, connect.CodePermissionDenied, connect.CodeInvalidArgument:
+		// Not a refund of ours to report: a redelivery cannot change that.
+		util.Log(ctx).WithError(err).WithField("refund_id", refundID).Warn("failed refund not recorded by the payment service")
+		return nil
+	}
+	return err
 }
 
 // refundedPrompt finds the prompt a verified refund returns money for, and

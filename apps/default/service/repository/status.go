@@ -22,9 +22,12 @@ import (
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/frame/v3/datastore/pool"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type statusRepository struct {
@@ -122,6 +125,113 @@ func (sr *statusRepository) ListSuccessful(
 		Where("entity_type = ? AND status = ? AND created_at >= ? AND created_at <= ? AND id > ?",
 			entityType, int32(commonv1.STATUS_SUCCESSFUL.Number()), since, until, afterID).
 		Order("id ASC").
+		Limit(limit).
+		Find(&statuses).Error
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
+}
+
+// refundRequestsOf selects the statuses of a prompt's refund requests (the
+// extra containment uses the statuses' extra index).
+func refundRequestsOf(db *gorm.DB, promptID string) *gorm.DB {
+	return db.Where("entity_type = ? AND extra @> ?::jsonb", collection.EntityTypeRefund,
+		data.JSONMap{collection.ExtraRefundPromptID: promptID}).
+		Order("created_at ASC").Order("id ASC")
+}
+
+// MergeRefundRequest is one refund request from its statuses (oldest
+// first): the request as recorded, FAILED when any status says so (FAILED
+// is final, and statuses saved within one second need not sort in order),
+// with the failure's code and message.
+func MergeRefundRequest(statuses []*models.Status) *models.Status {
+	if len(statuses) == 0 {
+		return nil
+	}
+	merged := *statuses[0]
+	merged.Extra = data.JSONMap{}
+	for k, v := range statuses[0].Extra {
+		merged.Extra[k] = v
+	}
+	for _, st := range statuses[1:] {
+		if st.Status != int32(commonv1.STATUS_FAILED) {
+			continue
+		}
+		merged.Status, merged.State = st.Status, st.State
+		for _, k := range []string{collection.ExtraRefundFailure, "error"} {
+			if v, ok := st.Extra[k]; ok {
+				merged.Extra[k] = v
+			}
+		}
+	}
+	return &merged
+}
+
+// mergeRefundRequests is each refund request of a prompt, in the order
+// they were made.
+func mergeRefundRequests(statuses []*models.Status) []*models.Status {
+	index := map[string]int{}
+	var groups [][]*models.Status
+	for _, st := range statuses {
+		i, seen := index[st.EntityID]
+		if !seen {
+			i = len(groups)
+			index[st.EntityID] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], st)
+	}
+	out := make([]*models.Status, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, MergeRefundRequest(g))
+	}
+	return out
+}
+
+func (sr *statusRepository) ListRefundRequests(ctx context.Context, promptID string) ([]*models.Status, error) {
+	var statuses []*models.Status
+	if err := refundRequestsOf(sr.Pool().DB(ctx, true), promptID).Find(&statuses).Error; err != nil {
+		return nil, err
+	}
+	return mergeRefundRequests(statuses), nil
+}
+
+func (sr *statusRepository) SaveRefundRequest(
+	ctx context.Context,
+	promptID string,
+	decide func(requests []*models.Status) (*models.Status, error),
+) error {
+	return sr.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		// Refund requests of one prompt are decided one at a time, so two
+		// requests can never both spend the same refundable amount.
+		var prompt models.Prompt
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").Where("id = ?", promptID).First(&prompt).Error; err != nil {
+			return err
+		}
+		var statuses []*models.Status
+		if err := refundRequestsOf(tx, promptID).Find(&statuses).Error; err != nil {
+			return err
+		}
+		status, err := decide(mergeRefundRequests(statuses))
+		if err != nil || status == nil {
+			return err
+		}
+		return tx.Create(status).Error
+	})
+}
+
+func (sr *statusRepository) ListStaleRefundRequests(
+	ctx context.Context, requestedBefore, requestedAfter time.Time, limit int,
+) ([]*models.Status, error) {
+	var statuses []*models.Status
+	err := sr.Pool().DB(ctx, true).
+		Where("entity_type = ? AND status = ? AND created_at < ? AND created_at > ?",
+			collection.EntityTypeRefund, int32(commonv1.STATUS_QUEUED.Number()), requestedBefore, requestedAfter).
+		Where("NOT EXISTS (SELECT 1 FROM statuses f WHERE f.entity_type = statuses.entity_type "+
+			"AND f.entity_id = statuses.entity_id AND f.status = ?)", int32(commonv1.STATUS_FAILED.Number())).
+		Order("created_at ASC").Order("id ASC").
 		Limit(limit).
 		Find(&statuses).Error
 	if err != nil {

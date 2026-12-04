@@ -36,6 +36,11 @@ type PaymentConfig struct {
 	// Example: {"mpesa":"nats://…mpesa.prompts","fincra":"nats://…fincra.prompts"}
 	// Publisher reference becomes "prompt.<route>". Unlisted routes fall back to default.
 	InitiatePromptRouteURIs string `env:"INITIATE_PROMPT_ROUTE_URIS"`
+	// RefundRouteURIs is the JSON map of route key → refund queue URI of the
+	// integrations that execute refunds (collection.RefundRequest). A
+	// payment on a route not listed cannot be refunded through Refund.
+	// Example: {"pawapay":"nats://…pawapay.refunds"}
+	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
 	// PaymentRoutes is the JSON list of payment routes the setup Job writes
 	// (repository.RouteConfig): which queue receives and sends payments, by
 	// partition, mode and contact kind.

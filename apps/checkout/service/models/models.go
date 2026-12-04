@@ -55,7 +55,14 @@ type CheckoutSession struct {
 	Methods        data.JSONMap `gorm:"type:jsonb"                                        json:"methods"` // {"keys": [...]} restriction
 	// Alternatives are the product's other ways to take this payment
 	// ({"items": [{method_type, label, url}]}), linked from the page.
-	Alternatives  data.JSONMap `gorm:"type:jsonb" json:"alternatives"`
+	Alternatives data.JSONMap `gorm:"type:jsonb" json:"alternatives"`
+	// AmountMin / AmountMax bound what the payer may enter on a variable
+	// session (decimal strings in Currency; "" = unbounded). Checked on Pay.
+	AmountMin string `gorm:"type:varchar(40)" json:"amount_min"`
+	AmountMax string `gorm:"type:varchar(40)" json:"amount_max"`
+	// Progress is the payment plan shown above the amount (layaway); see
+	// business.InstalmentProgress for its shape. Nil for ordinary sessions.
+	Progress      data.JSONMap `gorm:"type:jsonb" json:"progress"`
 	PromptID      string       `gorm:"type:varchar(50);index"                            json:"prompt_id"`
 	PaymentID     string       `gorm:"type:varchar(50)"                                  json:"payment_id"`
 	Attempts      int          `gorm:"not null;default:0"                                json:"attempts"`

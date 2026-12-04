@@ -681,6 +681,40 @@
   });
   if (useSaved) useSaved.addEventListener('change', syncMethodUI);
 
+  // Bounded amount: a quick choice ("Next instalment", "Pay it all") puts
+  // its amount in the field; typing a different amount picks "Another
+  // amount". Without JS the server reads the chosen radio.
+  var amountInput = $('amount');
+  var amountChoices = doc.querySelectorAll('input[name="amount_choice"]');
+  function syncAmountChoice() {
+    Array.prototype.forEach.call(amountChoices, function (r) {
+      var label = r.closest('.choice');
+      if (label) label.classList.toggle('is-selected', r.checked);
+    });
+  }
+  if (amountInput && amountChoices.length) {
+    Array.prototype.forEach.call(amountChoices, function (r) {
+      r.addEventListener('change', function () {
+        var value = r.getAttribute('data-amount');
+        if (value) amountInput.value = value;
+        else if (r.checked) amountInput.focus();
+        syncAmountChoice();
+      });
+    });
+    amountInput.addEventListener('input', function () {
+      var match = null;
+      Array.prototype.forEach.call(amountChoices, function (r) {
+        var value = r.getAttribute('data-amount');
+        if (value && value === amountInput.value.trim()) match = r;
+      });
+      Array.prototype.forEach.call(amountChoices, function (r) {
+        r.checked = match ? r === match : r.value === 'other';
+      });
+      syncAmountChoice();
+    });
+    syncAmountChoice();
+  }
+
   var form = $('pay-form');
   if (chips.length) filterMethodsForContact();
 

@@ -89,9 +89,20 @@ type PageData struct {
 	AmountDisplay string
 	Variable      bool
 	Currency      string
-	PayerName     string
-	MaskedPhone   string
-	MaskedEmail   string
+	// AmountValue pre-fills a variable session's amount field (the
+	// suggestion, or the last amount tried); WholeAmount: the currency has
+	// no minor unit (UGX), so the field takes whole numbers only.
+	AmountValue string
+	WholeAmount bool
+	// AmountInvalid: the amount was refused; the field is marked invalid.
+	AmountInvalid bool
+	// Bounds is a bounded variable session's min / max and quick choices.
+	Bounds *AmountBounds
+	// Plan is the payment plan card shown above the amount (layaway).
+	Plan        *PlanView
+	PayerName   string
+	MaskedPhone string
+	MaskedEmail string
 	// NeedEmail is true when profile has no email and card requires one (guests only).
 	NeedEmail bool
 	// NeedName is true when profile has no display name (guests only).
@@ -323,6 +334,34 @@ var translations = map[string]map[string]string{
 		"name_label":           "Full name",
 		"name_optional":        "(optional)",
 		"amount_label":         "Amount",
+		"amount_to_pay":        "Amount to pay",
+		"amount_next":          "Next instalment",
+		"amount_all":           "Pay it all",
+		"amount_other":         "Another amount",
+		"amount_other_hint":    "To pay a different amount, choose Another amount and enter it below.",
+		"amount_bounds":        "Minimum {min} · Maximum {max}",
+		"amount_min_only":      "Minimum {min}",
+		"amount_max_only":      "Maximum {max}",
+		"amount_out_of_range":  "Enter an amount between the minimum and the maximum shown",
+		"amount_whole_only":    "Enter a whole amount: this currency has no cents",
+		"plan_grace_over":      "Overdue — the grace period ended on {date}",
+		"plan_label":           "Payment plan",
+		"plan_paying":          "Paying instalment {entry} of {entries}",
+		"plan_paid_of":         "{paid} of {total} paid",
+		"plan_paid":            "{paid} paid",
+		"plan_percent":         "{percent}% paid",
+		"plan_balance":         "Balance",
+		"plan_next":            "Next",
+		"plan_next_due":        "{amount} due {date}",
+		"plan_due":             "Due {date}",
+		"plan_overdue":         "Overdue — pay by {date} to keep your plan",
+		"plan_schedule":        "Payment schedule",
+		"plan_instalment":      "Instalment {n}",
+		"instalment_paid":      "Paid",
+		"instalment_part_paid": "Part paid",
+		"instalment_due":       "Due",
+		"instalment_missed":    "Missed",
+		"instalment_upcoming":  "Upcoming",
 		"choose_method":        "How would you like to pay?",
 		"method_card":          "Card",
 		"method_mobile":        "Mobile money",
@@ -486,6 +525,34 @@ var translations = map[string]map[string]string{
 		"name_label":                   "Nom complet",
 		"name_optional":                "(facultatif)",
 		"amount_label":                 "Montant",
+		"amount_to_pay":                "Montant à payer",
+		"amount_next":                  "Prochaine échéance",
+		"amount_all":                   "Tout payer",
+		"amount_other":                 "Autre montant",
+		"amount_other_hint":            "Pour payer un autre montant, choisissez Autre montant et saisissez-le ci-dessous.",
+		"amount_bounds":                "Minimum {min} · Maximum {max}",
+		"amount_min_only":              "Minimum {min}",
+		"amount_max_only":              "Maximum {max}",
+		"amount_out_of_range":          "Saisissez un montant entre le minimum et le maximum indiqués",
+		"amount_whole_only":            "Saisissez un montant entier : cette devise n’a pas de centimes",
+		"plan_grace_over":              "En retard — le délai de grâce a pris fin le {date}",
+		"plan_label":                   "Plan de paiement",
+		"plan_paying":                  "Paiement de l’échéance {entry} sur {entries}",
+		"plan_paid_of":                 "{paid} payés sur {total}",
+		"plan_paid":                    "{paid} payés",
+		"plan_percent":                 "{percent} % payé",
+		"plan_balance":                 "Solde",
+		"plan_next":                    "Prochaine",
+		"plan_next_due":                "{amount} le {date}",
+		"plan_due":                     "À payer le {date}",
+		"plan_overdue":                 "En retard — payez avant le {date} pour garder votre plan",
+		"plan_schedule":                "Échéancier",
+		"plan_instalment":              "Échéance {n}",
+		"instalment_paid":              "Payé",
+		"instalment_part_paid":         "Payé en partie",
+		"instalment_due":               "À payer",
+		"instalment_missed":            "Manqué",
+		"instalment_upcoming":          "À venir",
 		"choose_method":                "Comment souhaitez-vous payer ?",
 		"method_card":                  "Carte",
 		"method_mobile":                "Mobile money",
@@ -650,6 +717,7 @@ func NewRenderer(secret []byte) (*Renderer, error) {
 	funcMap := template.FuncMap{
 		"t":        T,
 		"monogram": monogram,
+		"itoa":     itoa,
 		"fill":     fill,
 		"dict":     dict,
 	}

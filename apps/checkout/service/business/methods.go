@@ -649,14 +649,22 @@ func (r *MethodRegistry) MethodForPay(f MethodFilter, key string) (Method, error
 	}
 	res := r.Resolve(f)
 	for _, m := range res.Available {
-		if strings.EqualFold(m.Key, key) {
-			return m, nil
+		if !strings.EqualFold(m.Key, key) {
+			continue
 		}
+		// The page may offer a rail for any of the payer's numbers; the
+		// number typed for this payment is the one charged.
+		if !methodServesNumber(m, f.Phone, f.Currency) {
+			return Method{}, fmt.Errorf("%w: %s cannot charge this number in %s", ErrMethodPhoneUnsupported, key, f.Currency)
+		}
+		return m, nil
 	}
 	method, _ := r.Get(key)
 	switch {
 	case !MethodAcceptsCurrency(method, f.Currency):
 		return Method{}, fmt.Errorf("%w: %s cannot collect %s", ErrMethodCurrencyUnsupported, key, f.Currency)
+	case !methodServesNumber(method, f.Phone, f.Currency):
+		return Method{}, fmt.Errorf("%w: %s cannot charge this number in %s", ErrMethodPhoneUnsupported, key, f.Currency)
 	case !MethodAcceptsAmount(method, f.Amount):
 		return Method{}, fmt.Errorf("%w: %s cannot charge %s", ErrMethodAmountUnsupported, key, f.Amount)
 	case method.RequiresProductID && !f.HasProductID:
@@ -706,7 +714,7 @@ func phoneLocalMethodKeys(
 		if !methodMatchesAnyLocality(m, phones, country) {
 			continue
 		}
-		if !MethodAcceptsCurrency(m, currency) {
+		if !MethodAcceptsCurrency(m, currency) || !localityAccepts(m, phones, country, currency) {
 			continue
 		}
 		if !methodInList(partitionAllow, m) {
@@ -718,6 +726,10 @@ func phoneLocalMethodKeys(
 }
 
 func methodMatchesAnyLocality(m Method, phones []string, country string) bool {
+	if len(m.Localities) > 0 {
+		served, _ := servingLocalities(m, phones, country)
+		return len(served) > 0
+	}
 	for _, p := range phones {
 		if methodMatchesPhone(m, p) {
 			return true
@@ -945,38 +957,73 @@ func methodIsUniversal(m Method) bool {
 }
 
 // localityAccepts pairs currency with the payer's locality on a method with
-// localities: the localities serving the payer's numbers (else country)
-// must collect the currency, so a Ghanaian number is not offered a rail in
-// a currency it collects only in another country.
+// localities: some locality serving the payer (see servingLocalities) must
+// collect the currency, so a Ghanaian number is not offered a rail in a
+// currency it collects only in another country, and a US number is not
+// offered pawaPay because DRC collects USD. Only a payer with no number and
+// no country is matched against every locality.
 func localityAccepts(m Method, phones []string, country, currency string) bool {
 	if len(m.Localities) == 0 || strings.TrimSpace(currency) == "" {
 		return true
 	}
-	var matched []collection.Locality
-	for _, l := range m.Localities {
-		for _, p := range phones {
-			if prefixMatches(l.Prefix, p) {
-				matched = append(matched, l)
-				break
-			}
-		}
+	served, known := servingLocalities(m, phones, country)
+	if !known {
+		served = m.Localities
 	}
-	if len(matched) == 0 && country != "" {
-		for _, l := range m.Localities {
-			if strings.EqualFold(l.Country, country) {
-				matched = append(matched, l)
-			}
-		}
-	}
-	if len(matched) == 0 {
-		matched = m.Localities
-	}
-	for _, l := range matched {
+	for _, l := range served {
 		if containsFold(l.Currencies, currency) {
 			return true
 		}
 	}
 	return false
+}
+
+// servingLocalities are the localities of m that serve the payer. Numbers
+// take precedence: when any is known, only the localities serving one of
+// them count (by calling prefix, or by the country the number infers for a
+// locality without a prefix) and the country is ignored, since the rail
+// charges a number. With no number, the localities of the payer's country
+// count. known reports whether the payer gave a number or a country.
+func servingLocalities(m Method, phones []string, country string) (served []collection.Locality, known bool) {
+	country = strings.TrimSpace(country)
+	if len(phones) == 0 && country == "" {
+		return nil, false
+	}
+	for _, l := range m.Localities {
+		if len(phones) > 0 {
+			if localityServesAnyPhone(l, phones) {
+				served = append(served, l)
+			}
+			continue
+		}
+		if strings.EqualFold(l.Country, country) {
+			served = append(served, l)
+		}
+	}
+	return served, true
+}
+
+func localityServesAnyPhone(l collection.Locality, phones []string) bool {
+	for _, p := range phones {
+		if prefixMatches(l.Prefix, p) {
+			return true
+		}
+		if strings.TrimSpace(l.Prefix) == "" && l.Country != "" && strings.EqualFold(l.Country, InferCountryFromPhone(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// methodServesNumber reports whether a method with localities can charge
+// phone in currency; a method without localities, or no phone, is not
+// restricted here.
+func methodServesNumber(m Method, phone, currency string) bool {
+	phone = normalizePhone(phone)
+	if phone == "" || len(m.Localities) == 0 {
+		return true
+	}
+	return localityAccepts(m, []string{phone}, "", currency)
 }
 
 func prefixMatches(prefix, phone string) bool {

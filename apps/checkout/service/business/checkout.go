@@ -64,6 +64,10 @@ var (
 	// ErrMethodAmountUnsupported is returned when a whole-units rail (M-Pesa,
 	// MTN, Airtel) is chosen for an amount with a fractional part.
 	ErrMethodAmountUnsupported = fmt.Errorf("%w: method cannot charge a fractional amount", ErrUnknownMethod)
+	// ErrMethodPhoneUnsupported is returned when the chosen rail serves no
+	// country of the number to charge in the session currency (a number in
+	// another country's currency, or typed without its country code).
+	ErrMethodPhoneUnsupported = fmt.Errorf("%w: method cannot charge this number", ErrUnknownMethod)
 	// ErrPaymentInProgress is returned when a new attempt is made while the
 	// previous prompt may still be completed by the payer.
 	ErrPaymentInProgress = errors.New("a payment is already in progress; complete or wait for it before trying again")
@@ -1112,6 +1116,13 @@ func (b *CheckoutBusiness) Pay(
 		return nil, err
 	}
 	msisdn, contactID := resolved.Phone, resolved.ContactID
+	// The number charged (typed or a chosen profile contact) must be one the
+	// rail serves in the session currency, not merely another of the payer's.
+	if !methodServesNumber(method, msisdn, session.Currency) {
+		b.obs.RecordPayFailure(ctx, "number_unsupported")
+		err = fmt.Errorf("%w: %s cannot charge this number in %s", ErrMethodPhoneUnsupported, method.Key, session.Currency)
+		return nil, err
+	}
 	// Inject resolved email into input for provider customer (profile email only).
 	if resolved.Email != "" && strings.TrimSpace(in.Email) == "" {
 		in.Email = resolved.Email

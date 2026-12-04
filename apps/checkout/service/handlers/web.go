@@ -1048,6 +1048,10 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
 		return
 
+	case errors.Is(payErr, business.ErrMethodPhoneUnsupported):
+		s.reRenderPayWithError(w, r, ref, "number_unsupported", http.StatusBadRequest)
+		return
+
 	case errors.Is(payErr, business.ErrUnknownMethod):
 		s.reRenderPayWithError(w, r, ref, "bad_method", http.StatusBadRequest)
 		return

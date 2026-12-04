@@ -35,6 +35,7 @@ import (
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
 	"github.com/pitabwire/frame/v3/data"
@@ -126,6 +127,7 @@ func (s *PawapayWebhookServer) NewRouterV1() *http.ServeMux {
 	mux.HandleFunc("/webhook/pawapay/deposits", s.HandleDepositCallback)
 	mux.HandleFunc("/webhook/pawapay/payouts", s.HandlePayoutCallback)
 	mux.HandleFunc("/webhook/pawapay/refunds", s.HandleRefundCallback)
+	mux.HandleFunc(statement.CallbackPath, s.HandleStatementCallback)
 	mux.HandleFunc(collection.CapabilityPath, s.HandleCapability)
 	return mux
 }

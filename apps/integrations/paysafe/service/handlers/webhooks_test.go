@@ -479,6 +479,53 @@ func TestRefunds(t *testing.T) {
 		assert.Equal(t, "USD", ex[collection.ExtraRefundCurrency])
 		assert.Equal(t, collection.RefundReasonRefund, ex[collection.ExtraRefundReason])
 	})
+	t.Run("a refund the payment service asked for is reported under its refund id", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
+		p := h.pay(t, promptID, "SCtok0000000001")
+		refundID := collection.RefundID(promptID, "guarantee")
+		_, err := client.NewClient(context.Background()).CreateRefund(t.Context(), h.srv.Credentials(), p.ID,
+			&client.CreateRefundRequest{MerchantRefNum: refundID, Amount: 400, DupCheck: true})
+		require.NoError(t, err)
+		rf := h.srv.RefundFor(refundID)
+		h.srv.SetRefundStatus(rf.ID, client.TxnStatusCompleted)
+		body := paysafetest.RefundEvent("REFUND_COMPLETED", rf.ID, p.ID, h.now)
+
+		require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+		updates := h.payment.recorded()
+		require.Len(t, updates, 1)
+		assert.Equal(t, refundID, updates[0].GetExtras().AsMap()[collection.ExtraRefundID])
+	})
+	t.Run("a refund the payment service asked for that fails is reported failed", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
+		p := h.pay(t, promptID, "SCtok0000000001")
+		refundID := collection.RefundID(promptID, "guarantee")
+		_, err := client.NewClient(context.Background()).CreateRefund(t.Context(), h.srv.Credentials(), p.ID,
+			&client.CreateRefundRequest{MerchantRefNum: refundID, Amount: 400, DupCheck: true})
+		require.NoError(t, err)
+		rf := h.srv.RefundFor(refundID)
+		h.srv.SetRefundStatus(rf.ID, client.TxnStatusFailed)
+		body := paysafetest.RefundEvent("REFUND_FAILED", rf.ID, p.ID, h.now)
+
+		require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+		updates := h.payment.recorded()
+		require.Len(t, updates, 1)
+		assert.Equal(t, refundID, updates[0].GetId())
+		assert.Equal(t, commonv1.STATUS_FAILED, updates[0].GetStatus())
+		assert.Equal(t, collection.EntityTypeRefund, updates[0].GetExtras().AsMap()["entity_type"])
+		assert.Equal(t, tenantA, h.payment.named.GetTenantID(), "reported in the webhook's tenancy")
+		assert.Equal(t, partitionA, h.payment.named.GetPartitionID())
+	})
+	t.Run("a portal refund that fails is only acknowledged", func(t *testing.T) {
+		h := newHarness(t)
+		h.payment.settled = commonv1.STATUS_SUCCESSFUL
+		p := h.pay(t, promptID, "SCtok0000000001")
+		rf := h.srv.Refund(400, client.TxnStatusFailed)
+		body := paysafetest.RefundEvent("REFUND_FAILED", rf.ID, p.ID, h.now)
+		require.Equal(t, http.StatusOK, h.post(t, target, body, signed(body)).Code)
+		assert.Empty(t, h.payment.recorded())
+	})
 	t.Run("a refund of a payment not made here is acknowledged", func(t *testing.T) {
 		h := newHarness(t)
 		h.payment.settled = commonv1.STATUS_SUCCESSFUL

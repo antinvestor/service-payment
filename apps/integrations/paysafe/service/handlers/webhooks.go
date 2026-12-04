@@ -31,6 +31,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/google/uuid"
 	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
@@ -48,6 +49,9 @@ const (
 	kindPayment    = "payment"
 	kindSettlement = "settlement"
 	kindRefund     = "refund"
+	// kindRefundFailed is a refund the payment service asked for that
+	// Paysafe did not complete.
+	kindRefundFailed = "refund_failed"
 
 	// seenTTL bounds how long a recorded event is remembered. A recorded
 	// outcome is idempotent at the payment service; the cache only saves
@@ -255,11 +259,15 @@ func (s *WebhookServer) verify(ctx context.Context, creds *client.Credentials, e
 		return nil, http.StatusOK
 	case client.EventTypeRefund:
 		s.metrics.WebhookReceived(ctx, kindRefund)
-		if name != "REFUND_COMPLETED" {
-			// Received, pending, failed or cancelled: no money went back yet.
+		switch name {
+		case "REFUND_COMPLETED":
+			return s.verifyRefund(ctx, creds, event)
+		case "REFUND_FAILED", "REFUND_CANCELLED", "REFUND_EXPIRED":
+			return s.refundFailed(ctx, creds, event)
+		default:
+			// Received or pending: no money went back yet.
 			return nil, http.StatusOK
 		}
-		return s.verifyRefund(ctx, creds, event)
 	default:
 		return nil, http.StatusOK
 	}
@@ -330,6 +338,13 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 		return nil, http.StatusUnprocessableEntity
 	}
 	currency := strings.ToUpper(payment.CurrencyCode)
+	// A refund the payment service asked for carries its refund id as the
+	// merchantRefNum, and is reported under it; any other (one made on
+	// Paysafe's portal) under Paysafe's own id.
+	refundID := refund.ID
+	if requestedRefund(refund) {
+		refundID = refund.MerchantRefNum
+	}
 	return &outcome{
 		kind: kindRefund, entityID: payment.MerchantRefNum, externalID: payment.ID,
 		status: commonv1.STATUS_SUCCESSFUL, refund: true,
@@ -337,12 +352,72 @@ func (s *WebhookServer) verifyRefund(ctx context.Context, creds *client.Credenti
 			events.ExtraEntityType:         events.EntityTypePrompt,
 			collection.ExtraProvider:       queue.ProviderName,
 			queue.ExtraPaymentID:           payment.ID,
-			collection.ExtraRefundID:       refund.ID,
+			collection.ExtraRefundID:       refundID,
+			queue.ExtraRefundID:            refund.ID,
 			collection.ExtraRefundAmount:   collection.DecimalString(collection.FromMinorUnits(refund.Amount, currency)),
 			collection.ExtraRefundCurrency: currency,
 			collection.ExtraRefundReason:   collection.RefundReasonRefund,
 		},
 	}, http.StatusOK
+}
+
+// requestedRefund reports a refund the payment service asked for: its
+// merchantRefNum is the service's refund id, an RFC 4122 version 4 UUID.
+func requestedRefund(refund *client.Refund) bool {
+	u, err := uuid.Parse(refund.MerchantRefNum)
+	return err == nil && u.Version() == 4 && u.Variant() == uuid.RFC4122 &&
+		strings.EqualFold(u.String(), refund.MerchantRefNum)
+}
+
+// refundFailed turns a refund the payment service asked for that Paysafe
+// failed, cancelled or let expire into a FAILED report on that refund
+// (recorded under the webhook's tenancy), so the amount it held is
+// refundable again. Any other refund is acknowledged.
+func (s *WebhookServer) refundFailed(ctx context.Context, creds *client.Credentials, event *client.Event) (*outcome, int) {
+	refund, err := s.cli.GetRefund(ctx, creds, event.ResourceID)
+	if err != nil {
+		return nil, s.readFailed(ctx, kindRefund, "refund", event.ResourceID, err)
+	}
+	status := strings.ToUpper(refund.Status)
+	if !requestedRefund(refund) ||
+		(status != client.TxnStatusFailed && status != client.TxnStatusCancelled && status != client.TxnStatusExpired) {
+		return nil, http.StatusOK
+	}
+	code := status
+	if refund.Error != nil && refund.Error.Code != "" {
+		code = refund.Error.Code
+	}
+	return &outcome{
+		kind: kindRefundFailed, entityID: refund.MerchantRefNum, externalID: refund.ID,
+		status: commonv1.STATUS_FAILED,
+		extras: data.JSONMap{
+			events.ExtraEntityType:        collection.EntityTypeRefund,
+			collection.ExtraProvider:      queue.ProviderName,
+			collection.ExtraRefundFailure: code,
+			queue.ExtraRefundID:           refund.ID,
+		},
+	}, http.StatusOK
+}
+
+// recordRefundFailed reports a failed refund on its refund request. A
+// refund the payment service does not know (in this tenancy) is
+// acknowledged: a redelivery cannot change that.
+func (s *WebhookServer) recordRefundFailed(ctx context.Context, res *outcome) int {
+	_, err := s.paymentCli.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
+		Id: res.entityID, State: events.StateFor(commonv1.STATUS_FAILED), Status: commonv1.STATUS_FAILED,
+		ExternalId: res.externalID, Extras: res.extras.ToProtoStruct(),
+	})
+	switch connect.CodeOf(err) {
+	case connect.CodeNotFound, connect.CodePermissionDenied, connect.CodeInvalidArgument:
+		util.Log(ctx).WithError(err).WithField("refund_id", res.entityID).
+			Warn("failed refund not recorded by the payment service")
+		return http.StatusOK
+	}
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("refund_id", res.entityID).Error("could not report the failed refund")
+		return http.StatusInternalServerError
+	}
+	return http.StatusOK
 }
 
 // verifySettlementFailure turns a settlement that failed or was cancelled
@@ -458,6 +533,9 @@ func (s *WebhookServer) record(
 	defer logger.Release()
 
 	ctx = tenantContext(ctx, tenantID, partitionID)
+	if res.kind == kindRefundFailed {
+		return s.recordRefundFailed(ctx, res)
+	}
 	current, code := s.promptStatus(ctx, res.entityID)
 	if code != http.StatusOK {
 		return code

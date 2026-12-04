@@ -40,6 +40,7 @@ type Metrics struct {
 	queueFailed      telemetry.Counter
 	webhookReceived  telemetry.Counter
 	webhookRejected  telemetry.Counter
+	marketsBlocked   telemetry.Counter
 }
 
 // NewMetrics constructs a Metrics handle for the named provider integration.
@@ -78,6 +79,10 @@ func NewMetrics(provider string) *Metrics {
 		webhookRejected: bm.Counter(
 			"webhook_callbacks_rejected_total",
 			"Inbound webhook callbacks rejected",
+		),
+		marketsBlocked: bm.Counter(
+			"markets_enabled_not_allowed_total",
+			"Markets the provider account enables that the owner has not allowed (counted when the set changes)",
 		),
 	}
 }
@@ -137,4 +142,14 @@ func (m *Metrics) WebhookRejected(ctx context.Context, kind, reason string) {
 		return
 	}
 	m.webhookRejected.Add(ctx, 1, m.providerAttr, attribute.String("kind", kind), attribute.String("reason", reason))
+}
+
+// MarketNotAllowed records a market the provider enables for the account
+// that the deployment's allow-list leaves out (e.g. "NGA:NGN:MTN_MOMO_NGA"),
+// so the owner sees markets that would need registering before use.
+func (m *Metrics) MarketNotAllowed(ctx context.Context, market string) {
+	if m == nil {
+		return
+	}
+	m.marketsBlocked.Add(ctx, 1, m.providerAttr, attribute.String("market", market))
 }

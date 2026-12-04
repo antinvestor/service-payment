@@ -54,23 +54,46 @@ func (s *PawapayWebhookServer) HandleCapability(w http.ResponseWriter, r *http.R
 		http.Error(w, "active configuration unavailable", http.StatusBadGateway)
 		return
 	}
+	capability, blocked := Capability(conf, s.credsResolver.Markets())
+	// Reported when the set changes (pawaPay enabled a market the list
+	// leaves out), not on every read.
+	if len(blocked) > 0 {
+		key := strings.Join(blocked, ",")
+		if prev := s.lastBlocked.Swap(&key); prev == nil || *prev != key {
+			util.Log(r.Context()).WithField("markets", blocked).
+				Warn("pawaPay enables markets PAWAPAY_ALLOWED_MARKETS does not list; they are not offered")
+			for _, m := range blocked {
+				s.metrics.MarketNotAllowed(r.Context(), m)
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(Capability(conf))
+	_ = json.NewEncoder(w).Encode(capability)
 }
 
-// Capability derives the collection capability from an active configuration.
-func Capability(conf *client.ActiveConfiguration) collection.Capability {
+// Capability derives the collection capability from the account's active
+// configuration and the owner's markets: a country is offered in a currency
+// only when an operator there has deposits enabled (not CLOSED) and the
+// market is allowed. blocked lists the enabled markets the allow-list
+// leaves out (COUNTRY:CURRENCY:OPERATOR).
+func Capability(conf *client.ActiveConfiguration, markets client.Markets) (collection.Capability, []string) {
 	capability := collection.Capability{
 		Route: "pawapay", MethodType: collection.PaymentMethodTypeMobileMoney, Localities: []collection.Locality{},
 	}
+	var blocked []string
 	for _, country := range conf.Countries {
 		currencies := map[string]bool{}
 		for _, provider := range country.Providers {
 			for _, cur := range provider.Currencies {
 				op, ok := cur.OperationTypes["DEPOSIT"]
-				if ok && !strings.EqualFold(op.Status, "CLOSED") {
-					currencies[strings.ToUpper(cur.Currency)] = true
+				if !ok || strings.EqualFold(op.Status, "CLOSED") {
+					continue
 				}
+				if !markets.Allows(country.Country, cur.Currency, provider.Provider) {
+					blocked = append(blocked, strings.ToUpper(country.Country+":"+cur.Currency+":"+provider.Provider))
+					continue
+				}
+				currencies[strings.ToUpper(cur.Currency)] = true
 			}
 		}
 		if len(currencies) == 0 {
@@ -83,5 +106,6 @@ func Capability(conf *client.ActiveConfiguration) collection.Capability {
 		sort.Strings(locality.Currencies)
 		capability.Localities = append(capability.Localities, locality)
 	}
-	return capability
+	sort.Strings(blocked)
+	return capability, blocked
 }

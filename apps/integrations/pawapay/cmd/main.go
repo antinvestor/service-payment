@@ -62,6 +62,10 @@ func main() {
 		logger.WithError(err).Warn("could not setup settings client — per-tenant credentials disabled")
 	}
 
+	if _, err = client.ParseMarkets(cfg.AllowedMarkets); err != nil {
+		logger.WithError(err).Fatal("invalid PAWAPAY_ALLOWED_MARKETS")
+	}
+
 	pawapayCli := client.NewClient()
 	credsResolver := credentials.NewResolver(settingsCli, &cfg)
 

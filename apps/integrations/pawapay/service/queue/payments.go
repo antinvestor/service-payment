@@ -111,7 +111,7 @@ func (h *paymentHandler) Handle(ctx context.Context, headers map[string]string, 
 		return nil
 	}
 
-	mmo, err := h.networks.route(ctx, creds, operationPayout, payment.GetRecipient().GetContactId(),
+	mmo, err := h.networks.route(ctx, creds, h.credsResolver.Markets(), operationPayout, payment.GetRecipient().GetContactId(),
 		extraString(payment.GetExtra(), "provider"), payment.GetAmount())
 	if err != nil {
 		if collection.IsUncertain(err) {

@@ -41,6 +41,7 @@ const (
 	reasonNetworkClosed      = "network_closed"
 	reasonAmountPrecision    = "amount_precision"
 	reasonAmountOutOfRange   = "amount_out_of_range"
+	reasonMarketNotAllowed   = "market_not_allowed"
 )
 
 // routeError says why pawaPay cannot carry a payment for this payer.
@@ -78,6 +79,9 @@ func newNetworks(cli client.PawapayClient) *networks {
 }
 
 // route resolves the operator for phone and validates the money against it.
+// Only what the account's active configuration enables for this operation
+// (operator, currency, status, decimals, limits) and the owner's markets
+// allow is used; pawaPay's general availability is never consulted.
 // requested is an operator the payer or caller named (an extra "provider");
 // it is used only when it is an operator the account has for the number's
 // country, so method keys such as "pawapay" or "mobile_money" are ignored.
@@ -86,6 +90,7 @@ func newNetworks(cli client.PawapayClient) *networks {
 func (n *networks) route(
 	ctx context.Context,
 	creds *client.Credentials,
+	markets client.Markets,
 	operation, phone, requested string,
 	money *commonv1.Money,
 ) (*mmoRoute, error) {
@@ -128,6 +133,10 @@ func (n *networks) route(
 	if !ok {
 		return nil, &routeError{reason: reasonUnsupportedNetwork,
 			msg: fmt.Sprintf("%s takes no %s in %s", provider.Provider, strings.ToLower(operation), currency)}
+	}
+	if !markets.Allows(country.Country, currency, provider.Provider) {
+		return nil, &routeError{reason: reasonMarketNotAllowed,
+			msg: fmt.Sprintf("%s %s %s is not in PAWAPAY_ALLOWED_MARKETS", country.Country, currency, provider.Provider)}
 	}
 	if strings.EqualFold(op.Status, "CLOSED") {
 		return nil, &routeError{reason: reasonNetworkClosed,

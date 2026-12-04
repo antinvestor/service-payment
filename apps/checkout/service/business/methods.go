@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
@@ -64,8 +65,8 @@ type Method struct {
 	// (collection.Capability, e.g. http://service-payment-pawapay/capability).
 	// When set, where the method is offered follows it: its Localities are
 	// refreshed from the provider account, narrowed by Currencies and
-	// Countries when those are configured too. Until the first answer the
-	// static Prefixes/Countries apply; with none, the method is not offered.
+	// Countries when those are configured too. Without a live answer (none
+	// yet, or older than CapabilityMaxAge) the method is not offered.
 	CapabilityURL string `json:"capability_url,omitempty"`
 	// Localities pair a country and its phone prefix with the currencies the
 	// method collects there (from CapabilityURL).
@@ -107,27 +108,51 @@ type MethodRegistry struct {
 	Methods []Method
 
 	mu   sync.RWMutex
-	live map[string][]collection.Locality // method key -> localities from its capability
+	live map[string]liveCapability // method key -> its last capability answer
+	now  func() time.Time
+}
+
+// liveCapability is a method's last capability answer and when it came.
+type liveCapability struct {
+	localities []collection.Locality
+	at         time.Time
+}
+
+// CapabilityMaxAge is how long a capability answer is used. Past it (the
+// integration has not answered for that long) the method is not offered:
+// a provider's account may have closed a market meanwhile.
+const CapabilityMaxAge = time.Hour
+
+// SetClock sets the clock capability ages are measured with (tests).
+func (r *MethodRegistry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = now
+}
+
+func (r *MethodRegistry) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // current is the catalog with each capability method's live localities.
-// A capability method with no known locality (never answered and nothing
-// static configured, or an account with nothing active) is left out rather
-// than offered everywhere.
+// A capability method is offered only from a live answer: never answered,
+// empty, or older than CapabilityMaxAge, it is left out (its static
+// prefixes and countries never stand in), and the other methods remain.
 func (r *MethodRegistry) current() []Method {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	now := r.clock()
 	out := make([]Method, 0, len(r.Methods))
 	for _, m := range r.Methods {
 		if m.CapabilityURL != "" {
-			if locs, ok := r.live[m.Key]; ok {
-				if len(locs) == 0 {
-					continue
-				}
-				m.Localities = locs
-			} else if methodIsUniversal(m) {
+			live, ok := r.live[m.Key]
+			if !ok || len(live.localities) == 0 || now.Sub(live.at) > CapabilityMaxAge {
 				continue
 			}
+			m.Localities = live.localities
 		}
 		out = append(out, m)
 	}
@@ -148,7 +173,8 @@ func (r *MethodRegistry) HasCapabilities() bool {
 type CapabilityFetcher func(ctx context.Context, url string) (*collection.Capability, error)
 
 // RefreshCapabilities reads every capability method's capability. A method
-// whose capability cannot be read keeps what it had.
+// whose capability cannot be read keeps its last answer until that is older
+// than CapabilityMaxAge.
 func (r *MethodRegistry) RefreshCapabilities(ctx context.Context, fetch CapabilityFetcher) {
 	for _, m := range r.Methods {
 		if m.CapabilityURL == "" {
@@ -163,9 +189,9 @@ func (r *MethodRegistry) RefreshCapabilities(ctx context.Context, fetch Capabili
 		locs := narrowLocalities(capability.Localities, m.Currencies, m.Countries)
 		r.mu.Lock()
 		if r.live == nil {
-			r.live = map[string][]collection.Locality{}
+			r.live = map[string]liveCapability{}
 		}
-		r.live[m.Key] = locs
+		r.live[m.Key] = liveCapability{localities: locs, at: r.clock()}
 		r.mu.Unlock()
 	}
 }

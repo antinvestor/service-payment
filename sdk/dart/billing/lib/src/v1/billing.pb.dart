@@ -6383,8 +6383,10 @@ class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(1)
   void clearInvoiceId() => $_clearField(1);
 
-  /// Amount to return, in the invoice currency. Omitted, everything still
-  /// refundable on the payment is returned.
+  /// Amount to return, in the invoice currency (another currency is refused
+  /// with INVALID_ARGUMENT). Omitted, everything still refundable on the
+  /// payment is returned. More than is still refundable is refused
+  /// (FAILED_PRECONDITION); an invoice that is not paid too.
   @$pb.TagNumber(2)
   $2.Money get amount => $_getN(1);
   @$pb.TagNumber(2)
@@ -6396,7 +6398,9 @@ class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   $2.Money ensureAmount() => $_ensure(1);
 
-  /// Idempotency key: a retry with the same reference returns the same refund.
+  /// Idempotency key: a retry with the same reference returns the same
+  /// refund; the same reference with another amount is refused
+  /// (ALREADY_EXISTS).
   @$pb.TagNumber(3)
   $core.String get reference => $_getSZ(2);
   @$pb.TagNumber(3)
@@ -6406,6 +6410,7 @@ class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(3)
   void clearReference() => $_clearField(3);
 
+  /// Why the money is returned (kept on the refund).
   @$pb.TagNumber(4)
   $core.String get description => $_getSZ(3);
   @$pb.TagNumber(4)
@@ -6426,16 +6431,26 @@ class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
   void clearPromptId() => $_clearField(5);
 }
 
-/// RefundInvoicePaymentResponse returns the payment service's refund (id,
-/// QUEUED until the provider settles it) and the invoice.
+/// RefundInvoicePaymentResponse is the refund and the invoice. refund is
+/// the payment service's refund status: QUEUED until the provider settles
+/// it, then SUCCESSFUL or FAILED. The refund credit note is added to the
+/// invoice once the provider confirms the refund; GetInvoice reads it.
 class RefundInvoicePaymentResponse extends $pb.GeneratedMessage {
   factory RefundInvoicePaymentResponse({
     $4.StatusResponse? refund,
     Invoice? invoice,
+    $core.String? refundId,
+    $core.String? promptId,
+    $2.Money? amount,
+    $2.Money? refundable,
   }) {
     final result = RefundInvoicePaymentResponse._();
     if (refund != null) result.refund = refund;
     if (invoice != null) result.invoice = invoice;
+    if (refundId != null) result.refundId = refundId;
+    if (promptId != null) result.promptId = promptId;
+    if (amount != null) result.amount = amount;
+    if (refundable != null) result.refundable = refundable;
     return result;
   }
 
@@ -6456,6 +6471,12 @@ class RefundInvoicePaymentResponse extends $pb.GeneratedMessage {
         subBuilder: $4.StatusResponse.$_createMessage)
     ..aOM<Invoice>(2, _omitFieldNames ? '' : 'invoice',
         subBuilder: Invoice.$_createMessage)
+    ..aOS(3, _omitFieldNames ? '' : 'refundId')
+    ..aOS(4, _omitFieldNames ? '' : 'promptId')
+    ..aOM<$2.Money>(5, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(6, _omitFieldNames ? '' : 'refundable',
+        subBuilder: $2.Money.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -6507,6 +6528,50 @@ class RefundInvoicePaymentResponse extends $pb.GeneratedMessage {
   void clearInvoice() => $_clearField(2);
   @$pb.TagNumber(2)
   Invoice ensureInvoice() => $_ensure(1);
+
+  /// The payment service's refund id (refund.id).
+  @$pb.TagNumber(3)
+  $core.String get refundId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set refundId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasRefundId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearRefundId() => $_clearField(3);
+
+  /// Payment refunded.
+  @$pb.TagNumber(4)
+  $core.String get promptId => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set promptId($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasPromptId() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearPromptId() => $_clearField(4);
+
+  /// Amount being returned.
+  @$pb.TagNumber(5)
+  $2.Money get amount => $_getN(4);
+  @$pb.TagNumber(5)
+  set amount($2.Money value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasAmount() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearAmount() => $_clearField(5);
+  @$pb.TagNumber(5)
+  $2.Money ensureAmount() => $_ensure(4);
+
+  /// What is still refundable on the payment beyond every refund requested.
+  @$pb.TagNumber(6)
+  $2.Money get refundable => $_getN(5);
+  @$pb.TagNumber(6)
+  set refundable($2.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasRefundable() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearRefundable() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $2.Money ensureRefundable() => $_ensure(5);
 }
 
 /// GetReceiptRequest retrieves a receipt by ID.

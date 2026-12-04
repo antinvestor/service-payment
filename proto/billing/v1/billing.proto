@@ -907,28 +907,48 @@ message RefundInvoicePaymentRequest {
     (buf.validate.field).string.max_len = 40,
     (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
   ];
-  // Amount to return, in the invoice currency. Omitted, everything still
-  // refundable on the payment is returned.
+  // Amount to return, in the invoice currency (another currency is refused
+  // with INVALID_ARGUMENT). Omitted, everything still refundable on the
+  // payment is returned. More than is still refundable is refused
+  // (FAILED_PRECONDITION); an invoice that is not paid too.
   common.v1.Money amount = 2 [(buf.validate.field).cel = {
     id: "refund.amount_positive"
     message: "amount must be positive"
     expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
   }];
-  // Idempotency key: a retry with the same reference returns the same refund.
+  // Idempotency key: a retry with the same reference returns the same
+  // refund; the same reference with another amount is refused
+  // (ALREADY_EXISTS).
   string reference = 3 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.max_len = 100
   ];
+  // Why the money is returned (kept on the refund).
   string description = 4 [(buf.validate.field).string.max_len = 500];
   // Payment to refund; omitted, the payment that paid the invoice.
-  string prompt_id = 5 [(buf.validate.field).string.max_len = 100];
+  string prompt_id = 5 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
 }
 
-// RefundInvoicePaymentResponse returns the payment service's refund (id,
-// QUEUED until the provider settles it) and the invoice.
+// RefundInvoicePaymentResponse is the refund and the invoice. refund is
+// the payment service's refund status: QUEUED until the provider settles
+// it, then SUCCESSFUL or FAILED. The refund credit note is added to the
+// invoice once the provider confirms the refund; GetInvoice reads it.
 message RefundInvoicePaymentResponse {
   common.v1.StatusResponse refund = 1;
   Invoice invoice = 2;
+  // The payment service's refund id (refund.id).
+  string refund_id = 3;
+  // Payment refunded.
+  string prompt_id = 4;
+  // Amount being returned.
+  common.v1.Money amount = 5;
+  // What is still refundable on the payment beyond every refund requested.
+  common.v1.Money refundable = 6;
 }
 
 // GetReceiptRequest retrieves a receipt by ID.

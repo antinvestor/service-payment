@@ -2448,8 +2448,9 @@ final $typed_data.Uint8List refundInvoicePaymentRequestDescriptor = $convert.bas
     'bW1vbi52MS5Nb25leUJuukhrugFoChZyZWZ1bmQuYW1vdW50X3Bvc2l0aXZlEhdhbW91bnQgbX'
     'VzdCBiZSBwb3NpdGl2ZRo1dGhpcy51bml0cyA+IDAgfHwgKHRoaXMudW5pdHMgPT0gMCAmJiB0'
     'aGlzLm5hbm9zID4gMClSBmFtb3VudBInCglyZWZlcmVuY2UYAyABKAlCCbpIBnIEEAEYZFIJcm'
-    'VmZXJlbmNlEioKC2Rlc2NyaXB0aW9uGAQgASgJQgi6SAVyAxj0A1ILZGVzY3JpcHRpb24SJAoJ'
-    'cHJvbXB0X2lkGAUgASgJQge6SARyAhhkUghwcm9tcHRJZA==');
+    'VmZXJlbmNlEioKC2Rlc2NyaXB0aW9uGAQgASgJQgi6SAVyAxj0A1ILZGVzY3JpcHRpb24SOwoJ'
+    'cHJvbXB0X2lkGAUgASgJQh66SBvYAQFyFhADGCgyEFswLTlhLXpfLV17Myw0MH1SCHByb21wdE'
+    'lk');
 
 @$core.Deprecated('Use refundInvoicePaymentResponseDescriptor instead')
 const RefundInvoicePaymentResponse$json = {
@@ -2471,15 +2472,35 @@ const RefundInvoicePaymentResponse$json = {
       '6': '.billing.v1.Invoice',
       '10': 'invoice'
     },
+    {'1': 'refund_id', '3': 3, '4': 1, '5': 9, '10': 'refundId'},
+    {'1': 'prompt_id', '3': 4, '4': 1, '5': 9, '10': 'promptId'},
+    {
+      '1': 'amount',
+      '3': 5,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'amount'
+    },
+    {
+      '1': 'refundable',
+      '3': 6,
+      '4': 1,
+      '5': 11,
+      '6': '.common.v1.Money',
+      '10': 'refundable'
+    },
   ],
 };
 
 /// Descriptor for `RefundInvoicePaymentResponse`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List refundInvoicePaymentResponseDescriptor =
-    $convert.base64Decode(
-        'ChxSZWZ1bmRJbnZvaWNlUGF5bWVudFJlc3BvbnNlEjEKBnJlZnVuZBgBIAEoCzIZLmNvbW1vbi'
-        '52MS5TdGF0dXNSZXNwb25zZVIGcmVmdW5kEi0KB2ludm9pY2UYAiABKAsyEy5iaWxsaW5nLnYx'
-        'Lkludm9pY2VSB2ludm9pY2U=');
+final $typed_data.Uint8List refundInvoicePaymentResponseDescriptor = $convert.base64Decode(
+    'ChxSZWZ1bmRJbnZvaWNlUGF5bWVudFJlc3BvbnNlEjEKBnJlZnVuZBgBIAEoCzIZLmNvbW1vbi'
+    '52MS5TdGF0dXNSZXNwb25zZVIGcmVmdW5kEi0KB2ludm9pY2UYAiABKAsyEy5iaWxsaW5nLnYx'
+    'Lkludm9pY2VSB2ludm9pY2USGwoJcmVmdW5kX2lkGAMgASgJUghyZWZ1bmRJZBIbCglwcm9tcH'
+    'RfaWQYBCABKAlSCHByb21wdElkEigKBmFtb3VudBgFIAEoCzIQLmNvbW1vbi52MS5Nb25leVIG'
+    'YW1vdW50EjAKCnJlZnVuZGFibGUYBiABKAsyEC5jb21tb24udjEuTW9uZXlSCnJlZnVuZGFibG'
+    'U=');
 
 @$core.Deprecated('Use getReceiptRequestDescriptor instead')
 const GetReceiptRequest$json = {

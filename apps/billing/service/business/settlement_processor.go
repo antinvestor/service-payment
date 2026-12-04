@@ -136,15 +136,18 @@ func (s *settlementProcessor) ProcessInvoice(
 	if inv.State == models.InvoiceStatePaid {
 		return s.checkPaidInvoice(ctx, inv, out)
 	}
-	if inv.State != models.InvoiceStateIssued {
+	sessionRef, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
+	sessionRef = strings.TrimSpace(sessionRef)
+	// A voided invoice's checkout session is still watched while its
+	// settle polls last: a payment that completes after the void is
+	// receipted and held for refund, never lost.
+	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" && !refundDue(inv)
+	if inv.State != models.InvoiceStateIssued && !watchVoided {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		out.Action = "skipped"
 		out.Reason = "not_issued:" + inv.State
 		return out, nil
 	}
-
-	sessionRef, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
-	sessionRef = strings.TrimSpace(sessionRef)
 	out.SessionRef = sessionRef
 	if sessionRef == "" {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
@@ -178,6 +181,12 @@ func (s *settlementProcessor) ProcessInvoice(
 		return s.rearmPending(ctx, invoiceID, attempts, out, confirmErr.Error())
 	}
 
+	if confirmed != nil && confirmed.RefundDue {
+		_ = s.scheduler.CancelReminder(ctx, invoiceID)
+		out.Action = "refund_due"
+		out.Reason = "payment received that applies to nothing"
+		return out, nil
+	}
 	if confirmed != nil && confirmed.Paid {
 		s.afterSettled(ctx, invoiceID)
 		out.Action = "settled"

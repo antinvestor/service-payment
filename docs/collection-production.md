@@ -545,6 +545,29 @@ it was raised), `CollectPayment` opens no checkout and answers
 session is open (pending, not expired) or completed, the renewal run
 raises no charge (`checkout_open`).
 
+#### Voided invoices: closed pay pages, payments never lost
+
+- Before billing voids an invoice (suspended subscription expiring or
+  cancelled, pending signup cancelled) it closes the invoice's checkout
+  session with checkout's `CancelCheckoutSession` (permission
+  `checkout_session_cancel` in `service_checkout`). A session whose
+  payment may still succeed is never closed under it: checkout settles its
+  prompt first and answers `FailedPrecondition` while a PIN request awaits
+  the payer; billing then waits (expiry retries on its next run, a cancel
+  answers `FailedPrecondition`). A session found paid is settled instead
+  (the subscription is reactivated, or cancelled at the end of the paid
+  period). A closed session takes no new attempt.
+- A payment that still completes on a voided invoice is receipted, never
+  refused: the invoice keeps `VOIDED`, its `amount_paid` and `overpaid` are
+  set and `data.refundDue` / `data.refundDueReason` = `paid_after_void`
+  flag it; `ConfirmPayment` reports it (`RefundDue`), billing logs
+  `payment received that applies to nothing; refund due` at Error, and the
+  settle one-shot keeps polling the voided invoice's session until then
+  (`refund_due`). A payment of a subscription invoice made after the
+  subscription was cancelled or expired is flagged the same way
+  (`subscription_ended`). Refund it and record it with a refund credit
+  note (allowed on a voided invoice for its received money only).
+
 #### `subscription.refunded`
 
 Sent once per invoice when the payment service reports `refund_state=full`

@@ -219,7 +219,11 @@ func (e *invoiceEngine) recordPaymentInTx(
 	// A second platform payment of a paid invoice still moved money: it is
 	// receipted and the invoice flagged overpaid.
 	overpayment := platform && inv.State == models.InvoiceStatePaid
-	if !payable(inv.State) && !overpayment {
+	// Money the platform took on an invoice voided meanwhile (a payment
+	// that completed after the void) is receipted too, never refused: the
+	// whole payment is held for refund (overpaid, InvoiceDataRefundDue).
+	unapplied := platform && inv.State == models.InvoiceStateVoided
+	if !payable(inv.State) && !overpayment && !unapplied {
 		return nil, apperrors.ErrInvoiceNotPayable
 	}
 	if ev.Currency != "" && !strings.EqualFold(ev.Currency, inv.Currency) {
@@ -313,6 +317,10 @@ func (e *invoiceEngine) recordPaymentInTx(
 		"version":     gorm.Expr("version + 1"),
 	}
 	switch {
+	case unapplied:
+		updates["overpaid"] = true
+		inv.Data = markRefundDue(inv.Data, RefundDueVoidedInvoice, now)
+		updates["data"] = inv.Data
 	case newPaid.GreaterThanOrEqual(owed):
 		updates["state"] = models.InvoiceStatePaid
 		if inv.PaidAt == nil {
@@ -350,6 +358,10 @@ func isCashRefund(reason string) bool {
 // overpayment part does not reduce the invoice's charge.
 func creditRoom(tx *gorm.DB, inv *models.Invoice, cashRefund bool) (charge, overpaid decimalx.Decimal, err error) {
 	charge = dec(inv.TotalAmount).Sub(dec(inv.AmountCredited))
+	if inv.State == models.InvoiceStateVoided {
+		// A voided invoice charges nothing: all money received is held.
+		charge = decimalx.Zero()
+	}
 	if charge.IsNegative() {
 		charge = decimalx.Zero()
 	}
@@ -406,7 +418,10 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	if existing, findErr := findCreditNote(tx, invoiceID, in.Reference); findErr != nil || existing != nil {
 		return existing, findErr
 	}
-	if !creditable(inv.State) {
+	// A voided invoice charges nothing; only money it received after the
+	// void (InvoiceDataRefundDue) can be returned, as a cash refund.
+	voidedRefund := inv.State == models.InvoiceStateVoided && isCashRefund(in.Reason)
+	if !creditable(inv.State) && !voidedRefund {
 		return nil, apperrors.ErrInvoiceNotPayable.Extend("invoice cannot be credited in its state")
 	}
 	if in.Currency != "" && !strings.EqualFold(in.Currency, inv.Currency) {
@@ -471,7 +486,7 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	// credited in full before any payment.
 	paid := dec(inv.AmountPaid)
 	switch {
-	case inv.State == models.InvoiceStatePaid:
+	case inv.State == models.InvoiceStatePaid, inv.State == models.InvoiceStateVoided:
 	case newCredited.GreaterThanOrEqual(total) && paid.IsZero():
 		updates["state"] = models.InvoiceStateCredited
 	case paid.IsPositive() && paid.GreaterThanOrEqual(total.Sub(newCredited)):

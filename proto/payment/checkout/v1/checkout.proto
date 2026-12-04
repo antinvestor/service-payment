@@ -152,6 +152,17 @@ message GetCheckoutSessionResponse {
   CheckoutSession data = 1;
 }
 
+message CancelCheckoutSessionRequest {
+  string ref = 1 [
+    (buf.validate.field).string.min_len = 8,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+message CancelCheckoutSessionResponse {
+  CheckoutSession data = 1;
+}
+
 message CreateCheckoutLinkRequest {
   string name = 1 [
     (buf.validate.field).string.min_len = 3,
@@ -204,7 +215,8 @@ service CheckoutService {
     permissions: [
       "checkout_session_create",
       "checkout_session_view",
-      "checkout_link_create"
+      "checkout_link_create",
+      "checkout_session_cancel"
     ]
     role_bindings: [
       {
@@ -212,7 +224,8 @@ service CheckoutService {
         permissions: [
           "checkout_session_create",
           "checkout_session_view",
-          "checkout_link_create"
+          "checkout_link_create",
+          "checkout_session_cancel"
         ]
       }
     ]
@@ -232,6 +245,19 @@ service CheckoutService {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (common.v1.method_permissions) = {
       permissions: ["checkout_session_view"]
+    };
+  }
+
+  // CancelCheckoutSession closes an unpaid session so it takes no payment
+  // (the merchant voided what it was for). A session whose payment may
+  // still succeed is never closed under it: its prompt is settled first,
+  // and a prompt still awaiting the payer is answered FailedPrecondition
+  // (retry later). Completed and expired sessions are returned as they
+  // are. The response carries the session's final state.
+  rpc CancelCheckoutSession(CancelCheckoutSessionRequest) returns (CancelCheckoutSessionResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_session_cancel"]
     };
   }
 

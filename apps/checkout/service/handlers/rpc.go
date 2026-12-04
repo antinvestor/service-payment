@@ -138,6 +138,28 @@ func (s *CheckoutServer) GetCheckoutSession(
 	}, nil
 }
 
+// CancelCheckoutSession closes an unpaid session (see
+// business.CheckoutBusiness.CancelSession).
+func (s *CheckoutServer) CancelCheckoutSession(
+	ctx context.Context,
+	req *checkoutv1.CancelCheckoutSessionRequest,
+) (*checkoutv1.CancelCheckoutSessionResponse, error) {
+	session, err := s.business.CancelSession(ctx, req.GetRef())
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			return nil, connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
+		case errors.Is(err, business.ErrPaymentInProgress):
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		default:
+			return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
+		}
+	}
+	return &checkoutv1.CancelCheckoutSessionResponse{
+		Data: toProtoSession(session, s.cfg.PublicBaseURL),
+	}, nil
+}
+
 // ---------------------------------------------------------------------------
 // ListPaymentMethods
 // ---------------------------------------------------------------------------

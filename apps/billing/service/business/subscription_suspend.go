@@ -134,6 +134,29 @@ func (s *renewalProcessor) applySuspendedPaid(ctx context.Context, sub *models.S
 	return fresh.State == models.SubscriptionStateActive, nil
 }
 
+// checkoutSettler settles an invoice from its paid checkout session
+// (CheckoutIntegration).
+type checkoutSettler interface {
+	SettleFromCheckout(ctx context.Context, sessionRef string) (*models.Invoice, error)
+}
+
+// settleCheckout records the payment of the invoice's paid checkout
+// session; nil when it cannot.
+func (s *renewalProcessor) settleCheckout(ctx context.Context, invoice *models.Invoice) *models.Invoice {
+	settler, ok := s.sessions.(checkoutSettler)
+	ref, _ := invoice.Data[InvoiceDataCheckoutSessionRef].(string)
+	if !ok || ref == "" {
+		return nil
+	}
+	settled, err := settler.SettleFromCheckout(ctx, ref)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Warn("renewal: could not settle the invoice's paid checkout session")
+		return nil
+	}
+	return settled
+}
+
 // renewalInvoiceFor raises (or finds) the renewal invoice of the
 // subscription's current period: the invoice whose payment renews it, or
 // reactivates it once suspended.
@@ -174,6 +197,27 @@ func (s *renewalProcessor) expire(
 		return out, nil
 	}
 	if invoice.State == models.InvoiceStateIssued || invoice.State == models.InvoiceStateDraft {
+		// Close the pay page first: never void under a payment that may
+		// still succeed. A page found paid is settled by its confirmation
+		// (which reactivates the subscription); look again then.
+		closer, _ := s.sessions.(CheckoutSessionCloser)
+		paidThere, closeErr := closeInvoiceCheckout(ctx, closer, invoice)
+		if paidThere {
+			if settled := s.settleCheckout(ctx, invoice); settled != nil && settled.State == models.InvoiceStatePaid {
+				if markErr := s.markPeriodPaid(ctx, sub, settled, settled.PeriodEnd); markErr != nil {
+					return out, markErr
+				}
+				out.Action = "renewed"
+				out.Collected = true
+				return out, nil
+			}
+		}
+		if closeErr != nil || paidThere {
+			s.syncReminder(ctx, sub.GetID())
+			out.Action = "skipped"
+			out.Reason = "checkout_payment_pending"
+			return out, nil
+		}
 		if _, vErr := s.invoiceEng.VoidInvoice(ctx, invoice.GetID()); vErr != nil {
 			// Paid in between, or not voidable: look again on the next run.
 			s.syncReminder(ctx, sub.GetID())

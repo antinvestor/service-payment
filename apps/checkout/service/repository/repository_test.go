@@ -188,3 +188,45 @@ func (rs *RepositorySuite) TestClaimAttempt_OnlyOneOfTwoConcurrentClaimsWins() {
 		assert.WithinDuration(t, at, *stored.LastAttemptAt, time.Second)
 	})
 }
+
+func (rs *RepositorySuite) TestExpireUnattempted_ClosesOnlyAnUnclaimedOpenSession() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		sessionRepo := resources.SessionRepository
+		newSession := func(status string) string {
+			ref := util.RandomAlphaNumericString(32)
+			require.NoError(t, sessionRepo.Create(ctx, &models.CheckoutSession{
+				Ref: ref, Name: "order", Amount: "10", Currency: "KES",
+				Status: status, Attempts: 1, ExpiresAt: time.Now().Add(time.Hour),
+			}))
+			return ref
+		}
+
+		// An attempt claimed it first: the close loses.
+		claimedRef := newSession(models.SessionStatusPending)
+		claimed, err := sessionRepo.ClaimAttempt(ctx, claimedRef, 1, time.Now())
+		require.NoError(t, err)
+		require.True(t, claimed)
+		closed, err := sessionRepo.ExpireUnattempted(ctx, claimedRef, 1)
+		require.NoError(t, err)
+		assert.False(t, closed, "never closed under an attempt that claimed it")
+
+		// Closed first: no attempt can claim it afterwards.
+		ref := newSession(models.SessionStatusFailed)
+		closed, err = sessionRepo.ExpireUnattempted(ctx, ref, 1)
+		require.NoError(t, err)
+		assert.True(t, closed)
+		stored, err := sessionRepo.GetByRef(ctx, ref)
+		require.NoError(t, err)
+		assert.Equal(t, models.SessionStatusExpired, stored.Status)
+		claimed, err = sessionRepo.ClaimAttempt(ctx, ref, 1, time.Now())
+		require.NoError(t, err)
+		assert.False(t, claimed, "a closed session takes no attempt")
+
+		// A completed session is never closed.
+		paidRef := newSession(models.SessionStatusCompleted)
+		closed, err = sessionRepo.ExpireUnattempted(ctx, paidRef, 1)
+		require.NoError(t, err)
+		assert.False(t, closed)
+	})
+}

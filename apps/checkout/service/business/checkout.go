@@ -740,6 +740,82 @@ func (b *CheckoutBusiness) GetSessionByRef(
 	return b.finalizeSessionRead(ctx, session)
 }
 
+// cancelSessionAttempts bounds re-reads when an attempt races CancelSession.
+const cancelSessionAttempts = 3
+
+// CancelSession closes an unpaid session so it takes no payment (the
+// merchant voided what it was for), and returns its final state. A session
+// that was paid is returned completed. A payment that may still succeed is
+// never closed under: the latest prompt is settled first, and while it may
+// still be approved (promptLiveWindow) ErrPaymentInProgress is returned so
+// the caller tries again later. The close is a compare-and-set against
+// ClaimAttempt, so no attempt starts on a session after it was closed.
+func (b *CheckoutBusiness) CancelSession(ctx context.Context, ref string) (*models.CheckoutSession, error) {
+	ctx, span := b.obs.StartSpan(ctx, "CancelSession")
+	var err error
+	defer func() { b.obs.EndSpan(ctx, span, err) }()
+
+	for range cancelSessionAttempts {
+		var session *models.CheckoutSession
+		session, err = b.GetSessionByRef(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		if session.IsTerminal() {
+			return session, nil
+		}
+		if session.PromptID != "" &&
+			(session.Status == models.SessionStatusProcessing || session.Status == models.SessionStatusFailed) {
+			session, err = b.RefreshStatus(ctx, session)
+			if err != nil {
+				return nil, err
+			}
+			if session.Status == models.SessionStatusCompleted {
+				return session, nil
+			}
+		}
+		if b.paymentMayStillSucceed(session) {
+			err = ErrPaymentInProgress
+			return session, err
+		}
+		closed, closeErr := b.sessionRepo.ExpireUnattempted(ctx, ref, session.Attempts)
+		if closeErr != nil {
+			err = closeErr
+			return nil, err
+		}
+		if closed {
+			session.Status = models.SessionStatusExpired
+			util.Log(ctx).WithField("session_ref", ref).WithField("order_ref", session.OrderRef).
+				Info("checkout session cancelled by its merchant")
+			return session, nil
+		}
+		// An attempt claimed it or its state moved: look again.
+	}
+	err = ErrPaymentInProgress
+	return nil, err
+}
+
+// paymentMayStillSucceed reports whether the session's latest attempt may
+// still be paid: its prompt awaits the payer (processing, inside
+// promptLiveWindow), or the attempt was claimed but its prompt not yet
+// recorded as sent (Pay is sending it).
+func (b *CheckoutBusiness) paymentMayStillSucceed(session *models.CheckoutSession) bool {
+	if !b.promptStillLive(session) {
+		return false
+	}
+	if session.Status == models.SessionStatusProcessing {
+		return true
+	}
+	raw, _ := session.Metadata[metaPromptSentAt].(string)
+	sent, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		// Sessions from before the send time was recorded: a prompt id
+		// means the latest attempt was sent.
+		return session.PromptID == ""
+	}
+	return sent.Before(*session.LastAttemptAt)
+}
+
 // finalizeSessionRead recovers paid sessions and expires unpaid past-TTL ones.
 func (b *CheckoutBusiness) finalizeSessionRead(
 	ctx context.Context,
@@ -1023,6 +1099,13 @@ func (b *CheckoutBusiness) Pay(
 		return nil, err
 	}
 	if !claimed {
+		// Another attempt claimed the session first, or it was closed
+		// (CancelSession) since it was read.
+		if fresh, getErr := b.sessionRepo.GetByRef(ctx, session.Ref); getErr == nil && fresh.IsTerminal() {
+			b.obs.RecordPayFailure(ctx, "session_gone")
+			err = ErrSessionGone
+			return nil, err
+		}
 		b.obs.RecordPayFailure(ctx, "payment_in_progress")
 		err = ErrPaymentInProgress
 		return nil, err

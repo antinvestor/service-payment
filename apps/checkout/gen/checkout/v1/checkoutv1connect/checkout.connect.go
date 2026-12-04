@@ -44,6 +44,9 @@ const (
 	// CheckoutServiceGetCheckoutSessionProcedure is the procedure name of the CheckoutService's
 	// GetCheckoutSession RPC.
 	CheckoutServiceGetCheckoutSessionProcedure = "/checkout.v1.CheckoutService/GetCheckoutSession"
+	// CheckoutServiceCancelCheckoutSessionProcedure is the procedure name of the CheckoutService's
+	// CancelCheckoutSession RPC.
+	CheckoutServiceCancelCheckoutSessionProcedure = "/checkout.v1.CheckoutService/CancelCheckoutSession"
 	// CheckoutServiceListPaymentMethodsProcedure is the procedure name of the CheckoutService's
 	// ListPaymentMethods RPC.
 	CheckoutServiceListPaymentMethodsProcedure = "/checkout.v1.CheckoutService/ListPaymentMethods"
@@ -66,6 +69,14 @@ var (
 			Schema:           v1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService").Methods().ByName("GetCheckoutSession"),
 			Procedure:        CheckoutServiceGetCheckoutSessionProcedure,
 			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	checkoutServiceCancelCheckoutSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService").Methods().ByName("CancelCheckoutSession"),
+			Procedure:        CheckoutServiceCancelCheckoutSessionProcedure,
+			IdempotencyLevel: connect.IdempotencyIdempotent,
 		}
 	})
 	checkoutServiceListPaymentMethodsSpec = sync.OnceValue(func() connect.Spec {
@@ -93,6 +104,13 @@ type CheckoutServiceClient interface {
 	// GetCheckoutSession returns the current state of a checkout session;
 	// merchants poll this as one source of payment truth.
 	GetCheckoutSession(context.Context, *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error)
+	// CancelCheckoutSession closes an unpaid session so it takes no payment
+	// (the merchant voided what it was for). A session whose payment may
+	// still succeed is never closed under it: its prompt is settled first,
+	// and a prompt still awaiting the payer is answered FailedPrecondition
+	// (retry later). Completed and expired sessions are returned as they
+	// are. The response carries the session's final state.
+	CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error)
 	// ListPaymentMethods returns the rails available for the caller's
 	// partition and the given currency / amount / locality.
 	ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error)
@@ -115,6 +133,13 @@ type CheckoutServiceHandler interface {
 	// GetCheckoutSession returns the current state of a checkout session;
 	// merchants poll this as one source of payment truth.
 	GetCheckoutSession(context.Context, *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error)
+	// CancelCheckoutSession closes an unpaid session so it takes no payment
+	// (the merchant voided what it was for). A session whose payment may
+	// still succeed is never closed under it: its prompt is settled first,
+	// and a prompt still awaiting the payer is answered FailedPrecondition
+	// (retry later). Completed and expired sessions are returned as they
+	// are. The response carries the session's final state.
+	CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error)
 	// ListPaymentMethods returns the rails available for the caller's
 	// partition and the given currency / amount / locality.
 	ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error)
@@ -130,6 +155,7 @@ func RegisterCheckoutServiceHandler(server *connect.Server, svc CheckoutServiceH
 	server.Register(
 		connect.Method{Spec: checkoutServiceCreateCheckoutSessionSpec(), Handler: adapter.createCheckoutSession},
 		connect.Method{Spec: checkoutServiceGetCheckoutSessionSpec(), Handler: adapter.getCheckoutSession},
+		connect.Method{Spec: checkoutServiceCancelCheckoutSessionSpec(), Handler: adapter.cancelCheckoutSession},
 		connect.Method{Spec: checkoutServiceListPaymentMethodsSpec(), Handler: adapter.listPaymentMethods},
 		connect.Method{Spec: checkoutServiceCreateCheckoutLinkSpec(), Handler: adapter.createCheckoutLink},
 	)
@@ -144,6 +170,10 @@ func (UnimplementedCheckoutServiceHandler) CreateCheckoutSession(context.Context
 
 func (UnimplementedCheckoutServiceHandler) GetCheckoutSession(context.Context, *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.GetCheckoutSession is not implemented")
+}
+
+func (UnimplementedCheckoutServiceHandler) CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.CancelCheckoutSession is not implemented")
 }
 
 func (UnimplementedCheckoutServiceHandler) ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error) {
@@ -169,6 +199,14 @@ func (c *checkoutServiceClient) CreateCheckoutSession(ctx context.Context, req *
 func (c *checkoutServiceClient) GetCheckoutSession(ctx context.Context, req *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error) {
 	var res v1.GetCheckoutSessionResponse
 	if err := c.client.CallUnary(ctx, checkoutServiceGetCheckoutSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *checkoutServiceClient) CancelCheckoutSession(ctx context.Context, req *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error) {
+	var res v1.CancelCheckoutSessionResponse
+	if err := c.client.CallUnary(ctx, checkoutServiceCancelCheckoutSessionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -210,6 +248,18 @@ func (h checkoutServiceHandler) getCheckoutSession(ctx context.Context, _ connec
 		return err
 	}
 	res, err := h.svc.GetCheckoutSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h checkoutServiceHandler) cancelCheckoutSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelCheckoutSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelCheckoutSession(ctx, &req)
 	if err != nil {
 		return err
 	}

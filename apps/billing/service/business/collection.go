@@ -86,6 +86,10 @@ type ConfirmPaymentResult struct {
 	SubscriptionID    string
 	SubscriptionState string
 	Paid              bool
+	// RefundDue: the payment was received but applies to nothing (its
+	// invoice was voided, or its subscription ended); it is receipted and
+	// the invoice flagged for a refund (InvoiceDataRefundDue).
+	RefundDue bool
 }
 
 // CancelSubscriptionResult is the result of CancelSubscription.
@@ -455,9 +459,25 @@ func (b *collectionBusiness) ConfirmPayment(
 		}
 	}
 
+	// A payment completed on an invoice voided meanwhile: receipted and
+	// held for refund; it activates and renews nothing.
+	if invoice.State == models.InvoiceStateVoided {
+		if refundDue(invoice) {
+			reportRefundDue(ctx, invoice)
+		}
+		if b.settleSched != nil {
+			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+		}
+		return &ConfirmPaymentResult{
+			InvoiceID: invoice.GetID(), InvoiceState: invoice.State,
+			SubscriptionID: invoice.SubscriptionID, RefundDue: refundDue(invoice),
+		}, nil
+	}
+
 	// Subscription activation is best-effort after a successful settle.
 	// A missing or already-terminal subscription must not roll back payment capture.
 	subState := ""
+	refundFlagged := false
 	if invoice.SubscriptionID != "" {
 		if actErr := b.activateSubscriptionIfPending(ctx, invoice.SubscriptionID); actErr != nil {
 			util.Log(ctx).
@@ -471,6 +491,7 @@ func (b *collectionBusiness) ConfirmPayment(
 				if applied := b.applyPaidInvoice(ctx, sub, invoice); applied != nil {
 					subState = applied.State
 				}
+				refundFlagged = b.flagPaymentOfEndedSubscription(ctx, sub, invoice)
 				if stateErr == nil {
 					b.keepMobileMoneyInstrument(ctx, sub, invoice, state)
 				}
@@ -489,7 +510,42 @@ func (b *collectionBusiness) ConfirmPayment(
 		SubscriptionID:    invoice.SubscriptionID,
 		SubscriptionState: subState,
 		Paid:              invoice.State == models.InvoiceStatePaid,
+		RefundDue:         refundFlagged,
 	}, nil
+}
+
+// flagPaymentOfEndedSubscription flags a subscription invoice paid after
+// its subscription was cancelled or expired (the payment activates and
+// renews nothing) for a refund, and reports whether it is flagged.
+func (b *collectionBusiness) flagPaymentOfEndedSubscription(
+	ctx context.Context, sub *models.Subscription, invoice *models.Invoice,
+) bool {
+	if sub == nil || invoice.PaidAt == nil {
+		return false
+	}
+	fresh, err := b.subBiz.GetSubscription(ctx, sub.GetID())
+	if err != nil || (fresh.State != models.SubscriptionStateCancelled && fresh.State != models.SubscriptionStateExpired) {
+		return false
+	}
+	ended := fresh.CancelledAt
+	if ended == nil {
+		ended = fresh.EndAt
+	}
+	if ended == nil || !invoice.PaidAt.After(*ended) {
+		return false // paid while it ran: the payment was used
+	}
+	if refundDue(invoice) {
+		return true
+	}
+	flagged, err := patchInvoiceData(ctx, b.invoiceRepo, invoice.GetID(),
+		markRefundDue(nil, RefundDueEndedSubscription, time.Now()))
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Error("could not flag the renewal of an ended subscription for refund")
+		return false
+	}
+	reportRefundDue(ctx, flagged)
+	return true
 }
 
 // applyPaidInvoice carries a paid invoice onto its subscription. A renewal
@@ -919,6 +975,15 @@ func (b *collectionBusiness) CancelSubscription(
 
 	voidedInvoiceID := ""
 	if invID, voidErr := b.voidOpenSignupInvoice(ctx, sub); voidErr != nil {
+		if errors.Is(voidErr, ErrCheckoutPaymentInFlight) {
+			return nil, apperrors.ErrInvoicePaymentInFlight
+		}
+		var paid *checkoutPaidError
+		if errors.As(voidErr, &paid) {
+			// Paid on its page meanwhile: settle it, then cancel what
+			// the payment activated.
+			return b.settleThenCancel(ctx, sub, paid)
+		}
 		util.Log(ctx).WithError(voidErr).Warn("could not void open signup invoice on cancel")
 	} else {
 		voidedInvoiceID = invID
@@ -1002,6 +1067,18 @@ func (b *collectionBusiness) cancelSuspended(
 		if err != nil {
 			return nil, fmt.Errorf("read renewal invoice %s: %w", invID, err)
 		}
+		if inv.State == models.InvoiceStateIssued {
+			// Close its pay page first: never void under a payment that
+			// may still succeed.
+			paidThere, closeErr := closeInvoiceCheckout(ctx, b.checkout, inv)
+			if closeErr != nil {
+				return nil, apperrors.ErrInvoicePaymentInFlight
+			}
+			if paidThere {
+				ref, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
+				return b.settleThenCancel(ctx, sub, &checkoutPaidError{sessionRef: ref})
+			}
+		}
 		if inv.State == models.InvoiceStatePaid {
 			if applied := b.applyPaidInvoice(ctx, sub, inv); applied != nil &&
 				applied.State == models.SubscriptionStateActive {
@@ -1060,6 +1137,32 @@ func (b *collectionBusiness) syncRenewalReminder(ctx context.Context, sub *model
 	}
 }
 
+// checkoutPaidError: the invoice's checkout session was paid, so it is
+// settled rather than voided.
+type checkoutPaidError struct{ sessionRef string }
+
+func (e *checkoutPaidError) Error() string { return "checkout session paid: " + e.sessionRef }
+
+// settleThenCancel settles the checkout payment that paid the invoice and
+// cancels the subscription as it stands after the payment.
+func (b *collectionBusiness) settleThenCancel(
+	ctx context.Context, sub *models.Subscription, paid *checkoutPaidError,
+) (*CancelSubscriptionResult, error) {
+	if _, err := b.ConfirmPayment(ctx, paid.sessionRef); err != nil {
+		return nil, fmt.Errorf("settle the paid checkout before cancelling: %w", err)
+	}
+	fresh, err := b.subBiz.GetSubscription(ctx, sub.GetID())
+	if err != nil {
+		return nil, err
+	}
+	if fresh.State == sub.State {
+		// The payment changed nothing (applied elsewhere already): avoid
+		// settling again.
+		return nil, apperrors.ErrInvoicePaymentInFlight
+	}
+	return b.CancelSubscription(ctx, sub.GetID())
+}
+
 func (b *collectionBusiness) voidOpenSignupInvoice(
 	ctx context.Context,
 	sub *models.Subscription,
@@ -1077,6 +1180,14 @@ func (b *collectionBusiness) voidOpenSignupInvoice(
 	}
 	if inv.State != models.InvoiceStateIssued && inv.State != models.InvoiceStateDraft {
 		return "", nil
+	}
+	paidThere, closeErr := closeInvoiceCheckout(ctx, b.checkout, inv)
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if paidThere {
+		ref, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
+		return "", &checkoutPaidError{sessionRef: ref}
 	}
 	voided, err := b.invoiceEng.VoidInvoice(ctx, invID)
 	if err != nil {

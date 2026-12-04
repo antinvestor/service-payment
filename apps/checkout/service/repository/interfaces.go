@@ -44,6 +44,11 @@ type SessionRepository interface {
 	// false when another request claimed an attempt first, so two
 	// concurrent attempts never both send a prompt.
 	ClaimAttempt(ctx context.Context, ref string, readAttempts int, at time.Time) (bool, error)
+	// ExpireUnattempted closes the session (status expired) only while it
+	// is still open and has the attempt count the caller read, so it never
+	// closes a session under an attempt that claimed it meanwhile. It
+	// reports whether it closed it.
+	ExpireUnattempted(ctx context.Context, ref string, readAttempts int) (bool, error)
 }
 
 // LinkRepository manages CheckoutLink persistence.

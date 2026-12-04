@@ -95,4 +95,14 @@ abstract final class PaymentService {
     v1payment.ReconcileRequest.new,
     v1payment.ReconcileResponse.new,
   );
+
+  /// Refund returns part or all of a settled prompt's payment to the payer
+  /// through the provider that collected it.
+  static const refund = connect.Spec(
+    '/$name/Refund',
+    connect.StreamType.unary,
+    v1payment.RefundRequest.new,
+    v1payment.RefundResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
 }

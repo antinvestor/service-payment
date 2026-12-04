@@ -140,7 +140,7 @@ func (c *client) doRequest(
 	respBody, _ := io.ReadAll(resp.Body)
 	logger.WithFields(map[string]any{
 		"status":   resp.StatusCode,
-		"response": string(respBody),
+		"response": redactResponse(logType, respBody),
 	}).Debug(logType + " response")
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {

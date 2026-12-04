@@ -16,6 +16,8 @@
       <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{.Notice}}</span></div></div>
       {{- end}}
 
+      {{- with .Plan}}{{template "plan_card" dict "P" . "D" $}}{{end}}
+
       <form method="POST" action="/c/{{.SessionRef}}/pay" id="pay-form" class="pay-form" data-crypto="{{.CardCryptoURL}}">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="encrypted_card_number" id="enc-pan" value="">
@@ -25,9 +27,34 @@
         <input type="hidden" name="card_nonce" id="enc-nonce" value="">
 
         {{- if .Variable}}
-        <div class="field">
+        {{- if and .Bounds .Bounds.Choices}}
+        <fieldset class="amount-choices" id="amount-choices">
+          <legend class="field-label">{{t .Lang "amount_to_pay"}}</legend>
+          <div class="choice-list">
+            <label class="choice">
+              <input type="radio" name="amount_choice" value="min" data-amount="{{.Bounds.MinValue}}"{{if eq .Bounds.Selected "min"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_next"}}</span>
+              <span class="choice-amount">{{.Bounds.Min.String}}</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="amount_choice" value="max" data-amount="{{.Bounds.MaxValue}}"{{if eq .Bounds.Selected "max"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_all"}}</span>
+              <span class="choice-amount">{{.Bounds.Max.String}}</span>
+            </label>
+            <label class="choice choice-other">
+              <input type="radio" name="amount_choice" value="other"{{if eq .Bounds.Selected "other"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_other"}}</span>
+            </label>
+          </div>
+          <noscript><p class="field-hint">{{t .Lang "amount_other_hint"}}</p></noscript>
+        </fieldset>
+        {{- end}}
+        <div class="field amount-field">
           <label for="amount">{{t .Lang "amount_label"}} <span class="label-aside">{{.Currency}}</span></label>
-          <input id="amount" name="amount" type="text" inputmode="decimal" autocomplete="transaction-amount" required placeholder="0" pattern="[0-9]+(\.[0-9]{1,2})?">
+          <input id="amount" name="amount" type="text" inputmode="{{if .WholeAmount}}numeric{{else}}decimal{{end}}" autocomplete="transaction-amount"{{if not (and .Bounds .Bounds.Choices)}} required{{end}} placeholder="0" pattern="{{if .WholeAmount}}[0-9]+{{else}}[0-9]+(\.[0-9]{1,2})?{{end}}"{{with .AmountValue}} value="{{.}}"{{end}}{{if .AmountInvalid}} aria-invalid="true"{{end}}{{if .Bounds}} aria-describedby="{{if .AmountInvalid}}pay-error {{end}}amount-bounds"{{else if .AmountInvalid}} aria-describedby="pay-error"{{end}}>
+          {{- with .Bounds}}
+          <p class="field-hint amount-bounds" id="amount-bounds">{{if and .Min.Number .Max.Number}}{{fill (t $.Lang "amount_bounds") "min" .Min.String "max" .Max.String}}{{else if .Min.Number}}{{fill (t $.Lang "amount_min_only") "min" .Min.String}}{{else}}{{fill (t $.Lang "amount_max_only") "max" .Max.String}}{{end}}</p>
+          {{- end}}
         </div>
         {{- end}}
 
@@ -158,3 +185,42 @@
     </section>
 
 {{template "layout_bottom" .}}
+
+{{define "plan_card"}}{{$p := .P}}{{$d := .D}}
+      <section class="plan" aria-labelledby="plan-title">
+        <div class="plan-head">
+          <h3 id="plan-title" class="plan-label">{{$p.Label}}</h3>
+          <p class="plan-entry">{{fill (t $d.Lang "plan_paying") "entry" (itoa $p.Entry) "entries" (itoa $p.Entries)}}</p>
+        </div>
+        <p class="plan-paid" id="plan-paid">{{if $p.Total.Number}}{{fill (t $d.Lang "plan_paid_of") "paid" $p.Paid.String "total" $p.Total.Number}}{{else if $p.Paid.Number}}{{fill (t $d.Lang "plan_paid") "paid" $p.Paid.String}}{{end}}</p>
+        {{- if $p.Total.Number}}
+        <progress class="plan-bar" max="100" value="{{$p.Percent}}" aria-labelledby="plan-title" aria-describedby="plan-paid">{{fill (t $d.Lang "plan_percent") "percent" (itoa $p.Percent)}}</progress>
+        {{- end}}
+        <dl class="plan-facts">
+          {{- if $p.Balance.Number}}
+          <div><dt>{{t $d.Lang "plan_balance"}}</dt><dd>{{$p.Balance.String}}</dd></div>
+          {{- end}}
+          {{- if and $p.NextDue (not $p.GraceEnds)}}
+          <div><dt>{{t $d.Lang "plan_next"}}</dt><dd>{{if $p.NextAmount.Number}}{{fill (t $d.Lang "plan_next_due") "amount" $p.NextAmount.String "date" $p.NextDue}}{{else}}{{fill (t $d.Lang "plan_due") "date" $p.NextDue}}{{end}}</dd></div>
+          {{- end}}
+        </dl>
+        {{- if $p.GraceEnds}}
+        <p class="plan-overdue">{{template "icon_alert"}}<span>{{if $p.GraceOver}}{{fill (t $d.Lang "plan_grace_over") "date" $p.GraceEnds}}{{else}}{{fill (t $d.Lang "plan_overdue") "date" $p.GraceEnds}}{{end}}</span></p>
+        {{- end}}
+        {{- if $p.Schedule}}
+        <details class="plan-schedule">
+          <summary>{{t $d.Lang "plan_schedule"}}</summary>
+          <ol class="plan-rows">
+            {{- range $p.Schedule}}
+            <li class="plan-row status-{{.Status}}{{if eq .Number $p.Entry}} is-current{{end}}"{{if eq .Number $p.Entry}} aria-current="step"{{end}}>
+              <span class="plan-row-n">{{fill (t $d.Lang "plan_instalment") "n" (itoa .Number)}}</span>
+              <span class="plan-row-date">{{.Due}}</span>
+              <span class="plan-row-amount">{{.Amount.String}}</span>
+              <span class="plan-status">{{if eq .Status "paid"}}<span class="plan-tick" aria-hidden="true">✓</span>{{end}}{{t $d.Lang (printf "instalment_%s" .Status)}}</span>
+            </li>
+            {{- end}}
+          </ol>
+        </details>
+        {{- end}}
+      </section>
+{{end}}

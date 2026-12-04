@@ -898,6 +898,59 @@ message IssueCreditNoteResponse {
   Invoice invoice = 2;
 }
 
+// RefundInvoicePaymentRequest asks to return money paid on an invoice to
+// the payer, through the provider that collected it. The refund credit
+// note is issued once the provider confirms the refund.
+message RefundInvoicePaymentRequest {
+  string invoice_id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  // Amount to return, in the invoice currency (another currency is refused
+  // with INVALID_ARGUMENT). Omitted, everything still refundable on the
+  // payment is returned. More than is still refundable is refused
+  // (FAILED_PRECONDITION); an invoice that is not paid too.
+  common.v1.Money amount = 2 [(buf.validate.field).cel = {
+    id: "refund.amount_positive"
+    message: "amount must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  // Idempotency key: a retry with the same reference returns the same
+  // refund; the same reference with another amount is refused
+  // (ALREADY_EXISTS).
+  string reference = 3 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ];
+  // Why the money is returned (kept on the refund).
+  string description = 4 [(buf.validate.field).string.max_len = 500];
+  // Payment to refund; omitted, the payment that paid the invoice.
+  string prompt_id = 5 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+}
+
+// RefundInvoicePaymentResponse is the refund and the invoice. refund is
+// the payment service's refund status: QUEUED until the provider settles
+// it, then SUCCESSFUL or FAILED. The refund credit note is added to the
+// invoice once the provider confirms the refund; GetInvoice reads it.
+message RefundInvoicePaymentResponse {
+  common.v1.StatusResponse refund = 1;
+  Invoice invoice = 2;
+  // The payment service's refund id (refund.id).
+  string refund_id = 3;
+  // Payment refunded.
+  string prompt_id = 4;
+  // Amount being returned.
+  common.v1.Money amount = 5;
+  // What is still refundable on the payment beyond every refund requested.
+  common.v1.Money refundable = 6;
+}
+
 // GetReceiptRequest retrieves a receipt by ID.
 message GetReceiptRequest {
   string id = 1 [
@@ -1216,6 +1269,7 @@ service BillingService {
       "invoice_manage",
       "payment_record",
       "credit_note_issue",
+      "invoice_refund",
       "credit_view",
       "credit_manage",
       "discount_view",
@@ -1243,6 +1297,7 @@ service BillingService {
           "invoice_manage",
           "payment_record",
           "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -1268,6 +1323,7 @@ service BillingService {
           "invoice_manage",
           "payment_record",
           "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -1326,6 +1382,7 @@ service BillingService {
           "invoice_manage",
           "payment_record",
           "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
@@ -1639,6 +1696,20 @@ service BillingService {
       operation_id: "issueCreditNote"
       summary: "Issue a credit note"
       description: "Issues a numbered credit note against an issued invoice for a refund, chargeback, adjustment or cancellation. Refunds reported by the payment service produce credit notes automatically."
+      tags: "Invoices"
+    };
+  }
+
+  // RefundInvoicePayment returns money paid on an invoice to the payer.
+  rpc RefundInvoicePayment(RefundInvoicePaymentRequest) returns (RefundInvoicePaymentResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_refund"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "refundInvoicePayment"
+      summary: "Refund an invoice's payment"
+      description: "Returns part or all of the money paid on an invoice to the payer through the provider that collected it. Idempotent on reference. The refund credit note is issued automatically once the provider confirms the refund."
       tags: "Invoices"
     };
   }

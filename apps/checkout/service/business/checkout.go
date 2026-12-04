@@ -147,6 +147,13 @@ type CreateSessionInput struct {
 	// in USD for a KES session), linked from the page when the session's
 	// methods cannot take that instrument.
 	Alternatives []Alternative
+	// AmountMin / AmountMax bound a variable session's amount (decimal
+	// strings in Currency; "" = unbounded). Amount, when set, is the
+	// suggestion and must lie within them.
+	AmountMin string
+	AmountMax string
+	// Progress is the payment plan shown above the amount (layaway).
+	Progress *InstalmentProgress
 }
 
 // CreateLinkInput carries all fields needed to create a CheckoutLink.
@@ -179,6 +186,9 @@ type PayInput struct {
 	PhoneNumber string // guest payers
 	ContactID   string // recognised payer: which prefill contact to charge
 	Amount      string // VARIABLE sessions only
+	// AmountChoice is a quick choice on a bounded session ("min" = next
+	// instalment, "max" = pay it all); it takes precedence over Amount.
+	AmountChoice string
 	// Email / name only when profile did not already store them.
 	Email string
 	Name  string
@@ -279,6 +289,11 @@ func (b *CheckoutBusiness) PartitionAllowlist(partitionID string) []string {
 	return b.partitions.ForPartition(partitionID)
 }
 
+// Now is the business clock (the pages compare plan dates against it).
+func (b *CheckoutBusiness) Now() time.Time {
+	return b.now()
+}
+
 // WithClock returns a copy of b with an injectable clock for tests.
 func (b *CheckoutBusiness) WithClock(now func() time.Time) *CheckoutBusiness {
 	cp := *b
@@ -331,6 +346,9 @@ func (b *CheckoutBusiness) CreateSession(
 		CancelURL:    in.CancelURL,
 		Status:       models.SessionStatusPending,
 		ExpiresAt:    b.now().Add(time.Duration(b.cfg.SessionTTLMinutes) * time.Minute),
+		AmountMin:    in.AmountMin,
+		AmountMax:    in.AmountMax,
+		Progress:     progressColumn(in.Progress),
 	}
 
 	// Copy metadata
@@ -385,6 +403,12 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 		return errors.New("cancel_url must use http or https scheme")
 	}
 	if err := validateAlternatives(in.Alternatives); err != nil {
+		return err
+	}
+	if err := validateBounds(in); err != nil {
+		return err
+	}
+	if err := validateProgress(in.Progress, in.Currency); err != nil {
 		return err
 	}
 	for _, key := range in.Methods {
@@ -1038,8 +1062,10 @@ func (b *CheckoutBusiness) Pay(
 		return nil, err
 	}
 
-	// Amount: variable sessions require in.Amount
+	// Amount: variable sessions require in.Amount (or a quick choice of
+	// one of the session's bounds), within the bounds when it has them.
 	if session.AmountOption == models.AmountOptionVariable {
+		in.Amount = chosenAmount(session, in)
 		if in.Amount == "" {
 			b.obs.RecordPayFailure(ctx, "amount_required")
 			err = ErrAmountRequired
@@ -1048,6 +1074,15 @@ func (b *CheckoutBusiness) Pay(
 		if _, _, parseErr := ParseAmount(in.Amount); parseErr != nil {
 			b.obs.RecordPayFailure(ctx, "amount_required")
 			err = fmt.Errorf("%w: %w", ErrAmountRequired, parseErr)
+			return nil, err
+		}
+		if boundsErr := checkAmountBounds(session, in.Amount); boundsErr != nil {
+			if errors.Is(boundsErr, ErrAmountOutOfRange) {
+				b.obs.RecordPayFailure(ctx, "amount_out_of_range")
+			} else {
+				b.obs.RecordPayFailure(ctx, "amount_required")
+			}
+			err = boundsErr
 			return nil, err
 		}
 		session.Amount = in.Amount

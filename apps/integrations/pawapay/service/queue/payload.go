@@ -15,7 +15,6 @@
 package queue
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/config"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
-	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -35,23 +33,8 @@ const (
 	customerMessageMaxLen = 22
 )
 
-// paymentUUID maps an internal payment ID to the UUIDv4 format pawaPay
-// requires for deposit/payout/refund IDs. IDs that are already UUIDs pass
-// through unchanged; any other ID is hashed deterministically so queue
-// redeliveries reuse the same pawaPay ID and are deduplicated by pawaPay
-// (DUPLICATE_IGNORED) instead of double-charging.
-func paymentUUID(id string) string {
-	if u, err := uuid.Parse(id); err == nil {
-		return u.String()
-	}
-
-	sum := sha256.Sum256([]byte(id))
-	b := sum[:16]
-	b[6] = (b[6] & 0x0f) | 0x40 //nolint:mnd // version 4 bits per RFC 4122
-	b[8] = (b[8] & 0x3f) | 0x80 //nolint:mnd // RFC 4122 variant bits
-	u, _ := uuid.FromBytes(b)
-	return u.String()
-}
+// paymentUUID is the pawaPay id of an internal payment ID (client.PaymentUUID).
+func paymentUUID(id string) string { return client.PaymentUUID(id) }
 
 // formatMoneyAmount converts a protobuf Money value into pawaPay's decimal
 // string format: no leading zeroes, no trailing decimal zeroes, at most two

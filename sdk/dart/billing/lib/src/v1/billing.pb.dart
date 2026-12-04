@@ -6305,6 +6305,275 @@ class IssueCreditNoteResponse extends $pb.GeneratedMessage {
   Invoice ensureInvoice() => $_ensure(1);
 }
 
+/// RefundInvoicePaymentRequest asks to return money paid on an invoice to
+/// the payer, through the provider that collected it. The refund credit
+/// note is issued once the provider confirms the refund.
+class RefundInvoicePaymentRequest extends $pb.GeneratedMessage {
+  factory RefundInvoicePaymentRequest({
+    $core.String? invoiceId,
+    $2.Money? amount,
+    $core.String? reference,
+    $core.String? description,
+    $core.String? promptId,
+  }) {
+    final result = RefundInvoicePaymentRequest._();
+    if (invoiceId != null) result.invoiceId = invoiceId;
+    if (amount != null) result.amount = amount;
+    if (reference != null) result.reference = reference;
+    if (description != null) result.description = description;
+    if (promptId != null) result.promptId = promptId;
+    return result;
+  }
+
+  RefundInvoicePaymentRequest._();
+
+  factory RefundInvoicePaymentRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundInvoicePaymentRequest()..mergeFromBuffer(data, registry);
+  factory RefundInvoicePaymentRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundInvoicePaymentRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RefundInvoicePaymentRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: RefundInvoicePaymentRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'invoiceId')
+    ..aOM<$2.Money>(2, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOS(3, _omitFieldNames ? '' : 'reference')
+    ..aOS(4, _omitFieldNames ? '' : 'description')
+    ..aOS(5, _omitFieldNames ? '' : 'promptId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundInvoicePaymentRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundInvoicePaymentRequest copyWith(
+          void Function(RefundInvoicePaymentRequest) updates) =>
+      super.copyWith(
+              (message) => updates(message as RefundInvoicePaymentRequest))
+          as RefundInvoicePaymentRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use RefundInvoicePaymentRequest() / RefundInvoicePaymentRequest.new instead')
+  static RefundInvoicePaymentRequest create() =>
+      RefundInvoicePaymentRequest._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      RefundInvoicePaymentRequest._();
+  @$core.override
+  RefundInvoicePaymentRequest createEmptyInstance() =>
+      RefundInvoicePaymentRequest._();
+  @$core.pragma('dart2js:noInline')
+  static RefundInvoicePaymentRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RefundInvoicePaymentRequest>(
+          RefundInvoicePaymentRequest.$_createMessage);
+  static RefundInvoicePaymentRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get invoiceId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set invoiceId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasInvoiceId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearInvoiceId() => $_clearField(1);
+
+  /// Amount to return, in the invoice currency (another currency is refused
+  /// with INVALID_ARGUMENT). Omitted, everything still refundable on the
+  /// payment is returned. More than is still refundable is refused
+  /// (FAILED_PRECONDITION); an invoice that is not paid too.
+  @$pb.TagNumber(2)
+  $2.Money get amount => $_getN(1);
+  @$pb.TagNumber(2)
+  set amount($2.Money value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasAmount() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearAmount() => $_clearField(2);
+  @$pb.TagNumber(2)
+  $2.Money ensureAmount() => $_ensure(1);
+
+  /// Idempotency key: a retry with the same reference returns the same
+  /// refund; the same reference with another amount is refused
+  /// (ALREADY_EXISTS).
+  @$pb.TagNumber(3)
+  $core.String get reference => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set reference($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasReference() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearReference() => $_clearField(3);
+
+  /// Why the money is returned (kept on the refund).
+  @$pb.TagNumber(4)
+  $core.String get description => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set description($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasDescription() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearDescription() => $_clearField(4);
+
+  /// Payment to refund; omitted, the payment that paid the invoice.
+  @$pb.TagNumber(5)
+  $core.String get promptId => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set promptId($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasPromptId() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearPromptId() => $_clearField(5);
+}
+
+/// RefundInvoicePaymentResponse is the refund and the invoice. refund is
+/// the payment service's refund status: QUEUED until the provider settles
+/// it, then SUCCESSFUL or FAILED. The refund credit note is added to the
+/// invoice once the provider confirms the refund; GetInvoice reads it.
+class RefundInvoicePaymentResponse extends $pb.GeneratedMessage {
+  factory RefundInvoicePaymentResponse({
+    $4.StatusResponse? refund,
+    Invoice? invoice,
+    $core.String? refundId,
+    $core.String? promptId,
+    $2.Money? amount,
+    $2.Money? refundable,
+  }) {
+    final result = RefundInvoicePaymentResponse._();
+    if (refund != null) result.refund = refund;
+    if (invoice != null) result.invoice = invoice;
+    if (refundId != null) result.refundId = refundId;
+    if (promptId != null) result.promptId = promptId;
+    if (amount != null) result.amount = amount;
+    if (refundable != null) result.refundable = refundable;
+    return result;
+  }
+
+  RefundInvoicePaymentResponse._();
+
+  factory RefundInvoicePaymentResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundInvoicePaymentResponse()..mergeFromBuffer(data, registry);
+  factory RefundInvoicePaymentResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefundInvoicePaymentResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RefundInvoicePaymentResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'billing.v1'),
+      createEmptyInstance: RefundInvoicePaymentResponse.$_createMessage)
+    ..aOM<$4.StatusResponse>(1, _omitFieldNames ? '' : 'refund',
+        subBuilder: $4.StatusResponse.$_createMessage)
+    ..aOM<Invoice>(2, _omitFieldNames ? '' : 'invoice',
+        subBuilder: Invoice.$_createMessage)
+    ..aOS(3, _omitFieldNames ? '' : 'refundId')
+    ..aOS(4, _omitFieldNames ? '' : 'promptId')
+    ..aOM<$2.Money>(5, _omitFieldNames ? '' : 'amount',
+        subBuilder: $2.Money.$_createMessage)
+    ..aOM<$2.Money>(6, _omitFieldNames ? '' : 'refundable',
+        subBuilder: $2.Money.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundInvoicePaymentResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefundInvoicePaymentResponse copyWith(
+          void Function(RefundInvoicePaymentResponse) updates) =>
+      super.copyWith(
+              (message) => updates(message as RefundInvoicePaymentResponse))
+          as RefundInvoicePaymentResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use RefundInvoicePaymentResponse() / RefundInvoicePaymentResponse.new instead')
+  static RefundInvoicePaymentResponse create() =>
+      RefundInvoicePaymentResponse._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      RefundInvoicePaymentResponse._();
+  @$core.override
+  RefundInvoicePaymentResponse createEmptyInstance() =>
+      RefundInvoicePaymentResponse._();
+  @$core.pragma('dart2js:noInline')
+  static RefundInvoicePaymentResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RefundInvoicePaymentResponse>(
+          RefundInvoicePaymentResponse.$_createMessage);
+  static RefundInvoicePaymentResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $4.StatusResponse get refund => $_getN(0);
+  @$pb.TagNumber(1)
+  set refund($4.StatusResponse value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasRefund() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearRefund() => $_clearField(1);
+  @$pb.TagNumber(1)
+  $4.StatusResponse ensureRefund() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  Invoice get invoice => $_getN(1);
+  @$pb.TagNumber(2)
+  set invoice(Invoice value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasInvoice() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearInvoice() => $_clearField(2);
+  @$pb.TagNumber(2)
+  Invoice ensureInvoice() => $_ensure(1);
+
+  /// The payment service's refund id (refund.id).
+  @$pb.TagNumber(3)
+  $core.String get refundId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set refundId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasRefundId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearRefundId() => $_clearField(3);
+
+  /// Payment refunded.
+  @$pb.TagNumber(4)
+  $core.String get promptId => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set promptId($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasPromptId() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearPromptId() => $_clearField(4);
+
+  /// Amount being returned.
+  @$pb.TagNumber(5)
+  $2.Money get amount => $_getN(4);
+  @$pb.TagNumber(5)
+  set amount($2.Money value) => $_setField(5, value);
+  @$pb.TagNumber(5)
+  $core.bool hasAmount() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearAmount() => $_clearField(5);
+  @$pb.TagNumber(5)
+  $2.Money ensureAmount() => $_ensure(4);
+
+  /// What is still refundable on the payment beyond every refund requested.
+  @$pb.TagNumber(6)
+  $2.Money get refundable => $_getN(5);
+  @$pb.TagNumber(6)
+  set refundable($2.Money value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasRefundable() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearRefundable() => $_clearField(6);
+  @$pb.TagNumber(6)
+  $2.Money ensureRefundable() => $_ensure(5);
+}
+
 /// GetReceiptRequest retrieves a receipt by ID.
 class GetReceiptRequest extends $pb.GeneratedMessage {
   factory GetReceiptRequest({
@@ -8790,6 +9059,12 @@ class BillingServiceApi {
           $pb.ClientContext? ctx, IssueCreditNoteRequest request) =>
       _client.invoke<IssueCreditNoteResponse>(ctx, 'BillingService',
           'IssueCreditNote', request, IssueCreditNoteResponse());
+
+  /// RefundInvoicePayment returns money paid on an invoice to the payer.
+  $async.Future<RefundInvoicePaymentResponse> refundInvoicePayment(
+          $pb.ClientContext? ctx, RefundInvoicePaymentRequest request) =>
+      _client.invoke<RefundInvoicePaymentResponse>(ctx, 'BillingService',
+          'RefundInvoicePayment', request, RefundInvoicePaymentResponse());
 
   /// GetReceipt retrieves a receipt by ID.
   $async.Future<GetReceiptResponse> getReceipt(

@@ -271,6 +271,11 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 		cv.Description = ""
 	})
 
+	// A layaway instalment (docs/layaway.md §5, the worked example): KES
+	// 12,000 over four weekly instalments from 4 Dec 2026, two paid.
+	pending("pv-plan", func(s *models.CheckoutSession) { layawayPlan(s, false) })
+	pending("pv-plan-overdue", func(s *models.CheckoutSession) { layawayPlan(s, true) })
+
 	// Approve on your phone, at each point of its life.
 	instruction := map[string]any{"payment_instruction": "Check your phone and enter your M-PESA PIN to pay KES 1,500."}
 	phonePrompt("pv-confirm", 2*time.Second, nil)
@@ -315,4 +320,31 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 	seeds["pv-done"] = func() { base("pv-done", models.SessionStatusCompleted).ReturnURL = "" }
 	seeds["pv-expired"] = func() { base("pv-expired", models.SessionStatusExpired) }
 	return seeds
+}
+
+// layawayPlan makes s instalment 3 of 4 of a KES 12,000 plan with 6,000
+// paid; overdue: the instalment was missed and grace runs to 21 Dec.
+func layawayPlan(s *models.CheckoutSession, overdue bool) {
+	s.Name = "Galaxy A15 smartphone"
+	s.Description = "Reserved for you until 25 Dec 2026."
+	s.AmountOption = models.AmountOptionVariable
+	s.Amount = "3000"
+	s.AmountMin = "3000"
+	s.AmountMax = "6000"
+	third := business.InstalmentDue
+	grace := ""
+	if overdue {
+		third = business.InstalmentMissed
+		grace = "2026-12-21T23:59:59+03:00"
+	}
+	s.Progress = map[string]any{
+		"label": "Layaway", "entry": 3, "entries": 4, "paid": "6000", "total": "12000",
+		"next_due_at": "2026-12-18T00:00:00+03:00", "grace_ends_at": grace,
+		"schedule": []any{
+			map[string]any{"number": 1, "due_at": "2026-12-04T00:00:00+03:00", "amount": "3000", "status": "paid"},
+			map[string]any{"number": 2, "due_at": "2026-12-11T00:00:00+03:00", "amount": "3000", "status": "paid"},
+			map[string]any{"number": 3, "due_at": "2026-12-18T00:00:00+03:00", "amount": "3000", "status": third},
+			map[string]any{"number": 4, "due_at": "2026-12-25T00:00:00+03:00", "amount": "3000", "status": "upcoming"},
+		},
+	}
 }

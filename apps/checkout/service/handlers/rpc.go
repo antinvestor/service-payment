@@ -17,9 +17,11 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/checkout/config"
 	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
@@ -106,6 +108,9 @@ func (s *CheckoutServer) CreateCheckoutSession(
 		in.Alternatives = append(in.Alternatives, business.Alternative{
 			MethodType: a.GetMethodType(), Label: a.GetLabel(), URL: a.GetUrl(),
 		})
+	}
+	if err := applyPlan(&in, msg); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
 	session, err := s.business.CreateSession(ctx, in)
@@ -348,7 +353,117 @@ func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.Check
 		proto.Payer = buildPayerPrefill(s)
 	}
 
+	// Amount bounds and plan progress (layaway).
+	if s.AmountMin != "" {
+		proto.AmountMin, _ = business.MoneyFromAmount(s.AmountMin, s.Currency)
+	}
+	if s.AmountMax != "" {
+		proto.AmountMax, _ = business.MoneyFromAmount(s.AmountMax, s.Currency)
+	}
+	proto.Progress = toProtoProgress(business.SessionProgress(s), s.Currency)
+
 	return proto
+}
+
+// applyPlan maps a request's amount bounds and plan progress onto in. The
+// session currency is the amount's, else the bounds'; every bound and
+// progress amount must be in it.
+func applyPlan(in *business.CreateSessionInput, msg *checkoutv1.CreateCheckoutSessionRequest) error {
+	if in.Currency == "" {
+		for _, m := range []*commonv1.Money{msg.GetAmountMin(), msg.GetAmountMax()} {
+			if m != nil {
+				in.Currency = m.GetCurrencyCode()
+				break
+			}
+		}
+	}
+	var err error
+	if m := msg.GetAmountMin(); m != nil {
+		if in.AmountMin, err = business.MoneyDecimal(m, in.Currency, false); err != nil {
+			return fmt.Errorf("amount_min: %w", err)
+		}
+	}
+	if m := msg.GetAmountMax(); m != nil {
+		if in.AmountMax, err = business.MoneyDecimal(m, in.Currency, false); err != nil {
+			return fmt.Errorf("amount_max: %w", err)
+		}
+	}
+	p := msg.GetProgress()
+	if p == nil {
+		return nil
+	}
+	progress := &business.InstalmentProgress{
+		Label:       p.GetLabel(),
+		Entry:       int(p.GetEntry()),
+		Entries:     int(p.GetEntries()),
+		NextDueAt:   p.GetNextDueAt(),
+		GraceEndsAt: p.GetGraceEndsAt(),
+	}
+	if m := p.GetPaid(); m != nil {
+		if progress.Paid, err = business.MoneyDecimal(m, in.Currency, true); err != nil {
+			return fmt.Errorf("progress.paid: %w", err)
+		}
+	}
+	if m := p.GetTotal(); m != nil {
+		if progress.Total, err = business.MoneyDecimal(m, in.Currency, false); err != nil {
+			return fmt.Errorf("progress.total: %w", err)
+		}
+	}
+	for i, e := range p.GetSchedule() {
+		entry := business.InstalmentEntry{Number: int(e.GetNumber()), DueAt: e.GetDueAt(), Status: e.GetStatus()}
+		if m := e.GetAmount(); m != nil {
+			if entry.Amount, err = business.MoneyDecimal(m, in.Currency, false); err != nil {
+				return fmt.Errorf("progress.schedule[%d].amount: %w", i, err)
+			}
+		}
+		progress.Schedule = append(progress.Schedule, entry)
+	}
+	in.Progress = progress
+	return nil
+}
+
+// toProtoProgress converts stored plan progress back to the proto.
+func toProtoProgress(p *business.InstalmentProgress, currency string) *checkoutv1.InstalmentProgress {
+	if p == nil {
+		return nil
+	}
+	money := func(amount string) *commonv1.Money {
+		if amount == "" {
+			return nil
+		}
+		if amount == "0" {
+			return &commonv1.Money{CurrencyCode: currency}
+		}
+		m, err := business.MoneyFromAmount(amount, currency)
+		if err != nil {
+			return nil
+		}
+		return m
+	}
+	out := &checkoutv1.InstalmentProgress{
+		Label:       p.Label,
+		Entry:       clampInt32(p.Entry),
+		Entries:     clampInt32(p.Entries),
+		Paid:        money(p.Paid),
+		Total:       money(p.Total),
+		NextDueAt:   p.NextDueAt,
+		GraceEndsAt: p.GraceEndsAt,
+	}
+	for _, e := range p.Schedule {
+		out.Schedule = append(out.Schedule, &checkoutv1.InstalmentProgressEntry{
+			Number: clampInt32(e.Number),
+			DueAt:  e.DueAt,
+			Amount: money(e.Amount),
+			Status: e.Status,
+		})
+	}
+	return out
+}
+
+// clampInt32 narrows a validated plan count (at most 52) for the proto.
+func clampInt32(n int) int32 {
+	const maxInt32 = 1<<31 - 1
+	return int32(min(max(n, 0), maxInt32)) //nolint:gosec // clamped to the int32 range above.
 }
 
 // toProtoLink converts a models.CheckoutLink to the proto message.

@@ -578,6 +578,15 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 		}
 	}
 
+	if data.Variable {
+		if _, _, err := business.ParseAmount(session.Amount); err == nil {
+			data.AmountValue = session.Amount
+		}
+		data.WholeAmount = collection.CurrencyExponent(session.Currency) == 0
+		data.Bounds = amountBoundsFor(session, lang)
+	}
+	data.Plan = planViewFor(session, lang)
+
 	// Payer block (cluePhone used internally for method preselect — never echoed to HTML)
 	cluePhone := ""
 	var contactPhones []string
@@ -942,6 +951,7 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		PhoneNumber:     strings.TrimSpace(r.FormValue("phone")),
 		ContactID:       strings.TrimSpace(r.FormValue("contact_id")),
 		Amount:          r.FormValue("amount"),
+		AmountChoice:    r.FormValue("amount_choice"),
 		Email:           strings.TrimSpace(r.FormValue("email")),
 		GuestEmail:      strings.TrimSpace(r.FormValue("email")),
 		Name:            strings.TrimSpace(r.FormValue("name")),
@@ -1044,6 +1054,10 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 
 	case errors.Is(payErr, business.ErrAmountRequired):
 		s.reRenderPayWithError(w, r, ref, "amount_required", http.StatusBadRequest)
+		return
+
+	case errors.Is(payErr, business.ErrAmountOutOfRange):
+		s.reRenderPayWithError(w, r, ref, "amount_out_of_range", http.StatusBadRequest)
 		return
 
 	case errors.Is(payErr, business.ErrContactRequired):

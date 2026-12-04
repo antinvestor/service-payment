@@ -277,6 +277,25 @@ try {
     await page.context().close();
   });
 
+  await check('layaway plan: card, quick choices fill the amount, typing picks another amount', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-plan');
+    assert.match(await page.textContent('.plan'), /Paying instalment 3 of 4/);
+    assert.equal(await page.getAttribute('.plan-bar', 'value'), '50');
+    assert.equal(await page.inputValue('#amount'), '3000');
+    await page.check('input[name=amount_choice][value=max]');
+    assert.equal(await page.inputValue('#amount'), '6000');
+    await page.fill('#amount', '4500');
+    assert.equal(await page.isChecked('input[name=amount_choice][value=other]'), true);
+    await page.fill('#amount', '3000');
+    assert.equal(await page.isChecked('input[name=amount_choice][value=min]'), true);
+    assert.equal(await page.isVisible('.plan-rows'), false, 'schedule starts collapsed');
+    await page.click('.plan-schedule summary');
+    assert.equal(await page.isVisible('.plan-rows'), true);
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   // --- screenshots ---------------------------------------------------------
 
   const states = [
@@ -291,6 +310,8 @@ try {
     ['pay', '/c/pv-pay'],
     ['pay-profile', '/c/pv-profile'],
     ['pay-tenant-stawicv', '/c/pv-cv'],
+    ['plan', '/c/pv-plan'],
+    ['plan-overdue', '/c/pv-plan-overdue'],
     ['cancelled', '/c/pv-cancelled?cancelled=1'],
     ['processing', '/c/pv-confirm?reset'],
     ['otp', '/c/pv-otp'],

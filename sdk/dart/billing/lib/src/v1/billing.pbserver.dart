@@ -66,6 +66,8 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $5.CreateInvoiceRequest request);
   $async.Future<$5.IssueCreditNoteResponse> issueCreditNote(
       $pb.ServerContext ctx, $5.IssueCreditNoteRequest request);
+  $async.Future<$5.RefundInvoicePaymentResponse> refundInvoicePayment(
+      $pb.ServerContext ctx, $5.RefundInvoicePaymentRequest request);
   $async.Future<$5.GetReceiptResponse> getReceipt(
       $pb.ServerContext ctx, $5.GetReceiptRequest request);
   $async.Future<$5.SearchReceiptsResponse> searchReceipts(
@@ -137,6 +139,8 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
         return $5.CreateInvoiceRequest();
       case 'IssueCreditNote':
         return $5.IssueCreditNoteRequest();
+      case 'RefundInvoicePayment':
+        return $5.RefundInvoicePaymentRequest();
       case 'GetReceipt':
         return $5.GetReceiptRequest();
       case 'SearchReceipts':
@@ -215,6 +219,9 @@ abstract class BillingServiceBase extends $pb.GeneratedService {
         return createInvoice(ctx, request as $5.CreateInvoiceRequest);
       case 'IssueCreditNote':
         return issueCreditNote(ctx, request as $5.IssueCreditNoteRequest);
+      case 'RefundInvoicePayment':
+        return refundInvoicePayment(
+            ctx, request as $5.RefundInvoicePaymentRequest);
       case 'GetReceipt':
         return getReceipt(ctx, request as $5.GetReceiptRequest);
       case 'SearchReceipts':

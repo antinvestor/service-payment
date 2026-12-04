@@ -41,6 +41,8 @@ func TestMinorUnits(t *testing.T) {
 		{"nil", nil, 0, collection.ErrNonPositiveAmount},
 		{"zero", &commonv1.Money{CurrencyCode: "USD"}, 0, collection.ErrNonPositiveAmount},
 		{"negative", &commonv1.Money{CurrencyCode: "USD", Units: -1}, 0, collection.ErrNonPositiveAmount},
+		{"overflow refused, not wrapped", &commonv1.Money{CurrencyCode: "KES", Units: 4611686018427390904}, 0, collection.ErrAmountTooLarge},
+		{"largest that fits", &commonv1.Money{CurrencyCode: "KES", Units: 92233720368547758, Nanos: 70_000_000}, 9223372036854775807, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

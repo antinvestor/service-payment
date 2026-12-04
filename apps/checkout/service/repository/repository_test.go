@@ -15,6 +15,7 @@
 package repository_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -228,5 +229,39 @@ func (rs *RepositorySuite) TestExpireUnattempted_ClosesOnlyAnUnclaimedOpenSessio
 		closed, err = sessionRepo.ExpireUnattempted(ctx, paidRef, 1)
 		require.NoError(t, err)
 		assert.False(t, closed)
+	})
+}
+
+func (rs *RepositorySuite) TestSessionBoundsAndProgressRoundTrip() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		sessionRepo := resources.SessionRepository
+
+		session := &models.CheckoutSession{
+			Ref:          util.RandomAlphaNumericString(32),
+			Name:         "Layaway",
+			Amount:       "3000",
+			AmountMin:    "3000",
+			AmountMax:    "6000.50",
+			Currency:     "KES",
+			AmountOption: models.AmountOptionVariable,
+			Status:       models.SessionStatusPending,
+			ExpiresAt:    time.Now().Add(30 * time.Minute),
+			Progress: map[string]any{
+				"label": "Layaway", "entry": 3, "entries": 4, "paid": "6000", "total": "12000",
+				"schedule": []any{map[string]any{"number": 1, "amount": "3000", "status": "paid"}},
+			},
+		}
+		require.NoError(t, sessionRepo.Create(ctx, session))
+
+		fetched, err := sessionRepo.GetByRef(ctx, session.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, "3000", fetched.AmountMin)
+		assert.Equal(t, "6000.50", fetched.AmountMax)
+		assert.Equal(t, "Layaway", fetched.Progress["label"])
+		assert.Equal(t, "3", fmt.Sprint(fetched.Progress["entry"]))
+		schedule, ok := fetched.Progress["schedule"].([]any)
+		require.True(t, ok)
+		require.Len(t, schedule, 1)
 	})
 }

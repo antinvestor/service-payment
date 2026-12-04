@@ -40,6 +40,8 @@ abstract class PaymentServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $0.SearchRequest request);
   $async.Future<$3.ReconcileResponse> reconcile(
       $pb.ServerContext ctx, $3.ReconcileRequest request);
+  $async.Future<$3.RefundResponse> refund(
+      $pb.ServerContext ctx, $3.RefundRequest request);
 
   $pb.GeneratedMessage createRequest($core.String methodName) {
     switch (methodName) {
@@ -61,6 +63,8 @@ abstract class PaymentServiceBase extends $pb.GeneratedService {
         return $0.SearchRequest();
       case 'Reconcile':
         return $3.ReconcileRequest();
+      case 'Refund':
+        return $3.RefundRequest();
       default:
         throw $core.ArgumentError('Unknown method: $methodName');
     }
@@ -87,6 +91,8 @@ abstract class PaymentServiceBase extends $pb.GeneratedService {
         return search(ctx, request as $0.SearchRequest);
       case 'Reconcile':
         return reconcile(ctx, request as $3.ReconcileRequest);
+      case 'Refund':
+        return refund(ctx, request as $3.RefundRequest);
       default:
         throw $core.ArgumentError('Unknown method: $methodName');
     }

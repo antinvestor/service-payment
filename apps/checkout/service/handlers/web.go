@@ -578,6 +578,15 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 		}
 	}
 
+	if data.Variable {
+		if _, _, err := business.ParseAmount(session.Amount); err == nil {
+			data.AmountValue = session.Amount
+		}
+		data.WholeAmount = collection.CurrencyExponent(session.Currency) == 0
+		data.Bounds = amountBoundsFor(session, lang)
+	}
+	data.Plan = planViewFor(session, lang, s.business.Now())
+
 	// Payer block (cluePhone used internally for method preselect — never echoed to HTML)
 	cluePhone := ""
 	var contactPhones []string
@@ -942,6 +951,7 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		PhoneNumber:     strings.TrimSpace(r.FormValue("phone")),
 		ContactID:       strings.TrimSpace(r.FormValue("contact_id")),
 		Amount:          r.FormValue("amount"),
+		AmountChoice:    r.FormValue("amount_choice"),
 		Email:           strings.TrimSpace(r.FormValue("email")),
 		GuestEmail:      strings.TrimSpace(r.FormValue("email")),
 		Name:            strings.TrimSpace(r.FormValue("name")),
@@ -1046,8 +1056,16 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 		s.reRenderPayWithError(w, r, ref, "bad_method", http.StatusBadRequest)
 		return
 
+	case errors.Is(payErr, business.ErrAmountPrecision):
+		s.reRenderPayWithError(w, r, ref, "amount_whole_only", http.StatusBadRequest)
+		return
+
 	case errors.Is(payErr, business.ErrAmountRequired):
 		s.reRenderPayWithError(w, r, ref, "amount_required", http.StatusBadRequest)
+		return
+
+	case errors.Is(payErr, business.ErrAmountOutOfRange):
+		s.reRenderPayWithError(w, r, ref, "amount_out_of_range", http.StatusBadRequest)
 		return
 
 	case errors.Is(payErr, business.ErrContactRequired):
@@ -1077,6 +1095,10 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	data := s.pageDataFor(session, r)
+	switch msgKey {
+	case "amount_required", "amount_out_of_range", "amount_whole_only":
+		keepPostedAmount(&data, r)
+	}
 	data.FailureReason = T(data.Lang, msgKey)
 	data.FailureHint = ""
 	s.renderPage(w, r, code, "pay", data)

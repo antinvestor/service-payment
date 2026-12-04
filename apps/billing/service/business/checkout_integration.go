@@ -58,6 +58,24 @@ type CheckoutOptions struct {
 	PayerDisplayName string
 	// Methods restricts payment method keys shown on the hosted page (empty = all).
 	Methods []string
+	// Alternatives are the product's other ways to take the payment, passed
+	// to checkout (card in USD for a KES invoice, for example).
+	Alternatives []CheckoutAlternative
+}
+
+// CheckoutAlternative is a product page that takes a payment another way.
+type CheckoutAlternative struct {
+	MethodType string
+	Label      string
+	URL        string
+}
+
+func checkoutAlternatives(in []CheckoutAlternative) []*checkoutv1.PaymentAlternative {
+	out := make([]*checkoutv1.PaymentAlternative, 0, len(in))
+	for _, a := range in {
+		out = append(out, &checkoutv1.PaymentAlternative{MethodType: a.MethodType, Label: a.Label, Url: a.URL})
+	}
+	return out
 }
 
 // CheckoutIntegration creates hosted checkout sessions for issued invoices
@@ -194,12 +212,13 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 
 	name, description := invoiceSessionName(invoice)
 	req := &checkoutv1.CreateCheckoutSessionRequest{
-		Name:        name,
-		Description: description,
-		OrderRef:    invoice.GetID(),
-		Amount:      money,
-		Metadata:    metadata,
-		Methods:     opts.Methods,
+		Name:         name,
+		Description:  description,
+		OrderRef:     invoice.GetID(),
+		Amount:       money,
+		Metadata:     metadata,
+		Methods:      opts.Methods,
+		Alternatives: checkoutAlternatives(opts.Alternatives),
 	}
 
 	if invoice.ProfileID != "" {

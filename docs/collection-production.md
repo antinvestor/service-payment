@@ -980,6 +980,41 @@ account), and Fincra for card. `CHECKOUT_ROUTES=pawapay,fincra` and
 - With pawaPay's sandbox account, Nigerian numbers can pay mobile money in
   NGN; sessions get it only if the product asks for `mobile_money` in NGN.
 
+#### Fallback chain: always a way to pay
+
+For the payer's selected contact and the session's currency, the hosted
+page offers, in order (generic: no provider is named in checkout):
+
+1. pawaPay mobile money when an operator the account enables serves the
+   payer's number (its live capability); not offered when the capability is
+   unavailable or older than an hour;
+2. another mobile money rail configured for the currency (Fincra's hosted
+   mobile money in KES, GHS, UGX);
+3. **always a card path**: a card method offered here (Fincra card in USD,
+   NGN, ZAR), else the product's card alternative, else a hand-back to the
+   product to pay by card.
+
+**Product alternatives** (`CreateCheckoutSession.alternatives`, billing's
+`StartSubscription` / `CollectPayment` `checkout_alternatives`, or
+`alternatives` on `POST /internal/v1/sessions`): up to five
+`{method_type, label, url}`, each an absolute http(s) product page that takes
+the payment another way, e.g.
+`{"method_type":"card","label":"Pay by card in USD (US$10)","url":"https://<product>/…?currency=USD"}`.
+The page links each one whose instrument class no offered method takes.
+
+**Hand-back**: when no card method is offered and the product gave no card
+alternative, the page links "Pay by card" to the session's `cancel_url`
+(else `return_url`) with `checkout_alternative=card&checkout_ref=<ref>`. A
+product handles that parameter by opening a card payment in a currency that
+has one (e.g. switching the subscription to USD); one that does not shows
+its usual return page.
+
+**A rail that cannot take the payment**: when a prompt fails because its
+operator has no channel or is closed (`unsupported_network`,
+`network_closed`, `market_not_allowed`, an amount outside the operator's
+limits), the failure screen offers no resend to the same rail, lists it
+last and preselects the next method.
+
 `TestLocalityCheckout_*ThroughPawapay` and `TestPawapay*` in
 `apps/default/service/ledgerposting` run it end to end (checkout, payment
 service, pawaPay worker and signed webhook against the pawaPay fake, ledger)

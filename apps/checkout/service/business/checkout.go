@@ -143,6 +143,10 @@ type CreateSessionInput struct {
 	CancelURL string
 	Payer     *PayerInput
 	Methods   []string // restriction list; empty = all
+	// Alternatives are the product's other ways to take this payment (card
+	// in USD for a KES session), linked from the page when the session's
+	// methods cannot take that instrument.
+	Alternatives []Alternative
 }
 
 // CreateLinkInput carries all fields needed to create a CheckoutLink.
@@ -346,6 +350,7 @@ func (b *CheckoutBusiness) CreateSession(
 		}
 		session.Methods = data.JSONMap{"keys": keys}
 	}
+	session.Alternatives = alternativesColumn(in.Alternatives)
 
 	// Payer prefill
 	if in.Payer != nil {
@@ -378,6 +383,9 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 	}
 	if in.CancelURL != "" && !IsSafeReturnURL(in.CancelURL) {
 		return errors.New("cancel_url must use http or https scheme")
+	}
+	if err := validateAlternatives(in.Alternatives); err != nil {
+		return err
 	}
 	for _, key := range in.Methods {
 		method, ok := b.registry.Get(key)

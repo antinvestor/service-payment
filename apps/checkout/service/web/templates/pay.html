@@ -102,6 +102,15 @@
         </fieldset>
         {{- end}}
 
+        {{- if .PaymentPaths}}
+        <div class="payment-paths" id="payment-paths">
+          <p class="field-label">{{t .Lang "other_ways"}}</p>
+          {{- range .PaymentPaths}}
+          <a class="btn btn-quiet payment-path" href="{{.URL}}" rel="noopener">{{if .Card}}{{template "icon_card_sm"}}{{else}}{{template "icon_phone_sm"}}{{end}}<span>{{.Label}}</span></a>
+          {{- end}}
+        </div>
+        {{- end}}
+
         {{- if not .RequireProfileContacts}}
         {{- if not .PayerName}}
         <div class="field phone-field" id="phone-field">

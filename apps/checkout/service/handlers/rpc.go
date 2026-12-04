@@ -102,6 +102,11 @@ func (s *CheckoutServer) CreateCheckoutSession(
 		Payer:        payer,
 		Methods:      msg.GetMethods(),
 	}
+	for _, a := range msg.GetAlternatives() {
+		in.Alternatives = append(in.Alternatives, business.Alternative{
+			MethodType: a.GetMethodType(), Label: a.GetLabel(), URL: a.GetUrl(),
+		})
+	}
 
 	session, err := s.business.CreateSession(ctx, in)
 	if err != nil {

@@ -127,9 +127,12 @@ type CollectPaymentRequest struct {
 	ReturnUrl string `protobuf:"bytes,2,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
 	// Optional payment method keys (e.g. mpesa, mtn_momo). Empty = all methods
 	// available for the invoice currency on the hosted checkout page.
-	Methods       []string `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Methods []string `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
+	// Optional other ways the product takes this payment, shown on checkout
+	// when the session's methods cannot (e.g. card in USD for a KES invoice).
+	CheckoutAlternatives []*CheckoutAlternative `protobuf:"bytes,4,rep,name=checkout_alternatives,json=checkoutAlternatives,proto3" json:"checkout_alternatives,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *CollectPaymentRequest) Reset() {
@@ -183,6 +186,77 @@ func (x *CollectPaymentRequest) GetMethods() []string {
 	return nil
 }
 
+func (x *CollectPaymentRequest) GetCheckoutAlternatives() []*CheckoutAlternative {
+	if x != nil {
+		return x.CheckoutAlternatives
+	}
+	return nil
+}
+
+// CheckoutAlternative is a product page that takes a payment another way.
+type CheckoutAlternative struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Instrument class offered there (card, mobile_money, ...).
+	MethodType string `protobuf:"bytes,1,opt,name=method_type,json=methodType,proto3" json:"method_type,omitempty"`
+	// Payer-facing label, e.g. "Pay by card in USD (US$10)".
+	Label string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	// Absolute http(s) URL of the product page that opens that payment.
+	Url           string `protobuf:"bytes,3,opt,name=url,proto3" json:"url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckoutAlternative) Reset() {
+	*x = CheckoutAlternative{}
+	mi := &file_collection_v1_collection_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckoutAlternative) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckoutAlternative) ProtoMessage() {}
+
+func (x *CheckoutAlternative) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckoutAlternative.ProtoReflect.Descriptor instead.
+func (*CheckoutAlternative) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CheckoutAlternative) GetMethodType() string {
+	if x != nil {
+		return x.MethodType
+	}
+	return ""
+}
+
+func (x *CheckoutAlternative) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CheckoutAlternative) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
 type CollectPaymentResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          *CollectionResult      `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -192,7 +266,7 @@ type CollectPaymentResponse struct {
 
 func (x *CollectPaymentResponse) Reset() {
 	*x = CollectPaymentResponse{}
-	mi := &file_collection_v1_collection_proto_msgTypes[2]
+	mi := &file_collection_v1_collection_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -204,7 +278,7 @@ func (x *CollectPaymentResponse) String() string {
 func (*CollectPaymentResponse) ProtoMessage() {}
 
 func (x *CollectPaymentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[2]
+	mi := &file_collection_v1_collection_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -217,7 +291,7 @@ func (x *CollectPaymentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CollectPaymentResponse.ProtoReflect.Descriptor instead.
 func (*CollectPaymentResponse) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{2}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CollectPaymentResponse) GetData() *CollectionResult {
@@ -255,14 +329,17 @@ type StartSubscriptionRequest struct {
 	IntegrationRouteId string `protobuf:"bytes,10,opt,name=integration_route_id,json=integrationRouteId,proto3" json:"integration_route_id,omitempty"`
 	// metadata is free-form product data stored on Subscription.data and
 	// forwarded on lifecycle events (keys reserved by billing are ignored).
-	Metadata      map[string]string `protobuf:"bytes,11,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Metadata map[string]string `protobuf:"bytes,11,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Optional other ways the product takes the first payment (see
+	// CollectPaymentRequest.checkout_alternatives).
+	CheckoutAlternatives []*CheckoutAlternative `protobuf:"bytes,12,rep,name=checkout_alternatives,json=checkoutAlternatives,proto3" json:"checkout_alternatives,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *StartSubscriptionRequest) Reset() {
 	*x = StartSubscriptionRequest{}
-	mi := &file_collection_v1_collection_proto_msgTypes[3]
+	mi := &file_collection_v1_collection_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -274,7 +351,7 @@ func (x *StartSubscriptionRequest) String() string {
 func (*StartSubscriptionRequest) ProtoMessage() {}
 
 func (x *StartSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[3]
+	mi := &file_collection_v1_collection_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -287,7 +364,7 @@ func (x *StartSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*StartSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{3}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *StartSubscriptionRequest) GetProfileId() string {
@@ -367,6 +444,13 @@ func (x *StartSubscriptionRequest) GetMetadata() map[string]string {
 	return nil
 }
 
+func (x *StartSubscriptionRequest) GetCheckoutAlternatives() []*CheckoutAlternative {
+	if x != nil {
+		return x.CheckoutAlternatives
+	}
+	return nil
+}
+
 type StartSubscriptionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          *CollectionResult      `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -376,7 +460,7 @@ type StartSubscriptionResponse struct {
 
 func (x *StartSubscriptionResponse) Reset() {
 	*x = StartSubscriptionResponse{}
-	mi := &file_collection_v1_collection_proto_msgTypes[4]
+	mi := &file_collection_v1_collection_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -388,7 +472,7 @@ func (x *StartSubscriptionResponse) String() string {
 func (*StartSubscriptionResponse) ProtoMessage() {}
 
 func (x *StartSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[4]
+	mi := &file_collection_v1_collection_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -401,7 +485,7 @@ func (x *StartSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*StartSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{4}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StartSubscriptionResponse) GetData() *CollectionResult {
@@ -422,7 +506,7 @@ type ConfirmPaymentRequest struct {
 
 func (x *ConfirmPaymentRequest) Reset() {
 	*x = ConfirmPaymentRequest{}
-	mi := &file_collection_v1_collection_proto_msgTypes[5]
+	mi := &file_collection_v1_collection_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -434,7 +518,7 @@ func (x *ConfirmPaymentRequest) String() string {
 func (*ConfirmPaymentRequest) ProtoMessage() {}
 
 func (x *ConfirmPaymentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[5]
+	mi := &file_collection_v1_collection_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -447,7 +531,7 @@ func (x *ConfirmPaymentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmPaymentRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmPaymentRequest) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{5}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ConfirmPaymentRequest) GetSessionRef() string {
@@ -471,7 +555,7 @@ type ConfirmPaymentResponse struct {
 
 func (x *ConfirmPaymentResponse) Reset() {
 	*x = ConfirmPaymentResponse{}
-	mi := &file_collection_v1_collection_proto_msgTypes[6]
+	mi := &file_collection_v1_collection_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -483,7 +567,7 @@ func (x *ConfirmPaymentResponse) String() string {
 func (*ConfirmPaymentResponse) ProtoMessage() {}
 
 func (x *ConfirmPaymentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[6]
+	mi := &file_collection_v1_collection_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -496,7 +580,7 @@ func (x *ConfirmPaymentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmPaymentResponse.ProtoReflect.Descriptor instead.
 func (*ConfirmPaymentResponse) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{6}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ConfirmPaymentResponse) GetInvoiceId() string {
@@ -546,7 +630,7 @@ type CancelSubscriptionRequest struct {
 
 func (x *CancelSubscriptionRequest) Reset() {
 	*x = CancelSubscriptionRequest{}
-	mi := &file_collection_v1_collection_proto_msgTypes[7]
+	mi := &file_collection_v1_collection_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -558,7 +642,7 @@ func (x *CancelSubscriptionRequest) String() string {
 func (*CancelSubscriptionRequest) ProtoMessage() {}
 
 func (x *CancelSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[7]
+	mi := &file_collection_v1_collection_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -571,7 +655,7 @@ func (x *CancelSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*CancelSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{7}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CancelSubscriptionRequest) GetSubscriptionId() string {
@@ -592,7 +676,7 @@ type CancelSubscriptionResponse struct {
 
 func (x *CancelSubscriptionResponse) Reset() {
 	*x = CancelSubscriptionResponse{}
-	mi := &file_collection_v1_collection_proto_msgTypes[8]
+	mi := &file_collection_v1_collection_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -604,7 +688,7 @@ func (x *CancelSubscriptionResponse) String() string {
 func (*CancelSubscriptionResponse) ProtoMessage() {}
 
 func (x *CancelSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[8]
+	mi := &file_collection_v1_collection_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -617,7 +701,7 @@ func (x *CancelSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*CancelSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{8}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CancelSubscriptionResponse) GetSubscriptionId() string {
@@ -683,7 +767,7 @@ type SyncProviderSubscriptionRequest struct {
 
 func (x *SyncProviderSubscriptionRequest) Reset() {
 	*x = SyncProviderSubscriptionRequest{}
-	mi := &file_collection_v1_collection_proto_msgTypes[9]
+	mi := &file_collection_v1_collection_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -695,7 +779,7 @@ func (x *SyncProviderSubscriptionRequest) String() string {
 func (*SyncProviderSubscriptionRequest) ProtoMessage() {}
 
 func (x *SyncProviderSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[9]
+	mi := &file_collection_v1_collection_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -708,7 +792,7 @@ func (x *SyncProviderSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncProviderSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*SyncProviderSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{9}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SyncProviderSubscriptionRequest) GetProvider() string {
@@ -835,7 +919,7 @@ type SyncProviderSubscriptionResponse struct {
 
 func (x *SyncProviderSubscriptionResponse) Reset() {
 	*x = SyncProviderSubscriptionResponse{}
-	mi := &file_collection_v1_collection_proto_msgTypes[10]
+	mi := &file_collection_v1_collection_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -847,7 +931,7 @@ func (x *SyncProviderSubscriptionResponse) String() string {
 func (*SyncProviderSubscriptionResponse) ProtoMessage() {}
 
 func (x *SyncProviderSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_collection_v1_collection_proto_msgTypes[10]
+	mi := &file_collection_v1_collection_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -860,7 +944,7 @@ func (x *SyncProviderSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncProviderSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*SyncProviderSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_collection_v1_collection_proto_rawDescGZIP(), []int{10}
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SyncProviderSubscriptionResponse) GetSubscriptionId() string {
@@ -896,15 +980,21 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\n" +
 	"invoice_id\x18\x03 \x01(\tR\tinvoiceId\x12'\n" +
 	"\x0fsubscription_id\x18\x04 \x01(\tR\x0esubscriptionId\x12)\n" +
-	"\x10already_complete\x18\x05 \x01(\bR\x0falreadyComplete\"\x87\x01\n" +
+	"\x10already_complete\x18\x05 \x01(\bR\x0falreadyComplete\"\xea\x01\n" +
 	"\x15CollectPaymentRequest\x12(\n" +
 	"\n" +
 	"invoice_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18(R\tinvoiceId\x12*\n" +
 	"\n" +
 	"return_url\x18\x02 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\treturnUrl\x12\x18\n" +
-	"\amethods\x18\x03 \x03(\tR\amethods\"M\n" +
+	"\amethods\x18\x03 \x03(\tR\amethods\x12a\n" +
+	"\x15checkout_alternatives\x18\x04 \x03(\v2\".collection.v1.CheckoutAlternativeB\b\xbaH\x05\x92\x01\x02\x10\x05R\x14checkoutAlternatives\"|\n" +
+	"\x13CheckoutAlternative\x12*\n" +
+	"\vmethod_type\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18 R\n" +
+	"methodType\x12\x1d\n" +
+	"\x05label\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18PR\x05label\x12\x1a\n" +
+	"\x03url\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x88\x01\x01R\x03url\"M\n" +
 	"\x16CollectPaymentResponse\x123\n" +
-	"\x04data\x18\x01 \x01(\v2\x1f.collection.v1.CollectionResultR\x04data\"\xfb\x04\n" +
+	"\x04data\x18\x01 \x01(\v2\x1f.collection.v1.CollectionResultR\x04data\"\xde\x05\n" +
 	"\x18StartSubscriptionRequest\x12&\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\tprofileId\x12 \n" +
@@ -919,7 +1009,8 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x14external_entity_type\x18\t \x01(\tB\a\xbaH\x04r\x02\x18@R\x12externalEntityType\x129\n" +
 	"\x14integration_route_id\x18\n" +
 	" \x01(\tB\a\xbaH\x04r\x02\x182R\x12integrationRouteId\x12Q\n" +
-	"\bmetadata\x18\v \x03(\v25.collection.v1.StartSubscriptionRequest.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\v \x03(\v25.collection.v1.StartSubscriptionRequest.MetadataEntryR\bmetadata\x12a\n" +
+	"\x15checkout_alternatives\x18\f \x03(\v2\".collection.v1.CheckoutAlternativeB\b\xbaH\x05\x92\x01\x02\x10\x05R\x14checkoutAlternatives\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"P\n" +
@@ -993,44 +1084,47 @@ func file_collection_v1_collection_proto_rawDescGZIP() []byte {
 	return file_collection_v1_collection_proto_rawDescData
 }
 
-var file_collection_v1_collection_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_collection_v1_collection_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_collection_v1_collection_proto_goTypes = []any{
 	(*CollectionResult)(nil),                 // 0: collection.v1.CollectionResult
 	(*CollectPaymentRequest)(nil),            // 1: collection.v1.CollectPaymentRequest
-	(*CollectPaymentResponse)(nil),           // 2: collection.v1.CollectPaymentResponse
-	(*StartSubscriptionRequest)(nil),         // 3: collection.v1.StartSubscriptionRequest
-	(*StartSubscriptionResponse)(nil),        // 4: collection.v1.StartSubscriptionResponse
-	(*ConfirmPaymentRequest)(nil),            // 5: collection.v1.ConfirmPaymentRequest
-	(*ConfirmPaymentResponse)(nil),           // 6: collection.v1.ConfirmPaymentResponse
-	(*CancelSubscriptionRequest)(nil),        // 7: collection.v1.CancelSubscriptionRequest
-	(*CancelSubscriptionResponse)(nil),       // 8: collection.v1.CancelSubscriptionResponse
-	(*SyncProviderSubscriptionRequest)(nil),  // 9: collection.v1.SyncProviderSubscriptionRequest
-	(*SyncProviderSubscriptionResponse)(nil), // 10: collection.v1.SyncProviderSubscriptionResponse
-	nil,                                      // 11: collection.v1.StartSubscriptionRequest.MetadataEntry
-	nil,                                      // 12: collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
-	(*v1.Money)(nil),                         // 13: common.v1.Money
+	(*CheckoutAlternative)(nil),              // 2: collection.v1.CheckoutAlternative
+	(*CollectPaymentResponse)(nil),           // 3: collection.v1.CollectPaymentResponse
+	(*StartSubscriptionRequest)(nil),         // 4: collection.v1.StartSubscriptionRequest
+	(*StartSubscriptionResponse)(nil),        // 5: collection.v1.StartSubscriptionResponse
+	(*ConfirmPaymentRequest)(nil),            // 6: collection.v1.ConfirmPaymentRequest
+	(*ConfirmPaymentResponse)(nil),           // 7: collection.v1.ConfirmPaymentResponse
+	(*CancelSubscriptionRequest)(nil),        // 8: collection.v1.CancelSubscriptionRequest
+	(*CancelSubscriptionResponse)(nil),       // 9: collection.v1.CancelSubscriptionResponse
+	(*SyncProviderSubscriptionRequest)(nil),  // 10: collection.v1.SyncProviderSubscriptionRequest
+	(*SyncProviderSubscriptionResponse)(nil), // 11: collection.v1.SyncProviderSubscriptionResponse
+	nil,                                      // 12: collection.v1.StartSubscriptionRequest.MetadataEntry
+	nil,                                      // 13: collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
+	(*v1.Money)(nil),                         // 14: common.v1.Money
 }
 var file_collection_v1_collection_proto_depIdxs = []int32{
-	0,  // 0: collection.v1.CollectPaymentResponse.data:type_name -> collection.v1.CollectionResult
-	11, // 1: collection.v1.StartSubscriptionRequest.metadata:type_name -> collection.v1.StartSubscriptionRequest.MetadataEntry
-	0,  // 2: collection.v1.StartSubscriptionResponse.data:type_name -> collection.v1.CollectionResult
-	13, // 3: collection.v1.SyncProviderSubscriptionRequest.amount:type_name -> common.v1.Money
-	12, // 4: collection.v1.SyncProviderSubscriptionRequest.metadata:type_name -> collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
-	1,  // 5: collection.v1.CollectionService.CollectPayment:input_type -> collection.v1.CollectPaymentRequest
-	3,  // 6: collection.v1.CollectionService.StartSubscription:input_type -> collection.v1.StartSubscriptionRequest
-	5,  // 7: collection.v1.CollectionService.ConfirmPayment:input_type -> collection.v1.ConfirmPaymentRequest
-	9,  // 8: collection.v1.CollectionService.SyncProviderSubscription:input_type -> collection.v1.SyncProviderSubscriptionRequest
-	7,  // 9: collection.v1.CollectionService.CancelSubscription:input_type -> collection.v1.CancelSubscriptionRequest
-	2,  // 10: collection.v1.CollectionService.CollectPayment:output_type -> collection.v1.CollectPaymentResponse
-	4,  // 11: collection.v1.CollectionService.StartSubscription:output_type -> collection.v1.StartSubscriptionResponse
-	6,  // 12: collection.v1.CollectionService.ConfirmPayment:output_type -> collection.v1.ConfirmPaymentResponse
-	10, // 13: collection.v1.CollectionService.SyncProviderSubscription:output_type -> collection.v1.SyncProviderSubscriptionResponse
-	8,  // 14: collection.v1.CollectionService.CancelSubscription:output_type -> collection.v1.CancelSubscriptionResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	2,  // 0: collection.v1.CollectPaymentRequest.checkout_alternatives:type_name -> collection.v1.CheckoutAlternative
+	0,  // 1: collection.v1.CollectPaymentResponse.data:type_name -> collection.v1.CollectionResult
+	12, // 2: collection.v1.StartSubscriptionRequest.metadata:type_name -> collection.v1.StartSubscriptionRequest.MetadataEntry
+	2,  // 3: collection.v1.StartSubscriptionRequest.checkout_alternatives:type_name -> collection.v1.CheckoutAlternative
+	0,  // 4: collection.v1.StartSubscriptionResponse.data:type_name -> collection.v1.CollectionResult
+	14, // 5: collection.v1.SyncProviderSubscriptionRequest.amount:type_name -> common.v1.Money
+	13, // 6: collection.v1.SyncProviderSubscriptionRequest.metadata:type_name -> collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
+	1,  // 7: collection.v1.CollectionService.CollectPayment:input_type -> collection.v1.CollectPaymentRequest
+	4,  // 8: collection.v1.CollectionService.StartSubscription:input_type -> collection.v1.StartSubscriptionRequest
+	6,  // 9: collection.v1.CollectionService.ConfirmPayment:input_type -> collection.v1.ConfirmPaymentRequest
+	10, // 10: collection.v1.CollectionService.SyncProviderSubscription:input_type -> collection.v1.SyncProviderSubscriptionRequest
+	8,  // 11: collection.v1.CollectionService.CancelSubscription:input_type -> collection.v1.CancelSubscriptionRequest
+	3,  // 12: collection.v1.CollectionService.CollectPayment:output_type -> collection.v1.CollectPaymentResponse
+	5,  // 13: collection.v1.CollectionService.StartSubscription:output_type -> collection.v1.StartSubscriptionResponse
+	7,  // 14: collection.v1.CollectionService.ConfirmPayment:output_type -> collection.v1.ConfirmPaymentResponse
+	11, // 15: collection.v1.CollectionService.SyncProviderSubscription:output_type -> collection.v1.SyncProviderSubscriptionResponse
+	9,  // 16: collection.v1.CollectionService.CancelSubscription:output_type -> collection.v1.CancelSubscriptionResponse
+	12, // [12:17] is the sub-list for method output_type
+	7,  // [7:12] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_collection_v1_collection_proto_init() }
@@ -1044,7 +1138,7 @@ func file_collection_v1_collection_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_collection_v1_collection_proto_rawDesc), len(file_collection_v1_collection_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

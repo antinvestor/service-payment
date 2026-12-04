@@ -30,6 +30,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/web"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
 	"gorm.io/gorm"
 )
@@ -495,6 +496,7 @@ func (s *WebServer) buildMethods(
 	}
 	filter.ClueMethod = clueKey
 	filter.GuestMethod = guestMethod
+	filter.Avoid = business.UnavailableMethod(session)
 
 	resolved := s.registry.Resolve(filter)
 	if len(resolved.Available) == 0 {
@@ -512,6 +514,31 @@ func (s *WebServer) buildMethods(
 		selected = available[0]
 	}
 	return methodChoices(available, selected)
+}
+
+// paymentPaths are the links off the page to pay another way (see
+// business.PaymentPaths), labelled in the page language when the product
+// gave no label.
+func (s *WebServer) paymentPaths(session *models.CheckoutSession, offered []MethodChoice, lang string) []PathChoice {
+	methods := make([]business.Method, 0, len(offered))
+	for _, c := range offered {
+		if m, ok := s.registry.Get(c.Key); ok {
+			methods = append(methods, m)
+		}
+	}
+	var out []PathChoice
+	for _, p := range business.PaymentPaths(session, methods) {
+		card := p.MethodType == collection.PaymentMethodTypeCard
+		label := p.Label
+		if label == "" {
+			label = T(lang, "other_method")
+			if card {
+				label = T(lang, "pay_by_card")
+			}
+		}
+		out = append(out, PathChoice{Label: label, URL: p.URL, Card: card})
+	}
+	return out
 }
 
 // pageDataFor builds a PageData from a session and request (common fields).
@@ -594,6 +621,7 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	data.NeedEmail = !data.RequireProfileContacts && strings.TrimSpace(email) == ""
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
+	data.PaymentPaths = s.paymentPaths(session, data.Methods, lang)
 
 	// Card form when selected method is embedded card and encryption is configured.
 	selectedEmbed := false

@@ -417,6 +417,37 @@ func (ts *CheckoutIntegrationSuite) TestCreateInvoiceCheckout_SessionCreated() {
 	})
 }
 
+// TestCreateInvoiceCheckout_PassesAlternatives: the product's other ways to
+// pay (card in USD for a KES invoice) reach the checkout session.
+func (ts *CheckoutIntegrationSuite) TestCreateInvoiceCheckout_PassesAlternatives() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ch := newCheckoutTestHarness(t)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		invoice := makeIssuedInvoice(t, ctx, resources, profileID, "1300.00")
+
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+		result, err := integ.CreateInvoiceCheckout(ctx, invoice.GetID(), business.CheckoutOptions{
+			Alternatives: []business.CheckoutAlternative{{
+				MethodType: "card", Label: "Pay by card in USD (US$10)", URL: "https://jobs.example.com/pay?currency=USD",
+			}},
+		})
+		require.NoError(t, err)
+
+		stored := ch.sessionRepo.sessions[result.SessionRef]
+		require.NotNil(t, stored)
+		assert.Equal(t, []checkoutBusiness.Alternative{{
+			MethodType: "card", Label: "Pay by card in USD (US$10)", URL: "https://jobs.example.com/pay?currency=USD",
+		}}, checkoutBusiness.SessionAlternatives(stored))
+
+		_, err = integ.CreateInvoiceCheckout(ctx, invoice.GetID(), business.CheckoutOptions{
+			Alternatives: []business.CheckoutAlternative{{MethodType: "card", URL: "javascript:alert(1)"}},
+		})
+		require.Error(t, err, "an alternative must be an http(s) URL")
+	})
+}
+
 // 2. CreateInvoiceCheckout on DRAFT invoice → not-payable error.
 func (ts *CheckoutIntegrationSuite) TestCreateInvoiceCheckout_DraftInvoice_NotPayable() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {

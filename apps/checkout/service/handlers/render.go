@@ -54,6 +54,13 @@ type MethodChoice struct {
 	Card bool
 }
 
+// PathChoice is a link off the page to another way to pay.
+type PathChoice struct {
+	Label string
+	URL   string
+	Card  bool
+}
+
 // BankTransferDetails are the account details shown on the confirm page for
 // push-payment rails (Yellow Card bank receives, Fincra bank transfer).
 type BankTransferDetails struct {
@@ -105,6 +112,10 @@ type PageData struct {
 	AuthorizeURL string
 	Contacts     []ContactChoice
 	Methods      []MethodChoice
+	// PaymentPaths leave the page to pay another way: the product's
+	// alternatives (card in USD) and, without any card here, a hand-back
+	// to the product to pay by card.
+	PaymentPaths []PathChoice
 	CSRF         string
 	Status       string
 	// FailureReason is the payer-facing explanation of the last failure
@@ -427,6 +438,8 @@ var translations = map[string]map[string]string{
 		"resend_wait":                  "To keep you from paying twice, you can send a new prompt or change how you pay once this one closes, in {time}.",
 		"other_number":                 "Use another number",
 		"other_method":                 "Pay another way",
+		"other_ways":                   "Other ways to pay",
+		"pay_by_card":                  "Pay by card",
 		"announce_help":                "Didn’t get the prompt? Help is below.",
 		"offline":                      "You are offline. We will keep checking once you are back online.",
 		"fail_title_declined":          "Payment declined",
@@ -584,6 +597,8 @@ var translations = map[string]map[string]string{
 		"resend_wait":                  "Pour éviter un double paiement, vous pourrez renvoyer une demande ou changer de moyen de paiement quand celle-ci sera fermée, dans {time}.",
 		"other_number":                 "Utiliser un autre numéro",
 		"other_method":                 "Payer autrement",
+		"other_ways":                   "Autres moyens de paiement",
+		"pay_by_card":                  "Payer par carte",
 		"announce_help":                "Vous n’avez pas reçu la demande ? L’aide est ci-dessous.",
 		"offline":                      "Vous êtes hors ligne. Nous continuerons dès que la connexion reviendra.",
 		"fail_title_declined":          "Paiement refusé",

@@ -136,11 +136,14 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
     $core.String? invoiceId,
     $core.String? returnUrl,
     $core.Iterable<$core.String>? methods,
+    $core.Iterable<CheckoutAlternative>? checkoutAlternatives,
   }) {
     final result = CollectPaymentRequest._();
     if (invoiceId != null) result.invoiceId = invoiceId;
     if (returnUrl != null) result.returnUrl = returnUrl;
     if (methods != null) result.methods.addAll(methods);
+    if (checkoutAlternatives != null)
+      result.checkoutAlternatives.addAll(checkoutAlternatives);
     return result;
   }
 
@@ -160,6 +163,8 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
     ..aOS(1, _omitFieldNames ? '' : 'invoiceId')
     ..aOS(2, _omitFieldNames ? '' : 'returnUrl')
     ..pPS(3, _omitFieldNames ? '' : 'methods')
+    ..pPM<CheckoutAlternative>(4, _omitFieldNames ? '' : 'checkoutAlternatives',
+        subBuilder: CheckoutAlternative.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -209,6 +214,97 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
   /// available for the invoice currency on the hosted checkout page.
   @$pb.TagNumber(3)
   $pb.PbList<$core.String> get methods => $_getList(2);
+
+  /// Optional other ways the product takes this payment, shown on checkout
+  /// when the session's methods cannot (e.g. card in USD for a KES invoice).
+  @$pb.TagNumber(4)
+  $pb.PbList<CheckoutAlternative> get checkoutAlternatives => $_getList(3);
+}
+
+/// CheckoutAlternative is a product page that takes a payment another way.
+class CheckoutAlternative extends $pb.GeneratedMessage {
+  factory CheckoutAlternative({
+    $core.String? methodType,
+    $core.String? label,
+    $core.String? url,
+  }) {
+    final result = CheckoutAlternative._();
+    if (methodType != null) result.methodType = methodType;
+    if (label != null) result.label = label;
+    if (url != null) result.url = url;
+    return result;
+  }
+
+  CheckoutAlternative._();
+
+  factory CheckoutAlternative.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CheckoutAlternative()..mergeFromBuffer(data, registry);
+  factory CheckoutAlternative.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      CheckoutAlternative()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'CheckoutAlternative',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: CheckoutAlternative.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'methodType')
+    ..aOS(2, _omitFieldNames ? '' : 'label')
+    ..aOS(3, _omitFieldNames ? '' : 'url')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CheckoutAlternative clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  CheckoutAlternative copyWith(void Function(CheckoutAlternative) updates) =>
+      super.copyWith((message) => updates(message as CheckoutAlternative))
+          as CheckoutAlternative;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core
+      .Deprecated('Use CheckoutAlternative() / CheckoutAlternative.new instead')
+  static CheckoutAlternative create() => CheckoutAlternative._();
+  static $pb.GeneratedMessage $_createMessage() => CheckoutAlternative._();
+  @$core.override
+  CheckoutAlternative createEmptyInstance() => CheckoutAlternative._();
+  @$core.pragma('dart2js:noInline')
+  static CheckoutAlternative getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<CheckoutAlternative>(
+          CheckoutAlternative.$_createMessage);
+  static CheckoutAlternative? _defaultInstance;
+
+  /// Instrument class offered there (card, mobile_money, ...).
+  @$pb.TagNumber(1)
+  $core.String get methodType => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set methodType($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasMethodType() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearMethodType() => $_clearField(1);
+
+  /// Payer-facing label, e.g. "Pay by card in USD (US$10)".
+  @$pb.TagNumber(2)
+  $core.String get label => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set label($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasLabel() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearLabel() => $_clearField(2);
+
+  /// Absolute http(s) URL of the product page that opens that payment.
+  @$pb.TagNumber(3)
+  $core.String get url => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set url($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasUrl() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearUrl() => $_clearField(3);
 }
 
 class CollectPaymentResponse extends $pb.GeneratedMessage {
@@ -288,6 +384,7 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
     $core.String? externalEntityType,
     $core.String? integrationRouteId,
     $core.Iterable<$core.MapEntry<$core.String, $core.String>>? metadata,
+    $core.Iterable<CheckoutAlternative>? checkoutAlternatives,
   }) {
     final result = StartSubscriptionRequest._();
     if (profileId != null) result.profileId = profileId;
@@ -303,6 +400,8 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
     if (integrationRouteId != null)
       result.integrationRouteId = integrationRouteId;
     if (metadata != null) result.metadata.addEntries(metadata);
+    if (checkoutAlternatives != null)
+      result.checkoutAlternatives.addAll(checkoutAlternatives);
     return result;
   }
 
@@ -334,6 +433,9 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
         keyFieldType: $pb.PbFieldType.OS,
         valueFieldType: $pb.PbFieldType.OS,
         packageName: const $pb.PackageName('collection.v1'))
+    ..pPM<CheckoutAlternative>(
+        12, _omitFieldNames ? '' : 'checkoutAlternatives',
+        subBuilder: CheckoutAlternative.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -461,6 +563,11 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
   /// forwarded on lifecycle events (keys reserved by billing are ignored).
   @$pb.TagNumber(11)
   $pb.PbMap<$core.String, $core.String> get metadata => $_getMap(10);
+
+  /// Optional other ways the product takes the first payment (see
+  /// CollectPaymentRequest.checkout_alternatives).
+  @$pb.TagNumber(12)
+  $pb.PbList<CheckoutAlternative> get checkoutAlternatives => $_getList(11);
 }
 
 class StartSubscriptionResponse extends $pb.GeneratedMessage {

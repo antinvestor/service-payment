@@ -53,6 +53,7 @@ class service_billing implements Namespace {
     granted_credit_manage: (profile_user | service_billing)[]
     granted_discount_view: (profile_user | service_billing)[]
     granted_discount_manage: (profile_user | service_billing)[]
+    granted_layaway_policy_manage: (profile_user | service_billing)[]
   }
 
   permits = {
@@ -199,5 +200,11 @@ class service_billing implements Namespace {
       this.related.owner.includes(ctx.subject) ||
       this.related.service.includes(ctx.subject) ||
       this.related.granted_discount_manage.includes(ctx.subject),
+
+    layaway_policy_manage: (ctx: Context): boolean =>
+      this.related.admin.includes(ctx.subject) ||
+      this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
+      this.related.granted_layaway_policy_manage.includes(ctx.subject),
   }
 }

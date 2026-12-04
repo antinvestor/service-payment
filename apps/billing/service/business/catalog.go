@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -77,7 +78,7 @@ func (b *catalogBusiness) CreateCatalogVersion(
 	cv.GenID(ctx)
 
 	if err := b.catalogRepo.Create(ctx, cv); err != nil {
-		return nil, err
+		return nil, createError(err, "catalog version", cv.GetID(), nil, "")
 	}
 
 	return cv, nil
@@ -108,6 +109,10 @@ func (b *catalogBusiness) PublishCatalogVersion(
 	id string,
 	effectiveAt time.Time,
 ) (*models.CatalogVersion, error) {
+	if id == "" {
+		return nil, ErrCatalogIDRequired
+	}
+
 	cv, err := b.catalogRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -117,7 +122,13 @@ func (b *catalogBusiness) PublishCatalogVersion(
 		return nil, apperrors.ErrCatalogVersionRetired
 	}
 
-	now := time.Now()
+	// UTC: the columns are timestamp without time zone, and an effective_at
+	// from the API is UTC too.
+	now := time.Now().UTC()
+	// No effective time given: the version takes effect as it is published.
+	if effectiveAt.IsZero() {
+		effectiveAt = now
+	}
 	cv.PublishedAt = &now
 	cv.EffectiveAt = &effectiveAt
 
@@ -148,7 +159,7 @@ func (b *catalogBusiness) CreatePlan(ctx context.Context, plan *models.Plan) (*m
 	plan.GenID(ctx)
 
 	if err := b.planRepo.Create(ctx, plan); err != nil {
-		return nil, err
+		return nil, createError(err, "plan", plan.GetID(), apperrors.ErrCatalogVersionNotFound, plan.CatalogVersionID)
 	}
 
 	return plan, nil
@@ -178,7 +189,7 @@ func (b *catalogBusiness) CreateComponent(ctx context.Context, comp *models.Comp
 	comp.GenID(ctx)
 
 	if err := b.compRepo.Create(ctx, comp); err != nil {
-		return nil, err
+		return nil, createError(err, "component", comp.GetID(), apperrors.ErrPlanNotFound, comp.PlanID)
 	}
 
 	return comp, nil
@@ -188,12 +199,33 @@ func (b *catalogBusiness) CreateTier(ctx context.Context, tier *models.Tier) (*m
 	if tier.ComponentID == "" {
 		return nil, ErrComponentIDRequired
 	}
+	if tier.LowerBound == nil {
+		return nil, ErrTierLowerBoundRequired
+	}
+	if tier.UnitPrice == nil {
+		return nil, ErrTierUnitPriceRequired
+	}
 
 	tier.GenID(ctx)
 
 	if err := b.tierRepo.Create(ctx, tier); err != nil {
-		return nil, err
+		return nil, createError(err, "tier", tier.GetID(), apperrors.ErrComponentNotFound, tier.ComponentID)
 	}
 
 	return tier, nil
+}
+
+// createError turns a failed insert into the client's error: a taken id
+// is ErrAlreadyExists and a reference to a parent that does not exist is
+// parentNotFound (nil: the row has no parent). Any other error passes
+// through unchanged.
+func createError(err error, kind, id string, parentNotFound apperrors.ApplicationError, parentID string) error {
+	switch {
+	case isUniqueViolation(err):
+		return fmt.Errorf("%s %q %w", kind, id, ErrAlreadyExists)
+	case parentNotFound != nil && isForeignKeyViolation(err):
+		return parentNotFound.Extend(parentID)
+	default:
+		return err
+	}
 }

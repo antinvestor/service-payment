@@ -14,7 +14,13 @@
 
 package business
 
-import "errors"
+import (
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
+)
 
 // Business validation errors.
 var (
@@ -28,6 +34,12 @@ var (
 	ErrComponentIDRequired     = errors.New("component ID is required")
 	ErrComponentNameRequired   = errors.New("component name is required")
 	ErrMetricKeyRequired       = errors.New("metric key is required")
+	ErrTierLowerBoundRequired  = errors.New("tier lower_bound is required")
+	ErrTierUnitPriceRequired   = errors.New("tier unit_price is required")
+
+	// ErrAlreadyExists marks a create whose id (or other unique key) is
+	// already taken; handlers answer it with AlreadyExists.
+	ErrAlreadyExists = errors.New("already exists")
 
 	// Subscription errors.
 	ErrSubscriptionIDRequired       = errors.New("subscription ID is required")
@@ -74,3 +86,36 @@ var (
 	ErrPolarMirrorPlanRequired        = errors.New("plan ID is required for polar subscription mirror")
 	ErrPolarMirrorPolarStatusRequired = errors.New("polar status is required for polar subscription mirror")
 )
+
+// Postgres SQLSTATE codes billing reacts to.
+const (
+	pgUniqueViolation     = "23505"
+	pgForeignKeyViolation = "23503"
+)
+
+// isUniqueViolation reports whether err is a unique-constraint violation:
+// a Postgres 23505 (also matched in the text, for drivers that flatten the
+// error) or gorm's translated ErrDuplicatedKey.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgUniqueViolation
+	}
+	return errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "SQLSTATE "+pgUniqueViolation)
+}
+
+// isForeignKeyViolation reports whether err is a Postgres foreign-key
+// violation (23503): a row references a parent that does not exist.
+func isForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgForeignKeyViolation
+	}
+	return errors.Is(err, gorm.ErrForeignKeyViolated) || strings.Contains(err.Error(), "SQLSTATE "+pgForeignKeyViolation)
+}

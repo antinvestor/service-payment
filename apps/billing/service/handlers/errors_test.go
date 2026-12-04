@@ -53,6 +53,8 @@ func TestToConnectError_Codes(t *testing.T) {
 		{"subscription not found", apperrors.ErrSubscriptionNotFound, connect.CodeNotFound},
 		{"subscription not active", apperrors.ErrSubscriptionNotActive, connect.CodeFailedPrecondition},
 		{"renewal charge in flight", apperrors.ErrInvoicePaymentInFlight, connect.CodeFailedPrecondition},
+		{"already exists", fmt.Errorf("catalog version %q %w", "cv1", business.ErrAlreadyExists), connect.CodeAlreadyExists},
+		{"tier field required", business.ErrTierUnitPriceRequired, connect.CodeInvalidArgument},
 		{"plain error", errors.New("boom"), connect.CodeInternal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

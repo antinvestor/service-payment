@@ -242,81 +242,149 @@ func usdCapability() *collection.Capability {
 	}}
 }
 
-// TestResolve_CapabilityPairsPayerCountryWithSessionCurrency: a capability
-// method is offered only when a locality serving the payer (by number, else
-// country) collects the session currency, also when it is the only rail
-// (the traveler fallback must not re-open it for a payer it cannot charge).
-// A payer with no locality signal is offered it only when some locality
-// collects the currency.
-func TestResolve_CapabilityPairsPayerCountryWithSessionCurrency(t *testing.T) {
-	onlyPawapay := `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
+const (
+	onlyPawapayMethods = `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
 		`"capability_url":"http://pawapay/capability"}]`
-	withCard := `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
+	pawapayAndCardMethods = `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
 		`"capability_url":"http://pawapay/capability"},` +
 		`{"key":"card","route":"fincra","method_type":"card","currencies":["USD","KES"],"redirect":true}]`
-	withStaticMpesa := `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
+	pawapayAndStaticMpesaMethods = `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
 		`"capability_url":"http://pawapay/capability"},` +
 		`{"key":"mpesa","route":"fincra","method_type":"mobile_money","currencies":["KES"],` +
 		`"countries":["KE"],"prefixes":["254"],"redirect":true}]`
+)
 
+func usdRegistry(t *testing.T, methods string, capability *collection.Capability) *business.MethodRegistry {
+	t.Helper()
+	reg, err := business.BuildMethodRegistry("", methods)
+	require.NoError(t, err)
+	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
+		return capability, nil
+	})
+	return reg
+}
+
+// TestResolve_CapabilityPairsPayerCountryWithSessionCurrency: a capability
+// method is offered only when a locality serving the payer collects the
+// session currency, also when it is the only rail (the traveler fallback
+// must not re-open it for a payer it cannot charge). The payer's numbers
+// decide when known; the country only when there is no number; a payer
+// with neither is offered it when some locality collects the currency.
+// Pay accepts exactly the offered methods, except that a typed number must
+// itself be served (payRefused).
+//
+//nolint:funlen // one table of payers, currencies and registries
+func TestResolve_CapabilityPairsPayerCountryWithSessionCurrency(t *testing.T) {
 	tests := []struct {
 		name        string
 		methods     string
 		capability  *collection.Capability
 		currency    string
 		phone       string
+		phones      []string
 		country     string
 		wantOffered []string
+		payRefused  []string
 	}{
-		{name: "Kenyan number in USD, card beside", methods: withCard, capability: usdCapability(),
+		{name: "Kenyan number in USD, card beside", methods: pawapayAndCardMethods, capability: usdCapability(),
 			currency: "USD", phone: "254712345678", wantOffered: []string{"card"}},
-		{name: "Kenyan number in USD, pawaPay alone", methods: onlyPawapay, capability: usdCapability(),
-			currency: "USD", phone: "254712345678", wantOffered: nil},
-		{name: "US number in USD, card beside", methods: withCard, capability: usdCapability(),
+		{name: "Kenyan number in USD, pawaPay alone", methods: onlyPawapayMethods, capability: usdCapability(),
+			currency: "USD", phone: "254712345678"},
+		{name: "US number in USD, card beside", methods: pawapayAndCardMethods, capability: usdCapability(),
 			currency: "USD", phone: "14155550100", wantOffered: []string{"card"}},
-		{name: "US number in USD, pawaPay alone", methods: onlyPawapay, capability: usdCapability(),
-			currency: "USD", phone: "14155550100", wantOffered: nil},
-		{name: "US geo without a number in USD, pawaPay alone", methods: onlyPawapay, capability: usdCapability(),
-			currency: "USD", country: "US", wantOffered: nil},
-		{name: "Kenyan geo without a number in USD, pawaPay alone", methods: onlyPawapay, capability: usdCapability(),
-			currency: "USD", country: "KE", wantOffered: nil},
-		{name: "Congolese number in USD", methods: withCard, capability: usdCapability(),
+		{name: "US number in USD, pawaPay alone", methods: onlyPawapayMethods, capability: usdCapability(),
+			currency: "USD", phone: "14155550100"},
+		{name: "US number located in DRC: the number decides", methods: onlyPawapayMethods,
+			capability: usdCapability(), currency: "USD", phone: "14155550100", country: "CD"},
+		{name: "US geo without a number in USD, pawaPay alone", methods: onlyPawapayMethods,
+			capability: usdCapability(), currency: "USD", country: "US"},
+		{name: "Kenyan geo without a number in USD, pawaPay alone", methods: onlyPawapayMethods,
+			capability: usdCapability(), currency: "USD", country: "KE"},
+		{name: "DRC geo without a number in USD, case and spaces", methods: onlyPawapayMethods,
+			capability: usdCapability(), currency: "usd ", country: " cd ", wantOffered: []string{"mobile_money"}},
+		{name: "Congolese number in USD", methods: pawapayAndCardMethods, capability: usdCapability(),
 			currency: "USD", phone: "243812345678", wantOffered: []string{"mobile_money", "card"}},
-		{name: "Zimbabwean number in USD", methods: onlyPawapay, capability: usdCapability(),
+		{name: "Zimbabwean number in USD", methods: onlyPawapayMethods, capability: usdCapability(),
 			currency: "USD", phone: "263771234567", wantOffered: []string{"mobile_money"}},
-		{name: "Kenyan number in KES", methods: withCard, capability: usdCapability(),
+		{name: "Kenyan number in KES", methods: pawapayAndCardMethods, capability: usdCapability(),
 			currency: "KES", phone: "254712345678", wantOffered: []string{"mobile_money", "card"}},
-		{name: "no locality in USD, a locality collects USD", methods: onlyPawapay, capability: usdCapability(),
-			currency: "USD", wantOffered: []string{"mobile_money"}},
-		{name: "no locality in USD, no locality collects USD", methods: onlyPawapay, capability: sandboxCapability(),
-			currency: "USD", wantOffered: nil},
-		{name: "traveler fallback re-opens a static rail for a US number in KES", methods: withStaticMpesa,
-			capability: sandboxCapability(), currency: "KES", phone: "14155550100", wantOffered: []string{"mpesa"}},
+		{name: "typed Kenyan number with a Congolese contact in USD: offered, but not to charge the Kenyan number",
+			methods: onlyPawapayMethods, capability: usdCapability(), currency: "USD",
+			phone: "254712345678", phones: []string{"243812345678"},
+			wantOffered: []string{"mobile_money"}, payRefused: []string{"mobile_money"}},
+		{name: "number typed without its country code in USD", methods: pawapayAndCardMethods,
+			capability: usdCapability(), currency: "USD", phone: "0812345678", country: "CD",
+			wantOffered: []string{"card"}},
+		{name: "no locality in USD, a locality collects USD", methods: onlyPawapayMethods,
+			capability: usdCapability(), currency: "USD", wantOffered: []string{"mobile_money"}},
+		{name: "no locality in USD, no locality collects USD", methods: onlyPawapayMethods,
+			capability: sandboxCapability(), currency: "USD"},
+		{name: "traveler fallback re-opens a static rail for a US number in KES",
+			methods: pawapayAndStaticMpesaMethods, capability: sandboxCapability(), currency: "KES",
+			phone: "14155550100", wantOffered: []string{"mpesa"}},
 		{name: "traveler fallback never re-opens the capability rail for a US number in USD",
-			methods: withStaticMpesa, capability: usdCapability(), currency: "USD", phone: "14155550100",
-			wantOffered: nil},
+			methods: pawapayAndStaticMpesaMethods, capability: usdCapability(), currency: "USD",
+			phone: "14155550100"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reg, err := business.BuildMethodRegistry("", tt.methods)
-			require.NoError(t, err)
-			reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
-				return tt.capability, nil
-			})
-			filter := business.MethodFilter{Currency: tt.currency, Phone: tt.phone, Country: tt.country}
+			reg := usdRegistry(t, tt.methods, tt.capability)
+			filter := business.MethodFilter{Currency: tt.currency, Phone: tt.phone, Phones: tt.phones, Country: tt.country}
 
 			res := reg.Resolve(filter)
 
-			if tt.wantOffered == nil {
-				assert.Empty(t, res.Available)
-			} else {
-				assert.Equal(t, tt.wantOffered, methodKeys(res.Available))
+			assert.Equal(t, tt.wantOffered, nilIfEmpty(methodKeys(res.Available)))
+			for _, m := range reg.Methods {
+				_, err := reg.MethodForPay(filter, m.Key)
+				switch {
+				case containsKey(tt.payRefused, m.Key):
+					require.ErrorIs(t, err, business.ErrMethodPhoneUnsupported, m.Key)
+				case containsKey(tt.wantOffered, m.Key):
+					require.NoError(t, err, m.Key)
+				default:
+					require.Error(t, err, "Pay must refuse %s where the page does not offer it", m.Key)
+				}
 			}
-			_, err = reg.MethodForPay(filter, "mobile_money")
-			if containsKey(tt.wantOffered, "mobile_money") {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err, "Pay must refuse pawaPay where the page does not offer it")
+		})
+	}
+}
+
+func nilIfEmpty(keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys
+}
+
+// TestResolve_PayerNumbersWidenARestrictionOnlyWithACollectibleRail: the
+// payer's own numbers add a phone rail to a card-only session only when
+// the rail can charge one of them in the session currency.
+func TestResolve_PayerNumbersWidenARestrictionOnlyWithACollectibleRail(t *testing.T) {
+	tests := []struct {
+		name        string
+		phones      []string
+		partition   []string
+		wantOffered []string
+		wantReason  string
+	}{
+		{name: "Kenyan contact in USD does not widen: the allowlists stay disjoint",
+			phones: []string{"254712345678"}, partition: []string{"mobile_money"}, wantReason: "allowlists_disjoint"},
+		{name: "Congolese contact in USD widens the card-only session",
+			phones: []string{"243812345678"}, wantOffered: []string{"mobile_money", "card"}},
+		{name: "Kenyan contact in USD keeps the card-only session",
+			phones: []string{"254712345678"}, wantOffered: []string{"card"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := usdRegistry(t, pawapayAndCardMethods, usdCapability())
+
+			res := reg.Resolve(business.MethodFilter{
+				Currency: "USD", Phones: tt.phones, SessionRestriction: []string{"card"}, PartitionAllowlist: tt.partition,
+			})
+
+			assert.Equal(t, tt.wantOffered, nilIfEmpty(methodKeys(res.Available)))
+			if tt.wantReason != "" {
+				assert.Equal(t, tt.wantReason, res.Reason)
 			}
 		})
 	}

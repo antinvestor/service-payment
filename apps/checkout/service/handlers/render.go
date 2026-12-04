@@ -405,6 +405,7 @@ var translations = map[string]map[string]string{
 		"contact_required":           "Select a contact from your profile",
 		"contact_not_on_profile":     "That contact is not on your profile",
 		"method_not_allowed_contact": "That payment method is not available for this contact. Email pays by card; phone can use mobile money or card.",
+		"number_unsupported":         "This payment method cannot charge that number in this currency. Enter the number with its country code, for example 254712345678, or choose another method.",
 		// Approve on your phone (a phone approval prompt)
 		"approve_title":                "Approve on your phone",
 		"approve_to":                   "to",
@@ -565,6 +566,7 @@ var translations = map[string]map[string]string{
 		"contact_required":             "Sélectionnez un contact de votre profil",
 		"contact_not_on_profile":       "Ce contact n’est pas sur votre profil",
 		"method_not_allowed_contact":   "Ce moyen de paiement n’est pas disponible pour ce contact. L’e-mail paie par carte ; le téléphone accepte mobile money ou carte.",
+		"number_unsupported":           "Ce moyen de paiement ne peut pas débiter ce numéro dans cette devise. Saisissez le numéro avec l’indicatif du pays, par exemple 237612345678, ou choisissez un autre moyen.",
 		"approve_title":                "Validez sur votre téléphone",
 		"approve_to":                   "à",
 		"approve_paying":               "Validation de",

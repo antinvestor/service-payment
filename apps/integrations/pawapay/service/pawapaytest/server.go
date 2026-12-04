@@ -90,6 +90,8 @@ type Server struct {
 	// DepositRequests are every deposit initiation body received.
 	DepositRequests []map[string]any
 	Calls           []string
+
+	statements statementState
 }
 
 // New starts a fake pawaPay API for the test with DefaultConfiguration.
@@ -323,6 +325,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	call := r.Method + " " + r.URL.Path
 	s.Calls = append(s.Calls, call)
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, statementFilePath) {
+		s.serveStatementFile(w, r.URL.Path)
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+APIToken {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"failureReason": map[string]string{"failureCode": "AUTHENTICATION_ERROR"},
@@ -376,6 +382,10 @@ func (s *Server) route(r *http.Request, body []byte) (int, any) {
 			return http.StatusOK, client.RefundStatusResult{Status: client.SearchStatusFound, Data: rf}
 		}
 		return http.StatusOK, client.RefundStatusResult{Status: client.SearchStatusNotFound}
+	case r.Method == http.MethodPost && path == "/v2/statements":
+		return s.createStatement(body)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v2/statements/"):
+		return s.getStatement(strings.TrimPrefix(path, "/v2/statements/"))
 	case r.Method == http.MethodPost && path == "/v2/payouts":
 		return s.initiatePayout(body)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v2/payouts/"):

@@ -69,6 +69,54 @@ The confirm page polls `GET /c/{ref}/status`:
 | `payment_instruction`, `bank_transfer` | text and account details to show |
 | `failure_kind`, `failure_title`, `failure_reason` | the portable `failure_code` mapped to payer copy (`business/failure.go`) |
 | `expires_in` | seconds until the session expires |
+| `prompt` | a phone approval prompt (below); absent for any other step |
+
+### Approve on your phone
+
+When the latest attempt sent an approval prompt to the payer's phone (STK
+push, USSD push, requestToPay — any push route, whichever provider), the
+status carries a `prompt` object and the page shows the phone view: the
+operator and masked number, the amount, the steps (check your phone, enter
+your PIN, done), a countdown ring and, after 20 s, help with a prompt that
+did not arrive.
+
+| `prompt` field | Meaning |
+|---|---|
+| `kind` | `phone` |
+| `stage` | `sent` (first 5 s), `waiting` (handset window open), `confirming` (window closed, the operator's answer may still arrive), `expired` (over; a new prompt may be sent) |
+| `operator` | payer-facing operator name: the status extra `network_name`, else a known operator code in `network` (`MTN_MOMO_UGA` → MTN MoMo), else the method's name unless it is the generic "Mobile Money" |
+| `to` | the masked number the prompt went to (`+254 7•• ••678`); the number itself is never stored |
+| `window`, `expires_in`, `expires_at` | the handset window (s), the time left in it (s) and when it closes (RFC 3339) |
+| `help_in` | seconds before the help is shown |
+| `resend_in`, `resend_available`, `can_resend` | seconds before a new prompt may be sent; whether it can reach the same number (a profile contact, or a guest's number remembered on their device — a one-off number is not kept); whether it may be sent now |
+| `attempts_left` | whether the session takes another attempt |
+| `fallback` | the provider's other way to pay (status extra `payment_fallback`, e.g. a paybill); shown in the help |
+
+The handset window per route is `collection.PromptWindow` (`pkg/collection/prompt_window.go`;
+90 s when a route names none). A prompt stays *live* — no other attempt may
+start — for its window plus 30 s for the operator's answer, never longer than
+`CHECKOUT_PROMPT_TIMEOUT_SECONDS`.
+
+- **Send the prompt again** posts to `POST /c/{ref}/resend`: a pay attempt
+  with the same method and number and every guard of `Pay` — the previous
+  prompt is settled first (a late success completes the session), a prompt
+  that may still be approved is never doubled, the attempt cap and cooldown
+  hold. The page only offers it once `can_resend` is true.
+- **Use another number** / **Pay another way** open the pay page
+  (`/c/{ref}?another=number|method`) once the prompt is over, with another
+  phone contact (else a one-off number) or a card preselected.
+- A failed prompt (declined, not approved, timed out, ...) shows the same
+  phone with its outcome, the mapped copy (`business/failure.go`, with
+  phone wording where a card's would be wrong) and the same three actions.
+- Success is shown only when the server reports `completed`; the phone
+  settles on a tick, then the receipt page loads.
+- Polling backs off to 4 s while a prompt is open (10 s otherwise), pauses in
+  a hidden tab and resumes on return; the countdown resumes after a reload
+  from server time. Offline and reconnecting are reported. Without
+  JavaScript the page renders the same state and refreshes every 6 s.
+- Status changes are announced once each (`aria-live`), the title takes
+  focus when the prompt expires, and `prefers-reduced-motion` gives a still
+  picture.
 
 Adding a provider whose JS runs on the page: add its adapter file and its
 origins to `providerCSP` (`handlers/security.go`). Nothing else changes.
@@ -101,7 +149,13 @@ for provider field libraries that style the elements they inject, and
 - `make checkout-browser-test` — Chromium against the real handlers over a
   scripted payment service (`TestBrowserPreview`): double tap sends one
   payment, polling to success, provider-unavailable, lost connection,
-  resume after reload, reduced motion; screenshots of every state at 390 px
-  and 1280 px, light and dark (`SCREENSHOT_DIR`).
+  resume after reload, reduced motion; approve on your phone (help after
+  20 s announced once, countdown to confirming, expired prompt sent again to
+  success, declined with the ways forward, countdown resumed after reload,
+  operator from a network code, a still phone with reduced motion);
+  screenshots of every state at 390 px and 1280 px, light and dark
+  (`SCREENSHOT_DIR`). Seeded sessions take `?reset` to restart their clock.
+
+![Approve on your phone](screenshots/approve-help-phone-light.png)
 
 ![Pay](screenshots/pay-phone-light.png)

@@ -182,7 +182,7 @@ func TestPageStates_RenderTheirScreens(t *testing.T) {
 		{"/c/st-pending?cancelled=1", "pay", 200, []string{"banner info", "Payment cancelled"}, nil},
 		{"/c/st-processing", "confirm", 200, []string{`data-poll="/c/st-processing/status"`, `id="auth-otp" class="step auth-step"`, `id="step-waiting"`}, []string{`id="auth-otp" class="step auth-step hidden"`}},
 		{"/c/st-otp-nojs", "confirm", 200, []string{`id="auth-otp"`}, []string{`http-equiv="refresh"`}},
-		{"/c/st-failed", "pay", 200, []string{"Payment failed", "not enough balance", `role="alert"`}, nil},
+		{"/c/st-failed", "pay", 200, []string{"Not enough balance", "not enough balance", `role="alert"`}, nil},
 		{"/c/st-done", "done", 200, []string{"Payment successful", "INV-2041", "KES 1,500", "Receipt"}, nil},
 		{"/c/st-expired", "gone", 200, []string{"This link has expired"}, []string{"1,500"}},
 		{"/c/st-missing", "gone", 404, []string{"Payment link not found"}, nil},

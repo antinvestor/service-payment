@@ -83,6 +83,17 @@ func (f *fakeSessionRepo) Update(
 	return 1, nil
 }
 
+// ClaimAttempt is the compare-and-set on the stored attempt count.
+func (f *fakeSessionRepo) ClaimAttempt(_ context.Context, ref string, readAttempts int, at time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != readAttempts {
+		return false, nil
+	}
+	s.Attempts = readAttempts + 1
+	s.LastAttemptAt = &at
+	return true, nil
+}
+
 func (f *fakeSessionRepo) GetByRef(_ context.Context, ref string) (*models.CheckoutSession, error) {
 	if f.getRefErr != nil {
 		return nil, f.getRefErr

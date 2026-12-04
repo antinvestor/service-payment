@@ -211,6 +211,7 @@
   // ---------------------------------------------------------------------
 
   var steps = {
+    approve: 'step-approve',
     waiting: 'step-waiting',
     bank: 'bank-transfer',
     provider: 'provider-card',
@@ -311,16 +312,28 @@
     announce(t('auth_title'));
   }
 
+  // An outcome: the phone view plays it before the page moves on to the
+  // receipt or the failure (only ever on the server's word).
+  function settle(kind, text) {
+    if (approve && currentStep === 'approve') {
+      poller.stop();
+      approve.finish(kind);
+      setTimeout(reloadPage, reducedMotion() ? 0 : (kind === 'success' ? 1400 : 900));
+      return;
+    }
+    announce(text);
+    reloadPage();
+  }
+
   function apply(data) {
     if (!data || !data.status) return;
     if (data.status === 'completed') {
-      announce(t('announce_completed'));
-      reloadPage();
+      settle('success', t('announce_completed'));
       return;
     }
     if (data.status !== 'processing') {
-      if (data.status === 'failed') announce(t('announce_failed'));
-      reloadPage();
+      if (data.status === 'failed') settle('failed', t('announce_failed'));
+      else reloadPage();
       return;
     }
     if (typeof data.expires_in === 'number') poller.expiresIn(data.expires_in);
@@ -337,14 +350,182 @@
       return;
     }
     if (currentStep === 'provider' || currentStep === 'auth') return;
+    if (data.prompt && approve && !bank) {
+      approve.sync(data.prompt);
+      showStep('approve');
+      return;
+    }
     showStep(bank ? 'bank' : 'waiting');
+  }
+
+  function reducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function clock(sec) {
+    sec = Math.max(0, Math.ceil(sec));
+    return Math.floor(sec / 60) + ':' + ('0' + sec % 60).slice(-2);
+  }
+
+  // ---------------------------------------------------------------------
+  // Approve on your phone: the countdown, the steps, help and the ways
+  // forward, from the status contract's prompt object. The server decides
+  // every transition that matters (outcome, resend); the clock here only
+  // keeps the picture moving between polls.
+  // ---------------------------------------------------------------------
+
+  var approve = (function () {
+    var root = $('step-approve') || doc.querySelector('.attempt');
+    if (!root) return null;
+    var view = root.id === 'step-approve';
+    var p = config.prompt || {};
+    var deadline = 0, resendAt = 0, helpAt = 0, timer = 0, stage = root.dataset.stage || '';
+    var helpShown = !!($('approve-help') && !$('approve-help').classList.contains('hidden'));
+    var asked = false;
+    var links = [$('other-number'), $('other-method')];
+
+    links.forEach(function (a) {
+      if (a) a.addEventListener('click', function (ev) { if (a.getAttribute('aria-disabled') === 'true') ev.preventDefault(); });
+    });
+
+    function opText(key) {
+      return p.operator ? t(key).replace('{op}', p.operator) : t(key + '_any');
+    }
+    function text(id, value) {
+      var el = $(id);
+      if (el && value && el.textContent !== value) el.textContent = value;
+    }
+    function steps(n, all) {
+      Array.prototype.forEach.call(root.querySelectorAll('.approve-steps li'), function (li, i) {
+        var done = all || i + 1 < n;
+        li.classList.toggle('is-done', done);
+        li.classList.toggle('is-current', !all && i + 1 === n);
+        if (!all && i + 1 === n) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+      });
+    }
+
+    var copy = {
+      sent: ['approve_title', 'prompt_status_sent', 'prompt_hint_waiting', 1],
+      waiting: ['approve_title', 'prompt_status_waiting', 'prompt_hint_waiting', 2],
+      confirming: ['prompt_title_confirming', 'prompt_status_confirming', 'prompt_hint_confirming', 3],
+      expired: ['prompt_title_expired', 'prompt_status_expired', 'prompt_hint_expired', 2],
+      success: ['prompt_title_success', 'prompt_status_success', '', 3],
+      failed: ['', '', '', 2]
+    };
+
+    function setStage(next, quiet) {
+      if (!view || next === stage || !copy[next]) return;
+      stage = next;
+      root.dataset.stage = next;
+      var c = copy[next];
+      var status = /_confirming$/.test(c[1]) ? opText(c[1]) : t(c[1]);
+      text('confirm-title', t(c[0]));
+      text('approve-status', status);
+      text('approve-hint', /_waiting$/.test(c[2]) ? opText(c[2]) : t(c[2]));
+      show($('approve-hint'), !!c[2]);
+      show($('timer-label'), next !== 'expired' && next !== 'success');
+      steps(c[3], next === 'success');
+      if (quiet) return;
+      // Announce what changed, not every second of it.
+      if (next !== 'sent') announce(status);
+      if (next === 'expired') {
+        showHelp(true);
+        var h = $('confirm-title');
+        if (h) h.focus({ preventScroll: true });
+      }
+    }
+
+    function showHelp(quiet) {
+      if (helpShown) return;
+      helpShown = true;
+      show($('approve-help'), true);
+      if (!quiet) announce(t('announce_help'));
+    }
+
+    function tick() {
+      clearTimeout(timer);
+      var now = Date.now();
+      if (view && stage !== 'success' && stage !== 'failed') {
+        var left = Math.max(0, (deadline - now) / 1000);
+        var win = p.window || 1;
+        // Between polls the clock moves the stage on; the next poll confirms.
+        if (stage === 'sent' && win - left >= 5) setStage('waiting');
+        if (left <= 0 && (stage === 'sent' || stage === 'waiting')) { setStage('confirming'); poller.now(); }
+        text('timer-num', left > 0 ? clock(left) : '\u00a0');
+        text('timer-label', left > 0 ? clock(left) + ' ' + t('timer_left') : t('timer_closed'));
+        var ring = $('ring-fill');
+        if (ring) ring.setAttribute('stroke-dashoffset', String(Math.round(100 - left * 100 / win)));
+        if (now >= helpAt) showHelp(false);
+      }
+      var wait = Math.max(0, (resendAt - now) / 1000);
+      var waitEl = $('resend-wait');
+      if (waitEl && p.attempts_left !== false) {
+        show(waitEl, wait > 0);
+        if (wait > 0) text('resend-wait', t(stage === 'failed' ? 'resend_soon' : 'resend_wait').replace('{time}', clock(wait)));
+      }
+      var btn = $('resend-btn');
+      if (btn) btn.disabled = wait > 0 || (view && !p.can_resend);
+      // While the prompt may still be approved, the page explains the wait
+      // instead of showing a button that cannot be used.
+      if (view) show($('resend-form'), !btn || !btn.disabled);
+      links.forEach(function (a) {
+        if (!a) return;
+        if (view && wait > 0) a.setAttribute('aria-disabled', 'true'); else a.removeAttribute('aria-disabled');
+      });
+      // The prompt is over by the clock: ask the server whether it agrees.
+      if (view && wait <= 0 && !p.can_resend && !asked && p.resend_available) { asked = true; poller.now(); }
+      if (!doc.hidden && stage !== 'success') timer = setTimeout(tick, 1000);
+    }
+
+    function sync(next, initial) {
+      var now = Date.now();
+      p = next || {};
+      if (p.can_resend) asked = false;
+      var d = now + (p.expires_in || 0) * 1000;
+      // Keep the ring steady: only jump for a real correction.
+      if (!deadline || Math.abs(d - deadline) > 1500) deadline = d;
+      resendAt = now + (p.resend_in || 0) * 1000;
+      helpAt = now + (p.help_in || 0) * 1000;
+      if (p.operator) text('approve-op', p.operator);
+      // A poll rounded a second behind the clock must not reopen a closed window.
+      var back = stage === 'confirming' && (p.stage === 'sent' || p.stage === 'waiting') && now >= deadline;
+      if (!back) setStage(p.stage, initial);
+      tick();
+    }
+
+    doc.addEventListener('visibilitychange', function () { if (!doc.hidden) tick(); });
+
+    return {
+      start: function () { sync(p, true); },
+      sync: function (next) { sync(next, false); },
+      finish: function (kind) {
+        setStage(kind);
+        clearTimeout(timer);
+        if (kind === 'success') {
+          var ring = $('ring-fill');
+          if (ring) ring.setAttribute('stroke-dashoffset', '0');
+          text('timer-num', '\u2713');
+        }
+      }
+    };
+  }());
+
+  // Connection banner: offline (the device says so) or reconnecting.
+  function netBanner(on, offline) {
+    var el = $('net-status');
+    if (!el) return;
+    if (on) {
+      var txt = el.querySelector('.banner-text');
+      if (txt) txt.textContent = t(offline ? 'offline' : 'reconnecting');
+    }
+    show(el, on);
   }
 
   // One poller per page: exponential backoff while nothing changes, faster
   // retries after a change, paused while the tab is hidden.
   var poller = (function () {
     var url = body && body.dataset.poll;
-    var MIN = 1500, MAX = 10000, ERR_MAX = 20000, SLOW_AFTER = 120000;
+    var MIN = 1500, MAX = 10000, PROMPT_MAX = 4000, ERR_MAX = 20000, SLOW_AFTER = 120000;
     var delay = MIN, failures = 0, timer = 0, inflight = false, stopped = !url;
     var last = '', started = Date.now(), expiryTimer = 0;
 
@@ -370,10 +551,16 @@
           inflight = false;
           if (!data) return;
           failures = 0;
-          show($('net-status'), false);
-          // expires_in ticks down on every poll: it is not a change.
-          var sig = JSON.stringify(Object.assign({}, data, { expires_in: 0 }));
-          delay = sig === last ? Math.min(MAX, Math.round(delay * 1.4)) : MIN;
+          netBanner(false);
+          // Countdowns tick down on every poll: they are not a change.
+          var pr = data.prompt;
+          var sig = JSON.stringify(Object.assign({}, data, {
+            expires_in: 0,
+            prompt: pr ? [pr.stage, pr.can_resend, pr.operator] : 0
+          }));
+          // A phone prompt is answered in seconds: poll it more closely.
+          var cap = pr && pr.stage !== 'expired' ? PROMPT_MAX : MAX;
+          delay = sig === last ? Math.min(cap, Math.round(delay * 1.4)) : MIN;
           last = sig;
           apply(data);
           show($('slow-note'), currentStep === 'waiting' && Date.now() - started > SLOW_AFTER);
@@ -383,7 +570,7 @@
           clearTimeout(abort);
           inflight = false;
           failures++;
-          if (failures >= 2) show($('net-status'), true);
+          if (failures >= 2) netBanner(true, navigator.onLine === false);
           schedule(Math.min(ERR_MAX, MIN * Math.pow(2, failures)));
         });
     }
@@ -391,7 +578,9 @@
     doc.addEventListener('visibilitychange', function () {
       if (doc.hidden) { clearTimeout(timer); } else { delay = MIN; schedule(0); }
     });
-    window.addEventListener('online', function () { failures = 0; delay = MIN; schedule(0); });
+    window.addEventListener('online', function () { netBanner(false); failures = 0; delay = MIN; schedule(0); });
+    window.addEventListener('offline', function () { netBanner(true, true); });
+    if (url && navigator.onLine === false) netBanner(true, true);
 
     return {
       start: function () { if (!stopped) schedule(0); },
@@ -409,6 +598,7 @@
     currentStep = initialStep();
     poller.start();
   }
+  if (approve) approve.start();
 
   // ---------------------------------------------------------------------
   // Pay page: contacts, methods, submit

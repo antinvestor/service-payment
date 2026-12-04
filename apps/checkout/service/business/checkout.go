@@ -1013,10 +1013,25 @@ func (b *CheckoutBusiness) Pay(
 	b.obs.RecordPayAttempt(ctx, in.MethodKey, session.AmountOption == models.AmountOptionVariable)
 
 	// Record attempt BEFORE calling provider so that even a rejected prompt counts
-	// toward cooldown and max-attempts throttling.
+	// toward cooldown and max-attempts throttling. The claim is atomic: of
+	// two concurrent attempts (a double tap, two tabs) only one sends.
 	now := b.now()
-	session.Attempts++
+	readAttempts := session.Attempts
+	claimed, claimErr := b.sessionRepo.ClaimAttempt(ctx, session.Ref, readAttempts, now)
+	if claimErr != nil {
+		err = fmt.Errorf("claim attempt: %w", claimErr)
+		return nil, err
+	}
+	if !claimed {
+		b.obs.RecordPayFailure(ctx, "payment_in_progress")
+		err = ErrPaymentInProgress
+		return nil, err
+	}
+	session.Attempts = readAttempts + 1
 	session.LastAttemptAt = &now
+	// What the waiting page shows describes the prompt actually sent: if the
+	// send fails, the previous prompt's view stays.
+	previous := promptMetadata(session.Metadata)
 
 	// Store internal keys for clue write-back (preferred payment contacts).
 	if session.Metadata == nil {
@@ -1037,6 +1052,12 @@ func (b *CheckoutBusiness) Pay(
 		}
 	}
 	session.Metadata[MetaPaidMethodType] = method.ResolvedMethodType()
+	// The number the prompt goes to, masked, for the waiting page.
+	if msisdn != "" && !IsCardMethod(method) {
+		session.Metadata[metaPromptTo] = MaskPhone(msisdn)
+	} else {
+		delete(session.Metadata, metaPromptTo)
+	}
 	// The phone contact this attempt pays from (billing renews a mobile
 	// money subscription on it); a card or guest attempt has none.
 	if resolved.Kind == contactKindPhone && contactID != "" {
@@ -1078,6 +1099,10 @@ func (b *CheckoutBusiness) Pay(
 	promptID, promptErr := b.sendPrompt(ctx, session, method, msisdn, in)
 	if promptErr != nil {
 		b.obs.RecordPayFailure(ctx, "prompt_error")
+		restorePromptMetadata(session, previous)
+		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
+			util.Log(ctx).WithError(updateErr).Warn("could not restore the previous prompt's view")
+		}
 		err = promptErr
 		return nil, err
 	}
@@ -1093,12 +1118,21 @@ func (b *CheckoutBusiness) Pay(
 
 	session.PromptID = promptID
 	recordPromptID(session, promptID)
+	session.Metadata[metaPromptSentAt] = now.UTC().Format(time.RFC3339Nano)
 	delete(session.Metadata, MetaFailureCode)
 	// The previous prompt's provider checkout is not this prompt's.
 	delete(session.Metadata, "_client_secret")
 	delete(session.Metadata, "_client_options")
 	delete(session.Metadata, "_provider")
 	delete(session.Metadata, metaProviderSubmitted)
+	// Nor are its next step, instructions, account details or operator.
+	for _, k := range []string{
+		"_redirect_url", MetaRedirectKind, "_next_action", "_payment_instruction",
+		"_bank_name", "_bank_account_number", "_bank_account_name", "_payment_reference", "_payment_expires_at",
+		metaNetwork, metaNetworkName, metaPaymentFallback,
+	} {
+		delete(session.Metadata, k)
+	}
 	session.Status = models.SessionStatusProcessing
 
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
@@ -1776,17 +1810,13 @@ func (b *CheckoutBusiness) failSession(
 	return session, nil
 }
 
-// promptStillLive reports whether the session's current prompt was sent less
-// than the configured prompt timeout ago.
+// promptStillLive reports whether the session's current prompt may still be
+// approved (promptLiveWindow).
 func (b *CheckoutBusiness) promptStillLive(session *models.CheckoutSession) bool {
 	if session.LastAttemptAt == nil {
 		return false
 	}
-	timeout := defaultPromptTimeout
-	if b.cfg != nil && b.cfg.PromptTimeoutSeconds > 0 {
-		timeout = time.Duration(b.cfg.PromptTimeoutSeconds) * time.Second
-	}
-	return b.now().Before(session.LastAttemptAt.Add(timeout))
+	return b.now().Before(session.LastAttemptAt.Add(b.promptLiveWindow(session)))
 }
 
 // sessionTenancy names the session's tenancy on calls to the payment service
@@ -2050,6 +2080,9 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		{collection.ExtraBankAccountName, "_bank_account_name"},
 		{collection.ExtraPaymentReference, "_payment_reference"},
 		{collection.ExtraPaymentExpiresAt, "_payment_expires_at"},
+		{collection.ExtraNetwork, metaNetwork},
+		{collection.ExtraNetworkName, metaNetworkName},
+		{collection.ExtraPaymentFallback, metaPaymentFallback},
 	} {
 		if f, ok := extras.GetFields()[k.from]; ok {
 			if submitted && (k.to == "_client_secret" || k.to == "_client_options") {

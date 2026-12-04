@@ -45,6 +45,12 @@ func toConnectError(err error) error {
 	if errors.Is(err, business.ErrAlreadyExists) {
 		return connect.NewError(connect.CodeAlreadyExists, err.Error()).WithCause(err)
 	}
+	if errors.Is(err, business.ErrValueInvalid) {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	}
+	if errors.Is(err, business.ErrCatalogVersionAlreadyPublished) {
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	}
 
 	var appErr apperrors.ApplicationError
 	if !errors.As(err, &appErr) {

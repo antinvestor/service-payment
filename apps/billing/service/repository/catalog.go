@@ -57,6 +57,9 @@ func (r *catalogVersionRepository) GetEffectiveByCatalogID(
 	if catalogID == "" {
 		return nil, apperrors.ErrUnspecifiedID
 	}
+	// effective_at and retired_at are timestamp without time zone, written
+	// in UTC.
+	at = at.UTC()
 
 	var cv models.CatalogVersion
 	result := r.Pool().DB(ctx, true).

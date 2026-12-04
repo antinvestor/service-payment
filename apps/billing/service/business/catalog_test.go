@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/handlers"
@@ -34,7 +36,8 @@ import (
 )
 
 // CatalogSuite checks that the catalog RPCs answer a client's mistake with
-// a client error code, never Internal.
+// a client error code, never Internal, and that creates and publish are
+// safe to retry.
 type CatalogSuite struct {
 	billingTests.BaseTestSuite
 }
@@ -48,12 +51,13 @@ func newCatalogServer(resources *billingTests.ServiceResources) billingv1connect
 		nil, resources.CatalogVersionRepo, nil, nil, nil, nil)
 }
 
-// catalogFixture is one catalog version with a plan and a component, made
-// through the RPCs.
+// catalogFixture is one catalog version with a plan, a component and a
+// tier, made through the RPCs, with the requests that made them.
 type catalogFixture struct {
-	catalogVersionID string
-	planID           string
-	componentID      string
+	cv   *billingv1.CreateCatalogVersionRequest
+	plan *billingv1.CreatePlanRequest
+	comp *billingv1.CreateComponentRequest
+	tier *billingv1.CreateTierRequest
 }
 
 func seedCatalogRPC(
@@ -63,43 +67,55 @@ func seedCatalogRPC(
 ) catalogFixture {
 	t.Helper()
 
-	cv, err := server.CreateCatalogVersion(ctx, &billingv1.CreateCatalogVersionRequest{
-		Id: util.IDString(), CatalogId: util.IDString(), Name: "catalog", Currency: "KES",
-	})
-	require.NoError(t, err)
-	plan, err := server.CreatePlan(ctx, &billingv1.CreatePlanRequest{
-		Id: util.IDString(), CatalogVersionId: cv.GetData().GetId(), Name: "Pro",
-	})
-	require.NoError(t, err)
-	comp, err := server.CreateComponent(ctx, &billingv1.CreateComponentRequest{
-		Id: util.IDString(), PlanId: plan.GetData().GetId(), Name: "Base", MetricKey: "base",
+	fx := catalogFixture{
+		cv: &billingv1.CreateCatalogVersionRequest{
+			Id: util.IDString(), CatalogId: util.IDString(), Name: "catalog", Currency: "KES",
+		},
+	}
+	fx.plan = &billingv1.CreatePlanRequest{
+		Id: util.IDString(), CatalogVersionId: fx.cv.GetId(), Name: "Pro", ExternalId: "pro",
+	}
+	fx.comp = &billingv1.CreateComponentRequest{
+		Id: util.IDString(), PlanId: fx.plan.GetId(), Name: "Base", MetricKey: "base",
 		PricingModel:    billingv1.PricingModel_FLAT,
 		AggregationType: billingv1.AggregationType_SUM,
-	})
-	require.NoError(t, err)
+		MinimumCharge:   kes(5, 0),
+	}
+	fx.tier = &billingv1.CreateTierRequest{
+		Id: util.IDString(), ComponentId: fx.comp.GetId(), LowerBound: kes(0, 0), UnitPrice: kes(1, 500_000_000),
+	}
 
-	return catalogFixture{
-		catalogVersionID: cv.GetData().GetId(),
-		planID:           plan.GetData().GetId(),
-		componentID:      comp.GetData().GetId(),
+	_, err := server.CreateCatalogVersion(ctx, fx.cv)
+	require.NoError(t, err)
+	_, err = server.CreatePlan(ctx, fx.plan)
+	require.NoError(t, err)
+	_, err = server.CreateComponent(ctx, fx.comp)
+	require.NoError(t, err)
+	_, err = server.CreateTier(ctx, fx.tier)
+	require.NoError(t, err)
+	return fx
+}
+
+// assertNoDatabaseText fails when an error message carries Postgres text.
+func assertNoDatabaseText(t *testing.T, err error) {
+	t.Helper()
+	msg := strings.ToLower(err.Error())
+	for _, leak := range []string{"sqlstate", "violates", "constraint", "fk_", "pq:", "duplicate key"} {
+		assert.NotContains(t, msg, leak, "database text must not reach the caller")
 	}
 }
 
-// TestCatalogCreates_ClientErrorCodes: a taken id answers AlreadyExists, a
-// missing required tier field InvalidArgument (naming the field), and an
-// unknown parent NotFound.
+// TestCatalogCreates_ClientErrorCodes: an id taken by a different row
+// answers AlreadyExists, a missing required tier field or a value too long
+// for its column InvalidArgument, and an unknown parent NotFound.
 func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
 		server := newCatalogServer(resources)
 		fx := seedCatalogRPC(t, ctx, server)
-
-		tier, err := server.CreateTier(ctx, &billingv1.CreateTierRequest{
-			Id: util.IDString(), ComponentId: fx.componentID, LowerBound: kes(0, 0), UnitPrice: kes(1, 0),
-		})
-		require.NoError(t, err)
-		tierID := tier.GetData().GetId()
+		missing := util.IDString()
+		tooLong := strings.Repeat("x", 51)
 
 		cases := []struct {
 			name    string
@@ -108,55 +124,54 @@ func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 			message string
 		}{
 			{
-				name: "duplicate catalog version id",
+				name: "catalog version id taken",
 				call: func() error {
-					_, err := server.CreateCatalogVersion(ctx, &billingv1.CreateCatalogVersionRequest{
-						Id: fx.catalogVersionID, CatalogId: util.IDString(), Name: "again", Currency: "KES",
-					})
+					req := proto.CloneOf(fx.cv)
+					req.Name = "another"
+					_, err := server.CreateCatalogVersion(ctx, req)
 					return err
 				},
 				code:    connect.CodeAlreadyExists,
-				message: "catalog version \"" + fx.catalogVersionID + "\" already exists",
+				message: `catalog version "` + fx.cv.GetId() + `" already exists with different attributes`,
 			},
 			{
-				name: "duplicate plan id",
+				name: "plan id taken",
 				call: func() error {
-					_, err := server.CreatePlan(ctx, &billingv1.CreatePlanRequest{
-						Id: fx.planID, CatalogVersionId: fx.catalogVersionID, Name: "again",
-					})
+					req := proto.CloneOf(fx.plan)
+					req.Description = "another"
+					_, err := server.CreatePlan(ctx, req)
 					return err
 				},
 				code:    connect.CodeAlreadyExists,
-				message: "plan \"" + fx.planID + "\" already exists",
+				message: `plan "` + fx.plan.GetId() + `" already exists with different attributes`,
 			},
 			{
-				name: "duplicate component id",
+				name: "component id taken",
 				call: func() error {
-					_, err := server.CreateComponent(ctx, &billingv1.CreateComponentRequest{
-						Id: fx.componentID, PlanId: fx.planID, Name: "again", MetricKey: "base",
-						PricingModel: billingv1.PricingModel_FLAT,
-					})
+					req := proto.CloneOf(fx.comp)
+					req.AggregationType = billingv1.AggregationType_MAX
+					_, err := server.CreateComponent(ctx, req)
 					return err
 				},
 				code:    connect.CodeAlreadyExists,
-				message: "component \"" + fx.componentID + "\" already exists",
+				message: `component "` + fx.comp.GetId() + `" already exists with different attributes`,
 			},
 			{
-				name: "duplicate tier id",
+				name: "tier id taken",
 				call: func() error {
-					_, err := server.CreateTier(ctx, &billingv1.CreateTierRequest{
-						Id: tierID, ComponentId: fx.componentID, LowerBound: kes(0, 0), UnitPrice: kes(1, 0),
-					})
+					req := proto.CloneOf(fx.tier)
+					req.UnitPrice = kes(2, 0)
+					_, err := server.CreateTier(ctx, req)
 					return err
 				},
 				code:    connect.CodeAlreadyExists,
-				message: "tier \"" + tierID + "\" already exists",
+				message: `tier "` + fx.tier.GetId() + `" already exists with different attributes`,
 			},
 			{
 				name: "tier without lower_bound",
 				call: func() error {
 					_, err := server.CreateTier(ctx, &billingv1.CreateTierRequest{
-						ComponentId: fx.componentID, UnitPrice: kes(1, 0),
+						ComponentId: fx.comp.GetId(), UnitPrice: kes(1, 0),
 					})
 					return err
 				},
@@ -167,7 +182,7 @@ func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 				name: "tier without unit_price",
 				call: func() error {
 					_, err := server.CreateTier(ctx, &billingv1.CreateTierRequest{
-						ComponentId: fx.componentID, LowerBound: kes(0, 0),
+						ComponentId: fx.comp.GetId(), LowerBound: kes(0, 0),
 					})
 					return err
 				},
@@ -175,10 +190,32 @@ func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 				message: "tier unit_price is required",
 			},
 			{
+				name: "catalog version id too long",
+				call: func() error {
+					req := proto.CloneOf(fx.cv)
+					req.Id = tooLong
+					_, err := server.CreateCatalogVersion(ctx, req)
+					return err
+				},
+				code:    connect.CodeInvalidArgument,
+				message: "catalog version: a value is too long or malformed",
+			},
+			{
+				name: "tier id too long",
+				call: func() error {
+					req := proto.CloneOf(fx.tier)
+					req.Id = tooLong
+					_, err := server.CreateTier(ctx, req)
+					return err
+				},
+				code:    connect.CodeInvalidArgument,
+				message: "tier: a value is too long or malformed",
+			},
+			{
 				name: "plan of an unknown catalog version",
 				call: func() error {
 					_, err := server.CreatePlan(ctx, &billingv1.CreatePlanRequest{
-						CatalogVersionId: util.IDString(), Name: "orphan",
+						CatalogVersionId: missing, Name: "orphan",
 					})
 					return err
 				},
@@ -189,24 +226,24 @@ func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 				name: "component of an unknown plan",
 				call: func() error {
 					_, err := server.CreateComponent(ctx, &billingv1.CreateComponentRequest{
-						PlanId: util.IDString(), Name: "orphan", MetricKey: "base",
-						PricingModel: billingv1.PricingModel_FLAT,
+						PlanId: missing, Name: "orphan", MetricKey: "base",
+						PricingModel: billingv1.PricingModel_FLAT, AggregationType: billingv1.AggregationType_SUM,
 					})
 					return err
 				},
 				code:    connect.CodeNotFound,
-				message: "not found",
+				message: "Plan not found",
 			},
 			{
 				name: "tier of an unknown component",
 				call: func() error {
 					_, err := server.CreateTier(ctx, &billingv1.CreateTierRequest{
-						ComponentId: util.IDString(), LowerBound: kes(0, 0), UnitPrice: kes(1, 0),
+						ComponentId: missing, LowerBound: kes(0, 0), UnitPrice: kes(1, 0),
 					})
 					return err
 				},
 				code:    connect.CodeNotFound,
-				message: "not found",
+				message: "Component not found",
 			},
 		}
 
@@ -216,66 +253,172 @@ func (ts *CatalogSuite) TestCatalogCreates_ClientErrorCodes() {
 				require.Error(t, err)
 				assert.Equal(t, tc.code, connect.CodeOf(err), err.Error())
 				assert.Contains(t, err.Error(), tc.message)
-				assert.NotContains(t, err.Error(), "SQLSTATE", "database text must not reach the caller")
+				if tc.code == connect.CodeNotFound {
+					assert.Contains(t, err.Error(), missing, "the message names the missing parent")
+				}
+				assertNoDatabaseText(t, err)
+			})
+		}
+	})
+}
+
+// TestCatalogCreates_IdenticalRetryReturnsExisting: repeating a create
+// with the same id and attributes answers the existing row, so a client
+// can retry a create whose answer it lost.
+func (ts *CatalogSuite) TestCatalogCreates_IdenticalRetryReturnsExisting() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		server := newCatalogServer(resources)
+		fx := seedCatalogRPC(t, ctx, server)
+
+		cases := []struct {
+			name   string
+			wantID string
+			call   func() (string, error)
+		}{
+			{"catalog version", fx.cv.GetId(), func() (string, error) {
+				resp, err := server.CreateCatalogVersion(ctx, proto.CloneOf(fx.cv))
+				return resp.GetData().GetId(), err
+			}},
+			{"plan", fx.plan.GetId(), func() (string, error) {
+				resp, err := server.CreatePlan(ctx, proto.CloneOf(fx.plan))
+				return resp.GetData().GetId(), err
+			}},
+			{"component", fx.comp.GetId(), func() (string, error) {
+				resp, err := server.CreateComponent(ctx, proto.CloneOf(fx.comp))
+				return resp.GetData().GetId(), err
+			}},
+			{"tier", fx.tier.GetId(), func() (string, error) {
+				resp, err := server.CreateTier(ctx, proto.CloneOf(fx.tier))
+				return resp.GetData().GetId(), err
+			}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gotID, err := tc.call()
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantID, gotID)
 			})
 		}
 	})
 }
 
 // TestPublishCatalogVersion_EffectiveAt: an unset effective_at takes
-// effect on publish; a given one is kept; a missing id is the caller's
-// mistake.
+// effect on publish, a given one is kept (in any zone), publishing again
+// never moves it, and a missing id is the caller's mistake.
 func (ts *CatalogSuite) TestPublishCatalogVersion_EffectiveAt() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
 		server := newCatalogServer(resources)
 
-		later := time.Now().Add(72 * time.Hour).UTC().Truncate(time.Second)
+		nairobi := time.FixedZone("EAT", 3*60*60)
+		later := time.Now().Add(72 * time.Hour).In(nairobi).Truncate(time.Second)
+		earlier := time.Now().Add(-time.Hour).In(nairobi).Truncate(time.Second)
+		// soon is within the gap between UTC and the test zone's wall clock:
+		// it catches a lookup that compares local time to UTC columns.
+		soon := time.Now().Add(time.Hour).In(nairobi).Truncate(time.Second)
+		now := func(before, after time.Time) (time.Time, time.Duration) {
+			return before.Add(after.Sub(before) / 2), after.Sub(before)/2 + time.Second
+		}
+		fixed := func(at time.Time) func(_, _ time.Time) (time.Time, time.Duration) {
+			return func(_, _ time.Time) (time.Time, time.Duration) { return at, 0 }
+		}
+
 		cases := []struct {
-			name        string
-			effectiveAt *timestamppb.Timestamp
-			want        func(before, after time.Time) (time.Time, time.Duration)
+			name string
+			// noID publishes without an id.
+			noID bool
+			// publishes are the effective_at of each publish in order;
+			// every publish but the last must succeed.
+			publishes []*timestamppb.Timestamp
+			code      connect.Code
+			message   string
+			// want is the expected effective_at, from the bounds of the
+			// first publish.
+			want func(before, after time.Time) (time.Time, time.Duration)
+			// effectiveNow: the version is the catalog's effective one now.
+			effectiveNow bool
 		}{
-			{
-				name: "unset defaults to now",
-				want: func(before, after time.Time) (time.Time, time.Duration) {
-					return before.Add(after.Sub(before) / 2), after.Sub(before)/2 + time.Second
-				},
-			},
-			{
-				name:        "given is kept",
-				effectiveAt: timestamppb.New(later),
-				want: func(_, _ time.Time) (time.Time, time.Duration) {
-					return later, time.Second
-				},
-			},
+			{name: "unset defaults to now", publishes: []*timestamppb.Timestamp{nil},
+				want: now, effectiveNow: true},
+			{name: "given in another zone is kept", publishes: []*timestamppb.Timestamp{timestamppb.New(later)},
+				want: fixed(later)},
+			{name: "given an hour ahead is not effective yet", publishes: []*timestamppb.Timestamp{timestamppb.New(soon)},
+				want: fixed(soon)},
+			{name: "given in the past is effective now", publishes: []*timestamppb.Timestamp{timestamppb.New(earlier)},
+				want: fixed(earlier), effectiveNow: true},
+			{name: "republish without effective_at keeps it",
+				publishes: []*timestamppb.Timestamp{timestamppb.New(later), nil}, want: fixed(later)},
+			{name: "republish of a defaulted version keeps it",
+				publishes: []*timestamppb.Timestamp{nil, nil}, want: now, effectiveNow: true},
+			{name: "republish with the same effective_at keeps it",
+				publishes: []*timestamppb.Timestamp{timestamppb.New(later), timestamppb.New(later)}, want: fixed(later)},
+			{name: "republish with another effective_at is refused",
+				publishes: []*timestamppb.Timestamp{timestamppb.New(later), timestamppb.New(earlier)},
+				code:      connect.CodeFailedPrecondition, message: "already published with a different effective_at",
+				want: fixed(later)},
+			{name: "no id", noID: true, publishes: []*timestamppb.Timestamp{nil},
+				code: connect.CodeInvalidArgument, message: "catalog version ID is required"},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				fx := seedCatalogRPC(t, ctx, server)
+				id := fx.cv.GetId()
+				if tc.noID {
+					id = ""
+				}
 
-				before := time.Now()
-				resp, err := server.PublishCatalogVersion(ctx, &billingv1.PublishCatalogVersionRequest{
-					Id: fx.catalogVersionID, EffectiveAt: tc.effectiveAt,
-				})
-				after := time.Now()
-				require.NoError(t, err)
+				var before, after time.Time
+				var firstPublished *timestamppb.Timestamp
+				var err error
+				for i, effectiveAt := range tc.publishes {
+					if i == 0 {
+						before = time.Now()
+					}
+					var resp *billingv1.PublishCatalogVersionResponse
+					resp, err = server.PublishCatalogVersion(ctx, &billingv1.PublishCatalogVersionRequest{
+						Id: id, EffectiveAt: effectiveAt,
+					})
+					if i == 0 {
+						after = time.Now()
+						firstPublished = resp.GetData().GetPublishedAt()
+					}
+					if i < len(tc.publishes)-1 {
+						require.NoError(t, err, "publish %d", i)
+					}
+				}
+
+				if tc.code != 0 {
+					require.Error(t, err)
+					assert.Equal(t, tc.code, connect.CodeOf(err), err.Error())
+					assert.Contains(t, err.Error(), tc.message)
+				} else {
+					require.NoError(t, err)
+				}
+				if tc.want == nil {
+					return
+				}
 
 				want, delta := tc.want(before, after)
-				require.NotNil(t, resp.GetData().GetEffectiveAt())
-				assert.WithinDuration(t, want, resp.GetData().GetEffectiveAt().AsTime(), delta)
-				require.NotNil(t, resp.GetData().GetPublishedAt())
-
-				got, err := server.GetCatalogVersion(ctx, &billingv1.GetCatalogVersionRequest{Id: fx.catalogVersionID})
+				got, err := server.GetCatalogVersion(ctx, &billingv1.GetCatalogVersionRequest{Id: fx.cv.GetId()})
 				require.NoError(t, err)
+				require.NotNil(t, got.GetData().GetEffectiveAt())
 				assert.WithinDuration(t, want, got.GetData().GetEffectiveAt().AsTime(), delta)
+				assert.WithinDuration(t, firstPublished.AsTime(), got.GetData().GetPublishedAt().AsTime(),
+					time.Microsecond, "publishing again keeps published_at")
+
+				effective, err := resources.CatalogBusiness.GetEffectiveCatalog(ctx, fx.cv.GetCatalogId(), time.Now())
+				if tc.effectiveNow {
+					require.NoError(t, err)
+					assert.Equal(t, fx.cv.GetId(), effective.GetID())
+				} else {
+					require.Error(t, err, "a version effective later is not effective now")
+				}
 			})
 		}
-
-		_, err := server.PublishCatalogVersion(ctx, &billingv1.PublishCatalogVersionRequest{})
-		require.Error(t, err)
-		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 	})
 }

@@ -55,6 +55,9 @@ func TestToConnectError_Codes(t *testing.T) {
 		{"renewal charge in flight", apperrors.ErrInvoicePaymentInFlight, connect.CodeFailedPrecondition},
 		{"already exists", fmt.Errorf("catalog version %q %w", "cv1", business.ErrAlreadyExists), connect.CodeAlreadyExists},
 		{"tier field required", business.ErrTierUnitPriceRequired, connect.CodeInvalidArgument},
+		{"value invalid", fmt.Errorf("tier: a value is too long or malformed: %w", business.ErrValueInvalid), connect.CodeInvalidArgument},
+		{"already published", business.ErrCatalogVersionAlreadyPublished, connect.CodeFailedPrecondition},
+		{"system failure", apperrors.ErrSystemFailure, connect.CodeInternal},
 		{"plain error", errors.New("boom"), connect.CodeInternal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

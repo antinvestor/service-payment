@@ -14,13 +14,26 @@
 
 package business
 
-import "errors"
+import (
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pitabwire/frame/v3/data"
+	"gorm.io/gorm"
+)
 
 // Business validation errors.
 var (
 	// Catalog errors.
-	ErrCatalogIDRequired       = errors.New("catalog ID is required")
-	ErrCatalogVersionRequired  = errors.New("catalog version is required")
+	ErrCatalogIDRequired      = errors.New("catalog ID is required")
+	ErrCatalogVersionRequired = errors.New("catalog version is required")
+	// ErrCatalogVersionIDRequired: a call on one catalog version names none.
+	ErrCatalogVersionIDRequired = errors.New("catalog version ID is required")
+	// ErrCatalogVersionAlreadyPublished: a published version's effective
+	// time cannot be moved (that would reorder the catalog's versions).
+	ErrCatalogVersionAlreadyPublished = errors.New(
+		"catalog version is already published with a different effective_at")
 	ErrCatalogNameRequired     = errors.New("catalog name is required")
 	ErrCatalogCurrencyRequired = errors.New("catalog currency is required")
 	ErrPlanIDRequired          = errors.New("plan ID is required")
@@ -28,6 +41,15 @@ var (
 	ErrComponentIDRequired     = errors.New("component ID is required")
 	ErrComponentNameRequired   = errors.New("component name is required")
 	ErrMetricKeyRequired       = errors.New("metric key is required")
+	ErrTierLowerBoundRequired  = errors.New("tier lower_bound is required")
+	ErrTierUnitPriceRequired   = errors.New("tier unit_price is required")
+
+	// ErrAlreadyExists marks a create whose id (or other unique key) is
+	// already taken; handlers answer it with AlreadyExists.
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrValueInvalid marks a value the database cannot store (too long or
+	// malformed); handlers answer it with InvalidArgument.
+	ErrValueInvalid = errors.New("invalid value")
 
 	// Subscription errors.
 	ErrSubscriptionIDRequired       = errors.New("subscription ID is required")
@@ -74,3 +96,41 @@ var (
 	ErrPolarMirrorPlanRequired        = errors.New("plan ID is required for polar subscription mirror")
 	ErrPolarMirrorPolarStatusRequired = errors.New("polar status is required for polar subscription mirror")
 )
+
+// Postgres SQLSTATE codes billing reacts to.
+const (
+	pgUniqueViolation     = "23505"
+	pgForeignKeyViolation = "23503"
+	pgDataExceptionClass  = "22"
+)
+
+// isUniqueViolation reports whether err is a unique-constraint violation:
+// a Postgres 23505 (also matched in the text, for drivers that flatten the
+// error) or gorm's translated ErrDuplicatedKey.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	return data.ErrorIsDuplicateKey(err) || strings.Contains(err.Error(), "SQLSTATE "+pgUniqueViolation)
+}
+
+// isForeignKeyViolation reports whether err is a Postgres foreign-key
+// violation (23503): a row references a parent that does not exist.
+func isForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgForeignKeyViolation
+	}
+	return errors.Is(err, gorm.ErrForeignKeyViolated) || strings.Contains(err.Error(), "SQLSTATE "+pgForeignKeyViolation)
+}
+
+// isDataException reports whether err is a Postgres data exception
+// (SQLSTATE class 22): a value that does not fit its column, such as a
+// string longer than its varchar.
+func isDataException(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, pgDataExceptionClass)
+}

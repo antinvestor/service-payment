@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/antinvestor/billing/connectrpc/go/v2/v1/billingv1connect"
 	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
@@ -43,6 +44,15 @@ func toConnectError(err error) error {
 
 	if errors.Is(err, business.ErrSubscriptionCurrencyMismatch) {
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	}
+	if errors.Is(err, business.ErrAlreadyExists) {
+		return connect.NewError(connect.CodeAlreadyExists, err.Error()).WithCause(err)
+	}
+	if errors.Is(err, business.ErrValueInvalid) {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	}
+	if errors.Is(err, business.ErrCatalogVersionAlreadyPublished) {
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 	}
 
 	var appErr apperrors.ApplicationError
@@ -263,10 +273,11 @@ func (s *BillingServer) PublishCatalogVersion(
 	ctx context.Context,
 	req *billingv1.PublishCatalogVersionRequest,
 ) (*billingv1.PublishCatalogVersionResponse, error) {
-	if req.GetEffectiveAt() == nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "effective_at is required")
+	// effective_at is optional: unset, the version takes effect on publish.
+	var effectiveAt time.Time
+	if req.GetEffectiveAt() != nil {
+		effectiveAt = req.GetEffectiveAt().AsTime()
 	}
-	effectiveAt := req.GetEffectiveAt().AsTime()
 	cv, err := s.Catalog.PublishCatalogVersion(ctx, req.GetId(), effectiveAt)
 	if err != nil {
 		return nil, toConnectError(err)

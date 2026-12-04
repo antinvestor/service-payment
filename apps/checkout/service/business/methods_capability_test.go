@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,4 +186,34 @@ func TestResolve_TravelerFallbackKeepsCurrencyPairing(t *testing.T) {
 	assert.Empty(t, reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "233241234567"}).Available)
 	assert.Equal(t, "mobile_money",
 		reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "256771234567"}).Selected.Key)
+}
+
+// TestResolve_StaleCapabilityFailsClosed: once the integration has not
+// answered for CapabilityMaxAge, its method is offered nowhere (a market may
+// have closed meanwhile) until it answers again.
+func TestResolve_StaleCapabilityFailsClosed(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	reg, err := business.BuildMethodRegistry("fincra", capabilityMethods)
+	require.NoError(t, err)
+	reg.SetClock(func() time.Time { return now })
+	answer := func(context.Context, string) (*collection.Capability, error) { return sandboxCapability(), nil }
+	down := func(context.Context, string) (*collection.Capability, error) { return nil, errors.New("worker down") }
+	filter := business.MethodFilter{Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
+
+	reg.RefreshCapabilities(t.Context(), answer)
+	assert.Equal(t, "mobile_money", reg.Resolve(filter).Selected.Key)
+
+	now = now.Add(50 * time.Minute)
+	reg.RefreshCapabilities(t.Context(), down)
+	assert.Equal(t, "mobile_money", reg.Resolve(filter).Selected.Key, "a recent answer is still used")
+
+	now = now.Add(20 * time.Minute)
+	reg.RefreshCapabilities(t.Context(), down)
+	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(reg.Resolve(filter).Available),
+		"older than an hour: pawaPay is not offered")
+	_, err = reg.MethodForPay(filter, "mobile_money")
+	require.Error(t, err)
+
+	reg.RefreshCapabilities(t.Context(), answer)
+	assert.Equal(t, "mobile_money", reg.Resolve(filter).Selected.Key, "offered again once it answers")
 }

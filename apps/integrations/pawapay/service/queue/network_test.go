@@ -312,3 +312,82 @@ func TestPromptWorkerTransientAnswersAreRetried(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkersUseOnlyAllowedEnabledMarkets: deposits and payouts go only to
+// markets the account enables for that operation AND the owner allows.
+//
+//nolint:funlen // one table of markets
+func TestWorkersUseOnlyAllowedEnabledMarkets(t *testing.T) {
+	tests := []struct {
+		name         string
+		allowed      string
+		environment  string
+		payout       bool
+		phone        string
+		currency     string
+		units        int64
+		depositOnly  bool // the market enables deposits but not payouts
+		wantFailCode string
+	}{
+		{name: "allowed and enabled", allowed: "UGA,GHA,NGA", environment: "production",
+			phone: "256771234567", currency: "UGX", units: 37000},
+		{name: "enabled but not allowed", allowed: "UGA", environment: "production",
+			phone: "233241234567", currency: "GHS", units: 150, wantFailCode: "market_not_allowed"},
+		{name: "another operator of an allowed country", allowed: "GHA:GHS:VODAFONE_GHA", environment: "production",
+			phone: "233241234567", currency: "GHS", units: 150, wantFailCode: "market_not_allowed"},
+		{name: "allowed but not enabled", allowed: "NGA", environment: "production",
+			phone: "2348031234567", currency: "NGN", units: 15000, wantFailCode: "unsupported_network"},
+		{name: "unset in production collects nowhere", environment: "production",
+			phone: "256771234567", currency: "UGX", units: 37000, wantFailCode: "market_not_allowed"},
+		{name: "unset in the sandbox uses what is enabled", environment: "sandbox",
+			phone: "256771234567", currency: "UGX", units: 37000},
+		{name: "a payout where only deposits are enabled", allowed: "UGA", environment: "production",
+			payout: true, depositOnly: true, phone: "256771234567", currency: "UGX", units: 37000,
+			wantFailCode: "unsupported_network"},
+		{name: "a payout where payouts are enabled", allowed: "UGA", environment: "production",
+			payout: true, phone: "256771234567", currency: "UGX", units: 37000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := pawapaytest.New(t)
+			if tt.depositOnly {
+				for i := range fake.Conf.Countries {
+					for j := range fake.Conf.Countries[i].Providers {
+						for k := range fake.Conf.Countries[i].Providers[j].Currencies {
+							delete(fake.Conf.Countries[i].Providers[j].Currencies[k].OperationTypes, "PAYOUT")
+						}
+					}
+				}
+			}
+			resolver := credentials.NewResolver(nil, &config.PawapayConfig{
+				APIToken: pawapaytest.APIToken, Environment: tt.environment, BaseURL: fake.URL,
+				AllowedMarkets: tt.allowed,
+			})
+			ev := &fakeEvents{}
+			money := &commonv1.Money{CurrencyCode: tt.currency, Units: tt.units}
+			var err error
+			if tt.payout {
+				raw, marshalErr := proto.Marshal(&paymentv1.Payment{
+					Id: "payment-" + tt.name, Recipient: &commonv1.ContactLink{ContactId: tt.phone},
+					Amount: money, Outbound: true,
+				})
+				require.NoError(t, marshalErr)
+				err = queue.NewPaymentHandler(ev, client.NewClient(), resolver).Handle(t.Context(), nil, raw)
+			} else {
+				err = queue.NewPromptHandler(ev, client.NewClient(), resolver).Handle(t.Context(), nil,
+					promptSpec{source: tt.phone, currency: tt.currency, units: tt.units}.payload(t, "p-"+tt.name))
+			}
+
+			require.NoError(t, err)
+			require.Len(t, ev.emitted, 1)
+			extras := ev.emitted[0].GetExtras().AsMap()
+			if tt.wantFailCode != "" {
+				assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
+				assert.Equal(t, tt.wantFailCode, extras["failure_code"])
+				assert.Zero(t, fake.DepositCount(), "nothing is sent to pawaPay")
+				return
+			}
+			assert.Equal(t, commonv1.STATUS_IN_PROCESS, ev.emitted[0].GetStatus())
+		})
+	}
+}

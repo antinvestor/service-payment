@@ -120,7 +120,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	if digitsOnly(phoneNumber) == "" {
 		phoneNumber = prompt.GetRecipient().GetContactId()
 	}
-	mmo, err := h.networks.route(ctx, creds, operationDeposit, phoneNumber,
+	mmo, err := h.networks.route(ctx, creds, h.credsResolver.Markets(), operationDeposit, phoneNumber,
 		extraString(prompt.GetExtra(), "provider"), prompt.GetAmount())
 	if err != nil {
 		if collection.IsUncertain(err) {

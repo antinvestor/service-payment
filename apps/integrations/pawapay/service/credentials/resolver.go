@@ -29,6 +29,18 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 )
 
+// Markets is the deployment's market allow-list (PAWAPAY_ALLOWED_MARKETS),
+// the same for every credential connection. A list that does not parse
+// allows nothing.
+func (r *Resolver) Markets() client.Markets {
+	markets, err := client.ParseMarkets(r.cfg.AllowedMarkets, r.cfg.Environment != "production")
+	if err != nil {
+		empty, _ := client.ParseMarkets("", false)
+		return empty
+	}
+	return markets
+}
+
 // ErrMissingAPIToken indicates no pawaPay API token could be resolved.
 var ErrMissingAPIToken = errors.New("missing required pawaPay credentials (api_token)")
 

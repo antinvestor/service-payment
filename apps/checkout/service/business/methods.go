@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
@@ -107,24 +108,51 @@ type MethodRegistry struct {
 	Methods []Method
 
 	mu   sync.RWMutex
-	live map[string][]collection.Locality // method key -> localities from its capability
+	live map[string]liveCapability // method key -> its last capability answer
+	now  func() time.Time
+}
+
+// liveCapability is a method's last capability answer and when it came.
+type liveCapability struct {
+	localities []collection.Locality
+	at         time.Time
+}
+
+// CapabilityMaxAge is how long a capability answer is used. Past it (the
+// integration has not answered for that long) the method is not offered:
+// a provider's account may have closed a market meanwhile.
+const CapabilityMaxAge = time.Hour
+
+// SetClock sets the clock capability ages are measured with (tests).
+func (r *MethodRegistry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = now
+}
+
+func (r *MethodRegistry) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // current is the catalog with each capability method's live localities.
-// A capability method with no known locality (never answered and nothing
-// static configured, or an account with nothing active) is left out rather
-// than offered everywhere.
+// A capability method is left out rather than offered everywhere when its
+// capability is unknown (never answered, nothing static configured), empty,
+// or older than CapabilityMaxAge (fail closed).
 func (r *MethodRegistry) current() []Method {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	now := r.clock()
 	out := make([]Method, 0, len(r.Methods))
 	for _, m := range r.Methods {
 		if m.CapabilityURL != "" {
-			if locs, ok := r.live[m.Key]; ok {
-				if len(locs) == 0 {
+			if live, ok := r.live[m.Key]; ok {
+				if len(live.localities) == 0 || now.Sub(live.at) > CapabilityMaxAge {
 					continue
 				}
-				m.Localities = locs
+				m.Localities = live.localities
 			} else if methodIsUniversal(m) {
 				continue
 			}
@@ -148,7 +176,8 @@ func (r *MethodRegistry) HasCapabilities() bool {
 type CapabilityFetcher func(ctx context.Context, url string) (*collection.Capability, error)
 
 // RefreshCapabilities reads every capability method's capability. A method
-// whose capability cannot be read keeps what it had.
+// whose capability cannot be read keeps its last answer until that is older
+// than CapabilityMaxAge.
 func (r *MethodRegistry) RefreshCapabilities(ctx context.Context, fetch CapabilityFetcher) {
 	for _, m := range r.Methods {
 		if m.CapabilityURL == "" {
@@ -163,9 +192,9 @@ func (r *MethodRegistry) RefreshCapabilities(ctx context.Context, fetch Capabili
 		locs := narrowLocalities(capability.Localities, m.Currencies, m.Countries)
 		r.mu.Lock()
 		if r.live == nil {
-			r.live = map[string][]collection.Locality{}
+			r.live = map[string]liveCapability{}
 		}
-		r.live[m.Key] = locs
+		r.live[m.Key] = liveCapability{localities: locs, at: r.clock()}
 		r.mu.Unlock()
 	}
 }

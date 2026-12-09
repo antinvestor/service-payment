@@ -19,6 +19,7 @@ package documents
 
 import (
 	"embed"
+	"fmt"
 	"html/template"
 	"io"
 	"regexp"
@@ -100,14 +101,12 @@ type View struct {
 // OnPrimary is the text colour that reads on the issuer's colour: black
 // or white.
 func (v View) OnPrimary() string {
-	c := parseHex(v.Primary)
-	if !hexColor.MatchString(v.Primary) {
-		c = parseHex(DefaultPrimary)
+	primary := v.Primary
+	if !hexColor.MatchString(primary) {
+		primary = DefaultPrimary
 	}
-	if luminance(c) > 0.5 {
-		return "#111111"
-	}
-	return "#ffffff"
+	c := onColour(parseHex(primary))
+	return fmt.Sprintf("#%02x%02x%02x", c.r, c.g, c.b)
 }
 
 // Render writes v as an HTML page.

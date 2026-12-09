@@ -17,6 +17,7 @@ package documents
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -128,17 +129,26 @@ func parseHex(s string) rgb {
 	return rgb{uint8(n >> 16), uint8(n >> 8), uint8(n)} //nolint:gosec // G115: masked to bytes by design
 }
 
-// onColour is black or white, whichever reads on c.
+// onColour is black or white, whichever contrasts more with c (WCAG
+// relative luminance: white reads on colours darker than about 0.179).
 func onColour(c rgb) rgb {
-	if luminance(c) > 0.5 {
+	const crossover = 0.179
+	if luminance(c) > crossover {
 		return rgb{0x11, 0x11, 0x11}
 	}
 	return rgb{0xff, 0xff, 0xff}
 }
 
-// luminance is c's perceived brightness, 0 to 1 (ITU-R BT.601 weights).
+// luminance is c's WCAG 2 relative luminance, 0 to 1.
 func luminance(c rgb) float64 {
-	return (0.299*float64(c.r) + 0.587*float64(c.g) + 0.114*float64(c.b)) / 255
+	lin := func(v uint8) float64 {
+		s := float64(v) / 255
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.r) + 0.7152*lin(c.g) + 0.0722*lin(c.b)
 }
 
 func (d *pdfDoc) font(bold bool, size float64, c rgb) {
@@ -344,6 +354,9 @@ func (d *pdfDoc) fit(cols []col, rows [][]string, pills bool) ([]col, float64) {
 		}
 		out[0].width = pdfContent - fixed
 		if out[0].width >= pdfFlexMin || size <= pdfCellMin {
+			// Never narrower than the minimum, even if the row then runs
+			// past the margin (only for amounts no page could hold).
+			out[0].width = max(out[0].width, pdfFlexMin)
 			return out, size
 		}
 		size -= 0.5

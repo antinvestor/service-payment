@@ -178,11 +178,15 @@ func TestRender_PDFLinkOnlyWhenSet(t *testing.T) {
 
 func TestRender_ChipTextReadsOnTheIssuerColour(t *testing.T) {
 	for _, tc := range []struct{ primary, ink string }{
-		{"#0f8534", "#ffffff"}, {"#ffe066", "#111111"}, {"#ffffff", "#111111"}, {"bad", "#ffffff"},
+		{"#0f8534", "#ffffff"}, {"#ffe066", "#111111"}, {"#ffffff", "#111111"}, {"#808080", "#111111"},
+		{"#000000", "#ffffff"}, {"bad", "#ffffff"},
 	} {
 		v := documents.View{Primary: tc.primary}
 		assert.Equal(t, tc.ink, v.OnPrimary(), tc.primary)
 	}
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, documents.View{Title: "Invoice", Primary: "#ffe066"}))
+	assert.Contains(t, buf.String(), "--on-brand: #111111;")
 }
 
 func TestRenderPDF_CarriesThePlanAndTheReceiptLine(t *testing.T) {

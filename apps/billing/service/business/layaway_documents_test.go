@@ -157,8 +157,12 @@ func (ts *LayawaySuite) TestHostedPDF_OpensNothingOnABadLink() {
 		other := inv.BaseModel
 		other.PartitionID = util.IDString()
 		good := h.link(business.DocumentKindInvoice, &inv.BaseModel, inv.GetID(), inv.LinkVersion)
+		flipped := "A"
+		if strings.HasSuffix(good, "A") {
+			flipped = "B"
+		}
 		for name, url := range map[string]string{
-			"tampered":        good[:len(good)-1] + "x/pdf",
+			"tampered":        good[:len(good)-1] + flipped + "/pdf",
 			"draft":           h.link(business.DocumentKindInvoice, &draft.BaseModel, draft.GetID(), draft.LinkVersion) + "/pdf",
 			"other tenancy":   h.link(business.DocumentKindInvoice, &other, inv.GetID(), inv.LinkVersion) + "/pdf",
 			"receipt as kind": strings.Replace(good, "/d/invoice/", "/d/receipt/", 1) + "/pdf",

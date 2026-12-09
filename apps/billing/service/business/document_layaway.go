@@ -37,8 +37,8 @@ import (
 const SourceTypeCommerceOrder = "commerce.order"
 
 // plan_state keys the plan lifecycle writes when a plan ends
-// (docs/layaway.md §3.3); documents read each when present. The strings
-// are the lifecycle's PlanStateEndedAt, PlanStateFee and PlanStateRefunded.
+// (docs/layaway.md §3.3); documents read each when present. The plan
+// lifecycle writes the same key strings.
 const (
 	docPlanEndedAt  = "ended_at"
 	docPlanRefunded = "refunded"
@@ -212,11 +212,17 @@ func planSection(inv *models.Invoice, issuer documents.Party, lv *LayawayView,
 	ccy := inv.Currency
 	m := func(d decimalx.Decimal) string { return documents.Money(d, ccy) }
 	ended := planEnded(lv.Status) && lv.Status != PlanStatusCompleted
+	// A plan completed after a credit note is measured against what was
+	// owed: it reads 100%.
+	owed := p.Total
+	if lv.Status == PlanStatusCompleted {
+		owed = decimalx.Max(lv.Paid, p.Total.Sub(dec(inv.AmountCredited)))
+	}
 	out := &documents.Plan{
 		Label:       "Layaway",
 		Item:        planItem(inv),
-		PaidPercent: paidPercent(lv.Paid, p.Total, ccy),
-		Progress:    m(lv.Paid) + " of " + documents.Amount(p.Total, ccy) + " paid",
+		PaidPercent: paidPercent(lv.Paid, owed, ccy),
+		Progress:    m(lv.Paid) + " of " + documents.Amount(owed, ccy) + " paid",
 		ShowTargets: p.Flexible,
 	}
 	if !ended {
@@ -366,12 +372,10 @@ func receiptPlanLine(inv *models.Invoice, r *models.Receipt) (*documents.Notice,
 		{Label: "Balance after this payment", Amount: m(balance)},
 	}
 	if !balance.IsPositive() {
-		if paidToDate.GreaterThanOrEqual(plan.Total) {
-			return &documents.Notice{Text: "Paid in full — thank you", Tone: documents.ToneOK}, rows
-		}
-		// Nothing left to pay without the plan being paid: credited, so
-		// the plan had ended.
-		return receivedAfterEnd(), nil
+		// Only an applied payment freezes a plan position (money after the
+		// plan ended applies to nothing), so nothing left is completion,
+		// credit notes included.
+		return &documents.Notice{Text: "Paid in full — thank you", Tone: documents.ToneOK}, rows
 	}
 	if entry == 0 {
 		return &documents.Notice{

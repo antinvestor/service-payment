@@ -472,17 +472,25 @@ func TestReceiptView_InstalmentLineFromFrozenData(t *testing.T) {
 		assert.Equal(t, "Received after the plan ended — to be refunded", v.PlanLine.Text)
 		assert.Equal(t, documents.ToneWarn, v.PlanLine.Tone)
 
-		// A frozen position with nothing left to pay but the plan not paid
-		// for: the remainder was credited.
-		rd := data.JSONMap{ReceiptDataPlanEntry: 2, ReceiptDataPlanEntries: 4, ReceiptDataPaidToDate: "9000",
-			ReceiptDataBalanceAfter: "0", ReceiptDataNextAmount: "0", ReceiptDataNextDueAt: ""}
-		v = receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-9", "3000", "KES", after, rd))
-		require.NotNil(t, v.PlanLine)
-		assert.Equal(t, "Received after the plan ended — to be refunded", v.PlanLine.Text)
-
 		// Before the end, a receipt with no plan data has no line.
 		v = receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-8", "3000", "KES", at, nil))
 		assert.Nil(t, v.PlanLine)
+	})
+
+	t.Run("a plan completed after a credit note is paid in full", func(t *testing.T) {
+		running := planInvoice(t, fixed, "Sofa", "9000", PlanStatusActive, nil)
+		running.AmountCredited = dp(t, "1000")
+		rd := paidReceiptData(t, running, "11000", at)
+		running.AmountPaid = dp(t, "11000")
+		running.PlanState = data.JSONMap{PlanStateStatus: PlanStatusCompleted}
+		v := receiptView(docService(docEngine{}, at), running, receipt(t, "RCT-10", "2000", "KES", at, rd))
+		require.NotNil(t, v.PlanLine)
+		assert.Equal(t, "Paid in full — thank you", v.PlanLine.Text)
+		assert.Contains(t, v.Totals, documents.Row{Label: "Balance after this payment", Amount: "KES 0.00"})
+
+		inv := invoiceView(docService(docEngine{}, at), running)
+		assert.Equal(t, 100, inv.Plan.PaidPercent)
+		assert.Equal(t, "KES 11,000.00 of 11,000.00 paid", inv.Plan.Progress)
 	})
 
 	t.Run("a receipt without plan data has no line", func(t *testing.T) {

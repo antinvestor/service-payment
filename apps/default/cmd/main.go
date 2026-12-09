@@ -151,6 +151,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	if routes := promptRouteKeys(ctx, cfg); len(routes) > 0 {
 		paymentBusiness = paymentBusiness.WithPromptRoutes(routes)
 	}
+	paymentBusiness = paymentBusiness.WithPromptStallTimeout(time.Duration(cfg.PromptStallTimeoutSeconds) * time.Second)
 	refundURIs := refundRouteURIs(ctx, cfg)
 	refundRoutes := make([]string, 0, len(refundURIs))
 	for route := range refundURIs {

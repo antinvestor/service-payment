@@ -82,7 +82,15 @@ type promptJob struct {
 	connection  string
 }
 
+// fail reports the prompt failed, logging why: every refusal leaves a
+// line naming the prompt, the reason and the failure code.
 func (h *promptHandler) fail(ctx context.Context, promptID, externalID, reason string, extras map[string]any) error {
+	util.Log(ctx).WithFields(map[string]any{
+		"type":         "fincra.prompt",
+		"prompt_id":    promptID,
+		"reason":       reason,
+		"failure_code": extras["failure_code"],
+	}).Warn("prompt failed")
 	h.metrics.QueueFailed(ctx, "prompt", reason)
 	extras["entity_type"] = "prompt"
 	extras[collection.ExtraProvider] = providerName
@@ -101,6 +109,13 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 	promptID := prompt.GetId()
 	logger = logger.WithField("prompt_id", promptID)
+	extra := prompt.GetExtra()
+	logger.WithFields(map[string]any{
+		"route":    prompt.GetRoute(),
+		"currency": prompt.GetAmount().GetCurrencyCode(),
+		"method":   collectionMethod(extra),
+		"action":   extraString(extra, collection.ExtraAction),
+	}).Info("prompt received")
 
 	creds, err := h.credsResolver.FromHeaders(ctx, headers)
 	if err != nil {
@@ -108,7 +123,6 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		return h.fail(ctx, promptID, "", "credentials_error", failureExtras(failureCredentials, ""))
 	}
 
-	extra := prompt.GetExtra()
 	if strings.EqualFold(extraString(extra, collection.ExtraAction), collection.ActionAuthorize) {
 		return h.authorize(ctx, promptID, creds, extra)
 	}
@@ -136,6 +150,10 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	method := collectionMethod(extra)
+	decided := logger.WithFields(map[string]any{
+		"method": method, "mode": creds.ResolveCollectionMode(), "has_phone": phone != "",
+		"tenant_id": tenantID, "partition_id": partitionID,
+	})
 	if method == client.ChargeTypeMobileMoney && isOffSession(extra) {
 		// A recurring charge of a saved number (billing's renewal) has no
 		// payer at a page: whatever the collection mode, the PIN request
@@ -143,15 +161,18 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		if phone == "" {
 			return h.fail(ctx, promptID, "", "invalid_customer", failureExtras(failureMissingPhone, ""))
 		}
+		decided.Info("prompt: direct charge of a saved number (off-session)")
 		return h.directCharge(ctx, job, method)
 	}
 	if creds.ResolveCollectionMode() == client.CollectionModeDirect && method != client.ChargeTypeCard &&
 		(method != client.ChargeTypeMobileMoney || phone != "") {
+		decided.Info("prompt: direct charge")
 		return h.directCharge(ctx, job, method)
 	}
 	// Card, and mobile money for a payer known only by email (checkout offers
 	// provider-hosted methods to email-only payers), go to the hosted page,
 	// which asks for the phone itself.
+	decided.Info("prompt: hosted checkout")
 	return h.hostedCheckout(ctx, job, method)
 }
 
@@ -169,7 +190,7 @@ func (h *promptHandler) hostedCheckout(ctx context.Context, job *promptJob, meth
 
 	// A redelivered prompt answers with the checkout it already created.
 	if existing, err := h.cli.GetCheckout(ctx, job.creds, job.id); err == nil {
-		logger.Debug("checkout already exists for prompt")
+		logger.WithField("fincra_status", existing.Status).Info("checkout already exists for prompt")
 		return h.emitCheckout(ctx, job, existing.Reference, existing)
 	} else if !client.IsNotFound(err) {
 		logger.WithError(err).Warn("checkout lookup failed, creating")
@@ -200,7 +221,7 @@ func (h *promptHandler) hostedCheckout(ctx context.Context, job *promptJob, meth
 		// the prompt redelivered while it holds nothing yet.
 		existing, getErr := h.cli.GetCheckout(ctx, job.creds, job.id)
 		if getErr != nil {
-			logger.WithError(err).Warn("checkout outcome unknown; redelivering")
+			logger.WithError(err).WithField("lookup_error", getErr.Error()).Warn("checkout outcome unknown; redelivering")
 			return fmt.Errorf("checkout %s outcome unknown: %w", job.id, err)
 		}
 		return h.emitCheckout(ctx, job, existing.Reference, existing)
@@ -211,6 +232,14 @@ func (h *promptHandler) hostedCheckout(ctx context.Context, job *promptJob, meth
 	if url == "" {
 		url = job.creds.CheckoutLink(payCode)
 	}
+	if url == "" {
+		// Nothing the payer could open: fail now rather than leave the
+		// prompt in process with no way to pay it.
+		logger.Error("Fincra created a checkout but returned no link or pay code")
+		return h.fail(ctx, job.id, "", "no_checkout_link",
+			failureExtras(failureProviderError, "The payment provider returned no checkout link"))
+	}
+	logger.WithField("pay_code", payCode).Info("hosted checkout created")
 	h.metrics.QueueProcessed(ctx, "prompt")
 	return h.emitStatus(ctx, job.id, payCode, commonv1.STATUS_IN_PROCESS, checkoutExtras(job, payCode, url))
 }
@@ -310,7 +339,7 @@ func (h *promptHandler) directCharge(ctx context.Context, job *promptJob, method
 
 	// A redelivered prompt answers with the charge it already started.
 	if existing, err := h.cli.GetCharge(ctx, job.creds, job.id); err == nil {
-		logger.Debug("charge already exists for prompt")
+		logger.WithField("fincra_status", existing.Status).Info("charge already exists for prompt")
 		return h.emitCharge(ctx, job.id, job.creds, existing)
 	} else if !client.IsNotFound(err) {
 		logger.WithError(err).Warn("charge lookup failed, initiating")
@@ -353,11 +382,14 @@ func (h *promptHandler) directCharge(ctx context.Context, job *promptJob, method
 		}
 		existing, getErr := h.cli.GetCharge(ctx, job.creds, job.id)
 		if getErr != nil {
-			logger.WithError(err).Warn("charge outcome unknown; redelivering")
+			logger.WithError(err).WithField("lookup_error", getErr.Error()).Warn("charge outcome unknown; redelivering")
 			return fmt.Errorf("charge %s outcome unknown: %w", job.id, err)
 		}
 		charge = existing
 	}
+	logger.WithFields(map[string]any{
+		"charge_type": method, "fincra_status": charge.Status,
+	}).Info("charge started")
 	return h.emitCharge(ctx, job.id, job.creds, charge)
 }
 

@@ -36,6 +36,12 @@ type PaymentConfig struct {
 	// Example: {"mpesa":"nats://…mpesa.prompts","fincra":"nats://…fincra.prompts"}
 	// Publisher reference becomes "prompt.<route>". Unlisted routes fall back to default.
 	InitiatePromptRouteURIs string `env:"INITIATE_PROMPT_ROUTE_URIS"`
+	// PromptStallTimeoutSeconds is how long a payer's prompt may stay
+	// QUEUED (no integration took it up) before it is failed with
+	// PROVIDER_TEMPORARILY_UNAVAILABLE, so the payer can try again and an
+	// unpaid checkout can be closed; 0 never fails one. Off-session renewal
+	// charges are never failed this way.
+	PromptStallTimeoutSeconds int `envDefault:"120" env:"PROMPT_STALL_TIMEOUT_SECONDS"`
 	// RefundRouteURIs is the JSON map of route key → refund queue URI of the
 	// integrations that execute refunds (collection.RefundRequest). A
 	// payment on a route not listed cannot be refunded through Refund.

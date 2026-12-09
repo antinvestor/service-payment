@@ -262,6 +262,13 @@ func pendingRefunds(d map[string]any) map[string]any {
 	return out
 }
 
+// hasPendingRefund reports a refund billing requested on the invoice that
+// is still awaited at now.
+func hasPendingRefund(invoice *models.Invoice, now time.Time) bool {
+	_, ok := nextPendingRefundCheck(invoice, now)
+	return ok
+}
+
 // nextPendingRefundCheck is when a pending refund billing requested is
 // next checked: RefundPendingCheckInterval after the newest request, the
 // gap doubling with its age up to RefundPendingMaxInterval. ok is false

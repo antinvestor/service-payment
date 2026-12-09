@@ -461,10 +461,18 @@ const ProductRefundWatchWindow = 120 * 24 * time.Hour
 // The gap between checks doubles with the time since payment (at least
 // interval), so a purchase costs a handful of checks, not one a day.
 func nextRefundCheckAt(now time.Time, interval time.Duration, invoice *models.Invoice) (time.Time, bool) {
-	if interval <= 0 || invoice == nil || invoice.State != models.InvoiceStatePaid {
+	if interval <= 0 || invoice == nil {
 		return time.Time{}, false
 	}
 	now = now.UTC()
+	if invoice.State != models.InvoiceStatePaid {
+		// A layaway plan that ended early is checked by its plan lifecycle;
+		// only a refund billing requested on it is followed here.
+		if planEndedEarly(invoice) {
+			return nextPendingRefundCheck(invoice, now)
+		}
+		return time.Time{}, false
+	}
 	if _, done := invoice.Data[InvoiceDataSubscriptionRefundedAt]; done {
 		return time.Time{}, false
 	}

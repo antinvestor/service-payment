@@ -1090,8 +1090,17 @@ func (ts *LayawaySuite) TestRefundInvoicePayment_RefundsANamedInstalment() {
 		e.refunds.set(second.PromptID, business.PaymentRefund{State: collection.RefundStateFull, Amount: "2000",
 			Currency: "KES", Refunds: []business.RefundReport{{ID: refundID, Amount: "2000", Currency: "KES",
 				Reason: collection.RefundReasonRefund}}})
+		next, watched := business.NextRefundCheckAtForTest(time.Now(), time.Hour, e.reload(t, inv.GetID()))
+		require.True(t, watched, "a requested refund on an ended plan is followed")
+		assert.WithinDuration(t, time.Now().Add(business.RefundPendingCheckInterval), next, time.Minute)
+
+		// The invoice's refund check fires (the settle workflow EnsureAt armed).
+		settleCfg := business.NewSettlementConfigFromEnv(6, "")
+		settleCfg.RefundWatchInterval = time.Hour
+		settler := business.NewSettlementProcessor(e.resources.InvoiceRepo, e.collection, settleCfg,
+			business.NoopSettlementScheduler{}, e.watcher)
 		for range 2 {
-			_, err = e.watcher.CheckInvoice(e.ctx, e.reload(t, inv.GetID()))
+			_, err = settler.ProcessInvoice(e.ctx, inv.GetID())
 			require.NoError(t, err)
 		}
 		notes, err := e.engine.ListCreditNotes(e.ctx, inv.GetID())

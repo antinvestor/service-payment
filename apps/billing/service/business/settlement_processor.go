@@ -172,8 +172,10 @@ func (s *settlementProcessor) processInvoice(
 	ctx context.Context, inv *models.Invoice, out *InvoiceSettleResult,
 ) (*InvoiceSettleResult, error) {
 	invoiceID := inv.GetID()
-	// Paid → check for a refund while watched, else drop the reminder.
-	if inv.State == models.InvoiceStatePaid {
+	// Paid → check for a refund while watched, else drop the reminder. A
+	// layaway plan that ended early is followed here only while a refund
+	// billing requested on it is pending (its plan lifecycle does the rest).
+	if inv.State == models.InvoiceStatePaid || (planEndedEarly(inv) && hasPendingRefund(inv, time.Now())) {
 		return s.checkPaidInvoice(ctx, inv, out)
 	}
 	sessionRef, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)

@@ -72,14 +72,15 @@ type InvoiceRefunder interface {
 	RefundInvoicePayment(ctx context.Context, in InvoiceRefundInput) (*paymentv1.RefundResponse, *models.Invoice, error)
 }
 
-// invoicePayments finds the payments of an invoice.
-type invoicePayments interface {
+// paymentFinder finds the payments of an invoice.
+type paymentFinder interface {
 	paymentPromptID(ctx context.Context, invoice *models.Invoice) (string, error)
+	invoicePayments(ctx context.Context, invoice *models.Invoice) ([]invoicePayment, error)
 }
 
 type invoiceRefunder struct {
 	invoiceRepo repository.InvoiceRepository
-	payments    invoicePayments
+	payments    paymentFinder
 	pay         paymentv1connect.PaymentServiceClient
 	sched       SettlementScheduler
 }
@@ -93,7 +94,7 @@ func NewInvoiceRefunder(
 	pay paymentv1connect.PaymentServiceClient,
 	sched SettlementScheduler,
 ) InvoiceRefunder {
-	w, ok := watcher.(invoicePayments)
+	w, ok := watcher.(paymentFinder)
 	if !ok || w == nil || pay == nil || invoiceRepo == nil {
 		return nil
 	}
@@ -119,7 +120,9 @@ func (r *invoiceRefunder) RefundInvoicePayment(
 	if err != nil {
 		return nil, nil, err
 	}
-	if inv.State != models.InvoiceStatePaid {
+	// A paid invoice, or a layaway plan that ended early and owes its
+	// payments back: the refund checks that document refunds follow both.
+	if inv.State != models.InvoiceStatePaid && !planEndedEarly(inv) {
 		return nil, nil, fmt.Errorf("%w: invoice %s is %s", ErrInvoiceNotRefundable, inv.GetID(), inv.State)
 	}
 	if in.Currency != "" && !strings.EqualFold(in.Currency, inv.Currency) {
@@ -181,21 +184,45 @@ func invoiceRefundReference(invoiceID, reference string) string {
 	return "invoice:" + invoiceID + ":" + hex.EncodeToString(sum[:16])
 }
 
-// invoicePrompt is the payment to refund: the payment that paid the
-// invoice, which is the one its refund check documents. A named payment
-// must be that one.
+// invoicePrompt is the payment to refund, one the refund checks document:
+// for a subscription invoice the payment that paid it; for a product
+// invoice (a layaway plan pays in instalments) one of its receipted
+// payments, which must be named when there are several.
 func (r *invoiceRefunder) invoicePrompt(ctx context.Context, inv *models.Invoice, named string) (string, error) {
-	paid, err := r.payments.paymentPromptID(ctx, inv)
-	if errors.Is(err, errNoPaymentReference) {
+	var candidates []string
+	if inv.SubscriptionID != "" {
+		paid, err := r.payments.paymentPromptID(ctx, inv)
+		if err != nil && !errors.Is(err, errNoPaymentReference) {
+			return "", err
+		}
+		if paid != "" {
+			candidates = []string{paid}
+		}
+	} else {
+		payments, err := r.payments.invoicePayments(ctx, inv)
+		if err != nil && !errors.Is(err, errNoPaymentReference) {
+			return "", err
+		}
+		for _, p := range payments {
+			candidates = append(candidates, p.promptID)
+		}
+	}
+	switch {
+	case len(candidates) == 0:
 		return "", fmt.Errorf("%w: invoice %s names no platform payment", ErrInvoiceNotRefundable, inv.GetID())
-	}
-	if err != nil {
-		return "", err
-	}
-	if named != "" && named != paid {
+	case named != "":
+		for _, c := range candidates {
+			if c == named {
+				return named, nil
+			}
+		}
 		return "", fmt.Errorf("%w: payment %s did not pay invoice %s", ErrInvoiceNotRefundable, named, inv.GetID())
+	case len(candidates) > 1:
+		return "", fmt.Errorf("%w: invoice %s was paid in %d payments; name the one to refund (prompt_id)",
+			ErrInvoiceNotRefundable, inv.GetID(), len(candidates))
+	default:
+		return candidates[0], nil
 	}
-	return paid, nil
 }
 
 // Pending refund entry fields.
@@ -209,6 +236,10 @@ const (
 // at the payment service before billing asks for it again (a lost queue
 // message or a provider callback that never came).
 const RefundResendAfter = 15 * time.Minute
+
+// RefundResendUntil stops re-asking: a refund queued longer has reached
+// its provider (cards take days to settle) or needs a person.
+const RefundResendUntil = 24 * time.Hour
 
 // pendingEntry reads a pending refund: when it was requested and the
 // reference it was requested with.
@@ -285,8 +316,9 @@ func (w *subscriptionRefundWatcher) settlePendingRefunds(
 		if !finished {
 			status, err := w.refunds.RefundStatus(ctx, id)
 			finished = err == nil && status == commonv1.STATUS_FAILED
+			age := now.Sub(requested)
 			if err == nil && status == commonv1.STATUS_QUEUED && reference != "" &&
-				now.Sub(requested) >= RefundResendAfter {
+				age >= RefundResendAfter && age < RefundResendUntil {
 				// Still queued: ask again with its reference, which re-sends
 				// it to the provider (idempotent on the refund id).
 				if retryErr := w.refunds.RetryRefund(ctx, promptID, reference); retryErr != nil {

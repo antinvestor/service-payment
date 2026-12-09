@@ -1049,3 +1049,62 @@ func (ts *LayawaySuite) TestPlanWorkflow_EarlyFireAtGraceEndStillForfeits() {
 		assert.Equal(t, business.PlanStatusForfeited, planStatus(e.reload(t, inv.GetID())))
 	})
 }
+
+// A layaway plan paid in instalments and then cancelled owes its payments
+// back: RefundInvoicePayment refunds the instalment it names (it must name
+// one, there are several), and the plan's refund check credits that refund
+// once, under the refund id, and stops waiting for it.
+func (ts *LayawaySuite) TestRefundInvoicePayment_RefundsANamedInstalment() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newLifecycleEnv(t, dep)
+		inv := e.create(t, true)
+		_, first := e.payPlatform(t, inv.GetID(), "3000")
+		_, second := e.payPlatform(t, inv.GetID(), "2000")
+		ended, err := e.plans.Cancel(e.ctx, inv.GetID(), business.CancelLayawayRequest{
+			Initiator: business.LayawayInitiatorMerchant, Staff: true})
+		require.NoError(t, err)
+
+		pays := &fakeRefundPayments{
+			refunds:     map[string]business.PaymentRefund{first.PromptID: {}, second.PromptID: {}},
+			unavailable: map[string]bool{},
+		}
+		refunder := business.NewInvoiceRefunder(e.resources.InvoiceRepo, e.watcher, pays, nil)
+		require.NotNil(t, refunder)
+
+		_, _, err = refunder.RefundInvoicePayment(e.ctx, business.InvoiceRefundInput{
+			InvoiceID: ended.GetID(), Reference: "cancelled"})
+		require.ErrorIs(t, err, business.ErrInvoiceNotRefundable, "two instalments: one must be named")
+		_, _, err = refunder.RefundInvoicePayment(e.ctx, business.InvoiceRefundInput{
+			InvoiceID: ended.GetID(), Reference: "cancelled", PromptID: "prompt-other"})
+		require.ErrorIs(t, err, business.ErrInvoiceNotRefundable, "not a payment of this invoice")
+
+		resp, after, err := refunder.RefundInvoicePayment(e.ctx, business.InvoiceRefundInput{
+			InvoiceID: ended.GetID(), Reference: "cancelled", PromptID: second.PromptID})
+		require.NoError(t, err)
+		calls := pays.refundCalls()
+		require.Len(t, calls, 1)
+		assert.Equal(t, second.PromptID, calls[0].GetId())
+		refundID := resp.GetRefundId()
+		assert.Contains(t, after.Data[business.InvoiceDataPendingRefunds], refundID)
+
+		e.refunds.set(second.PromptID, business.PaymentRefund{State: collection.RefundStateFull, Amount: "2000",
+			Currency: "KES", Refunds: []business.RefundReport{{ID: refundID, Amount: "2000", Currency: "KES",
+				Reason: collection.RefundReasonRefund}}})
+		for range 2 {
+			_, err = e.watcher.CheckInvoice(e.ctx, e.reload(t, inv.GetID()))
+			require.NoError(t, err)
+		}
+		notes, err := e.engine.ListCreditNotes(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		credited := 0
+		for _, cn := range notes {
+			if cn.RefundID == refundID {
+				credited++
+				assert.Equal(t, second.PromptID, cn.PromptID)
+			}
+		}
+		assert.Equal(t, 1, credited, "the instalment's refund is credited once")
+		assert.Empty(t, e.reload(t, inv.GetID()).Data[business.InvoiceDataPendingRefunds],
+			"the credited refund is no longer pending")
+	})
+}

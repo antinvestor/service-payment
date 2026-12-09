@@ -464,7 +464,8 @@ func (pb *paymentBusiness) Status(
 	var extras data.JSONMap
 	extras = extras.FromProtoStruct(statusReq.GetExtras())
 	entityType := extras.GetString("entity_type")
-	if _, err := pb.requireStatusEntity(ctx, statusReq.GetId(), entityType); err != nil {
+	entity, err := pb.requireStatusEntity(ctx, statusReq.GetId(), entityType)
+	if err != nil {
 		return nil, err
 	}
 
@@ -477,17 +478,48 @@ func (pb *paymentBusiness) Status(
 	}
 	resp := status.ToAPI()
 	if entityType == entityTypePrompt {
-		if err = pb.addRefundSummary(ctx, statusReq.GetId(), resp); err != nil {
+		if err = addPromptAmount(entity.prompt, resp); err != nil {
+			return nil, err
+		}
+		if err = pb.addRefundSummary(ctx, statusReq.GetId(), entity.prompt, resp); err != nil {
 			return nil, err
 		}
 	}
 	return resp, nil
 }
 
+// addPromptAmount adds the prompt's amount and currency to its status
+// (collection.ExtraPromptAmount / ExtraPromptCurrency): what the payment
+// asked the payer for, which a variable checkout session's settlement
+// receipts. prompt is the one the status call already loaded; a prompt
+// with no amount adds nothing, and one with no currency adds only the
+// amount (keys are only ever added, never changed).
+func addPromptAmount(prompt *models.Prompt, resp *commonv1.StatusResponse) error {
+	if prompt == nil || prompt.Amount == nil {
+		return nil
+	}
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	fields[collection.ExtraPromptAmount] = prompt.Amount.String()
+	if currency := strings.TrimSpace(prompt.Extra.GetString("currency")); currency != "" {
+		fields[collection.ExtraPromptCurrency] = currency
+	}
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("amount of prompt %s: %w", prompt.GetID(), err)
+	}
+	resp.Extras = extras
+	return nil
+}
+
 // addRefundSummary adds the prompt's refund total and state to its status
 // (collection.ExtraRefundState / ExtraRefundedAmount) when any refund was
 // reported for it. A prompt nothing was refunded on is left unchanged.
-func (pb *paymentBusiness) addRefundSummary(ctx context.Context, promptID string, resp *commonv1.StatusResponse) error {
+func (pb *paymentBusiness) addRefundSummary(
+	ctx context.Context, promptID string, prompt *models.Prompt, resp *commonv1.StatusResponse,
+) error {
 	refunds, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
 	if err != nil {
 		return fmt.Errorf("refunds of prompt %s: %w", promptID, err)
@@ -496,11 +528,7 @@ func (pb *paymentBusiness) addRefundSummary(ctx context.Context, promptID string
 		return nil
 	}
 	var paid *decimalx.Decimal
-	if pb.promptRepo != nil {
-		prompt, getErr := pb.promptRepo.GetByID(ctx, promptID)
-		if getErr != nil {
-			return fmt.Errorf("refunds of prompt %s: %w", promptID, getErr)
-		}
+	if prompt != nil {
 		paid = prompt.Amount
 	}
 	summary := SummarizeRefunds(refunds, paid)
@@ -609,11 +637,12 @@ func (pb *paymentBusiness) StatusUpdate(
 		logger.WithError(err).WithField("entity_type", entityType).Warn("status update refused")
 		return nil, err
 	}
-	owner, err := pb.requireStatusEntity(ctx, req.GetId(), entityType)
+	entity, err := pb.requireStatusEntity(ctx, req.GetId(), entityType)
 	if err != nil {
 		logger.WithError(err).WithField("entity_type", entityType).Warn("status update for no record in the caller's tenancy")
 		return nil, err
 	}
+	owner := entity.owner
 	if entityType == collection.EntityTypeRefund {
 		// The failure is found with its request by the request's prompt,
 		// whatever the integration sent.
@@ -849,44 +878,51 @@ const (
 	entityTypePayment = "payment"
 )
 
+// statusEntity is the prompt or payment a status call is about, as
+// requireStatusEntity loaded it (nil fields: not checked).
+type statusEntity struct {
+	owner  *data.BaseModel
+	prompt *models.Prompt
+}
+
 // requireStatusEntity checks that the prompt or payment a status call is
 // about exists and belongs to the caller (callerOwns). A record in another
 // tenancy, or no record, is not found: a status is never read or written
 // across tenants. Other entity types are not checked.
-func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityType string) (*data.BaseModel, error) {
-	var owner *data.BaseModel
+func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityType string) (statusEntity, error) {
+	var out statusEntity
 	switch entityType {
 	case entityTypePrompt:
 		if pb.promptRepo == nil {
-			return nil, nil
+			return out, nil
 		}
 		p, err := pb.promptRepo.GetByID(ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("status of prompt %s: %w", id, err)
+			return out, fmt.Errorf("status of prompt %s: %w", id, err)
 		}
-		owner = &p.BaseModel
+		out.owner, out.prompt = &p.BaseModel, p
 	case entityTypePayment:
 		if pb.paymentRepo == nil {
-			return nil, nil
+			return out, nil
 		}
 		p, err := pb.paymentRepo.GetByID(ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("status of payment %s: %w", id, err)
+			return out, fmt.Errorf("status of payment %s: %w", id, err)
 		}
-		owner = &p.BaseModel
+		out.owner = &p.BaseModel
 	case collection.EntityTypeRefund:
 		st, err := pb.statusRepo.GetByEntity(ctx, id, entityType)
 		if err != nil {
-			return nil, fmt.Errorf("status of refund %s: %w", id, err)
+			return out, fmt.Errorf("status of refund %s: %w", id, err)
 		}
-		owner = &st.BaseModel
+		out.owner = &st.BaseModel
 	default:
-		return nil, nil
+		return out, nil
 	}
-	if !callerOwns(ctx, owner) {
-		return nil, fmt.Errorf("%s %s is not in the caller's tenancy: %w", entityType, id, gorm.ErrRecordNotFound)
+	if !callerOwns(ctx, out.owner) {
+		return statusEntity{}, fmt.Errorf("%s %s is not in the caller's tenancy: %w", entityType, id, gorm.ErrRecordNotFound)
 	}
-	return owner, nil
+	return out, nil
 }
 
 // scopeToCaller adds the caller's tenancy to a search. An internal caller

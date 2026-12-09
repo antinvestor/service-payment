@@ -395,6 +395,7 @@ func invoiceToProto(inv *models.Invoice) *billingv1.Invoice {
 		FiscalRef:      inv.FiscalRef,
 		Overpaid:       inv.Overpaid,
 	}
+	proto.Layaway = invoiceLayaway(inv)
 	if inv.PaymentTermsDays != nil {
 		proto.PaymentTermsDays = int32(*inv.PaymentTermsDays) //nolint:gosec // G115: validated 0..365
 	}

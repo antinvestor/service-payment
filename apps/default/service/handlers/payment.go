@@ -207,3 +207,15 @@ func (ps *PaymentServer) Reconcile(
 
 	return response, nil
 }
+
+// Refund returns part or all of a settled prompt's payment to the payer.
+func (ps *PaymentServer) Refund(
+	ctx context.Context,
+	req *paymentv1.RefundRequest,
+) (*paymentv1.RefundResponse, error) {
+	response, err := ps.PaymentBusiness.Refund(ctx, req)
+	if err != nil {
+		return nil, connecterr.From(err)
+	}
+	return response, nil
+}

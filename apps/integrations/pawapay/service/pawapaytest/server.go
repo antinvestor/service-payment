@@ -34,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -89,7 +90,12 @@ type Server struct {
 
 	// DepositRequests are every deposit initiation body received.
 	DepositRequests []map[string]any
-	Calls           []string
+	// refundRequests are every refund initiation body received.
+	refundRequests []map[string]any
+	// rejectRefunds, when set, rejects every refund initiation with this
+	// failure code.
+	rejectRefunds string
+	Calls         []string
 
 	statements statementState
 }
@@ -386,6 +392,8 @@ func (s *Server) route(r *http.Request, body []byte) (int, any) {
 		return s.createStatement(body)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v2/statements/"):
 		return s.getStatement(strings.TrimPrefix(path, "/v2/statements/"))
+	case r.Method == http.MethodPost && path == "/v2/refunds":
+		return s.initiateRefund(body)
 	case r.Method == http.MethodPost && path == "/v2/payouts":
 		return s.initiatePayout(body)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v2/payouts/"):
@@ -398,6 +406,7 @@ func (s *Server) route(r *http.Request, body []byte) (int, any) {
 }
 
 type initiation struct {
+	RefundID          string                   `json:"refundId"`
 	DepositID         string                   `json:"depositId"`
 	PayoutID          string                   `json:"payoutId"`
 	Amount            string                   `json:"amount"`
@@ -432,6 +441,112 @@ func (s *Server) initiateDeposit(body []byte) (int, any) {
 		Metadata: flatten(req.Metadata),
 	}
 	return http.StatusOK, client.DepositInitiationResponse{DepositID: req.DepositID, Status: "ACCEPTED", Created: created}
+}
+
+// initiateRefund refunds a completed deposit as pawaPay does: the whole
+// remaining amount when none is named, several partial refunds up to the
+// deposit's amount, one in progress at a time; a repeated refundId is
+// ignored. The refund stays ACCEPTED until CompleteRefund or FailRefund.
+func (s *Server) initiateRefund(body []byte) (int, any) {
+	var raw map[string]any
+	_ = json.Unmarshal(body, &raw)
+	s.refundRequests = append(s.refundRequests, raw)
+	var req initiation
+	if err := json.Unmarshal(body, &req); err != nil || req.RefundID == "" || req.DepositID == "" {
+		return http.StatusBadRequest, map[string]any{"failureReason": map[string]string{"failureCode": "INVALID_INPUT"}}
+	}
+	if _, dup := s.refunds[req.RefundID]; dup {
+		return http.StatusOK, client.RefundInitiationResponse{RefundID: req.RefundID, Status: "DUPLICATE_IGNORED"}
+	}
+	rejected := func(code string) (int, any) {
+		return http.StatusOK, client.RefundInitiationResponse{RefundID: req.RefundID, Status: "REJECTED",
+			FailureReason: &client.FailureReason{FailureCode: code, FailureMessage: "rejected in test"}}
+	}
+	if s.rejectRefunds != "" {
+		return rejected(s.rejectRefunds)
+	}
+	d, ok := s.deposits[req.DepositID]
+	if !ok {
+		return rejected("NOT_FOUND")
+	}
+	if d.Status != client.PaymentStatusCompleted {
+		return rejected("INVALID_STATE")
+	}
+	paid, _ := strconv.ParseFloat(d.Amount, 64)
+	refunded := 0.0
+	for _, rf := range s.refunds {
+		if rf.DepositID != req.DepositID || rf.Status == client.PaymentStatusFailed {
+			continue
+		}
+		if rf.Status != client.PaymentStatusCompleted {
+			return rejected("REFUND_IN_PROGRESS")
+		}
+		amount, _ := strconv.ParseFloat(rf.Amount, 64)
+		refunded += amount
+	}
+	amount := req.Amount
+	if amount == "" {
+		amount = strconv.FormatFloat(paid-refunded, 'f', -1, 64)
+	}
+	asked, err := strconv.ParseFloat(amount, 64)
+	switch {
+	case err != nil || asked <= 0:
+		return rejected("INVALID_AMOUNT")
+	case refunded >= paid:
+		return rejected("DEPOSIT_ALREADY_REFUNDED")
+	case asked > paid-refunded:
+		return rejected("AMOUNT_TOO_LARGE")
+	}
+	created := time.Now().UTC().Format(time.RFC3339)
+	s.refunds[req.RefundID] = &client.Refund{
+		RefundID: req.RefundID, DepositID: req.DepositID, Status: client.PaymentStatusAccepted,
+		Amount: amount, Currency: d.Currency, Country: d.Country, Recipient: d.Payer, Created: created,
+		Metadata: flatten(req.Metadata),
+	}
+	return http.StatusOK, client.RefundInitiationResponse{RefundID: req.RefundID, Status: "ACCEPTED", Created: created}
+}
+
+// RejectRefunds makes every refund initiation answer REJECTED with code
+// ("" accepts them again).
+func (s *Server) RejectRefunds(code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectRefunds = code
+}
+
+// RefundRequestCount is the number of refund initiations received.
+func (s *Server) RefundRequestCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.refundRequests)
+}
+
+// CompleteRefund settles an initiated refund: the money reached the payer.
+func (s *Server) CompleteRefund(refundID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refunds[refundID].Status = client.PaymentStatusCompleted
+}
+
+// FailRefund fails an initiated refund at the operator.
+func (s *Server) FailRefund(refundID, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rf := s.refunds[refundID]
+	rf.Status = client.PaymentStatusFailed
+	rf.FailureReason = &client.FailureReason{FailureCode: code, FailureMessage: "failed in test"}
+}
+
+// Refund returns a copy of what pawaPay holds for a refund (nil if none).
+func (s *Server) Refund(refundID string) *client.Refund {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rf, ok := s.refunds[refundID]
+	if !ok {
+		return nil
+	}
+	cp := *rf
+	return &cp
 }
 
 func (s *Server) initiatePayout(body []byte) (int, any) {

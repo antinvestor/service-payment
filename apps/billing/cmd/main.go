@@ -341,7 +341,7 @@ func main() {
 	if documentSender != nil {
 		serviceOptions = append(serviceOptions,
 			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc),
-				business.NewLayawayNotifyEvent(business.NewLayawayNotifier(documentSvc, collectionBiz))))
+				business.NewLayawayNotifyEvent(business.NewLayawayNotifier(documentSvc, checkoutInteg))))
 	}
 	if cfg.InvoicePaidQueueURI != "" {
 		serviceOptions = append(serviceOptions,

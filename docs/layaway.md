@@ -895,8 +895,15 @@ workflow's `SYSTEM` end):
   end; one with a payment started on it joins `retired_sessions` (still
   watched); while a payment on it may still succeed the end is refused
   (`ErrInvoicePaymentInFlight`) and the workflow retries in 5 minutes.
-- A `SYSTEM` end re-checks the schedule under the lock: a payment that
-  caught up meanwhile keeps the plan.
+- A `SYSTEM` end re-checks the schedule under the lock (with the fire's
+  one-minute tolerance): a payment that caught up meanwhile keeps the
+  plan. An end the invoice no longer allows is not retried.
+- `VoidInvoice` on a running plan with nothing paid cancels the plan too
+  (status `cancelled`, `ended_by` merchant), so its state and workflow
+  never disagree with the invoice.
+- A fire that comes more than the grace period late forfeits the plan
+  directly, without the missed or final notices it would have sent on
+  time.
 
 **`CancelLayaway` rules.**
 
@@ -942,10 +949,10 @@ posts, so billing and the core can deploy in either order.
 or billing's own). `.started` when the deposit is paid, `.completed` at
 payoff, `.ended` for a cancel, a forfeit or a lapse. The notification id
 is `layaway_<invoice>_<key>` (deduplicated by service-notification). The
-link is the plan's pay page (`CollectPayment`, which reuses the live
-session when its bounds still hold) while something is due, else the
-hosted invoice; a reminder that the plan overtook (paid, ended) is not
-sent.
+link is the plan's live pay page while it can still take a payment,
+else the hosted invoice: a notification never opens or replaces a
+checkout session, so it cannot close a page the customer has open. A
+reminder that the plan overtook (paid, ended) is not sent.
 
 **API fields.** `LayawayPlan.fee`, `refund_due` and `refunded` are zero
 while the plan runs; `ended_at`, `end_reason` and `ended_by` are set once

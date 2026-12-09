@@ -280,6 +280,12 @@ func (l *PlanLifecycle) ProcessPlan(ctx context.Context, invoiceID string) (resu
 	inv = step.Invoice
 	if step.End {
 		ended, endErr := l.end(ctx, inv, EndLayawayInput{Initiator: LayawayInitiatorSystem, Reason: systemEndReason(inv)})
+		if errors.Is(endErr, ErrLayawayNotRunning) {
+			// Permanent: nothing to end any more (never retried).
+			util.Log(ctx).WithError(endErr).WithField("invoice_id", invoiceID).
+				Error("layaway: the plan's schedule ends it but the invoice is no longer running a plan")
+			ended, endErr = l.invoiceRepo.GetByID(ctx, invoiceID)
+		}
 		if endErr != nil {
 			util.Log(ctx).WithError(endErr).WithField("invoice_id", invoiceID).
 				Warn("layaway: the plan's schedule ends it but it could not be ended yet; trying again")

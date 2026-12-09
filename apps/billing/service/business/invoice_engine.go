@@ -391,16 +391,30 @@ func (e *invoiceEngine) VoidInvoice(ctx context.Context, invoiceID string) (resu
 		if dec(locked.AmountPaid).IsPositive() {
 			return apperrors.ErrInvoiceNotVoidable.Extend("Cannot void an invoice with payments; issue a credit note")
 		}
-		return tx.Model(locked).UpdateColumns(map[string]any{
+		updates := map[string]any{
 			"state":       models.InvoiceStateVoided,
 			"modified_at": now,
 			"version":     gorm.Expr("version + 1"),
-		}).Error
+		}
+		if planRunning(locked) {
+			// Voiding a plan nothing was paid on cancels it: its status and
+			// workflow follow, so a payment that still lands is refunded
+			// like any after a plan ended.
+			state := planStateEndedBy(locked.PlanState, PlanStatusCancelled, LayawayInitiatorMerchant, "Invoice voided", now)
+			updates[models.InvoiceColumnPlanState] = state
+			updates[models.InvoiceColumnPlanNextAt] = planNextAt(locked, state, dec(locked.AmountPaid), now)
+		}
+		return tx.Model(locked).UpdateColumns(updates).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	return e.invoiceRepo.GetByID(ctx, invoiceID)
+	voided, err := e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	e.armPlan(ctx, voided)
+	return voided, nil
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure

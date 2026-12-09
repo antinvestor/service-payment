@@ -30,28 +30,26 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// PlanPayLinker opens (or reuses) the plan's checkout session for its next
-// payment: CollectionBusiness.
-type PlanPayLinker interface {
-	CollectPayment(ctx context.Context, in CollectPaymentInput) (*CollectionResult, error)
+// PlanSessionReader reads a checkout session (CheckoutIntegration).
+type PlanSessionReader interface {
+	SessionState(ctx context.Context, sessionRef string) (*CheckoutSessionState, error)
 }
 
 // LayawayNotifier sends a plan's notifications (docs/layaway.md §5.4)
 // through service-notification. Each carries the plan's progress line
 // ("KES 6,000 of 12,000 paid · next KES 3,000 due 18 Dec") and a link: the
-// plan's pay page while there is something to pay, else the hosted
-// invoice. The notification id is layaway_<invoice id>_<key>, so a
+// plan's live pay page while it takes a payment, else the hosted invoice. The notification id is layaway_<invoice id>_<key>, so a
 // redelivery is deduplicated by the notification service.
 type LayawayNotifier struct {
 	docs     *DocumentService
-	payLinks PlanPayLinker
+	sessions PlanSessionReader
 	now      func() time.Time
 }
 
-// NewLayawayNotifier builds the notifier. payLinks may be nil: the link is
+// NewLayawayNotifier builds the notifier. sessions may be nil: the link is
 // then the hosted invoice.
-func NewLayawayNotifier(docs *DocumentService, payLinks PlanPayLinker) *LayawayNotifier {
-	return &LayawayNotifier{docs: docs, payLinks: payLinks, now: func() time.Time { return time.Now().UTC() }}
+func NewLayawayNotifier(docs *DocumentService, sessions PlanSessionReader) *LayawayNotifier {
+	return &LayawayNotifier{docs: docs, sessions: sessions, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // moneyShort formats an amount as "KES 6,000" (minor units only when they
@@ -152,14 +150,18 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 		name = issuer.LegalName
 	}
 	link := n.docs.URL(DocumentKindInvoice, &inv.BaseModel, inv.GetID(), inv.LinkVersion)
-	if needsPayLink(notice.Template) && n.payLinks != nil {
-		res, payErr := n.payLinks.CollectPayment(ctx, CollectPaymentInput{InvoiceID: inv.GetID()})
+	// The plan's live pay page when it still takes a payment; a
+	// notification never opens or replaces a session (that would close a
+	// page the customer may have open), so otherwise the invoice.
+	if ref := planStateString(inv.PlanState, PlanStateSessionRef); needsPayLink(notice.Template) &&
+		n.sessions != nil && ref != "" {
+		st, sErr := n.sessions.SessionState(ctx, ref)
 		switch {
-		case payErr != nil:
-			util.Log(ctx).WithError(payErr).WithField("invoice_id", inv.GetID()).
-				Warn("layaway: no pay page for the notification; linking the invoice")
-		case res.PageURL != "":
-			link = res.PageURL
+		case sErr != nil:
+			util.Log(ctx).WithError(sErr).WithField("invoice_id", inv.GetID()).
+				Warn("layaway: could not read the plan's pay page; linking the invoice")
+		case sessionLive(st) && st.PageURL != "":
+			link = st.PageURL
 		}
 	}
 	cur := inv.Currency

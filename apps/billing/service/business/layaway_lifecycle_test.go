@@ -911,13 +911,6 @@ func (ts *LayawaySuite) TestCancelLayawayRPC_WhoMayCancel() {
 	}
 }
 
-// fakePayLinks opens the plan's pay page.
-type fakePayLinks struct{ url string }
-
-func (f fakePayLinks) CollectPayment(_ context.Context, in business.CollectPaymentInput) (*business.CollectionResult, error) {
-	return &business.CollectionResult{PageURL: f.url, InvoiceID: in.InvoiceID}, nil
-}
-
 // A plan notification carries the progress line and the pay link, goes to
 // the invoice's contact under a deduplicating id, and renders with its
 // template; once the plan ended a reminder is no longer sent.
@@ -931,7 +924,10 @@ func (ts *LayawaySuite) TestLayawayNotifier_SendsProgressAndPayLink() {
 		require.NoError(t, err)
 		sender := &captureSender{}
 		docs := business.NewDocumentService(e.engine, fakeIssuers{tenancy: e.tenancy}, links, sender)
-		notifier := business.NewLayawayNotifier(docs, fakePayLinks{url: "https://pay.test/c/live"})
+		live, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		before := len(e.checkout.createdRefs())
+		notifier := business.NewLayawayNotifier(docs, e.integ)
 
 		notice := &business.LayawayNotice{InvoiceID: inv.GetID(), TenantID: inv.TenantID, PartitionID: inv.PartitionID,
 			Template: business.LayawayTemplateReminder, Key: "3:-3"}
@@ -945,7 +941,9 @@ func (ts *LayawaySuite) TestLayawayNotifier_SendsProgressAndPayLink() {
 		p := n.GetPayload().AsMap()
 		dueOn := e.start.Add(14 * day).Format("2 Jan")
 		assert.Equal(t, "KES 6,000 of 12,000 paid · next KES 3,000 due "+dueOn, p[documents.VarProgress])
-		assert.Equal(t, "https://pay.test/c/live", p[documents.VarURL])
+		assert.Equal(t, live.PageURL, p[documents.VarURL], "the plan's live pay page")
+		assert.Len(t, e.checkout.createdRefs(), before, "a notification never opens or replaces a session")
+		assert.False(t, e.checkout.wasCanceled(live.SessionRef))
 		assert.Equal(t, "KES 3,000", p[documents.VarAmount])
 		tpl, ok := documents.Registry().Lookup(business.LayawayTemplateReminder)
 		require.True(t, ok)
@@ -965,7 +963,7 @@ func (ts *LayawaySuite) TestLayawayNotifier_SendsProgressAndPayLink() {
 		require.Len(t, all, 2)
 		ended := all[1].GetPayload().AsMap()
 		assert.Equal(t, "KES 6,000 will be refunded to you.", ended[documents.VarOutcome])
-		assert.NotEqual(t, "https://pay.test/c/live", ended[documents.VarURL], "nothing to pay: the invoice link")
+		assert.NotEqual(t, live.PageURL, ended[documents.VarURL], "nothing to pay: the invoice link")
 	})
 }
 
@@ -992,4 +990,54 @@ func TestTrustagePlanScheduler_OneShotPerInvoice(t *testing.T) {
 	assert.Len(t, client.created, 2, "another minute replaces it")
 	require.NoError(t, sched.Cancel(t.Context(), "inv_plan"))
 	assert.NotEmpty(t, client.archived)
+}
+
+// Voiding a plan nothing was paid on cancels it: the plan state and its
+// workflow follow the invoice, and a payment that still lands is
+// receipted, refund due and refundable.
+func (ts *LayawaySuite) TestVoidInvoice_CancelsThePlan() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newLifecycleEnv(t, dep)
+		inv := e.create(t, true)
+		voided, err := e.engine.VoidInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Equal(t, models.InvoiceStateVoided, voided.State)
+		assert.Equal(t, business.PlanStatusCancelled, planStatus(voided))
+		assert.Nil(t, voided.PlanNextAt)
+		assert.Positive(t, e.sched.cancels(inv.GetID()))
+
+		got, receipt := e.payPlatform(t, inv.GetID(), "3000")
+		require.NotNil(t, receipt)
+		assert.True(t, money(t, "3000").Equal(refundDueOf(t, got)))
+		require.NotNil(t, got.PlanNextAt, "the refund check is armed")
+		_, _, err = e.engine.IssueCreditNote(e.ctx, inv.GetID(), business.CreditNoteInput{
+			Reason: models.CreditNoteReasonRefund, Amount: money(t, "3000"), Reference: "refund-void",
+		})
+		require.NoError(t, err)
+		e.at(48*time.Hour + time.Minute)
+		res := e.fire(t, inv.GetID())
+		assert.NotEqual(t, "error", res.Action)
+		e.at(8 * day)
+		e.fire(t, inv.GetID())
+		assert.Nil(t, e.reload(t, inv.GetID()).PlanNextAt, "refund covered: nothing left to do")
+	})
+}
+
+// A fire that comes within the tolerance before grace ends forfeits the
+// plan (the end re-checks with the same tolerance), so the workflow is
+// never re-armed at the minute that just fired.
+func (ts *LayawaySuite) TestPlanWorkflow_EarlyFireAtGraceEndStillForfeits() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newLifecycleEnv(t, dep)
+		inv := e.create(t, true)
+		e.record(t, inv.GetID(), "3000")
+		e.at(7 * day)
+		e.fire(t, inv.GetID())
+		e.at(13 * day)
+		e.fire(t, inv.GetID())
+		e.at(14*day - 30*time.Second)
+		res := e.fire(t, inv.GetID())
+		assert.Equal(t, business.PlanActionEnded, res.Action)
+		assert.Equal(t, business.PlanStatusForfeited, planStatus(e.reload(t, inv.GetID())))
+	})
 }

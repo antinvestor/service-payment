@@ -581,22 +581,13 @@ func (e *invoiceEngine) EndLayaway(ctx context.Context, invoiceID string, in End
 			return fmt.Errorf("%w: invoice %s is %s (plan %s)", ErrLayawayNotRunning, invoiceID, locked.State, status)
 		}
 		paid := dec(locked.AmountPaid)
-		if in.Initiator == LayawayInitiatorSystem && !planShouldEnd(p, state, paid, now) {
+		// The same early-fire tolerance as the step that decided the end.
+		if in.Initiator == LayawayInitiatorSystem && !planShouldEnd(p, state, paid, now.Add(planFireTolerance)) {
 			return nil // caught up meanwhile
 		}
 		ended = true
 		total := dec(locked.TotalAmount)
-		state[PlanStateEndedAt] = now.UTC().Format(time.RFC3339Nano)
-		state[PlanStateEndedBy] = in.Initiator
-		if in.Reason != "" {
-			state[PlanStateEndReason] = in.Reason
-		}
-		delete(state, PlanStateGraceEndsAt)
-		delete(state, PlanStateSessionRef)
-		delete(state, PlanStateSessionMin)
-		delete(state, PlanStateSessionMax)
-		delete(state, PlanStateSessionProgress)
-		delete(state, PlanStateSessionOptions)
+		state = planStateEndedBy(state, status, in.Initiator, in.Reason, now)
 		setRetiredSessions(state, retiredSessionsOf(state).add(in.retired).kept(now))
 		updates := map[string]any{"modified_at": now, "version": gorm.Expr("version + 1")}
 
@@ -680,6 +671,26 @@ func (e *invoiceEngine) EndLayaway(ctx context.Context, invoiceID string, in End
 	e.notifyPlan(ctx, result, []planNotice{{Template: LayawayTemplateEnded, Key: "ended"}})
 	e.armPlan(ctx, result)
 	return result, nil
+}
+
+// planStateEndedBy returns a copy of state for a plan that ended now:
+// status, who ended it and why, and no live session or grace any more.
+func planStateEndedBy(state data.JSONMap, status, initiator, reason string, now time.Time) data.JSONMap {
+	out := maps.Clone(state)
+	if out == nil {
+		out = data.JSONMap{}
+	}
+	out[PlanStateStatus] = status
+	out[PlanStateEndedAt] = now.UTC().Format(time.RFC3339Nano)
+	out[PlanStateEndedBy] = initiator
+	if reason != "" {
+		out[PlanStateEndReason] = reason
+	}
+	for _, k := range []string{PlanStateGraceEndsAt, PlanStateSessionRef, PlanStateSessionMin, PlanStateSessionMax,
+		PlanStateSessionProgress, PlanStateSessionOptions} {
+		delete(out, k)
+	}
+	return out
 }
 
 // PlanScheduler keeps one Trustage one-shot per plan invoice

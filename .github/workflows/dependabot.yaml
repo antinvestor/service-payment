@@ -17,6 +17,9 @@ on: pull_request
 jobs:
   auto-merge:
     permissions:
+      actions: read
+      checks: read
       contents: write
       pull-requests: write
+      statuses: read
     uses: antinvestor/common/.github/workflows/dependabot-auto-merge.yml@main

@@ -99,6 +99,19 @@ type LayawayView struct {
 	GraceEndsAt *time.Time
 	// SessionRef is the plan's live checkout session.
 	SessionRef string
+	// Fee is the cancellation fee kept when the plan ended; RefundDue what
+	// is due back (paid less the fee, plus payments after the end);
+	// Refunded what refund credit notes have returned so far.
+	Fee       decimalx.Decimal
+	RefundDue decimalx.Decimal
+	Refunded  decimalx.Decimal
+	// RefundPending: a refund check found the refund still short.
+	RefundPending bool
+	// EndedAt, EndReason and EndedBy describe how a plan that did not
+	// complete ended (EndedBy is a LayawayInitiator*).
+	EndedAt   *time.Time
+	EndReason string
+	EndedBy   string
 }
 
 // planStateString reads a string key of plan_state.
@@ -176,9 +189,19 @@ func BuildLayawayView(p *LayawayPlan, state data.JSONMap, paid, credited decimal
 		v.Status = PlanStatusAwaitingDeposit
 	}
 
+	v.Fee = planStateDecimal(state, PlanStateFee)
+	v.Refunded = planStateDecimal(state, PlanStateRefunded)
+	v.RefundPending, _ = state[PlanStateRefundPending].(bool)
+	v.EndedAt = planStateTime(state, PlanStateEndedAt)
+	v.EndReason = planStateString(state, PlanStateEndReason)
+	v.EndedBy = planStateString(state, PlanStateEndedBy)
+
 	v.NextMinimum = decimalx.Zero()
 	if v.Balance.IsPositive() && !planEnded(v.Status) {
 		switch {
+		case v.Status == PlanStatusAwaitingDeposit && paid.LessThan(p.Schedule[0].Cumulative):
+			// The deposit first, in either mode.
+			v.NextMinimum = decimalx.Min(p.Schedule[0].Cumulative.Sub(paid), v.Balance)
 		case p.Flexible:
 			v.NextMinimum = decimalx.Min(p.MinPayment, v.Balance)
 		case v.Next != nil:
@@ -203,7 +226,11 @@ func LayawayViewOf(inv *models.Invoice, now time.Time) *LayawayView {
 	if err != nil || p == nil {
 		return nil
 	}
-	return BuildLayawayView(p, inv.PlanState, dec(inv.AmountPaid), dec(inv.AmountCredited), now)
+	v := BuildLayawayView(p, inv.PlanState, dec(inv.AmountPaid), dec(inv.AmountCredited), now)
+	if planEndedEarlyStatus(v.Status) {
+		v.RefundDue = refundDueAmountIn(inv.Data)
+	}
+	return v
 }
 
 // overdueEntryUnpaid reports whether an entry after the deposit is past due
@@ -215,35 +242,4 @@ func overdueEntryUnpaid(p *LayawayPlan, paid decimalx.Decimal, now time.Time) bo
 		}
 	}
 	return false
-}
-
-// nextPlanAttention is when a running plan needs attention next: the end
-// of the deposit window while the deposit is unpaid; the next reminder or
-// due date of the first unpaid entry while active; the end of grace while
-// overdue; nil when the plan has ended.
-func nextPlanAttention(p *LayawayPlan, status string, paid decimalx.Decimal, graceEndsAt *time.Time, now time.Time) *time.Time {
-	if planEnded(status) {
-		return nil
-	}
-	if status == PlanStatusAwaitingDeposit {
-		t := p.DepositDueBy()
-		return &t
-	}
-	if status == PlanStatusOverdue && graceEndsAt != nil {
-		t := *graceEndsAt
-		return &t
-	}
-	for _, e := range p.Schedule {
-		if paid.GreaterThanOrEqual(e.Cumulative) {
-			continue
-		}
-		best := e.DueAt
-		for _, d := range p.ReminderDays {
-			if at := e.DueAt.AddDate(0, 0, d); at.After(now) && at.Before(best) {
-				best = at
-			}
-		}
-		return &best
-	}
-	return nil
 }

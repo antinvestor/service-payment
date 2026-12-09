@@ -15,6 +15,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
@@ -215,6 +216,32 @@ func MountInternalBillingRoutes(
 			}
 			result, err := settlement.ProcessInvoice(r.Context(), id)
 			writeProcessResult(w, result, err, func() string { return settleAction(result) })
+		})))
+}
+
+// PlanProcessor runs a layaway plan workflow's fire.
+type PlanProcessor interface {
+	ProcessPlan(ctx context.Context, invoiceID string) (*business.PlanProcessResult, error)
+}
+
+// MountInternalPlanRoute exposes the layaway plan workflow's callback,
+// POST /_internal/billing/invoices/{id}/plan, gated by
+// RequireInternalCaller like the settle and renew callbacks.
+func MountInternalPlanRoute(mux *http.ServeMux, auth InternalAuthConfig, plans PlanProcessor) {
+	mux.Handle("POST /_internal/billing/invoices/{id}/plan", RequireInternalCaller(auth,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(r.PathValue("id"))
+			if id == "" {
+				writeInternalJSON(w, http.StatusBadRequest, map[string]string{"error": "invoice id required"})
+				return
+			}
+			result, err := plans.ProcessPlan(r.Context(), id)
+			writeProcessResult(w, result, err, func() string {
+				if result == nil {
+					return ""
+				}
+				return result.Action
+			})
 		})))
 }
 

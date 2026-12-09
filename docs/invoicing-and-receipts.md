@@ -300,9 +300,28 @@ the credit notes reach the invoice total for a subscription invoice.
 - **One renderer in billing** (`html/template`, auto-escaped) for invoice,
   receipt and credit note, from the issued row plus its snapshots. English
   templates. Print CSS so "Save as PDF" in a browser is a faithful copy.
-- **PDF**: generated server-side from the same data with a pure-Go PDF
-  library (no headless browser in the pod). Phase 2 ships HTML first,
-  then PDF in pure Go (§10.4).
+- **PDF**: generated server-side from the same `documents.View` with a
+  pure-Go PDF library (`github.com/signintech/gopdf`, Go fonts embedded;
+  no headless browser in the pod, §10.4). It is served at
+  `GET /d/<kind>/<token>/pdf` with the same link checks, rate limit and
+  headers as the page, which links to it ("Download PDF").
+- **Layaway plans** (docs/layaway.md §5.2): the invoice carries a
+  "Payment plan" section and, once the plan ends, a banner; a plan
+  payment's receipt carries its instalment line. Screenshots of the
+  worked example (KES 12,000, KES 6,000 paid, instalment 3 of 4 next):
+
+  | | Light | Dark |
+  |---|---|---|
+  | Invoice, desktop | ![](billing/screenshots/layaway-invoice-desktop-light.png) | ![](billing/screenshots/layaway-invoice-desktop-dark.png) |
+  | Invoice, phone | ![](billing/screenshots/layaway-invoice-phone-light.png) | ![](billing/screenshots/layaway-invoice-phone-dark.png) |
+  | Receipt, desktop | ![](billing/screenshots/layaway-receipt-desktop-light.png) | ![](billing/screenshots/layaway-receipt-desktop-dark.png) |
+  | Receipt, phone | ![](billing/screenshots/layaway-receipt-phone-light.png) | ![](billing/screenshots/layaway-receipt-phone-dark.png) |
+  | Cancelled plan, desktop | ![](billing/screenshots/layaway-invoice-cancelled-desktop-light.png) | ![](billing/screenshots/layaway-invoice-cancelled-desktop-dark.png) |
+  | Cancelled plan, phone | ![](billing/screenshots/layaway-invoice-cancelled-phone-light.png) | ![](billing/screenshots/layaway-invoice-cancelled-phone-dark.png) |
+  | PDF | ![](billing/screenshots/layaway-invoice-pdf.png) | ![](billing/screenshots/layaway-receipt-pdf.png) |
+
+  The previews are written by `TestDocumentPreview`
+  (`BILLING_DOCS_PREVIEW_DIR=<dir> go test ./apps/billing/service/business -run TestDocumentPreview`).
 - **Branding**: the issuer snapshot is taken from the partition's tenancy
   properties (`branding_name`, `branding_logo_url`, `branding_primary_colour`,
   `support_email`, `support_url`) — the same keys and validation as the

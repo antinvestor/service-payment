@@ -332,6 +332,8 @@ func (e *invoiceEngine) CreateInvoice(
 		return nil, true, err
 	}
 	e.deliverInvoice(ctx, created)
+	// A plan's workflow wakes it when its deposit window ends.
+	e.armPlan(ctx, created)
 	return created, true, nil
 }
 

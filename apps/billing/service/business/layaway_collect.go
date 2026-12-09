@@ -54,6 +54,8 @@ func (b *collectionBusiness) collectPlanPayment(
 		if err != nil {
 			return nil, err
 		}
+		// A plan whose fire was lost is woken again by its next read.
+		b.invoiceEng.RearmLatePlan(ctx, inv)
 		if done, stop, err := planCollectable(inv); stop {
 			return done, err
 		}

@@ -256,6 +256,21 @@ Add the checkout method:
   example `254731234567` Airtel KES passes, `254712345678` M-Pesa fails).
 - Fund the sandbox balance before testing payouts.
 
+## Diagnosing a prompt
+
+The prompt worker logs every prompt it receives (`prompt received`: prompt
+id, route, currency, method), the path it takes (`prompt: hosted checkout`,
+`prompt: direct charge`, with the collection mode and tenancy), what Fincra
+answered (`hosted checkout created` with the pay code, `charge started`,
+`checkout already exists for prompt`), and every refusal as a warning
+`prompt failed` with the prompt id, a reason and the failure code. No
+customer email, phone number or key is logged. A checkout Fincra creates
+without a link or pay code fails the prompt (`PROVIDER_ERROR`) rather than
+leaving it in process with nothing to pay. A prompt with no line at all
+never reached the worker: check `INITIATE_PROMPT_ROUTE_URIS["fincra"]`
+against `QUEUE_FINCRA_PROMPT_URI`; the payment service fails such a prompt
+after `PROMPT_STALL_TIMEOUT_SECONDS`.
+
 ## Production checklist
 
 - [ ] KYC complete; live secret, public and webhook keys issued

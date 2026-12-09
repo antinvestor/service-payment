@@ -111,6 +111,8 @@ type paymentBusiness struct {
 	// is refused instead of being published to the default topic nobody
 	// may consume.
 	promptRoutes map[string]bool
+	// refundRoutes are the routes with a refund queue (REFUND_ROUTE_URIS).
+	refundRoutes map[string]bool
 }
 
 // ErrPromptRouteUnavailable is returned for a prompt on a route that has no
@@ -471,6 +473,9 @@ func (pb *paymentBusiness) Status(
 	if err != nil {
 		return nil, err
 	}
+	if entityType == collection.EntityTypeRefund {
+		return pb.refundStatus(ctx, status)
+	}
 	resp := status.ToAPI()
 	if entityType == entityTypePrompt {
 		if err = addPromptAmount(entity.prompt, resp); err != nil {
@@ -638,6 +643,13 @@ func (pb *paymentBusiness) StatusUpdate(
 		return nil, err
 	}
 	owner := entity.owner
+	if entityType == collection.EntityTypeRefund {
+		// The failure is found with its request by the request's prompt,
+		// whatever the integration sent.
+		if request, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil {
+			extras[collection.ExtraRefundPromptID] = request.Extra.GetString(collection.ExtraRefundPromptID)
+		}
+	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update
 	// (a redelivered worker message, a webhook arriving after the worker's
@@ -802,6 +814,18 @@ func checkLedgerOnlyEntity(
 	switch entityType {
 	case collection.EntityTypeFee:
 		return connect.NewError(connect.CodeInvalidArgument, "fee statuses are recorded by the payment service only")
+	case collection.EntityTypeRefund:
+		// Only the integration executing a refund reports on it, and only
+		// its failure: a refund's success is reported on its prompt (the
+		// refund extras), which is what the ledger reverses.
+		claims := security.ClaimsFromContext(ctx)
+		if claims == nil || !claims.IsInternalSystem() {
+			return connect.NewError(connect.CodePermissionDenied, "only an integration service account may report on a refund")
+		}
+		if req.GetStatus() != commonv1.STATUS_FAILED {
+			return connect.NewError(connect.CodeInvalidArgument,
+				"a refund is reported FAILED here; its success is reported on its prompt with the refund extras")
+		}
 	case collection.EntityTypeSettlement:
 		claims := security.ClaimsFromContext(ctx)
 		if claims == nil || !claims.IsInternalSystem() {
@@ -886,6 +910,12 @@ func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityTy
 			return out, fmt.Errorf("status of payment %s: %w", id, err)
 		}
 		out.owner = &p.BaseModel
+	case collection.EntityTypeRefund:
+		st, err := pb.statusRepo.GetByEntity(ctx, id, entityType)
+		if err != nil {
+			return out, fmt.Errorf("status of refund %s: %w", id, err)
+		}
+		out.owner = &st.BaseModel
 	default:
 		return out, nil
 	}

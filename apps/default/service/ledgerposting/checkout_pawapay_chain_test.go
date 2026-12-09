@@ -97,6 +97,8 @@ func (s *postingSuite) startPawapayChainWith(payerPhone string, conf *pawapayCli
 		frame.WithRegisterEvents(pkgEvents.NewPaymentStatusUpdate(pctx, pawapayPayCli)),
 		frame.WithRegisterSubscriber("pawapay-prompts", core.promptURI,
 			pawapayQueue.NewPromptHandler(psvc.EventsManager(), cli, creds)),
+		frame.WithRegisterSubscriber("pawapay-refunds", core.refundURI,
+			pawapayQueue.NewRefundHandler(psvc.EventsManager(), cli, creds)),
 	)
 	s.Require().NoError(psvc.Run(pctx, ""))
 	webhook := pawapayHandlers.NewPawapayWebhookServer(pawapayPayCli, cli, creds,

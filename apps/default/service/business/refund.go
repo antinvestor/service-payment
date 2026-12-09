@@ -171,6 +171,10 @@ func (pb *paymentBusiness) Refund(
 		if data.ErrorIsNoRows(err) {
 			return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("prompt %s not found", promptID))
 		}
+		if errors.Is(err, repository.ErrRefundRaced) {
+			return nil, connect.NewError(connect.CodeAborted,
+				"other refunds of this payment are being requested; retry with the same reference")
+		}
 		var connectErr *connect.Error
 		if !errors.As(err, &connectErr) {
 			logger.WithError(err).Error("could not record the refund request")
@@ -393,9 +397,7 @@ func (pb *paymentBusiness) refundStatus(ctx context.Context, latest *models.Stat
 	if err != nil {
 		return nil, fmt.Errorf("refunds of prompt %s: %w", promptID, err)
 	}
-	reported := SummarizeRefunds(reports, nil)
-	pb.republishIfStale(ctx, record, reported)
-	return refundView(record, reported), nil
+	return refundView(record, SummarizeRefunds(reports, nil)), nil
 }
 
 // canonical writes a decimal without trailing zeros ("300", "12.5").
@@ -403,67 +405,4 @@ func canonical(d decimalx.Decimal) string {
 	var reduced apd.Decimal
 	reduced.Reduce(d.Inner())
 	return reduced.Text('f')
-}
-
-// A refund request still QUEUED after RefundRepublishAfter (its message
-// lost, its worker gave up, or the provider's callback never came) is sent
-// to its integration again when it is read (Status with entity type
-// refund: billing reads its pending refunds on its scheduled refund
-// checks) or retried with its reference. Integrations are idempotent on
-// the refund id, so a request already executed is only looked up again.
-const RefundRepublishAfter = 15 * time.Minute
-
-// republishIfStale sends a long-queued refund request to its integration
-// again. It is best effort: a failure is logged, the read still answers.
-func (pb *paymentBusiness) republishIfStale(ctx context.Context, record *models.Status, reported RefundSummary) {
-	if record.Status != int32(commonv1.STATUS_QUEUED) || reported.has(record.EntityID) ||
-		time.Since(record.CreatedAt) < RefundRepublishAfter || ctx.Err() != nil {
-		return
-	}
-	logger := util.Log(ctx).WithField("refund_id", record.EntityID)
-	held, err := pb.heldFor(ctx, record.Extra.GetString(collection.ExtraRefundPromptID))
-	if err != nil || held == nil {
-		logger.WithError(err).Warn("stale refund: its prompt cannot be read")
-		return
-	}
-	if err = pb.publishRefund(ctx, held, record); err != nil {
-		logger.WithError(err).Warn("stale refund could not be queued again")
-		return
-	}
-	logger.Info("stale refund request sent to its integration again")
-}
-
-// heldFor is the prompt's payment and its reported refunds, without the
-// caller and refundability checks of a new request (nil when it has no
-// successful status).
-func (pb *paymentBusiness) heldFor(ctx context.Context, promptID string) (*refundable, error) {
-	prompt, err := pb.promptRepo.GetByID(ctx, promptID)
-	if err != nil {
-		return nil, err
-	}
-	statuses, err := pb.statusRepo.ListByEntity(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	reports, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	for _, st := range statuses {
-		if st.Status == int32(commonv1.STATUS_SUCCESSFUL) && st.Extra.GetString(collection.ExtraRefundID) == "" &&
-			!hasExtra(st.Extra, collection.ExtraFeeAmount) {
-			return &refundable{prompt: prompt, success: st, reported: SummarizeRefunds(reports, nil)}, nil
-		}
-	}
-	return nil, nil //nolint:nilnil // no successful status: nothing to refund
-}
-
-// has reports a refund id among the reported refunds.
-func (s RefundSummary) has(refundID string) bool {
-	for _, r := range s.Refunds {
-		if r.ID == refundID {
-			return true
-		}
-	}
-	return false
 }

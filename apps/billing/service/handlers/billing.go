@@ -121,8 +121,8 @@ func isBizValidationError(err error) bool {
 
 // BillingServer implements the billing ConnectRPC handler.
 type BillingServer struct {
-	// RPCs published in the API before this service implements them
-	// answer Unimplemented instead of breaking the build.
+	// Unimplemented answers RPCs added to the published API before this
+	// server implements them (the stubs are bumped independently).
 	billingv1connect.UnimplementedBillingServiceHandler
 
 	Catalog        business.CatalogBusiness

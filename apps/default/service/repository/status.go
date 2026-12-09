@@ -198,9 +198,10 @@ func (sr *statusRepository) ListRefundRequests(ctx context.Context, promptID str
 	return mergeRefundRequests(statuses), nil
 }
 
-// errRefundRaced: another refund request of the prompt was saved between
-// this one's read and its write; the decision is taken again.
-var errRefundRaced = errors.New("another refund request of the prompt was saved meanwhile")
+// ErrRefundRaced: another refund request of the prompt was saved between
+// this one's read and its write; the decision is taken again, and after
+// refundDecisionAttempts the caller is asked to retry.
+var ErrRefundRaced = errors.New("another refund request of the prompt was saved meanwhile")
 
 // refundDecisionAttempts bounds how often a decision is retaken after racing
 // another request of the same prompt.
@@ -231,9 +232,6 @@ func (sr *statusRepository) SaveRefundRequest(
 			return err
 		}
 		err = sr.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
-			if createErr := tx.Create(status).Error; createErr != nil {
-				return createErr
-			}
 			claimed := tx.Model(&models.Prompt{}).
 				Where("id = ? AND version = ?", promptID, prompt.Version).
 				UpdateColumn("version", gorm.Expr("version + 1"))
@@ -241,14 +239,14 @@ func (sr *statusRepository) SaveRefundRequest(
 				return claimed.Error
 			}
 			if claimed.RowsAffected != 1 {
-				return errRefundRaced
+				return ErrRefundRaced
 			}
-			return nil
+			return tx.Create(status).Error
 		})
-		if errors.Is(err, errRefundRaced) {
+		if errors.Is(err, ErrRefundRaced) {
 			continue
 		}
 		return err
 	}
-	return fmt.Errorf("refund request of prompt %s: %w", promptID, errRefundRaced)
+	return fmt.Errorf("refund request of prompt %s: %w", promptID, ErrRefundRaced)
 }

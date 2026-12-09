@@ -35,9 +35,6 @@ type PaymentBusiness interface {
 	// Refund asks the integration that collected a settled prompt to return
 	// part or all of it (see collection.RefundRequest).
 	Refund(ctx context.Context, req *paymentv1.RefundRequest) (*paymentv1.RefundResponse, error)
-	// RepublishStaleRefunds sends refund requests still queued after a
-	// while to their integration again; it returns how many.
-	RepublishStaleRefunds(ctx context.Context) (int, error)
 	// WithPromptRoutes declares the routes with a dedicated prompt queue;
 	// prompts on other routes are refused. Empty = any route (default topic).
 	WithPromptRoutes(routes []string) PaymentBusiness

@@ -54,8 +54,6 @@ type PaymentConfig struct {
 	InvoicePaidQueueURI string `envDefault:"" env:"INVOICE_PAID_QUEUE_URI"`
 	// LedgerReconcileIntervalSeconds is how often the ledger reconciliation
 	// job runs (docs/ledger-money-movement.md); 0 turns it off.
-	// Each run also sends refund requests still queued after 15 minutes to
-	// their integration again, so 0 turns that off too.
 	LedgerReconcileIntervalSeconds int `envDefault:"900" env:"LEDGER_RECONCILE_INTERVAL_SECONDS"`
 	// LedgerReconcileLookbackHours is how far back each run checks
 	// successful prompts.

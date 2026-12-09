@@ -301,64 +301,64 @@ func (s *postingSuite) TestRefund_ConcurrentRequestsNeverOverRefund() {
 	s.Len(requests, 2, "the accepted 700 and one 300")
 }
 
-// TestRefund_StaleRequestsAreSentAgain: a refund request still queued
-// after a while (its message lost) is sent to its integration again; a
-// failed one is not.
-func (s *postingSuite) TestRefund_StaleRequestsAreSentAgain() {
+// TestRefund_QueuedRequestsAreSentAgainOnRetry: a refund request still
+// queued (its message lost) is sent to its integration again when its
+// reference is retried; a failed or settled one is not, and reading a
+// refund never sends anything.
+func (s *postingSuite) TestRefund_QueuedRequestsAreSentAgainOnRetry() {
 	env := s.startPawapayChain(chainPhone)
 	promptID, depositID := s.paidPawapayPrompt(env)
 	owner := partitionMember(env.payment.ctx, tenantA, partitionA)
 
-	stale := func(reference string, status commonv1.STATUS) string {
+	save := func(st *pmodels.Status, at time.Time) {
+		st.GenID(owner)
+		st.ID, st.CreatedAt = xid.NewWithTime(at).String(), at
+		s.Require().NoError(env.payment.statuses.Create(owner, st))
+	}
+	queued := func(reference string, at time.Time) string {
 		refundID := collection.RefundID(promptID, reference)
-		st := &pmodels.Status{
+		save(&pmodels.Status{
 			EntityID: refundID, EntityType: collection.EntityTypeRefund,
-			State: int32(commonv1.STATE_CREATED), Status: int32(status),
+			State: int32(commonv1.STATE_CREATED), Status: int32(commonv1.STATUS_QUEUED),
 			Extra: data.JSONMap{
 				collection.ExtraRefundPromptID: promptID, collection.ExtraRefundReference: reference,
 				collection.ExtraRefundAmount: "100", collection.ExtraRefundCurrency: "KES", "route": "pawapay",
 			},
-		}
-		st.GenID(owner)
-		// Requested twenty minutes ago (created_at follows the id's time).
-		old := time.Now().Add(-20 * time.Minute)
-		st.ID, st.CreatedAt = xid.NewWithTime(old).String(), old
-		s.Require().NoError(env.payment.statuses.Create(owner, st))
+		}, at)
 		return refundID
 	}
-	lost := stale("lost", commonv1.STATUS_QUEUED)
-	failed := stale("failed", commonv1.STATUS_QUEUED)
-	failure := &pmodels.Status{
+	old := time.Now().Add(-20 * time.Minute)
+	lost := queued("lost", old)
+	failed := queued("failed", old)
+	save(&pmodels.Status{
 		EntityID: failed, EntityType: collection.EntityTypeRefund,
 		State: int32(commonv1.STATE_INACTIVE), Status: int32(commonv1.STATUS_FAILED),
 		Extra: data.JSONMap{collection.ExtraRefundPromptID: promptID},
-	}
-	failure.GenID(owner)
-	s.Require().NoError(env.payment.statuses.Create(owner, failure))
-
-	// One settled long ago: its refund is reported on the prompt.
-	settled := stale("settled", commonv1.STATUS_QUEUED)
-	report := &pmodels.Status{
+	}, time.Now())
+	settled := queued("settled", old)
+	save(&pmodels.Status{
 		EntityID: promptID, EntityType: "prompt",
 		State: int32(commonv1.STATE_ACTIVE), Status: int32(commonv1.STATUS_SUCCESSFUL),
 		Extra: data.JSONMap{
 			collection.ExtraRefundID: settled, collection.ExtraRefundAmount: "100",
 			collection.ExtraRefundCurrency: "KES", collection.ExtraRefundReason: collection.RefundReasonRefund,
 		},
-	}
-	report.GenID(owner)
-	s.Require().NoError(env.payment.statuses.Create(owner, report))
-	stuck, err := env.payment.statuses.ListStaleRefundRequests(owner,
-		time.Now().Add(-15*time.Minute), time.Now().Add(-24*time.Hour), 10)
-	s.Require().NoError(err)
-	s.Require().Len(stuck, 1, "neither the failed nor the settled request is stale")
-	s.Equal(lost, stuck[0].EntityID)
+	}, time.Now())
 
-	sent, err := env.payment.pb.RepublishStaleRefunds(owner)
-	s.Require().NoError(err)
-	s.Equal(1, sent, "only the queued request is sent again")
+	for _, id := range []string{lost, failed, settled} {
+		s.Require().NotNil(s.refundStatus(env, id), "refund %s reads", id)
+	}
+	s.Zero(env.pawapay.RefundRequestCount(), "a read sends nothing")
+
+	for _, ref := range []string{"lost", "failed", "settled"} {
+		_, err := s.refund(env, promptID, ref, nil, "")
+		s.Require().NoError(err, "retrying %s", ref)
+	}
 	held := s.awaitProviderRefund(env, lost)
 	s.Equal(depositID, held.DepositID)
 	s.Equal("100", held.Amount)
-	s.Nil(env.pawapay.Refund(failed))
+	for _, id := range []string{failed, settled} {
+		s.Nil(env.pawapay.Refund(id), "refund %s is not sent again", id)
+	}
+	s.Equal(1, env.pawapay.RefundRequestCount())
 }

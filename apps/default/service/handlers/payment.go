@@ -34,6 +34,10 @@ import (
 var _ paymentv1connect.PaymentServiceHandler = (*PaymentServer)(nil)
 
 type PaymentServer struct {
+	// Unimplemented answers RPCs added to the published API before this
+	// server implements them (the stubs are bumped independently).
+	paymentv1connect.UnimplementedPaymentServiceHandler
+
 	PaymentBusiness business.PaymentBusiness
 	ProfileCli      profilev1connect.ProfileServiceClient
 	LedgerCli       ledgerv1connect.LedgerServiceClient

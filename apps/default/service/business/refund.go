@@ -130,6 +130,9 @@ func (pb *paymentBusiness) Refund(
 	var remaining decimalx.Decimal
 	created := false
 	err = pb.statusRepo.SaveRefundRequest(ctx, promptID, func(requests []*models.Status) (*models.Status, error) {
+		// Decided afresh on every attempt: a decision that lost a race was
+		// never saved.
+		record, created, remaining = nil, false, decimalx.Zero()
 		pending := decimalx.Zero()
 		for _, r := range requests {
 			if r.EntityID == refundID {
@@ -167,6 +170,10 @@ func (pb *paymentBusiness) Refund(
 	if err != nil {
 		if data.ErrorIsNoRows(err) {
 			return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("prompt %s not found", promptID))
+		}
+		if errors.Is(err, repository.ErrRefundRaced) {
+			return nil, connect.NewError(connect.CodeAborted,
+				"other refunds of this payment are being requested; retry with the same reference")
 		}
 		var connectErr *connect.Error
 		if !errors.As(err, &connectErr) {
@@ -398,85 +405,4 @@ func canonical(d decimalx.Decimal) string {
 	var reduced apd.Decimal
 	reduced.Reduce(d.Inner())
 	return reduced.Text('f')
-}
-
-// Stale refund requests are sent to their integration again: a lost queue
-// message, a worker that gave up, or a provider callback that never came.
-// Integrations are idempotent on the refund id, so a request already
-// executed is only looked up again.
-const (
-	// RefundRepublishAfter is how long a refund request stays QUEUED
-	// before it is sent again.
-	RefundRepublishAfter = 15 * time.Minute
-	// RefundRepublishWindow bounds how old a request is still sent again.
-	RefundRepublishWindow = 30 * 24 * time.Hour
-	refundRepublishBatch  = 100
-)
-
-// RepublishStaleRefunds sends refund requests still QUEUED after
-// RefundRepublishAfter to their integration again; it returns how many.
-func (pb *paymentBusiness) RepublishStaleRefunds(ctx context.Context) (int, error) {
-	now := time.Now()
-	stale, err := pb.statusRepo.ListStaleRefundRequests(ctx,
-		now.Add(-RefundRepublishAfter), now.Add(-RefundRepublishWindow), refundRepublishBatch)
-	if err != nil {
-		return 0, fmt.Errorf("stale refund requests: %w", err)
-	}
-	sent := 0
-	for _, record := range stale {
-		logger := util.Log(ctx).WithField("refund_id", record.EntityID)
-		promptID := record.Extra.GetString(collection.ExtraRefundPromptID)
-		held, heldErr := pb.heldFor(ctx, promptID)
-		if heldErr != nil {
-			logger.WithError(heldErr).Warn("stale refund: its prompt cannot be read")
-			continue
-		}
-		if held == nil || held.reported.has(record.EntityID) {
-			continue // settled meanwhile
-		}
-		if pubErr := pb.publishRefund(ctx, held, record); pubErr != nil {
-			logger.WithError(pubErr).Warn("stale refund could not be queued again")
-			continue
-		}
-		sent++
-	}
-	if sent > 0 {
-		util.Log(ctx).WithField("refunds", sent).Info("stale refund requests sent to their integration again")
-	}
-	return sent, nil
-}
-
-// heldFor is the prompt's payment and its reported refunds, without the
-// caller and refundability checks of a new request (nil when it has no
-// successful status).
-func (pb *paymentBusiness) heldFor(ctx context.Context, promptID string) (*refundable, error) {
-	prompt, err := pb.promptRepo.GetByID(ctx, promptID)
-	if err != nil {
-		return nil, err
-	}
-	statuses, err := pb.statusRepo.ListByEntity(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	reports, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	for _, st := range statuses {
-		if st.Status == int32(commonv1.STATUS_SUCCESSFUL) && st.Extra.GetString(collection.ExtraRefundID) == "" &&
-			!hasExtra(st.Extra, collection.ExtraFeeAmount) {
-			return &refundable{prompt: prompt, success: st, reported: SummarizeRefunds(reports, nil)}, nil
-		}
-	}
-	return nil, nil //nolint:nilnil // no successful status: nothing to refund
-}
-
-// has reports a refund id among the reported refunds.
-func (s RefundSummary) has(refundID string) bool {
-	for _, r := range s.Refunds {
-		if r.ID == refundID {
-			return true
-		}
-	}
-	return false
 }

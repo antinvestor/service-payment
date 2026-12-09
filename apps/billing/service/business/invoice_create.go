@@ -348,7 +348,3 @@ func (e *invoiceEngine) findBySource(ctx context.Context, sourceType, sourceRef 
 	}
 	return e.GetInvoice(ctx, inv.GetID())
 }
-
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "SQLSTATE 23505")
-}

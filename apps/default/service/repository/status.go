@@ -16,6 +16,8 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -27,7 +29,6 @@ import (
 	"github.com/pitabwire/frame/v3/datastore/pool"
 	"github.com/pitabwire/frame/v3/workerpool"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type statusRepository struct {
@@ -197,49 +198,55 @@ func (sr *statusRepository) ListRefundRequests(ctx context.Context, promptID str
 	return mergeRefundRequests(statuses), nil
 }
 
+// ErrRefundRaced: another refund request of the prompt was saved between
+// this one's read and its write; the decision is taken again, and after
+// refundDecisionAttempts the caller is asked to retry.
+var ErrRefundRaced = errors.New("another refund request of the prompt was saved meanwhile")
+
+// refundDecisionAttempts bounds how often a decision is retaken after racing
+// another request of the same prompt.
+const refundDecisionAttempts = 5
+
 func (sr *statusRepository) SaveRefundRequest(
 	ctx context.Context,
 	promptID string,
 	decide func(requests []*models.Status) (*models.Status, error),
 ) error {
-	return sr.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
-		// Refund requests of one prompt are decided one at a time, so two
-		// requests can never both spend the same refundable amount.
+	// No lock: the prompt's version is the claim. A decision is saved only
+	// if no other request of the prompt was saved since it read the
+	// prompt's requests (the version it read still holds); otherwise it is
+	// taken again on the fresh requests. Two requests can never both spend
+	// the same refundable amount.
+	for range refundDecisionAttempts {
 		var prompt models.Prompt
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id").Where("id = ?", promptID).First(&prompt).Error; err != nil {
+		if err := sr.Pool().DB(ctx, false).Select("id", "version").
+			Where("id = ?", promptID).First(&prompt).Error; err != nil {
 			return err
 		}
 		var statuses []*models.Status
-		if err := refundRequestsOf(tx, promptID).Find(&statuses).Error; err != nil {
+		if err := refundRequestsOf(sr.Pool().DB(ctx, false), promptID).Find(&statuses).Error; err != nil {
 			return err
 		}
 		status, err := decide(mergeRefundRequests(statuses))
 		if err != nil || status == nil {
 			return err
 		}
-		return tx.Create(status).Error
-	})
-}
-
-func (sr *statusRepository) ListStaleRefundRequests(
-	ctx context.Context, requestedBefore, requestedAfter time.Time, limit int,
-) ([]*models.Status, error) {
-	var statuses []*models.Status
-	err := sr.Pool().DB(ctx, true).
-		Where("entity_type = ? AND status = ? AND created_at < ? AND created_at > ?",
-			collection.EntityTypeRefund, int32(commonv1.STATUS_QUEUED.Number()), requestedBefore, requestedAfter).
-		Where("NOT EXISTS (SELECT 1 FROM statuses f WHERE f.entity_type = statuses.entity_type "+
-			"AND f.entity_id = statuses.entity_id AND f.status = ?)", int32(commonv1.STATUS_FAILED.Number())).
-		// Settled refunds are reported on their prompt under the refund id.
-		Where("NOT EXISTS (SELECT 1 FROM statuses p WHERE p.entity_type = ? "+
-			"AND p.extra @> jsonb_build_object(?::text, statuses.entity_id))",
-			"prompt", collection.ExtraRefundID).
-		Order("created_at ASC").Order("id ASC").
-		Limit(limit).
-		Find(&statuses).Error
-	if err != nil {
-		return nil, err
+		err = sr.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+			claimed := tx.Model(&models.Prompt{}).
+				Where("id = ? AND version = ?", promptID, prompt.Version).
+				UpdateColumn("version", gorm.Expr("version + 1"))
+			if claimed.Error != nil {
+				return claimed.Error
+			}
+			if claimed.RowsAffected != 1 {
+				return ErrRefundRaced
+			}
+			return tx.Create(status).Error
+		})
+		if errors.Is(err, ErrRefundRaced) {
+			continue
+		}
+		return err
 	}
-	return statuses, nil
+	return fmt.Errorf("refund request of prompt %s: %w", promptID, ErrRefundRaced)
 }

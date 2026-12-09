@@ -224,8 +224,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 		Lookback:    time.Duration(cfg.LedgerReconcileLookbackHours) * time.Hour,
 		Grace:       time.Duration(cfg.LedgerReconcileGraceMinutes) * time.Minute,
 	}, statusRepo, paymentRepo, promptRepo, ledgerPoster, evtsMan, ledgerMetrics)
-	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler,
-		paymentBusiness, workMan)
+	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler, workMan)
 
 	// Start the service
 	err = svc.Run(ctx, "")
@@ -239,16 +238,11 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 // periodic-job primitive, so the ticker loop is the scheduler (as in
 // checkout's sweeper); the work itself runs on the managed pool, and a tick
 // is skipped while the previous run is still going. Each pod runs it: a run
-// only reads and re-posts idempotent ledger postings. Each run also sends
-// refund requests stuck in the queue to their integration again
-// (idempotent on the refund id).
+// only reads and re-posts idempotent ledger postings.
 func runLedgerReconcile(
 	ctx context.Context,
 	interval time.Duration,
 	reconciler *reconcile.Reconciler,
-	refunds interface {
-		RepublishStaleRefunds(ctx context.Context) (int, error)
-	},
 	workMan workerpool.Manager,
 ) {
 	if interval <= 0 {
@@ -265,9 +259,6 @@ func runLedgerReconcile(
 			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
 				if _, err := reconciler.Run(jobCtx); err != nil {
 					util.Log(jobCtx).WithError(err).Warn("ledger reconciliation run failed")
-				}
-				if _, err := refunds.RepublishStaleRefunds(jobCtx); err != nil {
-					util.Log(jobCtx).WithError(err).Warn("stale refund requests could not be sent again")
 				}
 				return nil
 			})

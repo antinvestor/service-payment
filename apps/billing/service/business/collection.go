@@ -488,9 +488,10 @@ func (b *collectionBusiness) ConfirmPayment(
 		}
 	}
 
-	// A payment completed on an invoice voided meanwhile: receipted and
-	// held for refund; it activates and renews nothing.
-	if invoice.State == models.InvoiceStateVoided {
+	// A payment completed on an invoice voided meanwhile, or on a layaway
+	// plan that ended: receipted and held for refund; it activates and
+	// renews nothing.
+	if invoice.State == models.InvoiceStateVoided || planEndedCredited(invoice) {
 		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
 			_ = sched.CancelReminder(ctx, invoice.GetID())
 		}

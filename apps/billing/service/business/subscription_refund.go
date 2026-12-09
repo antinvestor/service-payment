@@ -236,7 +236,9 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 	invoice *models.Invoice,
 ) (*RefundCheckResult, error) {
 	out := &RefundCheckResult{}
-	if invoice == nil || invoice.State != models.InvoiceStatePaid {
+	// A layaway plan that ended without completing owes its money back:
+	// its refunds are documented like a paid invoice's.
+	if invoice == nil || (invoice.State != models.InvoiceStatePaid && !planEndedEarly(invoice)) {
 		out.Reason = "not_paid"
 		return out, nil
 	}
@@ -314,32 +316,111 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 }
 
 // checkProductInvoice documents the refunds of a paid invoice that belongs
-// to no subscription (a product's sale): credit notes only, no lifecycle
-// event. Refunded once the payment is fully refunded.
+// to no subscription (a product's sale), or of a layaway plan that ended:
+// credit notes only, no lifecycle event. Every payment receipt of the
+// invoice is read (a plan has one payment per instalment). Refunded once
+// every payment is fully refunded, or, for an ended plan, once the refund
+// due is covered.
 func (w *subscriptionRefundWatcher) checkProductInvoice(
 	ctx context.Context,
 	invoice *models.Invoice,
 	out *RefundCheckResult,
 ) (*RefundCheckResult, error) {
+	payments, err := w.invoicePayments(ctx, invoice)
+	if err != nil {
+		return out, err
+	}
+	allFull := true
+	for _, pay := range payments {
+		refund, rErr := w.refunds.PromptRefund(ctx, pay.promptID)
+		if rErr != nil {
+			return out, rErr
+		}
+		if refund.PromptNotFound {
+			util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", pay.promptID).
+				Warn("refund check: payment service has no such prompt (or not in this tenancy); treated as not refunded")
+		}
+		if refund.State != "" && (out.RefundState == "" || refund.State == collection.RefundStatePartial) {
+			out.RefundState = refund.State
+		}
+		allFull = allFull && refund.State == collection.RefundStateFull
+		if pay.amount != nil && strings.TrimSpace(refund.Amount) == "" && refund.State == collection.RefundStateFull {
+			// A full refund of one payment without an amount is that payment.
+			refund.Amount = pay.amount.String()
+		}
+		// Each refund is credited against the invoice as it stands now.
+		current, gErr := w.invoiceRepo.GetByID(ctx, invoice.GetID())
+		if gErr != nil {
+			return out, gErr
+		}
+		if err = w.creditRefund(ctx, current, pay.promptID, refund); err != nil {
+			return out, err
+		}
+		w.settlePendingRefunds(ctx, current, pay.promptID, refund)
+	}
+	if len(payments) > 1 && !allFull && out.RefundState == collection.RefundStateFull {
+		out.RefundState = collection.RefundStatePartial
+	}
+	out.Refunded = allFull
+	if planEndedEarly(invoice) {
+		current, gErr := w.invoiceRepo.GetByID(ctx, invoice.GetID())
+		if gErr != nil {
+			return out, gErr
+		}
+		notes, lErr := w.invoiceEng.ListCreditNotes(ctx, invoice.GetID())
+		if lErr != nil {
+			return out, fmt.Errorf("list credit notes of invoice %s: %w", invoice.GetID(), lErr)
+		}
+		out.Refunded = !endedPlanRefundLeft(current, notes).IsPositive()
+	}
+	return out, nil
+}
+
+// invoicePayment is one payment of an invoice that can be refunded.
+type invoicePayment struct {
+	promptID string
+	amount   *decimalx.Decimal
+}
+
+// invoicePayments lists the payments of an invoice to read refunds of:
+// every platform receipt's prompt (once each), or, for an invoice whose
+// receipts name none, the payment that paid it.
+func (w *subscriptionRefundWatcher) invoicePayments(ctx context.Context, invoice *models.Invoice) ([]invoicePayment, error) {
+	var out []invoicePayment
+	if w.invoiceEng != nil {
+		receipts, err := w.invoiceEng.ListReceipts(ctx, invoice.GetID())
+		if err != nil {
+			return nil, fmt.Errorf("list receipts of invoice %s: %w", invoice.GetID(), err)
+		}
+		seen := map[string]bool{}
+		for _, r := range receipts {
+			if r.Kind != models.ReceiptKindPayment || r.PromptID == "" || seen[r.PromptID] {
+				continue
+			}
+			seen[r.PromptID] = true
+			out = append(out, invoicePayment{promptID: r.PromptID, amount: r.Amount})
+		}
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
 	promptID, err := w.paymentPromptID(ctx, invoice)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	refund, err := w.refunds.PromptRefund(ctx, promptID)
-	if err != nil {
-		return out, err
+	return []invoicePayment{{promptID: promptID}}, nil
+}
+
+// endedPlanRefundLeft is what an ended plan still owes back: its refund due
+// less the refunds credited.
+func endedPlanRefundLeft(invoice *models.Invoice, notes []*models.CreditNote) decimalx.Decimal {
+	left := refundDueAmountOf(invoice)
+	for _, cn := range notes {
+		if isCashRefund(cn.Reason) {
+			left = left.Sub(dec(cn.Amount))
+		}
 	}
-	if refund.PromptNotFound {
-		util.Log(ctx).WithField("invoice_id", invoice.GetID()).WithField("prompt_id", promptID).
-			Warn("refund check: payment service has no such prompt (or not in this tenancy); treated as not refunded")
-	}
-	out.RefundState = refund.State
-	if err = w.creditRefund(ctx, invoice, promptID, refund); err != nil {
-		return out, err
-	}
-	w.settlePendingRefunds(ctx, invoice, promptID, refund)
-	out.Refunded = refund.State == collection.RefundStateFull
-	return out, nil
+	return left
 }
 
 // paymentPromptID finds the payment prompt that paid the invoice: the
@@ -622,6 +703,10 @@ func (w *subscriptionRefundWatcher) creditRefund(
 // still charges, plus the money received beyond that and not yet refunded (issueCreditNoteInTx re-checks it under the
 // invoice lock).
 func refundRoom(invoice *models.Invoice, notes []*models.CreditNote) decimalx.Decimal {
+	if planEndedEarly(invoice) {
+		// An ended plan is refunded up to its refund due (never its fee).
+		return decimalx.Max(endedPlanRefundLeft(invoice, notes), decimalx.Zero())
+	}
 	charge := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
 	if charge.IsNegative() {
 		charge = decimalx.Zero()

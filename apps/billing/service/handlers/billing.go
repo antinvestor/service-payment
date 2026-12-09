@@ -158,6 +158,8 @@ type BillingServer struct {
 	Refunds business.InvoiceRefunder
 	// Layaway quotes plans and serves the layaway policy (nil: Unimplemented).
 	Layaway *business.LayawayService
+	// Plans cancels layaway plans (CancelLayaway).
+	Plans *business.PlanLifecycle
 	// Functions checks a caller's functional permission inside a method
 	// (an anonymous-customer invoice needs payment_record). nil: refused.
 	Functions FunctionChecker

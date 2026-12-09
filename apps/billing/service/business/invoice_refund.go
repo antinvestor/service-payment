@@ -156,6 +156,7 @@ func (r *invoiceRefunder) RefundInvoicePayment(
 				pending[refundID] = map[string]any{
 					pendingRequestedAt: requested.Format(time.RFC3339),
 					pendingReference:   req.GetReference(),
+					pendingPromptID:    promptID,
 				}
 			}
 			d[InvoiceDataPendingRefunds] = pending
@@ -201,6 +202,7 @@ func (r *invoiceRefunder) invoicePrompt(ctx context.Context, inv *models.Invoice
 const (
 	pendingRequestedAt = "requestedAt"
 	pendingReference   = "reference"
+	pendingPromptID    = "promptId"
 )
 
 // RefundResendAfter is how long a refund billing requested may stay queued
@@ -273,6 +275,11 @@ func (w *subscriptionRefundWatcher) settlePendingRefunds(
 	now := time.Now().UTC()
 	done := map[string]bool{}
 	for id, v := range pending {
+		if entry, _ := v.(map[string]any); entry != nil {
+			if of, _ := entry[pendingPromptID].(string); of != "" && of != promptID {
+				continue // a refund of another payment of the invoice
+			}
+		}
 		requested, reference, parseErr := pendingEntry(v)
 		finished := reported[id] || parseErr != nil || now.Sub(requested) >= RefundPendingExpiry
 		if !finished {

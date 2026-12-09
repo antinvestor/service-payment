@@ -61,6 +61,7 @@ type Metrics struct {
 	// Layaway instruments.
 	planPaymentsUnsettled telemetry.Counter
 	paymentsHeldForRefund telemetry.Counter
+	layawayRefundOverdue  telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the billing service.
@@ -149,6 +150,10 @@ func NewMetrics() *Metrics {
 			pkgName+"/payments_held_for_refund_total",
 			"Payments received that could not be applied to their invoice and are held for a refund",
 		),
+		layawayRefundOverdue: bm.Counter(
+			pkgName+"/billing_layaway_refund_overdue_total",
+			"Ended layaway plans whose refund credit notes still fall short of the refund due at a refund check",
+		),
 	}
 }
 
@@ -159,6 +164,16 @@ func (m *Metrics) RecordPlanPaymentUnsettled(ctx context.Context) {
 		return
 	}
 	m.planPaymentsUnsettled.Add(ctx, 1)
+}
+
+// RecordLayawayRefundOverdue counts an ended layaway plan whose refund is
+// still short of the refund due at a refund check
+// (billing_layaway_refund_overdue_total).
+func (m *Metrics) RecordLayawayRefundOverdue(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.layawayRefundOverdue.Add(ctx, 1)
 }
 
 // RecordPaymentHeldForRefund counts a payment held for a refund.

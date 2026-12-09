@@ -162,9 +162,18 @@ func main() {
 	if linkErr != nil {
 		log.WithError(linkErr).Fatal("invalid BILLING_DOCUMENT_LINK_KEY")
 	}
+	// Per-entity Trustage one-shots (renew per subscription, settle and
+	// layaway plan per invoice).
+	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
+	trustageReady := trustageErr == nil && trustageCli != nil && strings.TrimSpace(cfg.BillingInternalBaseURL) != ""
+	var planScheduler business.PlanScheduler = business.NoopPlanScheduler{}
+	if trustageReady {
+		planScheduler = business.NewTrustagePlanScheduler(trustageCli, cfg.BillingInternalBaseURL)
+	}
 	var documentSender notification.Sender
 	engineOpts := []business.InvoiceEngineOption{
 		business.WithIssuerSource(issuers), business.WithLayawayPolicies(layawayPolicies),
+		business.WithPlanScheduler(planScheduler),
 	}
 	if notificationTarget.Enabled() {
 		notifyCli, notifyErr := notification.NewClient(ctx, &cfg, notificationTarget)
@@ -220,7 +229,6 @@ func main() {
 		log.Info("renewals push a PIN request to the payer's saved mobile money number (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS)")
 	}
 
-	// Per-entity Trustage one-shots (renew per subscription, settle per invoice).
 	var renewalScheduler business.RenewalScheduler = business.NoopRenewalScheduler{}
 	var settlementScheduler business.SettlementScheduler = business.NoopSettlementScheduler{}
 	settlementCfg := business.NewSettlementConfigFromEnv(
@@ -243,10 +251,9 @@ func main() {
 		}
 		settlementCfg.RefundWatchInterval = interval
 	}
-	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
 	if trustageErr != nil {
 		log.WithError(trustageErr).Warn("trustage client unavailable — per-entity schedules disabled")
-	} else if trustageCli != nil && strings.TrimSpace(cfg.BillingInternalBaseURL) != "" {
+	} else if trustageReady {
 		renewalScheduler = business.NewTrustageRenewalScheduler(trustageCli, business.TrustageSchedulerConfig{
 			BillingBaseURL: cfg.BillingInternalBaseURL,
 			Renewal:        renewalCfg,
@@ -258,7 +265,7 @@ func main() {
 			InvoiceRepo:    invoiceRepo,
 		})
 		log.WithField("billing_base", cfg.BillingInternalBaseURL).
-			Info("trustage: per-subscription renew + per-invoice settle schedulers enabled")
+			Info("trustage: per-subscription renew + per-invoice settle and layaway plan schedulers enabled")
 	} else {
 		log.Info("trustage: URL or BILLING_INTERNAL_BASE_URL unset — using noop schedulers")
 	}
@@ -283,6 +290,9 @@ func main() {
 	settlementProcessor := business.NewSettlementProcessor(
 		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler, refundWatcher,
 	)
+	// Layaway plans: CancelLayaway and the plan workflow's fires.
+	planLifecycle := business.NewPlanLifecycle(invoiceEng, invoiceRepo, checkoutInteg, collectionBiz, layawayPolicies,
+		business.WithPlanRefundWatcher(refundWatcher), business.WithPlanLifecycleScheduler(planScheduler))
 	renewalSweeper := business.NewRenewalSweeper(
 		subscriptionBus, planRepo, componentRepo,
 		billingRunRepo, invoiceRepo, invoiceEng,
@@ -302,6 +312,7 @@ func main() {
 		handlers.WithDocumentService(documentSvc),
 		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
 		handlers.WithLayaway(business.NewLayawayService(layawayPolicies, nil)),
+		handlers.WithLayawayLifecycle(planLifecycle),
 		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(
 			service.SecurityManager().GetAuthorizer(ctx),
 			permissions.ForService(billingpb.File_v1_billing_proto.Services().ByName("BillingService")).Namespace)))
@@ -315,12 +326,14 @@ func main() {
 	rootMux.Handle("/", connectHandler)
 	// Customers' hosted invoices, receipts and credit notes (signed links).
 	handlers.MountDocumentRoutes(rootMux, documentSvc)
-	handlers.MountInternalBillingRoutes(rootMux, handlers.InternalAuthConfig{
+	internalAuth := handlers.InternalAuthConfig{
 		AdminToken:      cfg.InternalAdminToken,
 		Authenticator:   service.SecurityManager().GetAuthenticator(ctx),
 		ServiceCallers:  handlers.ParseServiceCallers(cfg.InternalServiceCallers),
 		ServiceAudience: cfg.GetResourceAudience(),
-	}, settlementProcessor, renewalSweeper)
+	}
+	handlers.MountInternalBillingRoutes(rootMux, internalAuth, settlementProcessor, renewalSweeper)
+	handlers.MountInternalPlanRoute(rootMux, internalAuth, planLifecycle)
 
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{
@@ -328,7 +341,8 @@ func main() {
 	}
 	if documentSender != nil {
 		serviceOptions = append(serviceOptions,
-			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc)))
+			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc),
+				business.NewLayawayNotifyEvent(business.NewLayawayNotifier(documentSvc, checkoutInteg))))
 	}
 	if cfg.InvoicePaidQueueURI != "" {
 		serviceOptions = append(serviceOptions,

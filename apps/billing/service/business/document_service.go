@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	notificationv1 "buf.build/gen/go/antinvestor/notification/protocolbuffers/go/notification/v1"
@@ -57,6 +58,19 @@ type DocumentService struct {
 	issuers IssuerSource
 	links   *DocumentLinks
 	sender  notification.Sender
+	now     func() time.Time
+}
+
+// DocumentOption configures a DocumentService.
+type DocumentOption func(*DocumentService)
+
+// WithDocumentClock sets the clock a plan's progress is read at (tests).
+func WithDocumentClock(now func() time.Time) DocumentOption {
+	return func(s *DocumentService) {
+		if now != nil {
+			s.now = now
+		}
+	}
 }
 
 // NewDocumentService builds the document service. links and sender may be
@@ -66,11 +80,17 @@ func NewDocumentService(
 	issuers IssuerSource,
 	links *DocumentLinks,
 	sender notification.Sender,
+	opts ...DocumentOption,
 ) *DocumentService {
 	if issuers == nil {
 		issuers = StaticIssuerSource{}
 	}
-	return &DocumentService{engine: engine, issuers: issuers, links: links, sender: sender}
+	s := &DocumentService{engine: engine, issuers: issuers, links: links, sender: sender,
+		now: func() time.Time { return time.Now().UTC() }}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 // Links is the service's link signer (nil when hosted links are off).
@@ -248,6 +268,11 @@ func (s *DocumentService) view(ctx context.Context, doc *loaded) documents.View 
 			{Label: "Invoice total", Amount: m(inv.TotalAmount)},
 			{Label: "Amount received", Amount: documents.Money(dec(r.Amount), r.Currency), Strong: true},
 		}
+		if inv.HasPlan() {
+			line, rows := receiptPlanLine(inv, r)
+			v.PlanLine = line
+			v.Totals = append(v.Totals, rows...)
+		}
 		return v
 	case DocumentKindCreditNote:
 		cn := doc.creditNote
@@ -329,6 +354,9 @@ func (s *DocumentService) view(ctx context.Context, doc *loaded) documents.View 
 	}
 	if balance := dec(inv.TotalAmount).Sub(paid).Sub(credited); balance.IsPositive() && inv.State != models.InvoiceStateVoided {
 		v.Totals = append(v.Totals, documents.Row{Label: "Balance due", Amount: documents.Money(balance, ccy), Strong: true})
+	}
+	if inv.HasPlan() {
+		s.planInvoiceView(ctx, inv, &v)
 	}
 	if inv.TaxAmount != nil && inv.TaxAmount.IsPositive() && issuer.TaxID == "" {
 		util.Log(ctx).WithField("invoice_id", inv.GetID()).Debug("invoice charges tax but its issuer has no tax id")

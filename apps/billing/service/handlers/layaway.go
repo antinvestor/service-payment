@@ -36,6 +36,15 @@ func WithLayaway(svc *business.LayawayService) BillingServerOption {
 	return func(s *BillingServer) { s.Layaway = svc }
 }
 
+// permissionCreditNoteIssue is the staff permission that may name the
+// initiator of CancelLayaway.
+const permissionCreditNoteIssue = "credit_note_issue"
+
+// WithLayawayLifecycle wires CancelLayaway.
+func WithLayawayLifecycle(l *business.PlanLifecycle) BillingServerOption {
+	return func(s *BillingServer) { s.Plans = l }
+}
+
 // layawayError maps the layaway errors to Connect codes (nil when err is
 // not one of them).
 func layawayError(err error) *connect.Error {
@@ -49,6 +58,13 @@ func layawayError(err error) *connect.Error {
 		return cerr
 	case errors.Is(err, business.ErrLayawayTerms), errors.Is(err, business.ErrLayawayPolicy):
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayCustomerCancelOff), errors.Is(err, business.ErrLayawayNotYourPlan),
+		errors.Is(err, business.ErrLayawayMerchantCancel):
+		return connect.NewError(connect.CodePermissionDenied, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayInitiator):
+		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+	case errors.Is(err, business.ErrLayawayNotRunning), errors.Is(err, business.ErrLayawayPlanEnded):
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 	case errors.Is(err, business.ErrLayawayDisabled), errors.Is(err, business.ErrInvoiceNothingToPay),
 		errors.Is(err, business.ErrPaymentHeldForRefund), errors.Is(err, business.ErrLayawayPlanRunning),
 		errors.Is(err, business.ErrLayawayTotalsFixed), errors.Is(err, business.ErrLayawayCollectThroughPlan):
@@ -224,7 +240,42 @@ func layawayPlanToProto(v *business.LayawayView, inv *models.Invoice) *billingv1
 	if v.Status == business.PlanStatusCompleted && inv != nil && inv.PaidAt != nil {
 		out.EndedAt = timestamppb.New(*inv.PaidAt)
 	}
+	if v.EndedAt != nil {
+		out.EndedAt = timestamppb.New(*v.EndedAt)
+	}
+	out.EndReason = v.EndReason
+	out.EndedBy = initiatorToProto(v.EndedBy)
+	// The money of a plan that ended: zero while it runs.
+	out.Fee = moneyOf(v.Fee, cur)
+	out.RefundDue = moneyOf(v.RefundDue, cur)
+	out.Refunded = moneyOf(v.Refunded, cur)
 	return out
+}
+
+func initiatorToProto(s string) billingv1.LayawayCancelInitiator {
+	switch s {
+	case business.LayawayInitiatorCustomer:
+		return billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_CUSTOMER
+	case business.LayawayInitiatorMerchant:
+		return billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_MERCHANT
+	case business.LayawayInitiatorSystem:
+		return billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_SYSTEM
+	default:
+		return billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED
+	}
+}
+
+// initiatorFromProto is who a caller says ends the plan; SYSTEM (the
+// plan's own schedule) and unspecified are never accepted from callers.
+func initiatorFromProto(i billingv1.LayawayCancelInitiator) (string, bool) {
+	switch i {
+	case billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_CUSTOMER:
+		return business.LayawayInitiatorCustomer, true
+	case billingv1.LayawayCancelInitiator_LAYAWAY_CANCEL_INITIATOR_MERCHANT:
+		return business.LayawayInitiatorMerchant, true
+	default:
+		return "", false
+	}
 }
 
 // invoiceLayaway is the invoice's plan as the API shows it (nil: no plan).
@@ -321,11 +372,39 @@ func (s *BillingServer) QuoteLayaway(
 	return &billingv1.QuoteLayawayResponse{Data: layawayPlanToProto(view, nil), Policy: layawayPolicyToProto(policy)}, nil
 }
 
-// CancelLayaway comes with the plan lifecycle (docs/layaway.md §3.3).
+// CancelLayaway ends a running plan for its customer or the seller's
+// staff (docs/layaway.md §3.3): idempotent on a plan that already ended;
+// FailedPrecondition for an invoice with no running plan; PermissionDenied
+// for a customer cancel the partition does not allow.
 func (s *BillingServer) CancelLayaway(
-	context.Context, *billingv1.CancelLayawayRequest,
+	ctx context.Context, req *billingv1.CancelLayawayRequest,
 ) (*billingv1.CancelLayawayResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "cancelling a layaway plan is not available yet")
+	if s.Plans == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "layaway plans are not configured")
+	}
+	if strings.TrimSpace(req.GetId()) == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invoice id is required")
+	}
+	initiator, ok := initiatorFromProto(req.GetInitiator())
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, business.ErrLayawayInitiator.Error())
+	}
+	// The initiator is trusted only from staff: a caller holding
+	// credit_note_issue (the seller's staff, or a product's service account
+	// that verified its buyer owns the sale, docs/layaway.md §3.3). Anyone
+	// else may cancel only as the customer, and only their own plan.
+	staff := s.Functions != nil && s.Functions.Check(ctx, permissionCreditNoteIssue) == nil
+	inv, err := s.Plans.Cancel(ctx, req.GetId(), business.CancelLayawayRequest{
+		Initiator: initiator, Reason: req.GetReason(), Staff: staff,
+	})
+	if err != nil {
+		return nil, documentError(err)
+	}
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return &billingv1.CancelLayawayResponse{Data: out}, nil
 }
 
 // GetLayawayPolicy returns the caller's partition policy, resolved.

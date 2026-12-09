@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,29 @@ func (ts *DocumentsSuite) newDeliveryEnv(t *testing.T, dep *definition.Dependenc
 	web := httptest.NewServer(mux)
 	t.Cleanup(web.Close)
 	return &deliveryEnv{apiEnv: &apiEnv{docEnv: env, server: server, ch: ch}, docs: docs, sender: sender, web: web}
+}
+
+// tamperSignature changes a middle character of a hosted link's
+// signature. A middle character carries six data bits (the last one of
+// unpadded base64url does not), so the signature's bytes always change.
+func tamperSignature(t *testing.T, link string) string {
+	t.Helper()
+	dot := strings.LastIndex(link, ".")
+	require.Positive(t, dot)
+	sig := []byte(link[dot+1:])
+	orig := string(sig)
+	i := len(sig) / 2
+	if sig[i] == 'A' {
+		sig[i] = 'B'
+	} else {
+		sig[i] = 'A'
+	}
+	before, err := base64.RawURLEncoding.DecodeString(orig)
+	require.NoError(t, err)
+	after, err := base64.RawURLEncoding.DecodeString(string(sig))
+	require.NoError(t, err)
+	require.NotEqual(t, before, after, "the tampered signature decodes differently")
+	return link[:dot+1] + string(sig)
 }
 
 // localURL points a hosted link at the test server.
@@ -211,7 +235,7 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 
 		// Tampered, mismatched and revoked links open nothing.
 		bad := env.localURL(inv.GetHostedUrl())
-		code, _, _ = env.get(t, bad[:len(bad)-1]+"x")
+		code, _, _ = env.get(t, tamperSignature(t, bad))
 		assert.Equal(t, http.StatusNotFound, code, "a changed signature")
 		code, _, _ = env.get(t, strings.Replace(env.localURL(receiptURL), "/d/receipt/", "/d/invoice/", 1))
 		assert.Equal(t, http.StatusNotFound, code, "a receipt link used as an invoice link")

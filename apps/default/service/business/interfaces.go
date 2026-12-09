@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
@@ -40,6 +41,9 @@ type PaymentBusiness interface {
 	WithPromptRoutes(routes []string) PaymentBusiness
 	// PromptRoutes lists the declared prompt routes (nil = unrestricted).
 	PromptRoutes() []string
+	// WithPromptStallTimeout sets how long a payer's prompt may stay QUEUED
+	// before it is failed as stalled (0: never).
+	WithPromptStallTimeout(timeout time.Duration) PaymentBusiness
 	// WithRefundRoutes declares the routes whose integration executes
 	// refunds (REFUND_ROUTE_URIS); other routes' payments cannot be refunded.
 	WithRefundRoutes(routes []string) PaymentBusiness

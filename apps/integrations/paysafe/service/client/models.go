@@ -226,6 +226,19 @@ type paymentList struct {
 	Payments []Payment `json:"payments"`
 }
 
+type refundList struct {
+	Refunds []Refund `json:"refunds"`
+}
+
+// CreateRefundRequest is POST /settlements/{id}/refunds. With dupCheck a
+// merchantRefNum already used is refused, so a refund is never paid twice.
+type CreateRefundRequest struct {
+	MerchantRefNum string `json:"merchantRefNum"`
+	// Amount in the currency's minor units.
+	Amount   int64 `json:"amount"`
+	DupCheck bool  `json:"dupCheck"`
+}
+
 type errorEnvelope struct {
 	Error *ErrorBody `json:"error"`
 }

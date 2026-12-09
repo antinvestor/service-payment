@@ -153,6 +153,9 @@ type BillingServer struct {
 	CreditNoteSearch repository.CreditNoteRepository
 	// Documents gives documents their hosted links (nil: no links).
 	Documents *business.DocumentService
+	// Refunds refunds invoices' payments (nil: RefundInvoicePayment is
+	// unavailable).
+	Refunds business.InvoiceRefunder
 	// Layaway quotes plans and serves the layaway policy (nil: Unimplemented).
 	Layaway *business.LayawayService
 	// Plans cancels layaway plans (CancelLayaway).
@@ -180,6 +183,13 @@ func WithDocumentService(docs *business.DocumentService) BillingServerOption {
 
 // BillingServerOption configures optional parts of the billing server.
 type BillingServerOption func(*BillingServer)
+
+// WithInvoiceRefunds wires RefundInvoicePayment.
+func WithInvoiceRefunds(refunds business.InvoiceRefunder) BillingServerOption {
+	return func(s *BillingServer) {
+		s.Refunds = refunds
+	}
+}
 
 // WithDocuments wires the documents API: checkout verification of
 // payments, and receipt and credit note search.

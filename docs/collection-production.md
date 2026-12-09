@@ -685,6 +685,22 @@ reference, amount and currency must match).
 | jenga | `JENGA_ENV` (`sandbox`/`production`), `JENGA_BASE_URL`, `JENGA_BASE_URL_ALLOWLIST`, `JENGA_PRIVATE_KEY_PEM`, `JENGA_CALLBACK_URL` (service base) | The private key no longer ships in the image; tenant connections must bring their own key and a known Jenga host; callbacks carry a hashed per-prompt secret; payouts are unsupported (tills-pay only) |
 | polar | `POLAR_WEBHOOK_SECRET` (required), `BILLING_SERVICE_URI`, `QUEUE_POLAR_SUBSCRIPTION_URI`, headers `X-POLAR_*` | See provider-subscriptions.md |
 
+### Prompts no integration takes up
+
+A worker answers a payer's prompt within seconds (its first status is
+`IN_PROCESS` or `FAILED`). A prompt still `QUEUED` past
+`PROMPT_STALL_TIMEOUT_SECONDS` (payment service, default `120`, `0` turns it
+off) was never taken up: no consumer on its route's queue, a lost or
+expired message. The next read of its status (checkout's page poll,
+billing's settle or cancel) records it `FAILED` with `failure_code`
+`PROVIDER_TEMPORARILY_UNAVAILABLE` and a `failure_message` naming the wait,
+and logs `prompt failed: no integration took it up in time` with the
+prompt id and route. Checkout shows the payer the rail as unavailable, and
+cancelling the subscription or voiding the invoice closes its checkout
+session instead of waiting. A late answer from the integration does not
+reopen it (a late success is still recorded). Off-session renewal charges
+are never failed this way: billing raises them again.
+
 Known limits: Daraja's Transaction Status API is asynchronous, so a B2C
 result is accepted on binding + amount match (the query is available for
 reconciliation); Jenga exposes no transaction query, so an STK success is

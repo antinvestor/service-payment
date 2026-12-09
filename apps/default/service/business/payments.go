@@ -86,6 +86,7 @@ func NewPaymentBusiness(
 		workMan:              workMan,
 		paymentMetrics:       metrics.NewPaymentMetrics(),
 		obs:                  metrics.NewMetrics(),
+		promptStallTimeout:   DefaultPromptStallTimeout,
 	}, nil
 }
 
@@ -113,6 +114,9 @@ type paymentBusiness struct {
 	promptRoutes map[string]bool
 	// refundRoutes are the routes with a refund queue (REFUND_ROUTE_URIS).
 	refundRoutes map[string]bool
+	// promptStallTimeout is how long a payer's prompt may stay QUEUED (no
+	// integration took it up) before it is failed; 0 never fails one.
+	promptStallTimeout time.Duration
 }
 
 // ErrPromptRouteUnavailable is returned for a prompt on a route that has no
@@ -127,6 +131,13 @@ func (pb *paymentBusiness) WithPromptRoutes(routes []string) PaymentBusiness {
 			pb.promptRoutes[r] = true
 		}
 	}
+	return pb
+}
+
+// WithPromptStallTimeout sets how long a payer's prompt may stay QUEUED
+// before it is failed as stalled (0: never).
+func (pb *paymentBusiness) WithPromptStallTimeout(timeout time.Duration) PaymentBusiness {
+	pb.promptStallTimeout = max(timeout, 0)
 	return pb
 }
 
@@ -475,6 +486,11 @@ func (pb *paymentBusiness) Status(
 	}
 	if entityType == collection.EntityTypeRefund {
 		return pb.refundStatus(ctx, status)
+	}
+	if entityType == entityTypePrompt {
+		if stalled := pb.failStalledPrompt(ctx, status); stalled != nil {
+			status = stalled
+		}
 	}
 	resp := status.ToAPI()
 	if entityType == entityTypePrompt {

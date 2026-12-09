@@ -68,6 +68,9 @@ type Server struct {
 	StatementRepeatLastPage bool
 	// PayoutError makes payout creation fail with this Fincra errorType.
 	PayoutError string
+	// CheckoutWithoutLink answers a created checkout with neither a link
+	// nor a pay code.
+	CheckoutWithoutLink bool
 
 	// Last requests seen, for assertions.
 	LastCheckout  *client.CheckoutRequest
@@ -368,8 +371,12 @@ func (s *Server) createCheckout(w http.ResponseWriter, r *http.Request) {
 		Currency: req.Currency, Reference: payCode, MerchantReference: req.Reference, Status: client.StatusInitiated,
 		FeeBearer: req.FeeBearer, Metadata: meta, Customer: req.Customer,
 	}
+	link := "https://sandbox-checkout.fincra.com/pay/" + payCode
+	if s.CheckoutWithoutLink {
+		link, payCode = "", ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": true, "message": "Hosted link generated", "data": map[string]any{
-		"link": "https://sandbox-checkout.fincra.com/pay/" + payCode, "reference": req.Reference, "payCode": payCode,
+		"link": link, "reference": req.Reference, "payCode": payCode,
 	}})
 }
 

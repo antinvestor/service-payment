@@ -157,13 +157,15 @@ func main() {
 	creditEng := business.NewCreditEngine(workMan, dbPool, creditGrantRepo, creditEntryRepo)
 	// Invoices, receipts and credit notes: issuer details from tenancy,
 	// hosted links, delivery through service-notification.
-	issuers := setupIssuerSource(ctx, cfg)
+	issuers, layawayPolicies := setupIssuerSource(ctx, cfg)
 	documentLinks, linkErr := business.NewDocumentLinks(cfg.DocumentLinkKey, cfg.DocumentBaseURL)
 	if linkErr != nil {
 		log.WithError(linkErr).Fatal("invalid BILLING_DOCUMENT_LINK_KEY")
 	}
 	var documentSender notification.Sender
-	engineOpts := []business.InvoiceEngineOption{business.WithIssuerSource(issuers)}
+	engineOpts := []business.InvoiceEngineOption{
+		business.WithIssuerSource(issuers), business.WithLayawayPolicies(layawayPolicies),
+	}
 	if notificationTarget.Enabled() {
 		notifyCli, notifyErr := notification.NewClient(ctx, &cfg, notificationTarget)
 		if notifyErr != nil {
@@ -187,25 +189,25 @@ func main() {
 		log.WithError(checkoutErr).Error("could not setup checkout client")
 		return
 	}
-	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL)
-
 	// Payment + profile clients for off-session renewals (card on file on
 	// BILLING_RENEWAL_DEFAULT_ROUTE; mobile money pushes when enabled).
 	paymentCli, paymentErr := setupPaymentClient(ctx, cfg)
-	if paymentErr != nil {
-		log.WithError(paymentErr).Warn("payment client unavailable — COF renewals disabled until configured")
+	if paymentErr != nil || paymentCli == nil {
+		// A variable session (a layaway instalment) is receipted at what its
+		// payment took, read from the payment service's prompt Status, and
+		// never at the session's amount: without that client no plan
+		// payment could be settled.
+		log.WithError(paymentErr).
+			Fatal("PAYMENT_SERVICE_URI is required: plan and variable-session payments are read from the payment service")
 	}
+	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL,
+		business.WithPromptAmounts(business.NewPromptAmountReader(paymentCli)))
 	profileCli, profileErr := setupProfileClient(ctx, cfg)
 	if profileErr != nil {
 		log.WithError(profileErr).Warn("profile client unavailable — instrument pin falls back to subscription data only")
 	}
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)
-	// Renewal charges are only raised (and read) with a payment client.
-	var renewalChargeReader business.PaymentCollector
-	if paymentCli != nil {
-		renewalChargeReader = paymentCollector
-	}
 	renewalCfg := business.NewRenewalConfigFromEnv(
 		cfg.RenewalLeadHours,
 		cfg.RenewalMaxAttempts,
@@ -275,7 +277,7 @@ func main() {
 			ProviderSubscriptions: providerSubs,
 			ProviderCommands:      providerCommands,
 			RefundWatchInterval:   settlementCfg.RefundWatchInterval,
-			Collector:             renewalChargeReader,
+			Collector:             paymentCollector,
 		},
 	)
 	settlementProcessor := business.NewSettlementProcessor(
@@ -299,6 +301,7 @@ func main() {
 			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
 		handlers.WithDocumentService(documentSvc),
 		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
+		handlers.WithLayaway(business.NewLayawayService(layawayPolicies, nil)),
 		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(
 			service.SecurityManager().GetAuthorizer(ctx),
 			permissions.ForService(billingpb.File_v1_billing_proto.Services().ByName("BillingService")).Namespace)))
@@ -463,11 +466,15 @@ func setupConnectServer(
 	return mux
 }
 
-// setupIssuerSource reads issuer details from tenancy when it is
-// configured; otherwise documents carry plain default issuer details.
-func setupIssuerSource(ctx context.Context, cfg aconfig.BillingConfig) business.IssuerSource {
+// setupIssuerSource reads issuer details and layaway policies from tenancy
+// when it is configured; otherwise documents carry plain default issuer
+// details and no partition offers layaway.
+func setupIssuerSource(
+	ctx context.Context, cfg aconfig.BillingConfig,
+) (business.IssuerSource, business.LayawayPolicySource) {
+	noLayaway := business.StaticLayawayPolicySource{Policy: business.DefaultLayawayPolicy()}
 	if strings.TrimSpace(cfg.TenancyServiceURI) == "" {
-		return business.StaticIssuerSource{}
+		return business.StaticIssuerSource{}, noLayaway
 	}
 	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.TenancyServiceURI,
@@ -476,7 +483,9 @@ func setupIssuerSource(ctx context.Context, cfg aconfig.BillingConfig) business.
 	}, tenancyv1connect.NewTenancyServiceClient)
 	if err != nil {
 		util.Log(ctx).WithError(err).Warn("tenancy client unavailable — documents carry default issuer details")
-		return business.StaticIssuerSource{}
+		return business.StaticIssuerSource{}, noLayaway
 	}
-	return business.TenancyIssuerSource{Getter: presentation.TenancyPartitions{Client: cli}}
+	partitions := presentation.TenancyPartitions{Client: cli}
+	return business.TenancyIssuerSource{Getter: partitions},
+		business.TenancyLayawayPolicySource{Getter: partitions, Updater: business.TenancyPartitionUpdater{Client: cli}}
 }

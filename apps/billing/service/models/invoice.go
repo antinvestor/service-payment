@@ -83,7 +83,30 @@ type Invoice struct {
 	// LinkVersion is part of the signature of the invoice's hosted links;
 	// bumping it revokes them.
 	LinkVersion int `gorm:"not null;default:1" json:"link_version"`
+
+	// Plan is a layaway invoice's terms and payment schedule (docs/layaway.md
+	// §1.1). It is written once, when the invoice is created and issued, and
+	// never changed: the invoice repository's update helpers omit it.
+	Plan data.JSONMap `gorm:"type:jsonb" json:"plan"`
+	// PlanState is the plan's bookkeeping (status, the live checkout
+	// session, grace). It changes only under the invoice lock.
+	PlanState data.JSONMap `gorm:"type:jsonb" json:"plan_state"`
+	// PlanNextAt is when the plan needs attention next (the deposit window
+	// end, a reminder, a due date, the end of grace); nil when nothing is
+	// left to do. It changes only under the invoice lock.
+	PlanNextAt *time.Time `gorm:"type:timestamp;index" json:"plan_next_at"`
 }
+
+// HasPlan reports whether the invoice is sold on a payment plan (layaway).
+func (i *Invoice) HasPlan() bool { return i != nil && len(i.Plan) > 0 }
+
+// Invoice columns that the generic update helpers never write: the plan is
+// immutable after issue, and its state changes only under the invoice lock.
+const (
+	InvoiceColumnPlan       = "plan"
+	InvoiceColumnPlanState  = "plan_state"
+	InvoiceColumnPlanNextAt = "plan_next_at"
+)
 
 // InvoiceLine represents a line item on an invoice.
 type InvoiceLine struct {

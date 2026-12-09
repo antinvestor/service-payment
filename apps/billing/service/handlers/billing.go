@@ -38,6 +38,9 @@ func toConnectError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if lerr := layawayError(err); lerr != nil {
+		return lerr
+	}
 
 	if errors.Is(err, business.ErrSubscriptionCurrencyMismatch) {
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
@@ -58,6 +61,11 @@ func toConnectError(err error) error {
 		// tenancy, hidden by RLS) surfaces as the datastore's no-rows error.
 		if data.ErrorIsNoRows(err) {
 			return connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
+		}
+		// A peer's authorization error (billing may not read a payment)
+		// keeps its code.
+		if code := connect.CodeOf(err); code == connect.CodePermissionDenied || code == connect.CodeUnauthenticated {
+			return connect.NewError(code, err.Error()).WithCause(err)
 		}
 		// Business validation errors (plain Go errors) map to InvalidArgument
 		if isBizValidationError(err) {
@@ -148,6 +156,8 @@ type BillingServer struct {
 	// Refunds refunds invoices' payments (nil: RefundInvoicePayment is
 	// unavailable).
 	Refunds business.InvoiceRefunder
+	// Layaway quotes plans and serves the layaway policy (nil: Unimplemented).
+	Layaway *business.LayawayService
 	// Functions checks a caller's functional permission inside a method
 	// (an anonymous-customer invoice needs payment_record). nil: refused.
 	Functions FunctionChecker

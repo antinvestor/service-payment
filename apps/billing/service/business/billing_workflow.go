@@ -423,6 +423,17 @@ func (w *billingWorkflow) CollectInvoice(
 	if w.checkout == nil {
 		return nil, errors.New("checkout integration not configured")
 	}
+	// A plan keeps one live session, swapped under the invoice lock by
+	// CollectPayment; a session opened here would be a second one.
+	if w.invoiceEng != nil {
+		inv, err := w.invoiceEng.GetInvoice(ctx, invoiceID)
+		if err != nil {
+			return nil, err
+		}
+		if inv.HasPlan() {
+			return nil, fmt.Errorf("%w: invoice %s", ErrLayawayCollectThroughPlan, invoiceID)
+		}
+	}
 	return w.checkout.CreateInvoiceCheckout(ctx, invoiceID, CheckoutOptions{Source: CollectionSourceInvoice})
 }
 

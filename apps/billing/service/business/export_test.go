@@ -16,10 +16,13 @@
 package business
 
 import (
+	"context"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/apps/billing/service/repository"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util/decimalx"
 )
 
@@ -40,3 +43,36 @@ func InvoiceSessionNameForTest(invoice *models.Invoice) (name, description strin
 
 // ErrNoPaymentReferenceForTest is errNoPaymentReference.
 var ErrNoPaymentReferenceForTest = errNoPaymentReference
+
+// RecordHeldPaymentForTest exposes recordHeldPayment.
+func RecordHeldPaymentForTest(
+	ctx context.Context, repo repository.InvoiceRepository, invoiceID, promptID, amount, currency string, now time.Time,
+) (*models.Invoice, bool, error) {
+	a, err := decimalx.NewFromString(amount)
+	if err != nil {
+		return nil, false, err
+	}
+	return recordHeldPayment(ctx, repo, invoiceID, heldPayment{
+		PromptID: promptID, Amount: a, Currency: currency, Reason: RefundDueOtherCurrency,
+	}, now)
+}
+
+// RetiredWatchNextForTest is retiredWatchNext over a plan_state.
+func RetiredWatchNextForTest(state data.JSONMap, now time.Time) time.Time {
+	return retiredWatchNext(retiredSessionsOf(state), now)
+}
+
+// RetiredAfterFailedWriteForTest is retiredWatchNext over what is left
+// when a fire's outcomes (ref -> settle error, "settled" for a settled
+// one) could not be written.
+func RetiredAfterFailedWriteForTest(state data.JSONMap, outcomes map[string]string, now time.Time) time.Time {
+	o := make(map[string]retiredOutcome, len(outcomes))
+	for ref, v := range outcomes {
+		if v == "settled" {
+			o[ref] = retiredOutcome{settled: true}
+		} else {
+			o[ref] = retiredOutcome{lastErr: v}
+		}
+	}
+	return retiredWatchNext(retiredAfterFailedWrite(retiredSessionsOf(state), o), now)
+}

@@ -440,10 +440,21 @@ func watchRefundOrStop(
 	interval time.Duration,
 	invoice *models.Invoice,
 ) (next time.Time, watching bool, err error) {
+	return watchRefundOrStopAt(ctx, sched, interval, invoice, time.Now())
+}
+
+// watchRefundOrStopAt is watchRefundOrStop at now (the caller's clock).
+func watchRefundOrStopAt(
+	ctx context.Context,
+	sched SettlementScheduler,
+	interval time.Duration,
+	invoice *models.Invoice,
+	now time.Time,
+) (next time.Time, watching bool, err error) {
 	if sched == nil || invoice == nil {
 		return time.Time{}, false, nil
 	}
-	next, ok := nextRefundCheckAt(time.Now(), interval, invoice)
+	next, ok := nextRefundCheckAt(now, interval, invoice)
 	if !ok {
 		_ = sched.CancelReminder(ctx, invoice.GetID())
 		return time.Time{}, false, nil

@@ -153,7 +153,10 @@ func (r *invoiceRefunder) RefundInvoicePayment(
 		if inv, err = updateInvoiceData(ctx, r.invoiceRepo, inv.GetID(), func(d data.JSONMap) {
 			pending := pendingRefunds(d)
 			if _, known := pending[refundID]; !known {
-				pending[refundID] = requested.Format(time.RFC3339)
+				pending[refundID] = map[string]any{
+					pendingRequestedAt: requested.Format(time.RFC3339),
+					pendingReference:   req.GetReference(),
+				}
 			}
 			d[InvoiceDataPendingRefunds] = pending
 		}); err != nil {
@@ -194,6 +197,27 @@ func (r *invoiceRefunder) invoicePrompt(ctx context.Context, inv *models.Invoice
 	return paid, nil
 }
 
+// Pending refund entry fields.
+const (
+	pendingRequestedAt = "requestedAt"
+	pendingReference   = "reference"
+)
+
+// RefundResendAfter is how long a refund billing requested may stay queued
+// at the payment service before billing asks for it again (a lost queue
+// message or a provider callback that never came).
+const RefundResendAfter = 15 * time.Minute
+
+// pendingEntry reads a pending refund: when it was requested and the
+// reference it was requested with.
+func pendingEntry(v any) (time.Time, string, error) {
+	entry, _ := v.(map[string]any)
+	at, _ := entry[pendingRequestedAt].(string)
+	reference, _ := entry[pendingReference].(string)
+	requested, err := time.Parse(time.RFC3339, at)
+	return requested, reference, err
+}
+
 // pendingRefunds is a copy of the invoice's pending refunds.
 func pendingRefunds(d map[string]any) map[string]any {
 	out := map[string]any{}
@@ -212,8 +236,7 @@ func pendingRefunds(d map[string]any) map[string]any {
 func nextPendingRefundCheck(invoice *models.Invoice, now time.Time) (time.Time, bool) {
 	var newest time.Time
 	for _, v := range pendingRefunds(invoice.Data) {
-		at, _ := v.(string)
-		requested, err := time.Parse(time.RFC3339, at)
+		requested, _, err := pendingEntry(v)
 		if err != nil || now.Sub(requested) >= RefundPendingExpiry {
 			continue
 		}
@@ -250,12 +273,19 @@ func (w *subscriptionRefundWatcher) settlePendingRefunds(
 	now := time.Now().UTC()
 	done := map[string]bool{}
 	for id, v := range pending {
-		at, _ := v.(string)
-		requested, parseErr := time.Parse(time.RFC3339, at)
+		requested, reference, parseErr := pendingEntry(v)
 		finished := reported[id] || parseErr != nil || now.Sub(requested) >= RefundPendingExpiry
 		if !finished {
 			status, err := w.refunds.RefundStatus(ctx, id)
 			finished = err == nil && status == commonv1.STATUS_FAILED
+			if err == nil && status == commonv1.STATUS_QUEUED && reference != "" &&
+				now.Sub(requested) >= RefundResendAfter {
+				// Still queued: ask again with its reference, which re-sends
+				// it to the provider (idempotent on the refund id).
+				if retryErr := w.refunds.RetryRefund(ctx, promptID, reference); retryErr != nil {
+					util.Log(ctx).WithError(retryErr).WithField("refund_id", id).Warn("could not re-send a queued refund")
+				}
+			}
 		}
 		if finished {
 			done[id] = true

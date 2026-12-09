@@ -121,6 +121,24 @@ func (ts *SubscriptionRefundSuite) TestRefundInvoicePayment_CreditNoteFollowsThe
 		_, err = env.settler.ProcessInvoice(env.ctx, inv.GetID())
 		require.NoError(t, err)
 		assert.Empty(t, creditNotes(), "nothing is credited before the provider confirms")
+		assert.Len(t, env.payments.refundCalls(), 2, "a refund queued only briefly is not asked again")
+
+		// Still queued a while later (its message lost): asked again with
+		// its reference, which re-sends it.
+		stored, err := env.resources.InvoiceRepo.GetByID(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		pending, _ := stored.Data[business.InvoiceDataPendingRefunds].(map[string]any)
+		entry, _ := pending[refundID].(map[string]any)
+		require.NotNil(t, entry)
+		entry["requestedAt"] = time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+		_, err = env.resources.InvoiceRepo.Update(env.ctx, stored)
+		require.NoError(t, err)
+		_, err = env.settler.ProcessInvoice(env.ctx, inv.GetID())
+		require.NoError(t, err)
+		calls = env.payments.refundCalls()
+		require.Len(t, calls, 3, "the queued refund is asked for again")
+		assert.Equal(t, refundID, collection.RefundID(promptID, calls[2].GetReference()), "with its reference")
+		assert.Nil(t, calls[2].GetAmount())
 
 		// The provider confirms: the payment service lists the refund.
 		env.payments.setRefund(promptID, business.PaymentRefund{
@@ -260,7 +278,7 @@ func TestNextRefundCheckAt_PendingRefundsBackOff(t *testing.T) {
 			PeriodEnd:      now.Add(-time.Hour), // past its period: only a pending refund keeps it watched
 			SubscriptionID: "sub-1",
 			Data: data.JSONMap{business.InvoiceDataPendingRefunds: map[string]any{
-				"r1": requested.Format(time.RFC3339)}},
+				"r1": map[string]any{"requestedAt": requested.Format(time.RFC3339), "reference": "ref"}}},
 		}
 	}
 	tests := []struct {

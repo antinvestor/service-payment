@@ -23,6 +23,7 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
+	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
@@ -108,6 +109,9 @@ type PaymentRefundSource interface {
 	// RefundStatus is where a refund billing requested stands at the
 	// payment service (QUEUED, SUCCESSFUL or FAILED).
 	RefundStatus(ctx context.Context, refundID string) (commonv1.STATUS, error)
+	// RetryRefund asks for a refund again with its reference, which makes
+	// the payment service re-send a refund still queued.
+	RetryRefund(ctx context.Context, promptID, reference string) error
 }
 
 type paymentRefundSource struct {
@@ -131,6 +135,13 @@ func (s *paymentRefundSource) RefundStatus(ctx context.Context, refundID string)
 		return commonv1.STATUS_UNKNOWN, fmt.Errorf("payment status of refund %s: %w", refundID, err)
 	}
 	return resp.GetStatus(), nil
+}
+
+func (s *paymentRefundSource) RetryRefund(ctx context.Context, promptID, reference string) error {
+	if _, err := s.pay.Refund(ctx, &paymentv1.RefundRequest{Id: promptID, Reference: reference}); err != nil {
+		return fmt.Errorf("retry refund of prompt %s: %w", promptID, err)
+	}
+	return nil
 }
 
 func (s *paymentRefundSource) PromptRefund(ctx context.Context, promptID string) (PaymentRefund, error) {

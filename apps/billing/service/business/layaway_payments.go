@@ -47,6 +47,9 @@ type planPayment struct {
 	state        data.JSONMap
 	nextAt       *time.Time
 	stillOverdue bool
+	// notices are the plan notifications the payment triggers: the plan
+	// started (deposit paid) or completed.
+	notices []planNotice
 }
 
 // planAfterPayment works out a plan invoice's progress once a payment
@@ -70,6 +73,7 @@ func planAfterPayment(inv *models.Invoice, newPaid decimalx.Decimal, unapplied b
 	credited := dec(inv.AmountCredited)
 	owed := p.Total.Sub(credited)
 	if !planEnded(status) {
+		from := status
 		out.stillOverdue = inv.State == models.InvoiceStateOverdue && overdueEntryUnpaid(p, newPaid, now)
 		switch {
 		case newPaid.GreaterThanOrEqual(owed):
@@ -85,7 +89,13 @@ func planAfterPayment(inv *models.Invoice, newPaid decimalx.Decimal, unapplied b
 		if status != PlanStatusOverdue {
 			delete(state, PlanStateGraceEndsAt) // caught up: the grace clock is cleared
 		}
-		out.nextAt = nextPlanAttention(p, status, newPaid, planStateTime(state, PlanStateGraceEndsAt), now)
+		out.nextAt = planNextAt(inv, state, newPaid, now)
+		switch {
+		case status == PlanStatusCompleted:
+			out.notices = []planNotice{{Template: LayawayTemplateCompleted, Key: "completed"}}
+		case (from == PlanStatusAwaitingDeposit || from == "") && status != PlanStatusAwaitingDeposit:
+			out.notices = []planNotice{{Template: LayawayTemplateStarted, Key: "started"}}
+		}
 	} else {
 		out.nextAt = inv.PlanNextAt
 	}

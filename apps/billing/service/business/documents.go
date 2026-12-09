@@ -214,6 +214,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 	now time.Time,
 	becamePaid **InvoicePaid,
 	heldForRefund *bool,
+	notices *[]planNotice,
 ) (*models.Receipt, error) {
 	inv, err := lockInvoice(tx, invoiceID)
 	if err != nil {
@@ -229,9 +230,11 @@ func (e *invoiceEngine) recordPaymentInTx(
 	// receipted and the invoice flagged overpaid.
 	overpayment := platform && inv.State == models.InvoiceStatePaid
 	// Money the platform took on an invoice voided meanwhile (a payment
-	// that completed after the void) is receipted too, never refused: the
-	// whole payment is held for refund (overpaid, InvoiceDataRefundDue).
-	unapplied := platform && inv.State == models.InvoiceStateVoided
+	// that completed after the void), or on a layaway plan that ended
+	// without completing (cancelled or forfeited: CREDITED), is receipted
+	// too, never refused: the whole payment is held for refund (overpaid,
+	// InvoiceDataRefundDue, and a plan's refund due grows by it).
+	unapplied := platform && (inv.State == models.InvoiceStateVoided || planEndedCredited(inv))
 	if !payable(inv.State) && !overpayment && !unapplied {
 		return nil, apperrors.ErrInvoiceNotPayable
 	}
@@ -337,7 +340,19 @@ func (e *invoiceEngine) recordPaymentInTx(
 	case unapplied:
 		*heldForRefund = true
 		updates["overpaid"] = true
-		inv.Data = markRefundDue(inv.Data, RefundDueVoidedInvoice, now)
+		reason := RefundDueVoidedInvoice
+		if inv.State == models.InvoiceStateCredited {
+			reason = RefundDueLayawayEnded
+		}
+		inv.Data = markRefundDue(inv.Data, reason, now)
+		if inv.HasPlan() {
+			// A plan that ended owes this payment back too: its refund due
+			// grows and the refund check watches it.
+			inv.Data = addRefundDueAmount(inv.Data, amount)
+			state, next := planStateAfterLatePayment(inv, now)
+			updates[models.InvoiceColumnPlanState] = state
+			updates[models.InvoiceColumnPlanNextAt] = next
+		}
 		updates["data"] = inv.Data
 	case newPaid.GreaterThanOrEqual(owed):
 		updates["state"] = models.InvoiceStatePaid
@@ -354,6 +369,9 @@ func (e *invoiceEngine) recordPaymentInTx(
 		updates["state"] = models.InvoiceStatePartiallyPaid
 	}
 	plan.apply(updates)
+	if plan != nil {
+		*notices = plan.notices
+	}
 	// UpdateColumns writes the new values into inv too.
 	becomesPaid := inv.State != models.InvoiceStatePaid && updates["state"] == models.InvoiceStatePaid
 	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
@@ -446,6 +464,15 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	if planRunning(inv) {
 		return nil, fmt.Errorf("%w: invoice %s", ErrLayawayPlanRunning, inv.GetID())
 	}
+	// A plan that ended without completing is terminal: only the refunds of
+	// its money are credited, up to the refund still due, and they never
+	// change its state or publish revenue.
+	endedPlan := planEndedEarly(inv)
+	if endedPlan {
+		if err = checkEndedPlanCredit(tx, inv, in); err != nil {
+			return nil, err
+		}
+	}
 	// A voided invoice charges nothing; only money it received after the
 	// void (InvoiceDataRefundDue) can be returned, as a cash refund.
 	voidedRefund := inv.State == models.InvoiceStateVoided && isCashRefund(in.Reason)
@@ -471,6 +498,56 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 		return nil, ErrCreditExceedsInvoice
 	}
 
+	cn, err := createCreditNote(ctx, tx, inv, in, overpayment, issuer, now)
+	if err != nil {
+		return nil, err
+	}
+
+	total := dec(inv.TotalAmount)
+	newCredited := credited.Add(chargePart)
+	updates := map[string]any{
+		"amount_credited": gorm.Expr("amount_credited + ?", chargePart),
+		"modified_at":     now,
+		"version":         gorm.Expr("version + 1"),
+	}
+	// A paid invoice stays PAID when credited (refunded): it was paid, and
+	// its credit notes say what went back. CREDITED is for an invoice
+	// credited in full before any payment.
+	paid := dec(inv.AmountPaid)
+	if endedPlan && isCashRefund(in.Reason) {
+		updates[models.InvoiceColumnPlanState] = planStateWithRefund(inv.PlanState, in.Amount)
+	}
+	switch {
+	case endedPlan:
+		// Terminal: the state stays, nothing is published.
+	case inv.State == models.InvoiceStatePaid, inv.State == models.InvoiceStateVoided:
+	case newCredited.GreaterThanOrEqual(total) && paid.IsZero():
+		updates["state"] = models.InvoiceStateCredited
+	case paid.IsPositive() && paid.GreaterThanOrEqual(total.Sub(newCredited)):
+		// The credit leaves nothing owed on an invoice paid in part.
+		updates["state"] = models.InvoiceStatePaid
+		if inv.PaidAt == nil {
+			updates["paid_at"] = now
+		}
+	}
+	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
+		return nil, fmt.Errorf("update invoice credited total: %w", err)
+	}
+	if updates["state"] == models.InvoiceStatePaid {
+		if *becamePaid, err = paidMessageInTx(tx, inv, total.Sub(newCredited), now); err != nil {
+			return nil, err
+		}
+	}
+	return cn, nil
+}
+
+// createCreditNote numbers and writes a credit note of inv (locked in tx);
+// overpayment is the part of it that returns money received beyond what
+// the invoice charges.
+func createCreditNote(
+	ctx context.Context, tx *gorm.DB, inv *models.Invoice, in CreditNoteInput,
+	overpayment decimalx.Decimal, issuer Issuer, now time.Time,
+) (*models.CreditNote, error) {
 	ledgerTxn := ""
 	if in.PromptID != "" && in.RefundID != "" {
 		ledgerTxn = ledgerTxnID(ctx, inv.PartitionID, in.PromptID+"/refund/"+in.RefundID)
@@ -500,37 +577,6 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	cn.CopyPartitionInfo(&inv.BaseModel)
 	if err = tx.Create(cn).Error; err != nil {
 		return nil, fmt.Errorf("write credit note: %w", err)
-	}
-
-	total := dec(inv.TotalAmount)
-	newCredited := credited.Add(chargePart)
-	updates := map[string]any{
-		"amount_credited": gorm.Expr("amount_credited + ?", chargePart),
-		"modified_at":     now,
-		"version":         gorm.Expr("version + 1"),
-	}
-	// A paid invoice stays PAID when credited (refunded): it was paid, and
-	// its credit notes say what went back. CREDITED is for an invoice
-	// credited in full before any payment.
-	paid := dec(inv.AmountPaid)
-	switch {
-	case inv.State == models.InvoiceStatePaid, inv.State == models.InvoiceStateVoided:
-	case newCredited.GreaterThanOrEqual(total) && paid.IsZero():
-		updates["state"] = models.InvoiceStateCredited
-	case paid.IsPositive() && paid.GreaterThanOrEqual(total.Sub(newCredited)):
-		// The credit leaves nothing owed on an invoice paid in part.
-		updates["state"] = models.InvoiceStatePaid
-		if inv.PaidAt == nil {
-			updates["paid_at"] = now
-		}
-	}
-	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
-		return nil, fmt.Errorf("update invoice credited total: %w", err)
-	}
-	if updates["state"] == models.InvoiceStatePaid {
-		if *becamePaid, err = paidMessageInTx(tx, inv, total.Sub(newCredited), now); err != nil {
-			return nil, err
-		}
 	}
 	return cn, nil
 }

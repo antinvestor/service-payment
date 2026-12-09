@@ -200,6 +200,9 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 
 		// Each template renders with the payload it is sent.
 		for _, tpl := range documents.Registry().All() {
+			if strings.HasPrefix(tpl.Name, "template.billing.layaway.") {
+				continue // plan notifications: layaway_notify_test.go
+			}
 			n := byTemplate[tpl.Name]
 			require.NotNil(t, n, tpl.Name)
 			body, rErr := tpl.Render("email", n.GetPayload().AsMap())

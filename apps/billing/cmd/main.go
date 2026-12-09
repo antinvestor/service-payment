@@ -310,6 +310,7 @@ func main() {
 			repository.NewReceiptRepository(ctx, dbPool, workMan),
 			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
 		handlers.WithDocumentService(documentSvc),
+		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
 		handlers.WithLayaway(business.NewLayawayService(layawayPolicies, nil)),
 		handlers.WithLayawayLifecycle(planLifecycle),
 		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(

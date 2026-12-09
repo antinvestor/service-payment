@@ -59,10 +59,24 @@ type Revenue struct {
 	TenantID     string           `json:"tenant_id,omitempty"`
 	PartitionID  string           `json:"partition_id,omitempty"`
 	AccessID     string           `json:"access_id,omitempty"`
+	// Outcome is OutcomePaid (the invoice is paid) or OutcomeLayawayFee (a
+	// layaway plan ended and only its cancellation fee is earned; the rest
+	// is refunded out of suspense by the payout or refund postings).
+	Outcome string `json:"outcome,omitempty"`
+	// PlanKind is the invoice's payment plan ("layaway"), if any.
+	PlanKind string `json:"plan_kind,omitempty"`
 }
 
+// Outcomes of a paid-invoice message.
+const (
+	OutcomePaid       = "paid"
+	OutcomeLayawayFee = "layaway_fee"
+)
+
 // TransactionID is the invoice's revenue transaction id in partitionID:
-// one per invoice, so a replayed paid event posts nothing more.
+// one per invoice, so a replayed paid event posts nothing more. A layaway
+// invoice has one revenue posting too: either it completes (the whole
+// invoice) or it ends early (its cancellation fee), never both.
 func (r *Revenue) TransactionID(partitionID string) (string, error) {
 	return ledgerchart.TransactionID(partitionID, "invoice/"+r.InvoiceID+"/revenue")
 }
@@ -138,15 +152,25 @@ func (p *Poster) PostRevenue(ctx context.Context, partitionID string, r *Revenue
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPermanent, err)
 	}
+	narrative := "Invoice paid: " + firstNonEmpty(r.InvoiceNumber, r.InvoiceID)
+	if r.Outcome == OutcomeLayawayFee {
+		narrative = "Layaway cancellation fee: " + firstNonEmpty(r.InvoiceNumber, r.InvoiceID)
+	}
 	extra := data.JSONMap{
 		"invoice_id":     r.InvoiceID,
 		"invoice_number": r.InvoiceNumber,
 		"source_type":    r.SourceType,
 		"source_ref":     r.SourceRef,
 		"payment_type":   "REVENUE",
-		"narrative":      "Invoice paid: " + firstNonEmpty(r.InvoiceNumber, r.InvoiceID),
+		"narrative":      narrative,
 		"external_ref":   r.InvoiceID,
 		"source":         "service_payment",
+	}
+	if r.Outcome != "" {
+		extra["outcome"] = r.Outcome
+	}
+	if r.PlanKind != "" {
+		extra["plan_kind"] = r.PlanKind
 	}
 	if err = p.post(ctx, partitionID, posting{
 		txID: txID, currency: r.Currency, at: r.TransactedAt, cleared: true, entries: entries, data: extra,

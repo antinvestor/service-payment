@@ -51,7 +51,19 @@ type InvoicePaid struct {
 	TenantID      string           `json:"tenant_id,omitempty"`
 	PartitionID   string           `json:"partition_id,omitempty"`
 	AccessID      string           `json:"access_id,omitempty"`
+	// Outcome is why the revenue is recognised: PaidOutcomePaid (the
+	// invoice is paid) or PaidOutcomeLayawayFee (a layaway plan ended and
+	// only its cancellation fee is earned; products must not fulfil on it).
+	Outcome string `json:"outcome,omitempty"`
+	// PlanKind is the invoice's payment plan (LayawayPlanKind), if any.
+	PlanKind string `json:"plan_kind,omitempty"`
 }
+
+// Paid message outcomes.
+const (
+	PaidOutcomePaid       = "paid"
+	PaidOutcomeLayawayFee = "layaway_fee"
+)
 
 // paidMessageInTx is the paid message of inv (its locked row, before this
 // transaction's update), which now charges charged and is paid at paidAt.
@@ -78,7 +90,13 @@ func paidMessageInTx(tx *gorm.DB, inv *models.Invoice, charged decimalx.Decimal,
 	if tax.IsPositive() && amount.LessThan(total) {
 		tax = roundToCurrency(tax.Mul(amount).Div(total), inv.Currency)
 	}
+	planKind := ""
+	if inv.HasPlan() {
+		planKind = LayawayPlanKind
+	}
 	return &InvoicePaid{
+		Outcome:       PaidOutcomePaid,
+		PlanKind:      planKind,
 		InvoiceID:     inv.GetID(),
 		InvoiceNumber: inv.InvoiceNumber,
 		SourceType:    inv.SourceType,

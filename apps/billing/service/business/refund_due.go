@@ -94,9 +94,11 @@ type heldPayment struct {
 // recordHeldPayment adds p to the invoice's held payments (once per
 // prompt; a payment without a prompt is keyed by its session) and sets
 // the refund-due flag when it is not set, with a version-guarded update.
+// added is false for a payment already recorded (a replay), which
+// changes nothing.
 func recordHeldPayment(
 	ctx context.Context, invoiceRepo repository.InvoiceRepository, invoiceID string, p heldPayment, now time.Time,
-) (*models.Invoice, error) {
+) (inv *models.Invoice, added bool, err error) {
 	key := func(m map[string]any) string {
 		if id, _ := m["prompt_id"].(string); id != "" {
 			return "prompt:" + id
@@ -109,9 +111,9 @@ func recordHeldPayment(
 		"currency": p.Currency, "reason": p.Reason, "at": now.UTC().Format(time.RFC3339),
 	}
 	for range invoiceUpdateAttempts {
-		inv, err := invoiceRepo.GetByID(ctx, invoiceID)
+		inv, err = invoiceRepo.GetByID(ctx, invoiceID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		list, _ := inv.Data[InvoiceDataHeldPayments].([]any)
 		seen := false
@@ -120,22 +122,22 @@ func recordHeldPayment(
 				seen = true
 			}
 		}
-		if seen && refundDue(inv) {
-			return inv, nil
+		if seen {
+			// A replay: recorded already. A refund-due flag operations
+			// cleared since is not set again.
+			return inv, false, nil
 		}
 		inv.Data = markRefundDue(inv.Data, p.Reason, now)
-		if !seen {
-			inv.Data[InvoiceDataHeldPayments] = append(slices.Clone(list), entry)
-		}
+		inv.Data[InvoiceDataHeldPayments] = append(slices.Clone(list), entry)
 		rows, err := invoiceRepo.Update(ctx, inv)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if rows > 0 {
-			return inv, nil
+			return inv, true, nil
 		}
 	}
-	return nil, fmt.Errorf("invoice %s changed concurrently; held payment not recorded", invoiceID)
+	return nil, false, fmt.Errorf("invoice %s changed concurrently; held payment not recorded", invoiceID)
 }
 
 // holdForRefund holds a payment in another currency for a refund, as a
@@ -147,11 +149,15 @@ func recordHeldPayment(
 func (c *checkoutIntegration) holdForRefund(
 	ctx context.Context, inv *models.Invoice, sessionRef, promptID string, amount decimalx.Decimal, currency string,
 ) error {
-	flagged, err := recordHeldPayment(ctx, c.invoiceRepo, inv.GetID(), heldPayment{
+	flagged, added, err := recordHeldPayment(ctx, c.invoiceRepo, inv.GetID(), heldPayment{
 		PromptID: promptID, SessionRef: sessionRef, Amount: amount, Currency: currency, Reason: RefundDueOtherCurrency,
 	}, c.now())
 	if err != nil {
 		return fmt.Errorf("hold the payment in %s on invoice %s for a refund: %w", currency, inv.GetID(), err)
+	}
+	if !added {
+		// A replay: counted and reported when it was first held.
+		return &PaymentHeldForRefundError{Invoice: flagged, Reason: RefundDueOtherCurrency}
 	}
 	c.obs.RecordPaymentHeldForRefund(ctx)
 	util.Log(ctx).

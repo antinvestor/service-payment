@@ -334,17 +334,6 @@ func (rs retiredSessions) add(r *retiredSession) retiredSessions {
 	return append(rs, *r)
 }
 
-// watched returns the entries still within the watch window at now.
-func (rs retiredSessions) watched(now time.Time) retiredSessions {
-	out := make(retiredSessions, 0, len(rs))
-	for _, r := range rs {
-		if now.Before(r.watchEnds()) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 // kept returns the entries a session swap keeps: those still watched, and
 // those whose window ended after a failed settle, which the settlement
 // one-shot reports before dropping them.
@@ -358,22 +347,39 @@ func (rs retiredSessions) kept(now time.Time) retiredSessions {
 	return out
 }
 
+// retiredReportDelay is how soon the one-shot fires again for a retired
+// session whose window ended after a failed settle and that is not yet
+// reported (plan_state.unsettled_payments).
+const retiredReportDelay = 5 * time.Minute
+
 // retiredWatchNext is when the settlement one-shot must fire next for the
-// retired sessions watched at now: within the poll interval, never after
-// the last window ends (zero: none watched).
+// retired sessions at now: within the poll interval and never after the
+// last window ends while any is watched; shortly while one whose window
+// ended after a failed settle is still to be reported (zero: neither).
 func retiredWatchNext(rs retiredSessions, now time.Time) time.Time {
 	var last time.Time
-	for _, r := range rs.watched(now) {
-		if end := r.watchEnds(); end.After(last) {
+	unreported := false
+	for _, r := range rs {
+		end := r.watchEnds()
+		if !now.Before(end) {
+			unreported = unreported || r.LastError != ""
+			continue
+		}
+		if end.After(last) {
 			last = end
 		}
 	}
-	if last.IsZero() {
-		return time.Time{}
+	var next time.Time
+	if !last.IsZero() {
+		next = now.Add(retiredSessionPollInterval)
+		if next.After(last) {
+			next = last
+		}
 	}
-	next := now.Add(retiredSessionPollInterval)
-	if next.After(last) {
-		next = last
+	if unreported {
+		if soon := now.Add(retiredReportDelay); next.IsZero() || soon.Before(next) {
+			next = soon
+		}
 	}
 	return next
 }

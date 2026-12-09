@@ -875,3 +875,173 @@ func (ts *LayawaySuite) TestSettle_PaymentServiceAuthorizationErrorsPassThrough(
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Third review: replays, unreported failures, keep-armed branches
+// ---------------------------------------------------------------------------
+
+func TestRetiredWatchNext(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	entry := func(ref string, retiredAgo time.Duration, lastErr string) map[string]any {
+		m := map[string]any{"ref": ref, "prompt_id": "p-" + ref,
+			"retired_at": now.Add(-retiredAgo).Format(time.RFC3339Nano)}
+		if lastErr != "" {
+			m["last_error"] = lastErr
+		}
+		return m
+	}
+	state := func(entries ...map[string]any) data.JSONMap {
+		list := make([]any, 0, len(entries))
+		for _, e := range entries {
+			list = append(list, e)
+		}
+		return data.JSONMap{business.PlanStateRetiredSessions: list}
+	}
+	window := business.RetiredSessionWatchWindow
+	for _, tc := range []struct {
+		name  string
+		state data.JSONMap
+		want  time.Time
+	}{
+		{"none", data.JSONMap{}, time.Time{}},
+		{"watched: within the hour", state(entry("a", time.Hour, "")), now.Add(time.Hour)},
+		{"watched: never after the window ends", state(entry("a", window-10*time.Minute, "")), now.Add(10 * time.Minute)},
+		{"window ended, never failed: nothing to report", state(entry("a", window+time.Hour, "")), time.Time{}},
+		{"window ended after a failed settle: report soon", state(entry("a", window+time.Hour, "boom")),
+			now.Add(5 * time.Minute)},
+		{"an unreported failure beside a watched one", state(entry("a", window+time.Hour, "boom"), entry("b", time.Hour, "")),
+			now.Add(5 * time.Minute)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, business.RetiredWatchNextForTest(tc.state, now))
+		})
+	}
+
+	t.Run("the final fire's write fails: its failure is still reported", func(t *testing.T) {
+		// Stored without an error; this fire, after the window, failed to
+		// settle it and could not write that down.
+		st := state(entry("a", window+time.Minute, ""), entry("b", time.Hour, ""))
+		assert.Equal(t, now.Add(5*time.Minute),
+			business.RetiredAfterFailedWriteForTest(st, map[string]string{"a": "boom", "b": ""}, now))
+		assert.Equal(t, now.Add(time.Hour),
+			business.RetiredAfterFailedWriteForTest(st, map[string]string{"a": "settled", "b": ""}, now),
+			"a settled one is not watched again")
+	})
+}
+
+func (ts *LayawaySuite) TestHeldPayment_ReplayIsNotCountedTwiceNorReflagged() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		inv := e.plan(t)
+		now := time.Now().UTC()
+		_, added, err := business.RecordHeldPaymentForTest(e.ctx, e.resources.InvoiceRepo, inv.GetID(), "p-1", "25", "USD", now)
+		require.NoError(t, err)
+		assert.True(t, added, "the first hold is new: counted and reported")
+		_, added, err = business.RecordHeldPaymentForTest(e.ctx, e.resources.InvoiceRepo, inv.GetID(), "p-1", "25", "USD", now)
+		require.NoError(t, err)
+		assert.False(t, added, "a replay is not counted or reported again")
+
+		// Operations refund it and clear the flag; a replay leaves it clear.
+		cleared := e.reload(t, inv.GetID())
+		delete(cleared.Data, business.InvoiceDataRefundDue)
+		delete(cleared.Data, business.InvoiceDataRefundDueReason)
+		_, err = e.resources.InvoiceRepo.Update(e.ctx, cleared)
+		require.NoError(t, err)
+		_, added, err = business.RecordHeldPaymentForTest(e.ctx, e.resources.InvoiceRepo, inv.GetID(), "p-1", "25", "USD", now)
+		require.NoError(t, err)
+		assert.False(t, added)
+		got := e.reload(t, inv.GetID())
+		assert.NotContains(t, got.Data, business.InvoiceDataRefundDue, "a cleared flag is not set again by a replay")
+		assert.Len(t, heldPayments(t, got), 1)
+
+		_, added, err = business.RecordHeldPaymentForTest(e.ctx, e.resources.InvoiceRepo, inv.GetID(), "p-2", "40", "USD", now)
+		require.NoError(t, err)
+		assert.True(t, added)
+		got = e.reload(t, inv.GetID())
+		assert.NotEmpty(t, got.Data[business.InvoiceDataRefundDue], "a new held payment flags it again")
+		assert.Len(t, heldPayments(t, got), 2)
+	})
+}
+
+func (ts *LayawaySuite) TestConfirmPayment_ReportsAnExpiredFailureAfterACancel() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		sched := &recordingScheduler{}
+		coll := e.collectionWith(e.integ, sched)
+		inv := e.plan(t)
+		s0, s1 := e.retire(t, coll, inv.GetID(), "prompt-lost")
+		e.checkout.pay(s0, "prompt-lost", "3000") // its amount cannot be read
+		_, err := business.NewSettlementProcessor(e.resources.InvoiceRepo, coll,
+			business.NewSettlementConfigFromEnv(0, "")).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+
+		// The window ends; before the one-shot's last fire, the payer pays
+		// S1 off and ConfirmPayment runs.
+		e.clock.advance(business.RetiredSessionWatchWindow + time.Minute)
+		e.checkout.pay(s1, "prompt-s1", "11000")
+		e.prompts.set("prompt-s1", "11000")
+		confirmed, err := coll.ConfirmPayment(e.ctx, s1)
+		require.NoError(t, err)
+		require.True(t, confirmed.Paid)
+		at, canceled := sched.last()
+		assert.Zero(t, canceled, "not cancelled while a failure is unreported")
+		assert.WithinDuration(t, e.clock.Now().Add(5*time.Minute), at, time.Minute)
+
+		_, err = business.NewSettlementProcessor(e.resources.InvoiceRepo, coll, business.NewSettlementConfigFromEnv(0, ""),
+			business.SettlementClock(e.clock.Now)).ProcessInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+		unsettled, _ := e.reload(t, inv.GetID()).PlanState[business.PlanStateUnsettledPayments].([]any)
+		require.Len(t, unsettled, 1, "the failure is still reported")
+	})
+}
+
+func (ts *LayawaySuite) TestConfirmPayment_HeldBranchKeepsTheRetiredWatchArmed() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		pay := newFakePayment()
+		integ := business.NewCheckoutIntegration(e.checkout, e.resources.InvoiceRepo, e.engine, "",
+			business.WithPromptAmounts(business.NewPromptAmountReader(pay)), business.WithCheckoutClock(e.clock.Now))
+		sched := &recordingScheduler{}
+		coll := e.collectionWith(integ, sched)
+		inv := e.plan(t)
+		_, s1 := e.retire(t, coll, inv.GetID(), "prompt-s0")
+		e.checkout.pay(s1, "prompt-usd", "3000")
+		pay.set("prompt-usd", map[string]any{collection.ExtraPromptAmount: "25", collection.ExtraPromptCurrency: "USD"})
+		before := time.Now().UTC()
+		confirmed, err := coll.ConfirmPayment(e.ctx, s1)
+		require.NoError(t, err)
+		require.True(t, confirmed.RefundDue)
+		at, canceled := sched.last()
+		assert.Zero(t, canceled, "the held branch keeps the one-shot for S0")
+		assert.WithinDuration(t, before.Add(time.Hour), at, time.Minute)
+	})
+}
+
+func (ts *LayawaySuite) TestConfirmPayment_VoidedBranchKeepsTheRetiredWatchArmed() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		sched := &recordingScheduler{}
+		coll := e.collectionWith(e.integ, sched)
+		inv := e.plan(t)
+		// S0 fails and is retired by a change of methods (nothing paid, so
+		// the plan can still be voided).
+		s0, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		e.checkout.fail(s0.SessionRef, "prompt-s0")
+		s1, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID(), Methods: []string{"card"}})
+		require.NoError(t, err)
+		require.True(t, e.checkout.wasCanceled(s0.SessionRef))
+		_, err = e.engine.VoidInvoice(e.ctx, inv.GetID())
+		require.NoError(t, err)
+
+		e.checkout.pay(s1.SessionRef, "prompt-s1", "3000")
+		e.prompts.set("prompt-s1", "3000")
+		before := time.Now().UTC()
+		confirmed, err := coll.ConfirmPayment(e.ctx, s1.SessionRef)
+		require.NoError(t, err)
+		require.True(t, confirmed.RefundDue, "paid after the void: held")
+		at, canceled := sched.last()
+		assert.Zero(t, canceled, "the voided branch keeps the one-shot for S0")
+		assert.WithinDuration(t, before.Add(time.Hour), at, time.Minute)
+	})
+}

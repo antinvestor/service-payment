@@ -304,9 +304,28 @@ func (s *settlementProcessor) settleRetiredSessions(
 		// reports an expired failure.
 		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
 			Warn("settlement: could not update the plan's retired sessions")
-		remaining = all
+		remaining = retiredAfterFailedWrite(all, outcomes)
 	}
 	return retiredWatchNext(remaining, now), settled
+}
+
+// retiredAfterFailedWrite is what is left to watch when this fire's
+// outcomes could not be written: the entries as read less the settled
+// ones, with this fire's errors, so a failure found now is still reported
+// at the next fire.
+func retiredAfterFailedWrite(all retiredSessions, outcomes map[string]retiredOutcome) retiredSessions {
+	out := make(retiredSessions, 0, len(all))
+	for _, r := range all {
+		o := outcomes[r.Ref]
+		if o.settled {
+			continue
+		}
+		if o.lastErr != "" {
+			r.LastError = o.lastErr
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // applyRetiredOutcomes writes what the reads found, under the invoice
@@ -463,7 +482,7 @@ func (s *settlementProcessor) checkPaidInvoice(
 		out.Reason = "refund_state:" + check.RefundState
 	}
 
-	next, watching, armErr := watchRefundOrStop(ctx, sched, interval, inv)
+	next, watching, armErr := watchRefundOrStopAt(ctx, sched, interval, inv, s.now())
 	if armErr != nil {
 		out.Action = "error"
 		out.Reason = armErr.Error()

@@ -629,7 +629,12 @@ choices sit under it: "Next instalment (KES 3,000)" and "Pay it all
   words the plan, `apps/billing/service/documents` renders it as HTML and
   as PDF. Money keeps the currency's ISO exponent ("KES 6,000.00",
   "UGX 26,667", "BHD 26.667"). A forfeit reads "Plan ended on …
-  (instalment missed)" and a lapse "Plan lapsed — deposit not paid".
+  (instalment missed)" and a lapse "Plan lapsed — deposit not paid". An
+  ended plan shows no balance. The refund due is the invoice's
+  `refundDueAmount` (else paid less `plan_state.fee`); it reads
+  "refunded" once refund credit notes or `plan_state.refunded` cover it.
+  A receipt for money received after the plan ended reads "Received
+  after the plan ended — to be refunded".
   Screenshots: [invoicing-and-receipts.md §5](invoicing-and-receipts.md#5-rendering-and-delivery).
 
 ### 5.3 Products

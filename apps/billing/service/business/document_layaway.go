@@ -21,6 +21,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
@@ -35,19 +36,17 @@ import (
 // reserves goods.
 const SourceTypeCommerceOrder = "commerce.order"
 
-// plan_state keys the plan lifecycle writes when a plan ends; documents
-// read each when present (docs/layaway.md §1.1, §3.3).
+// plan_state keys the plan lifecycle writes when a plan ends
+// (docs/layaway.md §3.3); documents read each when present. The strings
+// are the lifecycle's PlanStateEndedAt, PlanStateFee and PlanStateRefunded.
 const (
-	docPlanEndedAt         = "ended_at"
-	docPlanRefundDueAmount = "refund_due_amount"
-	docPlanRefunded        = "refunded"
-	docPlanFee             = "fee"
+	docPlanEndedAt  = "ended_at"
+	docPlanRefunded = "refunded"
+	docPlanFee      = "fee"
 	// docInvoiceRefundDueAmount is the refund-due amount on invoices.data
 	// beside the refund-due flag (§3.3 step 3).
 	docInvoiceRefundDueAmount = "refundDueAmount"
 )
-
-const percent = 100
 
 // jsonDecimal reads a decimal stored as a string or a number.
 func jsonDecimal(m data.JSONMap, key string) (decimalx.Decimal, bool) {
@@ -95,13 +94,14 @@ func jsonInt(m data.JSONMap, key string) (int, bool) {
 
 // paidPercent is the whole percentage of total that paid covers, 0..100.
 func paidPercent(paid, total decimalx.Decimal, currency string) int {
+	const whole = 100
 	dp := int32(moneyx.Decimals(currency)) //nolint:gosec // G115: decimals is 0..4
 	t := total.ToMinorUnits(dp)
 	if t <= 0 {
 		return 0
 	}
 	p := min(max(paid.ToMinorUnits(dp), 0), t)
-	return int(p * percent / t)
+	return int(p * whole / t)
 }
 
 // planItem names what a plan buys: the first line, and how many more.
@@ -127,13 +127,20 @@ func entryLabel(n int) string {
 }
 
 // entryStatus is a schedule row's words and state. Once a plan has ended
-// without completing, unpaid rows are no longer owed.
-func entryStatus(e LayawayEntryView, ended bool) (string, string) {
-	if ended && e.Status != EntryStatusPaid {
-		if e.Status == EntryStatusMissed {
+// without completing (planStatus), unpaid rows are no longer owed and say
+// how the plan ended.
+func entryStatus(e LayawayEntryView, planStatus string) (status, state string) {
+	if planEnded(planStatus) && planStatus != PlanStatusCompleted && e.Status != EntryStatusPaid {
+		switch {
+		case e.Status == EntryStatusMissed:
 			return "Missed", documents.EntryMissed
+		case planStatus == PlanStatusLapsed:
+			return "Plan lapsed", documents.EntryEnded
+		case planStatus == PlanStatusForfeited:
+			return "Plan ended", documents.EntryEnded
+		default:
+			return "Cancelled", documents.EntryEnded
 		}
-		return "Cancelled", documents.EntryEnded
 	}
 	switch e.Status {
 	case EntryStatusPaid:
@@ -158,19 +165,24 @@ func planStatusLabel(status string) string {
 	case PlanStatusForfeited:
 		return "Plan ended"
 	case PlanStatusLapsed:
-		return "Lapsed"
+		return "Plan lapsed"
 	default:
 		return ""
 	}
 }
 
 // planNext words the next payment of a running plan: what to pay and by
-// when, or how to keep an overdue plan.
-func planNext(lv *LayawayView, m func(decimalx.Decimal) string, now time.Time) (string, string, bool) {
+// when, how to keep an overdue plan, or, once grace has run out, whom to
+// contact (seller).
+func planNext(lv *LayawayView, m func(decimalx.Decimal) string, seller string, now time.Time) (label, text string, overdue bool) {
 	if lv.Next == nil || !lv.Balance.IsPositive() {
 		return "", "", false
 	}
 	p := lv.Plan
+	if lv.GraceEndsAt != nil && !now.Before(lv.Next.DueAt) && !now.Before(*lv.GraceEndsAt) {
+		return "Missed", fmt.Sprintf("%s was not paid by %s — contact %s about your plan",
+			entryLabel(lv.Next.N), documents.ShortDate(*lv.GraceEndsAt), seller), true
+	}
 	if lv.GraceEndsAt != nil && !now.Before(lv.Next.DueAt) {
 		// Catching up covers every entry already past its due date.
 		owed := lv.Next.Cumulative
@@ -205,32 +217,46 @@ func planSection(inv *models.Invoice, issuer documents.Party, lv *LayawayView,
 		Item:        planItem(inv),
 		PaidPercent: paidPercent(lv.Paid, p.Total, ccy),
 		Progress:    m(lv.Paid) + " of " + documents.Amount(p.Total, ccy) + " paid",
-		Balance:     m(lv.Balance),
 		ShowTargets: p.Flexible,
+	}
+	if !ended {
+		// An ended plan owes nothing more; its banner says what happens
+		// to the money.
+		out.Balance = m(lv.Balance)
 	}
 	switch {
 	case lv.Status == PlanStatusCompleted || (!ended && !lv.Balance.IsPositive()):
 		out.Goods = "Paid in full"
 	case ended:
 	default:
-		out.NextLabel, out.Next, out.Overdue = planNext(lv, m, now)
+		out.NextLabel, out.Next, out.Overdue = planNext(lv, m, issuer.Name, now)
 		if inv.SourceType == SourceTypeCommerceOrder {
 			out.Goods = "Reserved for you until " + documents.ShortDate(p.LastDueAt())
 		} else {
 			out.Goods = "Starts when paid in full"
 		}
 		out.Contact = "To change or cancel this plan, contact " + issuer.Name
+		var reach []string
 		if issuer.SupportEmail != "" {
-			out.Contact += " at " + issuer.SupportEmail
+			reach = append(reach, issuer.SupportEmail)
+		}
+		if issuer.SupportURL != "" {
+			reach = append(reach, issuer.SupportURL)
+		}
+		if len(reach) > 0 {
+			out.Contact += " (" + strings.Join(reach, ", ") + ")"
 		}
 		out.Contact += "."
 	}
-	if p.Flexible && !ended {
-		out.Note = "Flexible plan: pay any amount from " + m(decimalx.Min(p.MinPayment, p.Total)) +
-			" at any time, as long as you reach each total by its date."
+	if p.Flexible && !ended && lv.Balance.IsPositive() {
+		out.Note = "Flexible plan: pay any amount at any time, as long as you reach each total by its date."
+		if least := decimalx.Min(p.MinPayment, lv.Balance); least.IsPositive() {
+			out.Note = "Flexible plan: pay any amount from " + m(least) +
+				" at any time, as long as you reach each total by its date."
+		}
 	}
 	for _, e := range lv.Entries {
-		status, state := entryStatus(e, ended)
+		status, state := entryStatus(e, lv.Status)
 		out.Entries = append(out.Entries, documents.PlanEntry{
 			N: e.N, Label: entryLabel(e.N), DueDate: documents.ShortDate(e.DueAt),
 			Amount: m(e.Amount), Target: m(e.Cumulative), Status: status, State: state,
@@ -247,15 +273,12 @@ func planSection(inv *models.Invoice, issuer documents.Party, lv *LayawayView,
 }
 
 // planRefund is what an ended plan owes back and what has gone back: the
-// lifecycle's refund-due amount (plan_state, then the invoice's refund-due
-// flag; else the money paid less any fee), and the refund credit notes
-// (or the lifecycle's own refunded figure, whichever is larger).
+// invoice's refund-due amount (else the money paid less any fee), and the
+// refund credit notes (or the lifecycle's own refunded figure, whichever
+// is larger).
 func planRefund(inv *models.Invoice, lv *LayawayView, creditNotes []*models.CreditNote) (due, refunded, fee decimalx.Decimal) {
 	fee, _ = jsonDecimal(inv.PlanState, docPlanFee)
-	due, ok := jsonDecimal(inv.PlanState, docPlanRefundDueAmount)
-	if !ok {
-		due, ok = jsonDecimal(inv.Data, docInvoiceRefundDueAmount)
-	}
+	due, ok := jsonDecimal(inv.Data, docInvoiceRefundDueAmount)
 	if !ok {
 		due = lv.Paid.Sub(fee)
 	}
@@ -309,43 +332,57 @@ func planBanner(inv *models.Invoice, lv *LayawayView, creditNotes []*models.Cred
 	return &documents.Notice{Text: text, Tone: documents.ToneWarn}
 }
 
+// receivedAfterEnd is the line of a receipt for money that came in once
+// its plan had ended without completing: the plan applied none of it.
+func receivedAfterEnd() *documents.Notice {
+	return &documents.Notice{Text: "Received after the plan ended — to be refunded", Tone: documents.ToneWarn}
+}
+
 // receiptPlanLine words a plan payment's receipt from the plan position
 // the receipt froze when it was written (docs/layaway.md §3.2, §5.2), so
-// it reads the same forever. nil for a receipt that names no plan entry.
+// it reads the same forever. A receipt for money that arrived after its
+// plan ended says so; any other receipt without a complete plan position
+// has no line.
 func receiptPlanLine(inv *models.Invoice, r *models.Receipt) (*documents.Notice, []documents.Row) {
-	entries, ok := jsonInt(r.Data, ReceiptDataPlanEntries)
-	if !ok || entries <= 0 {
+	plan, err := ParseLayawayPlan(inv.Plan)
+	if err != nil || plan == nil || len(plan.Schedule) == 0 {
+		return nil, nil
+	}
+	entries, okEntries := jsonInt(r.Data, ReceiptDataPlanEntries)
+	paidToDate, okPaid := jsonDecimal(r.Data, ReceiptDataPaidToDate)
+	balance, okBalance := jsonDecimal(r.Data, ReceiptDataBalanceAfter)
+	if !okEntries || !okPaid || !okBalance || entries <= 0 {
+		if paidAfterPlanEnded(inv, r) {
+			return receivedAfterEnd(), nil
+		}
 		return nil, nil
 	}
 	entry, _ := jsonInt(r.Data, ReceiptDataPlanEntry)
+	next, _ := jsonDecimal(r.Data, ReceiptDataNextAmount)
 	ccy := r.Currency
 	m := func(d decimalx.Decimal) string { return documents.Money(d, ccy) }
-	paidToDate, _ := jsonDecimal(r.Data, ReceiptDataPaidToDate)
-	balance, _ := jsonDecimal(r.Data, ReceiptDataBalanceAfter)
-	next, _ := jsonDecimal(r.Data, ReceiptDataNextAmount)
 	rows := []documents.Row{
 		{Label: "Paid to date", Amount: m(paidToDate)},
 		{Label: "Balance after this payment", Amount: m(balance)},
 	}
 	if !balance.IsPositive() {
-		return &documents.Notice{Text: "Paid in full — thank you", Tone: documents.ToneOK}, rows
-	}
-
-	var plan *LayawayPlan
-	if p, err := ParseLayawayPlan(inv.Plan); err == nil {
-		plan = p
+		if paidToDate.GreaterThanOrEqual(plan.Total) {
+			return &documents.Notice{Text: "Paid in full — thank you", Tone: documents.ToneOK}, rows
+		}
+		// Nothing left to pay without the plan being paid: credited, so
+		// the plan had ended.
+		return receivedAfterEnd(), nil
 	}
 	if entry == 0 {
-		text := "Deposit part paid — " + m(paidToDate)
-		if plan != nil && len(plan.Schedule) > 0 {
-			text += " of " + documents.Amount(plan.Schedule[0].Amount, ccy)
-		}
-		return &documents.Notice{Text: text, Tone: documents.ToneInfo}, rows
+		return &documents.Notice{
+			Text: "Deposit part paid — " + m(paidToDate) + " of " + documents.Amount(plan.Schedule[0].Amount, ccy),
+			Tone: documents.ToneInfo,
+		}, rows
 	}
 
 	var text string
 	switch {
-	case plan != nil && plan.Flexible:
+	case plan.Flexible:
 		text = fmt.Sprintf("Target %d of %d reached — balance %s", entry, entries, m(balance))
 	case entry == 1:
 		text = fmt.Sprintf("Deposit paid (1 of %d) — balance %s", entries, m(balance))
@@ -353,7 +390,7 @@ func receiptPlanLine(inv *models.Invoice, r *models.Receipt) (*documents.Notice,
 		text = fmt.Sprintf("Instalment %d of %d — balance %s", entry, entries, m(balance))
 	}
 	if dueAt := planStateTime(r.Data, ReceiptDataNextDueAt); dueAt != nil && next.IsPositive() {
-		if plan != nil && plan.Flexible {
+		if plan.Flexible {
 			text += "; " + m(next) + " more by " + documents.ShortDate(*dueAt)
 		} else {
 			text += "; next " + m(next) + " due " + documents.ShortDate(*dueAt)
@@ -362,11 +399,23 @@ func receiptPlanLine(inv *models.Invoice, r *models.Receipt) (*documents.Notice,
 	return &documents.Notice{Text: text, Tone: documents.ToneInfo}, rows
 }
 
+// paidAfterPlanEnded reports whether r was paid once its plan had ended
+// without completing (known only when the lifecycle recorded the end).
+func paidAfterPlanEnded(inv *models.Invoice, r *models.Receipt) bool {
+	status := planStateString(inv.PlanState, PlanStateStatus)
+	if !planEnded(status) || status == PlanStatusCompleted {
+		return false
+	}
+	endedAt := planStateTime(inv.PlanState, docPlanEndedAt)
+	return endedAt != nil && !r.PaidAt.Before(*endedAt)
+}
+
 // planInvoiceView adds a plan invoice's section, banner and status to v.
 // A failure to list its receipts or credit notes leaves those parts out;
 // the document still renders.
 func (s *DocumentService) planInvoiceView(ctx context.Context, inv *models.Invoice, v *documents.View) {
-	lv := LayawayViewOf(inv, s.now())
+	now := s.now()
+	lv := LayawayViewOf(inv, now)
 	if lv == nil {
 		return
 	}
@@ -381,7 +430,7 @@ func (s *DocumentService) planInvoiceView(ctx context.Context, inv *models.Invoi
 			log.WithError(err).Warn("billing documents: plan refunds not listed")
 		}
 	}
-	v.Plan = planSection(inv, v.Issuer, lv, receipts, s.now())
+	v.Plan = planSection(inv, v.Issuer, lv, receipts, now)
 	v.Banner = planBanner(inv, lv, creditNotes)
 	if label := planStatusLabel(lv.Status); label != "" {
 		v.Status = label

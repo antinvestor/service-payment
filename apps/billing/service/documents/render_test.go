@@ -17,6 +17,7 @@ package documents_test
 import (
 	"bytes"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
@@ -117,8 +118,8 @@ func TestRender_PlanSection(t *testing.T) {
 	for _, s := range []string{
 		`aria-labelledby="plan-title"`, `<progress value="50" max="100" aria-labelledby="plan-progress">50%</progress>`,
 		`<span id="plan-progress">KES 6,000.00 of 12,000.00 paid</span>`, "Next: instalment 3 of 4",
-		"Reserved for you until 25 Dec 2026", `<span class="pill paid">Paid ✓</span>`,
-		`<span class="pill missed">Missed</span>`, "RCT-2026-000101", `class="notice warn" role="status"`,
+		"Reserved for you until 25 Dec 2026", `<span class="pill paid">Paid <span aria-hidden="true">✓</span></span>`,
+		`<span class="pill missed">Missed</span>`, "RCT-2026-000101", `<p class="notice warn">`, `<th role="columnheader">Payment</th>`,
 		"Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", "prefers-color-scheme: dark", "@media print",
 	} {
 		assert.Contains(t, out, s)
@@ -160,7 +161,28 @@ func TestRender_WithoutAPlan(t *testing.T) {
 	assert.NotContains(t, out, "Payment plan")
 	assert.NotContains(t, out, "<progress")
 	assert.NotContains(t, out, `class="notice`)
-	assert.NotContains(t, out, "Download PDF")
+	assert.Contains(t, out, "KES 12,000.00")
+}
+
+func TestRender_PDFLinkOnlyWhenSet(t *testing.T) {
+	v := planView()
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, v))
+	assert.NotContains(t, buf.String(), "Download PDF")
+
+	v.PDFURL = "/d/invoice/abc.def/pdf"
+	buf.Reset()
+	require.NoError(t, documents.Render(&buf, v))
+	assert.Contains(t, buf.String(), `<a class="pdf" href="/d/invoice/abc.def/pdf">Download PDF</a>`)
+}
+
+func TestRender_ChipTextReadsOnTheIssuerColour(t *testing.T) {
+	for _, tc := range []struct{ primary, ink string }{
+		{"#0f8534", "#ffffff"}, {"#ffe066", "#111111"}, {"#ffffff", "#111111"}, {"bad", "#ffffff"},
+	} {
+		v := documents.View{Primary: tc.primary}
+		assert.Equal(t, tc.ink, v.OnPrimary(), tc.primary)
+	}
 }
 
 func TestRenderPDF_CarriesThePlanAndTheReceiptLine(t *testing.T) {
@@ -178,7 +200,7 @@ func TestRenderPDF_CarriesThePlanAndTheReceiptLine(t *testing.T) {
 	for _, s := range []string{
 		"INV-2026-000042", "Payment plan", "KES 6,000.00 of 12,000.00 paid", "50%", "Balance",
 		"Next: instalment 3 of 4", "KES 3,000.00 due 18 Dec 2026", "Reserved for you until 25 Dec 2026",
-		"SCHEDULE", "Deposit", "Instalment 3", "18 Dec 2026", "Upcoming", "Missed", "PAYMENTS TO DATE",
+		"SCHEDULE", "Payment", "Deposit", "Instalment 3", "18 Dec 2026", "Upcoming", "Missed", "PAYMENTS TO DATE",
 		"RCT-2026-000101", "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded",
 		"Instalment 2 of 4 — balance KES 6,000.00; next KES 3,000.00 due 18 Dec 2026",
 	} {
@@ -195,5 +217,7 @@ func TestRenderPDF_LongSchedulesBreakAcrossPages(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, documents.RenderPDF(&buf, v))
 	assert.GreaterOrEqual(t, bytes.Count(buf.Bytes(), []byte("/Type /Page\n")), 2)
-	assert.Contains(t, pdfText(t, buf.Bytes()), "Instalment 60")
+	text := pdfText(t, buf.Bytes())
+	assert.Contains(t, text, "Instalment 60")
+	assert.GreaterOrEqual(t, strings.Count(text, "\nPayment\n"), 2, "the schedule's header repeats on the next page")
 }

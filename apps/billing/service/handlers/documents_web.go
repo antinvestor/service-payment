@@ -137,8 +137,8 @@ func MountDocumentRoutes(mux *http.ServeMux, docs *business.DocumentService) {
 				http.Error(w, "Too many requests", http.StatusTooManyRequests)
 				return
 			}
-			token := r.PathValue("token")
-			view, err := docs.HostedView(r.Context(), r.PathValue("kind"), token)
+			kind, token := r.PathValue("kind"), r.PathValue("token")
+			view, err := docs.HostedView(r.Context(), kind, token)
 			if err != nil {
 				http.Error(w, "Document not found", http.StatusNotFound)
 				return
@@ -147,8 +147,8 @@ func MountDocumentRoutes(mux *http.ServeMux, docs *business.DocumentService) {
 			if pdf {
 				err = documents.RenderPDF(&buf, view)
 			} else {
-				// Relative to /d/{kind}/{token}: the PDF of this page.
-				view.PDFURL = token + "/pdf"
+				// The PDF of this page; kind and token verified above.
+				view.PDFURL = "/d/" + kind + "/" + token + "/pdf"
 				err = documents.Render(&buf, view)
 			}
 			if err != nil {

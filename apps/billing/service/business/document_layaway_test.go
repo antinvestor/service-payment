@@ -126,7 +126,7 @@ func (e docEngine) ListCreditNotes(context.Context, string) ([]*models.CreditNot
 
 var testIssuer = Issuer{ //nolint:gochecknoglobals // fixed test fixture
 	DisplayName: "Nyumba Furniture", Address: "Moi Avenue 14\nNairobi", TaxID: "P051234567Z",
-	PrimaryColour: "#0f6e5a", SupportEmail: "help@nyumba.example",
+	PrimaryColour: "#0f6e5a", SupportEmail: "help@nyumba.example", SupportURL: "https://nyumba.example/help",
 }
 
 func docService(engine docEngine, now time.Time) *DocumentService {
@@ -179,7 +179,7 @@ func TestInvoiceView_PlanSectionShowsTheSixFacts(t *testing.T) {
 	assert.Equal(t, "KES 3,000.00 due 18 Dec 2026", p.Next)
 	assert.False(t, p.Overdue)
 	assert.Equal(t, "Reserved for you until 25 Dec 2026", p.Goods)
-	assert.Equal(t, "To change or cancel this plan, contact Nyumba Furniture at help@nyumba.example.", p.Contact)
+	assert.Equal(t, "To change or cancel this plan, contact Nyumba Furniture (help@nyumba.example, https://nyumba.example/help).", p.Contact)
 	assert.False(t, p.ShowTargets)
 
 	require.Len(t, p.Entries, 4)
@@ -203,7 +203,7 @@ func TestInvoiceView_PlanSectionShowsTheSixFacts(t *testing.T) {
 	for _, s := range []string{
 		"Payment plan", ">Layaway<", `<progress value="50" max="100"`, "KES 6,000.00 of 12,000.00 paid",
 		"Reserved for you until 25 Dec 2026", "Next: instalment 3 of 4", "KES 3,000.00 due 18 Dec 2026",
-		"Paid ✓", "Upcoming", "RCT-2026-000117", "Payments to date",
+		`Paid <span aria-hidden="true">✓</span>`, "Upcoming", "RCT-2026-000117", "Payments to date",
 	} {
 		assert.Contains(t, html, s)
 	}
@@ -218,14 +218,34 @@ func TestInvoiceView_PlanStatesAndGoods(t *testing.T) {
 		sourceType             string
 		now                    time.Time
 		nextLabel, next, goods string
+		balance                string
 		overdue                bool
 		statuses               []string
 	}{
 		{
 			name: "a service starts when paid in full", paid: "6000", status: PlanStatusActive, sourceType: "subscription.addon",
 			now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), nextLabel: "Next: instalment 3 of 4",
-			next: "KES 3,000.00 due 18 Dec 2026", goods: "Starts when paid in full",
+			next: "KES 3,000.00 due 18 Dec 2026", goods: "Starts when paid in full", balance: "KES 6,000.00",
 			statuses: []string{"Paid", "Paid", "Upcoming", "Upcoming"},
+		},
+		{
+			name: "grace has run out: no expired pay-by date", paid: "6000", status: PlanStatusOverdue,
+			state:      data.JSONMap{PlanStateGraceEndsAt: "2026-12-25T10:00:00Z"},
+			sourceType: SourceTypeCommerceOrder, now: time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC),
+			nextLabel: "Missed", overdue: true, balance: "KES 6,000.00",
+			next:  "Instalment 3 was not paid by 25 Dec 2026 — contact Nyumba Furniture about your plan",
+			goods: "Reserved for you until 25 Dec 2026", statuses: []string{"Paid", "Paid", "Missed", "Due"},
+		},
+		{
+			name: "lapsed: nothing more to pay", paid: "0", status: PlanStatusLapsed, sourceType: SourceTypeCommerceOrder,
+			now:      time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+			statuses: []string{"Plan lapsed", "Plan lapsed", "Plan lapsed", "Plan lapsed"},
+		},
+		{
+			name: "forfeited: the missed row stays missed", paid: "6000", status: PlanStatusForfeited,
+			state:      data.JSONMap{PlanStateGraceEndsAt: "2026-12-25T10:00:00Z"},
+			sourceType: SourceTypeCommerceOrder, now: time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC),
+			statuses: []string{"Paid", "Paid", "Missed", "Plan ended"},
 		},
 		{
 			name: "overdue within grace", paid: "6000", status: PlanStatusOverdue,
@@ -263,6 +283,9 @@ func TestInvoiceView_PlanStatesAndGoods(t *testing.T) {
 			inv.SourceType = tc.sourceType
 			v := invoiceView(docService(docEngine{}, tc.now), inv)
 			require.NotNil(t, v.Plan)
+			if tc.balance != "" || planEnded(tc.status) && tc.status != PlanStatusCompleted {
+				assert.Equal(t, tc.balance, v.Plan.Balance)
+			}
 			assert.Equal(t, tc.nextLabel, v.Plan.NextLabel)
 			assert.Equal(t, tc.next, v.Plan.Next)
 			assert.Equal(t, tc.overdue, v.Plan.Overdue)
@@ -285,6 +308,11 @@ func TestInvoiceView_FlexiblePlanShowsTargets(t *testing.T) {
 	assert.Equal(t, "Flexible plan: pay any amount from KES 1,200.00 at any time, as long as you reach each total by its date.", v.Plan.Note)
 	assert.Equal(t, "KES 9,000.00", v.Plan.Entries[2].Target)
 	assert.Contains(t, render(t, v), "Total by then")
+
+	nearEnd := planInvoice(t, p, "Sofa", "11500", PlanStatusActive, nil)
+	v = invoiceView(docService(docEngine{}, time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)), nearEnd)
+	assert.Equal(t, "Flexible plan: pay any amount from KES 500.00 at any time, as long as you reach each total by its date.",
+		v.Plan.Note, "the least payment is at most the balance")
 }
 
 func TestInvoiceView_EndedPlanBanners(t *testing.T) {
@@ -301,30 +329,35 @@ func TestInvoiceView_EndedPlanBanners(t *testing.T) {
 		notes        []*models.CreditNote
 		text, tone   string
 		label        string
+		invState     string
 	}{
 		{
 			name: "cancelled, refund pending", status: PlanStatusCancelled, paid: "6000",
-			state: data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefundDueAmount: "6000"},
-			notes: []*models.CreditNote{cancellation},
-			text:  "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", tone: documents.ToneWarn, label: "Plan cancelled",
+			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			notes:   []*models.CreditNote{cancellation},
+			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", tone: documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, part refunded", status: PlanStatusCancelled, paid: "6000",
-			state: data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefundDueAmount: "6000"},
-			notes: []*models.CreditNote{cancellation, refund("2000")},
-			text:  "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded (KES 2,000.00 refunded so far)",
-			tone:  documents.ToneWarn, label: "Plan cancelled",
+			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			notes:   []*models.CreditNote{cancellation, refund("2000")},
+			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded (KES 2,000.00 refunded so far)",
+			tone:    documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, refunded by credit notes", status: PlanStatusCancelled, paid: "6000",
-			state: data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefundDueAmount: "6000"},
-			notes: []*models.CreditNote{cancellation, refund("2000"), refund("4000")},
-			text:  "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
+			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			notes:   []*models.CreditNote{cancellation, refund("2000"), refund("4000")},
+			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, refunded per the lifecycle's figure", status: PlanStatusCancelled, paid: "6000",
-			state: data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefundDueAmount: "6000", docPlanRefunded: "6000"},
-			text:  "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
+			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefunded: "6000"},
+			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled with a fee, refund due from the invoice flag", status: PlanStatusCancelled, paid: "6000",
@@ -341,23 +374,29 @@ func TestInvoiceView_EndedPlanBanners(t *testing.T) {
 		},
 		{
 			name: "forfeited", status: PlanStatusForfeited, paid: "6000",
-			state: data.JSONMap{docPlanEndedAt: "2026-12-26T10:00:00Z", docPlanRefundDueAmount: 6000.0},
-			text:  "Plan ended on 26 Dec 2026 (instalment missed); KES 6,000.00 to be refunded",
-			tone:  documents.ToneWarn, label: "Plan ended",
+			state:   data.JSONMap{docPlanEndedAt: "2026-12-26T10:00:00Z"},
+			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			text:    "Plan ended on 26 Dec 2026 (instalment missed); KES 6,000.00 to be refunded",
+			tone:    documents.ToneWarn, label: "Plan ended",
 		},
 		{
 			name: "lapsed", status: PlanStatusLapsed, paid: "0",
-			text: "Plan lapsed — deposit not paid", tone: documents.ToneInfo, label: "Lapsed",
+			text: "Plan lapsed — deposit not paid", tone: documents.ToneInfo, label: "Plan lapsed",
+			invState: models.InvoiceStateVoided,
 		},
 		{
 			name: "completed", status: PlanStatusCompleted, paid: "12000",
-			text: "Paid in full — thank you", tone: documents.ToneOK, label: "Partly paid",
+			text: "Paid in full — thank you", tone: documents.ToneOK, label: "Paid",
+			invState: models.InvoiceStatePaid,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			inv := planInvoice(t, p, "Sofa", tc.paid, tc.status, tc.state)
 			inv.Data = roundTrip(t, tc.invData)
+			if tc.invState != "" {
+				inv.State = tc.invState
+			}
 			v := invoiceView(docService(docEngine{creditNotes: tc.notes}, time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)), inv)
 			require.NotNil(t, v.Banner)
 			assert.Equal(t, tc.text, v.Banner.Text)
@@ -411,6 +450,40 @@ func TestReceiptView_InstalmentLineFromFrozenData(t *testing.T) {
 			assert.Contains(t, render(t, v), tc.text)
 		})
 	}
+
+	t.Run("a receipt missing part of its plan position has no line", func(t *testing.T) {
+		inv := planInvoice(t, fixed, "Sofa", "3000", PlanStatusActive, nil)
+		for _, key := range []string{ReceiptDataPlanEntries, ReceiptDataPaidToDate, ReceiptDataBalanceAfter} {
+			rd := paidReceiptData(t, planInvoice(t, fixed, "Sofa", "0", PlanStatusAwaitingDeposit, nil), "12000", at)
+			delete(rd, key)
+			v := receiptView(docService(docEngine{}, at), inv, receipt(t, "RCT-1", "3000", "KES", at, rd))
+			assert.Nil(t, v.PlanLine, "without %s", key)
+			assert.Len(t, v.Totals, 2, "without %s", key)
+		}
+	})
+
+	t.Run("money received after the plan ended", func(t *testing.T) {
+		ended := planInvoice(t, fixed, "Sofa", "6000", PlanStatusCancelled,
+			data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"})
+		after := at.AddDate(0, 0, 5)
+		// The plan applied nothing: no plan position was frozen.
+		v := receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-9", "3000", "KES", after, nil))
+		require.NotNil(t, v.PlanLine)
+		assert.Equal(t, "Received after the plan ended — to be refunded", v.PlanLine.Text)
+		assert.Equal(t, documents.ToneWarn, v.PlanLine.Tone)
+
+		// A frozen position with nothing left to pay but the plan not paid
+		// for: the remainder was credited.
+		rd := data.JSONMap{ReceiptDataPlanEntry: 2, ReceiptDataPlanEntries: 4, ReceiptDataPaidToDate: "9000",
+			ReceiptDataBalanceAfter: "0", ReceiptDataNextAmount: "0", ReceiptDataNextDueAt: ""}
+		v = receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-9", "3000", "KES", after, rd))
+		require.NotNil(t, v.PlanLine)
+		assert.Equal(t, "Received after the plan ended — to be refunded", v.PlanLine.Text)
+
+		// Before the end, a receipt with no plan data has no line.
+		v = receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-8", "3000", "KES", at, nil))
+		assert.Nil(t, v.PlanLine)
+	})
 
 	t.Run("a receipt without plan data has no line", func(t *testing.T) {
 		inv := planInvoice(t, fixed, "Sofa", "3000", PlanStatusActive, nil)
@@ -497,7 +570,8 @@ func TestDocumentPreview(t *testing.T) {
 	write("receipt", receiptView(s, inv, engine.receipts[0]))
 
 	cancelled := planInvoice(t, buildPlan(t, "12000", "KES", "3000", false), "Sofa — 3 seater, grey", "6000",
-		PlanStatusCancelled, data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefundDueAmount: "6000"})
+		PlanStatusCancelled, data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"})
+	cancelled.Data = data.JSONMap{docInvoiceRefundDueAmount: "6000"}
 	cancelled.State, cancelled.AmountCredited = models.InvoiceStateCredited, dp(t, "6000") // the cancellation credit note
 	write("invoice-cancelled", invoiceView(docService(docEngine{receipts: engine.receipts}, now), cancelled))
 }

@@ -97,6 +97,19 @@ type View struct {
 	PDFURL string
 }
 
+// OnPrimary is the text colour that reads on the issuer's colour: black
+// or white.
+func (v View) OnPrimary() string {
+	c := parseHex(v.Primary)
+	if !hexColor.MatchString(v.Primary) {
+		c = parseHex(DefaultPrimary)
+	}
+	if luminance(c) > 0.5 {
+		return "#111111"
+	}
+	return "#ffffff"
+}
+
 // Render writes v as an HTML page.
 func Render(w io.Writer, v View) error {
 	if !hexColor.MatchString(v.Primary) {

@@ -50,9 +50,10 @@ var (
 		ToneOK:   {rgb{0x17, 0x70, 0x3a}, rgb{0xe5, 0xf4, 0xea}},
 		ToneWarn: {rgb{0x8a, 0x4b, 0x00}, rgb{0xfd, 0xf0, 0xdc}},
 		ToneInfo: {rgb{0x1f, 0x5f, 0x8b}, rgb{0xe4, 0xef, 0xf7}},
+		ToneBad:  {rgb{0xa8, 0x23, 0x1d}, rgb{0xfb, 0xe6, 0xe4}},
 	}
 	pdfEntryTones = map[string]string{
-		EntryPaid: ToneOK, EntryPartPaid: ToneInfo, EntryDue: ToneWarn, EntryMissed: ToneWarn,
+		EntryPaid: ToneOK, EntryPartPaid: ToneInfo, EntryDue: ToneWarn, EntryMissed: ToneBad,
 	}
 )
 
@@ -77,18 +78,11 @@ func RenderPDF(w io.Writer, v View) error {
 	if !hexColor.MatchString(v.Primary) {
 		v.Primary = DefaultPrimary
 	}
-	d := &pdfDoc{pdf: &gopdf.GoPdf{}, brand: parseHex(v.Primary)}
-	d.pdf.Start(gopdf.Config{PageSize: *gopdf.PageSizeA4})
+	d, err := newPDFDoc(v.Primary)
+	if err != nil {
+		return err
+	}
 	d.pdf.SetInfo(gopdf.PdfInfo{Title: v.Title + " " + v.Number, Author: v.Issuer.Name, Producer: "billing"})
-	substitute := gopdf.TtfOption{OnGlyphNotFoundSubstitute: func(rune) rune { return '?' }}
-	if err := d.pdf.AddTTFFontDataWithOption(pdfRegular, goregular.TTF, substitute); err != nil {
-		return fmt.Errorf("pdf font: %w", err)
-	}
-	if err := d.pdf.AddTTFFontDataWithOption(pdfBold, gobold.TTF, substitute); err != nil {
-		return fmt.Errorf("pdf font: %w", err)
-	}
-	d.pdf.AddPage()
-	d.y = pdfMargin
 
 	d.header(v)
 	d.notice(v.Banner)
@@ -110,12 +104,41 @@ func RenderPDF(w io.Writer, v View) error {
 	return nil
 }
 
+// newPDFDoc starts an A4 document with the Go fonts and one page.
+func newPDFDoc(primary string) (*pdfDoc, error) {
+	d := &pdfDoc{pdf: &gopdf.GoPdf{}, brand: parseHex(primary)}
+	d.pdf.Start(gopdf.Config{PageSize: *gopdf.PageSizeA4})
+	substitute := gopdf.TtfOption{OnGlyphNotFoundSubstitute: func(rune) rune { return '?' }}
+	if err := d.pdf.AddTTFFontDataWithOption(pdfRegular, goregular.TTF, substitute); err != nil {
+		return nil, fmt.Errorf("pdf font: %w", err)
+	}
+	if err := d.pdf.AddTTFFontDataWithOption(pdfBold, gobold.TTF, substitute); err != nil {
+		return nil, fmt.Errorf("pdf font: %w", err)
+	}
+	d.pdf.AddPage()
+	d.y = pdfMargin
+	return d, nil
+}
+
 func parseHex(s string) rgb {
 	n, err := strconv.ParseUint(strings.TrimPrefix(s, "#"), 16, 32)
 	if err != nil {
 		return rgb{0x0f, 0x85, 0x34}
 	}
 	return rgb{uint8(n >> 16), uint8(n >> 8), uint8(n)} //nolint:gosec // G115: masked to bytes by design
+}
+
+// onColour is black or white, whichever reads on c.
+func onColour(c rgb) rgb {
+	if luminance(c) > 0.5 {
+		return rgb{0x11, 0x11, 0x11}
+	}
+	return rgb{0xff, 0xff, 0xff}
+}
+
+// luminance is c's perceived brightness, 0 to 1 (ITU-R BT.601 weights).
+func luminance(c rgb) float64 {
+	return (0.299*float64(c.r) + 0.587*float64(c.g) + 0.114*float64(c.b)) / 255
 }
 
 func (d *pdfDoc) font(bold bool, size float64, c rgb) {
@@ -163,13 +186,15 @@ func (d *pdfDoc) wrap(s string, width float64) []string {
 	return lines
 }
 
-// room starts a new page unless h more points fit on this one.
-func (d *pdfDoc) room(h float64) {
+// room starts a new page unless h more points fit on this one, and
+// reports whether it did.
+func (d *pdfDoc) room(h float64) bool {
 	if d.y+h <= pdfBottom {
-		return
+		return false
 	}
 	d.pdf.AddPage()
 	d.y = pdfMargin
+	return true
 }
 
 func (d *pdfDoc) fill(c rgb) { d.pdf.SetFillColor(c.r, c.g, c.b) }
@@ -199,16 +224,25 @@ func (d *pdfDoc) header(v View) {
 	top := d.y
 	d.font(true, 20, d.brand)
 	d.textRight(right, top, v.Title)
+	titleW := d.width(v.Title)
 	d.font(true, 11, pdfInk)
 	d.textRight(right, top+26, v.Number)
+	titleW = max(titleW, d.width(v.Number))
 	if v.Status != "" {
 		d.font(false, 9, d.brand)
 		d.textRight(right, top+42, strings.ToUpper(v.Status))
+		titleW = max(titleW, d.width(strings.ToUpper(v.Status)))
 	}
 
+	// The issuer's name wraps short of the title block.
+	nameW := max(pdfContent-titleW-24, pdfContent/3)
 	d.font(true, 14, pdfInk)
-	d.text(pdfMargin, top, v.Issuer.Name)
-	y := top + 20
+	y := top
+	for _, l := range d.wrap(v.Issuer.Name, nameW) {
+		d.text(pdfMargin, y, l)
+		y += 14 * pdfLeading
+	}
+	y += 2
 	d.font(false, 9, pdfMuted)
 	lines := []string{}
 	if v.Issuer.LegalName != "" && v.Issuer.LegalName != v.Issuer.Name {
@@ -219,7 +253,7 @@ func (d *pdfDoc) header(v View) {
 		lines = append(lines, "Tax ID: "+v.Issuer.TaxID)
 	}
 	for _, l := range lines {
-		for _, w := range d.wrap(l, pdfContent/2) {
+		for _, w := range d.wrap(l, nameW) {
 			d.text(pdfMargin, y, w)
 			y += 9 * pdfLeading
 		}
@@ -272,56 +306,105 @@ func (d *pdfDoc) fields(fields []Field) {
 	}
 }
 
-// table draws a header row and rows, wrapping the first column; tone
-// colours a row's last cell (nil for none).
-func (d *pdfDoc) table(x float64, cols []col, rows [][]string, tone func(int) string) {
-	const size = 9.5
-	total := 0.0
-	for _, c := range cols {
-		total += c.width
+// Table text sizes: rows shrink from pdfCellSize towards pdfCellMin until
+// the wrapping first column keeps at least pdfFlexMin points.
+const (
+	pdfCellSize  = 9.5
+	pdfCellMin   = 6.5
+	pdfHeadSize  = 8.5
+	pdfCellPad   = 4.0
+	pdfFlexMin   = 90.0
+	pdfPillExtra = 12.0
+)
+
+// fit sizes a table across the content width: every column but the first
+// is as wide as its widest cell (or title), the first takes the rest and
+// wraps. Rows shrink when the first column would get too narrow. pills
+// says the last column is drawn as status pills.
+func (d *pdfDoc) fit(cols []col, rows [][]string, pills bool) ([]col, float64) {
+	out := make([]col, len(cols))
+	copy(out, cols)
+	size := pdfCellSize
+	for {
+		fixed := 0.0
+		for j := 1; j < len(out); j++ {
+			d.font(true, pdfHeadSize, pdfMuted)
+			w := d.width(out[j].title)
+			for _, row := range rows {
+				if j == len(out)-1 && pills {
+					d.font(true, pdfHeadSize, pdfInk)
+					w = max(w, d.width(row[j])+pdfPillExtra)
+					continue
+				}
+				d.font(false, size, pdfInk)
+				w = max(w, d.width(row[j]))
+			}
+			out[j].width = w + 2*pdfCellPad
+			fixed += out[j].width
+		}
+		out[0].width = pdfContent - fixed
+		if out[0].width >= pdfFlexMin || size <= pdfCellMin {
+			return out, size
+		}
+		size -= 0.5
 	}
-	d.room(40)
-	d.font(true, 8.5, pdfMuted)
-	cx := x
+}
+
+// tableHeader draws the column titles and the rule under them.
+func (d *pdfDoc) tableHeader(cols []col) {
+	d.font(true, pdfHeadSize, pdfMuted)
+	cx := pdfMargin
 	for _, c := range cols {
 		if c.right {
-			d.textRight(cx+c.width-4, d.y, c.title)
+			d.textRight(cx+c.width-pdfCellPad, d.y, c.title)
 		} else {
-			d.text(cx+4, d.y, c.title)
+			d.text(cx+pdfCellPad, d.y, c.title)
 		}
 		cx += c.width
 	}
 	d.y += 14
 	d.pdf.SetStrokeColor(pdfLine.r, pdfLine.g, pdfLine.b)
 	d.pdf.SetLineWidth(1.2)
-	d.pdf.Line(x, d.y, x+total, d.y)
+	d.pdf.Line(pdfMargin, d.y, pdfMargin+pdfContent, d.y)
 	d.y += 6
+}
+
+// table draws a header row and rows across the content width, wrapping
+// the first column and repeating the header on each new page; tone
+// colours a row's last cell as a pill (nil for none).
+func (d *pdfDoc) table(cols []col, rows [][]string, tone func(int) string) {
+	cols, size := d.fit(cols, rows, tone != nil)
+	d.room(40)
+	d.tableHeader(cols)
 	for i, row := range rows {
 		d.font(false, size, pdfInk)
-		first := d.wrap(row[0], cols[0].width-8)
+		first := d.wrap(row[0], cols[0].width-2*pdfCellPad)
 		h := float64(len(first))*size*pdfLeading + 6
-		d.room(h)
-		cx = x
+		if d.room(h) {
+			d.tableHeader(cols)
+		}
+		cx := pdfMargin
 		for j, c := range cols {
+			d.font(false, size, pdfInk)
 			cell := row[j]
 			switch {
 			case j == 0:
 				for k, l := range first {
-					d.text(cx+4, d.y+float64(k)*size*pdfLeading, l)
+					d.text(cx+pdfCellPad, d.y+float64(k)*size*pdfLeading, l)
 				}
 			case j == len(cols)-1 && tone != nil:
-				d.pill(cx+4, d.y, cell, tone(i))
+				d.pill(cx+pdfCellPad, d.y, cell, tone(i))
 			case c.right:
-				d.textRight(cx+c.width-4, d.y, cell)
+				d.textRight(cx+c.width-pdfCellPad, d.y, cell)
 			default:
-				d.text(cx+4, d.y, cell)
+				d.text(cx+pdfCellPad, d.y, cell)
 			}
 			cx += c.width
 		}
 		d.y += h
 		d.pdf.SetStrokeColor(pdfLine.r, pdfLine.g, pdfLine.b)
 		d.pdf.SetLineWidth(0.5)
-		d.pdf.Line(x, d.y-3, x+total, d.y-3)
+		d.pdf.Line(pdfMargin, d.y-3, pdfMargin+pdfContent, d.y-3)
 		d.y += 3
 	}
 	d.y += 10
@@ -334,8 +417,8 @@ func (d *pdfDoc) pill(x, y float64, s, toneName string) {
 	if ok {
 		fg, bg = tone.fg, tone.bg
 	}
-	d.font(true, 8.5, fg)
-	w := d.width(s) + 12
+	d.font(true, pdfHeadSize, fg)
+	w := d.width(s) + pdfPillExtra
 	d.fill(bg)
 	d.pdf.RectFromUpperLeftWithStyle(x, y-2, w, 13, "F")
 	d.text(x+6, y, s)
@@ -346,14 +429,14 @@ func (d *pdfDoc) lines(lines []Line) {
 		return
 	}
 	cols := []col{
-		{"Description", 175, false}, {"Qty", 40, true}, {"Unit price", 75, true},
-		{"Discount", 70, true}, {"Tax", 70, true}, {"Amount", 85, true},
+		{title: "Description"}, {title: "Qty", right: true}, {title: "Unit price", right: true},
+		{title: "Discount", right: true}, {title: "Tax", right: true}, {title: "Amount", right: true},
 	}
 	rows := make([][]string, 0, len(lines))
 	for _, l := range lines {
 		rows = append(rows, []string{l.Description, l.Quantity, l.UnitPrice, l.Discount, l.Tax, l.Amount})
 	}
-	d.table(pdfMargin, cols, rows, nil)
+	d.table(cols, rows, nil)
 }
 
 func (d *pdfDoc) totals(rows []Row) {
@@ -392,7 +475,7 @@ func (d *pdfDoc) plan(p *Plan) {
 	d.font(true, 14, pdfInk)
 	d.text(pdfMargin, d.y, "Payment plan")
 	chipX := pdfMargin + d.width("Payment plan") + 10
-	d.font(true, 8.5, rgb{0xff, 0xff, 0xff})
+	d.font(true, 8.5, onColour(d.brand))
 	d.fill(d.brand)
 	d.pdf.RectFromUpperLeftWithStyle(chipX, d.y+2, d.width(strings.ToUpper(p.Label))+12, 13, "F")
 	d.text(chipX+6, d.y+4, strings.ToUpper(p.Label))
@@ -402,6 +485,7 @@ func (d *pdfDoc) plan(p *Plan) {
 	}
 
 	// The progress bar and its text.
+	d.room(36)
 	pct := float64(min(max(p.PaidPercent, 0), 100))
 	d.fill(pdfTrack)
 	d.pdf.RectFromUpperLeftWithStyle(pdfMargin, d.y, pdfContent, 8, "F")
@@ -416,8 +500,15 @@ func (d *pdfDoc) plan(p *Plan) {
 	d.textRight(pdfMargin+pdfContent, d.y, strconv.Itoa(int(pct))+"%")
 	d.y += 22
 
-	facts := [][2]string{{"Balance", p.Balance}}
+	var facts [][2]string
+	if p.Balance != "" {
+		facts = append(facts, [2]string{"Balance", p.Balance})
+	}
+	overdueAt := -1
 	if p.Next != "" {
+		if p.Overdue {
+			overdueAt = len(facts)
+		}
 		facts = append(facts, [2]string{p.NextLabel, p.Next})
 	}
 	if p.Goods != "" {
@@ -428,7 +519,7 @@ func (d *pdfDoc) plan(p *Plan) {
 		d.room(14)
 		d.text(pdfMargin, d.y, f[0])
 		c := pdfInk
-		if p.Overdue && i == 1 {
+		if i == overdueAt {
 			c = pdfTones[ToneWarn].fg
 		}
 		d.font(true, 10, c)
@@ -450,11 +541,11 @@ func (d *pdfDoc) plan(p *Plan) {
 	d.font(true, 9, pdfMuted)
 	d.text(pdfMargin, d.y, "SCHEDULE")
 	d.y += 16
-	cols := []col{{"#", 150, false}, {"Due", 120, false}, {"Amount", 110, true}}
+	cols := []col{{title: "Payment"}, {title: "Due"}, {title: "Amount", right: true}}
 	if p.ShowTargets {
-		cols = []col{{"#", 120, false}, {"Due", 95, false}, {"Amount", 90, true}, {"Total by then", 95, true}}
+		cols = append(cols, col{title: "Total by then", right: true})
 	}
-	cols = append(cols, col{"Status", pdfContent - sumWidths(cols), false})
+	cols = append(cols, col{title: "Status"})
 	rows := make([][]string, 0, len(p.Entries))
 	for _, e := range p.Entries {
 		row := []string{e.Label, e.DueDate, e.Amount}
@@ -463,7 +554,7 @@ func (d *pdfDoc) plan(p *Plan) {
 		}
 		rows = append(rows, append(row, e.Status))
 	}
-	d.table(pdfMargin, cols, rows, func(i int) string { return pdfEntryTones[p.Entries[i].State] })
+	d.table(cols, rows, func(i int) string { return pdfEntryTones[p.Entries[i].State] })
 
 	if len(p.Payments) > 0 {
 		d.room(60)
@@ -474,19 +565,11 @@ func (d *pdfDoc) plan(p *Plan) {
 		for _, pay := range p.Payments {
 			pays = append(pays, []string{pay.Number, pay.Date, pay.Amount})
 		}
-		d.table(pdfMargin, []col{{"Receipt", 200, false}, {"Date", 150, false}, {"Amount", pdfContent - 350, true}}, pays, nil)
+		d.table([]col{{title: "Receipt"}, {title: "Date"}, {title: "Amount", right: true}}, pays, nil)
 	}
 	if p.Contact != "" {
 		d.para(p.Contact, 9, pdfMuted)
 	}
-}
-
-func sumWidths(cols []col) float64 {
-	t := 0.0
-	for _, c := range cols {
-		t += c.width
-	}
-	return t
 }
 
 func (d *pdfDoc) footer(v View) {

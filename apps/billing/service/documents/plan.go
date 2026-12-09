@@ -19,6 +19,7 @@ const (
 	ToneInfo = "info" // neutral: a plan in progress
 	ToneOK   = "ok"   // settled: paid in full, refunded
 	ToneWarn = "warn" // needs attention: overdue, a refund pending
+	ToneBad  = "bad"  // gone wrong: a missed instalment
 )
 
 // Entry states: the CSS class and PDF colour of a schedule row's status.
@@ -46,7 +47,8 @@ type Plan struct {
 	// equivalent: "KES 6,000.00 of 12,000.00 paid".
 	PaidPercent int
 	Progress    string
-	Balance     string
+	// Balance is what is left to pay ("" once the plan has ended).
+	Balance string
 	// Next is the next payment ("Instalment 3 of 4 · KES 3,000.00 due 18
 	// Dec 2026"), or the overdue notice when Overdue.
 	NextLabel string

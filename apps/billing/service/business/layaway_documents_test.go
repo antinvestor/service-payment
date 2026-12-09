@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -26,7 +27,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
 	"github.com/antinvestor/service-payments/apps/billing/service/handlers"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,17 +53,41 @@ func (e *layawayEnv) hostedDocs(t *testing.T) *hostedPlanDocs {
 	return &hostedPlanDocs{docs: docs, web: web}
 }
 
-func (h *hostedPlanDocs) get(t *testing.T, kind string, owner *models.Invoice, id string, version int, suffix string) (*http.Response, string) {
+func (h *hostedPlanDocs) link(kind string, owner *data.BaseModel, id string, version int) string {
+	return strings.Replace(h.docs.URL(kind, owner, id, version), "https://pay.example.test", h.web.URL, 1)
+}
+
+func (h *hostedPlanDocs) fetch(t *testing.T, url string) (*http.Response, string) {
 	t.Helper()
-	url := strings.Replace(h.docs.URL(kind, &owner.BaseModel, id, version), "https://pay.example.test", h.web.URL, 1)
-	resp, err := http.Get(url + suffix) //nolint:noctx // test request
+	resp, err := http.Get(url) //nolint:noctx // test request
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	return resp, string(body)
 }
+
+func (h *hostedPlanDocs) get(t *testing.T, kind string, owner *models.Invoice, id string, version int, suffix string) (*http.Response, string) {
+	t.Helper()
+	resp, body := h.fetch(t, h.link(kind, &owner.BaseModel, id, version)+suffix)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	return resp, body
+}
+
+// requireHardened asserts a hosted document response's headers.
+func requireHardened(t *testing.T, resp *http.Response) {
+	t.Helper()
+	h := resp.Header
+	assert.Equal(t, "no-store", h.Get("Cache-Control"))
+	assert.Equal(t, "no-referrer", h.Get("Referrer-Policy"))
+	assert.Equal(t, "noindex, nofollow", h.Get("X-Robots-Tag"))
+	assert.Equal(t, "nosniff", h.Get("X-Content-Type-Options"))
+	assert.Equal(t, "DENY", h.Get("X-Frame-Options"))
+	assert.Contains(t, h.Get("Content-Security-Policy"), "default-src 'none'")
+}
+
+//nolint:gochecknoglobals // compiled once
+var pdfHref = regexp.MustCompile(`<a class="pdf" href="(/d/[^"]+/pdf)">Download PDF</a>`)
 
 // TestHostedDocuments_ShowThePlan follows the worked example through the
 // hosted pages on real Postgres: the invoice's plan section, each
@@ -79,19 +106,24 @@ func (ts *LayawaySuite) TestHostedDocuments_ShowThePlan() {
 		for _, s := range []string{
 			"Payment plan", "Sofa", `<progress value="50" max="100"`, "KES 6,000.00 of 12,000.00 paid",
 			"Next: instalment 3 of 4", "KES 3,000.00 due " + documents.ShortDate(plan.Schedule[2].DueAt),
-			"Starts when paid in full", "Paid ✓", deposit.ReceiptNumber, second.ReceiptNumber, "Download PDF",
+			"Starts when paid in full", `Paid <span aria-hidden="true">✓</span>`, deposit.ReceiptNumber, second.ReceiptNumber,
 		} {
 			assert.Contains(t, page, s)
 		}
+
+		m := pdfHref.FindStringSubmatch(page)
 
 		_, page = h.get(t, business.DocumentKindReceipt, inv, second.GetID(), second.LinkVersion, "")
 		assert.Contains(t, page, "Instalment 2 of 4 — balance KES 6,000.00; next KES 3,000.00 due "+
 			documents.ShortDate(plan.Schedule[2].DueAt))
 
-		resp, pdf := h.get(t, business.DocumentKindInvoice, inv, inv.GetID(), inv.LinkVersion, "/pdf")
+		// The invoice page's "Download PDF" link opens its PDF.
+		require.Len(t, m, 2, "the page links its PDF")
+		resp, pdf := h.fetch(t, h.web.URL+m[1])
+		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, "application/pdf", resp.Header.Get("Content-Type"))
 		assert.Equal(t, `inline; filename="`+inv.InvoiceNumber+`.pdf"`, resp.Header.Get("Content-Disposition"))
-		assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		requireHardened(t, resp)
 		assert.True(t, bytes.HasPrefix([]byte(pdf), []byte("%PDF-")))
 
 		// The final payment: the receipt and the invoice say so, and the
@@ -105,5 +137,38 @@ func (ts *LayawaySuite) TestHostedDocuments_ShowThePlan() {
 		assert.NotContains(t, page, "Next: instalment")
 		_, page = h.get(t, business.DocumentKindReceipt, inv, second.GetID(), second.LinkVersion, "")
 		assert.Contains(t, page, "Instalment 2 of 4 — balance KES 6,000.00")
+	})
+}
+
+// TestHostedPDF_OpensNothingOnABadLink: a tampered link, a link to a draft
+// and a link signed for another tenancy open no PDF, and the refusal
+// carries the hardened headers.
+func (ts *LayawaySuite) TestHostedPDF_OpensNothingOnABadLink() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newEnv(t, dep)
+		h := e.hostedDocs(t)
+		inv := e.plan(t)
+
+		draftIn := e.input(t, "500", nil)
+		draftIn.Issue = false
+		draft, _, err := e.engine.CreateInvoice(e.ctx, draftIn)
+		require.NoError(t, err)
+
+		other := inv.BaseModel
+		other.PartitionID = util.IDString()
+		good := h.link(business.DocumentKindInvoice, &inv.BaseModel, inv.GetID(), inv.LinkVersion)
+		for name, url := range map[string]string{
+			"tampered":        good[:len(good)-1] + "x/pdf",
+			"draft":           h.link(business.DocumentKindInvoice, &draft.BaseModel, draft.GetID(), draft.LinkVersion) + "/pdf",
+			"other tenancy":   h.link(business.DocumentKindInvoice, &other, inv.GetID(), inv.LinkVersion) + "/pdf",
+			"receipt as kind": strings.Replace(good, "/d/invoice/", "/d/receipt/", 1) + "/pdf",
+		} {
+			resp, body := h.fetch(t, url)
+			assert.Equal(t, http.StatusNotFound, resp.StatusCode, name)
+			assert.NotContains(t, body, "%PDF", name)
+			requireHardened(t, resp)
+		}
+		resp, _ := h.fetch(t, good+"/pdf")
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "the genuine link opens")
 	})
 }

@@ -221,7 +221,7 @@ func (h *promptHandler) hostedCheckout(ctx context.Context, job *promptJob, meth
 		// the prompt redelivered while it holds nothing yet.
 		existing, getErr := h.cli.GetCheckout(ctx, job.creds, job.id)
 		if getErr != nil {
-			logger.WithError(err).Warn("checkout outcome unknown; redelivering")
+			logger.WithError(err).WithField("lookup_error", getErr.Error()).Warn("checkout outcome unknown; redelivering")
 			return fmt.Errorf("checkout %s outcome unknown: %w", job.id, err)
 		}
 		return h.emitCheckout(ctx, job, existing.Reference, existing)
@@ -382,7 +382,7 @@ func (h *promptHandler) directCharge(ctx context.Context, job *promptJob, method
 		}
 		existing, getErr := h.cli.GetCharge(ctx, job.creds, job.id)
 		if getErr != nil {
-			logger.WithError(err).Warn("charge outcome unknown; redelivering")
+			logger.WithError(err).WithField("lookup_error", getErr.Error()).Warn("charge outcome unknown; redelivering")
 			return fmt.Errorf("charge %s outcome unknown: %w", job.id, err)
 		}
 		charge = existing

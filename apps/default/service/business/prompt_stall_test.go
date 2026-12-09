@@ -91,7 +91,7 @@ func TestStatus_FailsAPayersPromptNoIntegrationTookUp(t *testing.T) {
 
 			if !tt.failed {
 				require.Equal(t, tt.status, resp.GetStatus())
-				require.Empty(t, events.saved, "nothing is recorded")
+				require.Equal(t, "status-1", f.statuses.byEntity["prompt-1"].ID, "nothing is recorded")
 				return
 			}
 			require.Equal(t, commonv1.STATUS_FAILED, resp.GetStatus())
@@ -100,14 +100,48 @@ func TestStatus_FailsAPayersPromptNoIntegrationTookUp(t *testing.T) {
 			require.Contains(t, extras["failure_message"], "No payment provider took up this request within 2m0s")
 			require.Equal(t, "fincra", extras["route"])
 
-			require.Len(t, events.saved, 1, "the failure is recorded")
-			saved := events.saved[0]
-			require.Equal(t, "prompt-1-stalled", saved.ID, "one failure per prompt, however many reads find it")
-			require.Equal(t, int32(commonv1.STATUS_FAILED), saved.Status)
+			saved := f.statuses.byEntity["prompt-1"]
+			require.Equal(t, int32(commonv1.STATUS_FAILED), saved.Status, "the failure is recorded")
+			require.NotEqual(t, "status-1", saved.ID)
 			require.Equal(t, "tenant-1", saved.TenantID, "in the prompt's tenancy, not the reader's")
 			require.Equal(t, "partition-1", saved.PartitionID)
+
+			// A read that follows finds it failed and records nothing more.
+			again, err := f.pb.Status(internalCaller(context.Background()), promptStatusRequest(t))
+			require.NoError(t, err)
+			require.Equal(t, commonv1.STATUS_FAILED, again.GetStatus())
+			require.Equal(t, saved, f.statuses.byEntity["prompt-1"])
 		})
 	}
+}
+
+// answeredMeanwhile is a status store whose prompt is answered by its
+// integration between the stall check's two reads.
+type answeredMeanwhile struct {
+	statusesWithoutRefunds
+	reads int
+}
+
+func (r *answeredMeanwhile) GetByEntity(ctx context.Context, id, kind string) (*models.Status, error) {
+	r.reads++
+	if r.reads == 2 {
+		r.byEntity[id] = &models.Status{EntityID: id, EntityType: kind, Status: int32(commonv1.STATUS_IN_PROCESS)}
+	}
+	return r.statusesWithoutRefunds.GetByEntity(ctx, id, kind)
+}
+
+// TestStatus_AnAnswerJustInIsNotOverwritten: the integration's answer that
+// lands while the stall check runs is kept, not failed over.
+func TestStatus_AnAnswerJustInIsNotOverwritten(t *testing.T) {
+	f := newContinuationFixture(commonv1.STATUS_QUEUED, map[string]any{"entity_type": "prompt"})
+	f.statuses.byEntity["prompt-1"].CreatedAt = time.Now().Add(-time.Hour)
+	store := &answeredMeanwhile{statusesWithoutRefunds: statusesWithoutRefunds{f.statuses}}
+	f.pb.statusRepo = store
+	f.pb.WithPromptStallTimeout(DefaultPromptStallTimeout)
+
+	_, err := f.pb.Status(internalCaller(context.Background()), promptStatusRequest(t))
+	require.NoError(t, err)
+	require.Equal(t, int32(commonv1.STATUS_IN_PROCESS), f.statuses.byEntity["prompt-1"].Status, "the answer stands")
 }
 
 // TestStatus_ALateAnswerDoesNotReviveAStalledPrompt: once failed as
@@ -132,9 +166,7 @@ func TestStatus_ALateAnswerDoesNotReviveAStalledPrompt(t *testing.T) {
 
 			_, err := f.pb.Status(internalCaller(context.Background()), promptStatusRequest(t))
 			require.NoError(t, err)
-			require.Len(t, events.saved, 1)
-			// The failure is saved (the status save event).
-			f.statuses.byEntity["prompt-1"] = events.saved[0]
+			require.Equal(t, int32(commonv1.STATUS_FAILED), f.statuses.byEntity["prompt-1"].Status)
 
 			extra, err := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
 			require.NoError(t, err)
@@ -142,11 +174,11 @@ func TestStatus_ALateAnswerDoesNotReviveAStalledPrompt(t *testing.T) {
 				&commonv1.StatusUpdateRequest{Id: "prompt-1", Status: tt.late, Extras: extra})
 			require.NoError(t, err)
 			if tt.saved {
-				require.Len(t, events.saved, 2)
+				require.Len(t, events.saved, 1)
 				require.Equal(t, tt.late, resp.GetStatus())
 				return
 			}
-			require.Len(t, events.saved, 1, "the stalled failure stands")
+			require.Empty(t, events.saved, "the stalled failure stands")
 			require.Equal(t, commonv1.STATUS_FAILED, resp.GetStatus())
 		})
 	}

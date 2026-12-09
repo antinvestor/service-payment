@@ -20,7 +20,6 @@ import (
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
-	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
@@ -37,15 +36,17 @@ const DefaultPromptStallTimeout = 2 * time.Minute
 // payer is offered to try again or another method.
 const FailureCodePromptStalled = "PROVIDER_TEMPORARILY_UNAVAILABLE"
 
-// stalledStatusSuffix names the one failure status of a stalled prompt, so
-// two reads that find it stalled at once record a single failure.
-const stalledStatusSuffix = "-stalled"
-
 // failStalledPrompt fails a payer's prompt that is still QUEUED (no
 // integration answered it) past the stall timeout, and returns the failure
 // status; nil when the prompt is not stalled. Off-session charges (billing's
 // renewals) are left queued: billing raises them again (republishPrompt)
 // and must not take a lost message for a declined payment.
+//
+// The failure is written at once, after the latest status is read again,
+// so an answer the integration gave meanwhile is never overwritten, and a
+// read that follows finds the prompt failed (settled) and records nothing
+// more. Its id is an xid like every status's, so it orders by time with a
+// late answer from the integration.
 func (pb *paymentBusiness) failStalledPrompt(ctx context.Context, latest *models.Status) *models.Status {
 	if pb.promptStallTimeout <= 0 || pb.promptRepo == nil || latest == nil ||
 		latest.Status != int32(commonv1.STATUS_QUEUED) || latest.CreatedAt.IsZero() {
@@ -79,14 +80,16 @@ func (pb *paymentBusiness) failStalledPrompt(ctx context.Context, latest *models
 			"stalled_after_seconds": int64(waited.Seconds()),
 		},
 	}
-	if id := prompt.ID + stalledStatusSuffix; len(id) <= maxStatusIDLength {
-		failed.ID = id
-	}
 	failed.GenID(ctx)
 	// The failure belongs to the prompt's tenancy, whoever reads it.
 	failed.TenantID, failed.PartitionID, failed.AccessID = prompt.TenantID, prompt.PartitionID, prompt.AccessID
 
-	if err = pb.eventMan.Emit(ctx, events.EventNameStatusSave, failed); err != nil {
+	// The integration may have answered since the status was read.
+	current, err := pb.statusRepo.GetByEntity(ctx, prompt.ID, entityTypePrompt)
+	if err != nil || current.Status != int32(commonv1.STATUS_QUEUED) {
+		return nil
+	}
+	if err = pb.statusRepo.Create(ctx, failed); err != nil {
 		logger.WithError(err).Warn("stalled prompt check: could not record the failure")
 		return nil
 	}
@@ -97,6 +100,3 @@ func (pb *paymentBusiness) failStalledPrompt(ctx context.Context, latest *models
 	}).Warn("prompt failed: no integration took it up in time")
 	return failed
 }
-
-// maxStatusIDLength is the width of the status id column.
-const maxStatusIDLength = 50

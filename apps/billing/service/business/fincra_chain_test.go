@@ -428,13 +428,12 @@ func (ts *CollectionSuite) TestStartSubscription_FincraHostedCheckoutThroughTheR
 	})
 }
 
-// TestCancelSubscription_ClosesTheCheckoutOfAStalledPrompt: a signup paid
+// TestStartSubscription_StalledFincraPromptFailsWithAReason: a signup paid
 // on a route whose integration never takes the prompt up (no worker on the
 // queue) is not left queued for ever: past the stall timeout the payment
-// service fails it with PROVIDER_TEMPORARILY_UNAVAILABLE, checkout shows the
-// payer the failure, and cancelling the subscription closes the session,
-// voids the signup invoice and cancels the subscription.
-func (ts *CollectionSuite) TestCancelSubscription_ClosesTheCheckoutOfAStalledPrompt() {
+// service fails it with PROVIDER_TEMPORARILY_UNAVAILABLE and checkout shows
+// the payer the failure. A late success from the integration still wins.
+func (ts *CollectionSuite) TestStartSubscription_StalledFincraPromptFailsWithAReason() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
 		chain := startFincraChain(t, dep, fincraChainOptions{noWorker: true, stallTimeout: time.Second})
@@ -459,6 +458,44 @@ func (ts *CollectionSuite) TestCancelSubscription_ClosesTheCheckoutOfAStalledPro
 		assert.Equal(t, commonv1.STATUS_FAILED, st.GetStatus())
 		assert.True(t, strings.HasPrefix(
 			st.GetExtras().AsMap()["failure_message"].(string), "No payment provider took up this request"))
+
+		// The integration's late success is still the prompt's latest
+		// status (the money moved): it orders after the stalled failure.
+		late, err := structpb.NewStruct(map[string]any{
+			"entity_type": "prompt", "provider": "fincra", "amount": "100", "currency": "KES",
+		})
+		require.NoError(t, err)
+		worker := util.SetTenancy(t.Context(), &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID})
+		_, err = chain.payCli.StatusUpdate(worker, &commonv1.StatusUpdateRequest{
+			Id: paid.PromptID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: late,
+		})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			return promptStatus(t, chain, tenantID, partitionID, paid.PromptID).GetStatus() == commonv1.STATUS_SUCCESSFUL
+		}, 30*time.Second, 100*time.Millisecond, "a late success after the stall is the prompt's status")
+	})
+}
+
+// TestCancelSubscription_StalledPromptThenCancel: once the stalled prompt
+// has failed, cancelling the subscription closes the checkout session,
+// voids the signup invoice and cancels the subscription.
+func (ts *CollectionSuite) TestCancelSubscription_StalledPromptThenCancel() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		chain := startFincraChain(t, dep, fincraChainOptions{noWorker: true, stallTimeout: time.Second})
+		tenantID, partitionID, payer := util.IDString(), util.IDString(), util.IDString()
+		tctx := billingCaller(ctx, tenantID, partitionID)
+		cvID, planID := seedFlatPlanInCurrency(t, tctx, resources, "100", "KES")
+		coll := chain.collection(resources)
+
+		started, err := coll.StartSubscription(tctx, business.StartSubscriptionInput{
+			ProfileID: payer, PlanID: planID, CatalogVersionID: cvID, Currency: "KES",
+		})
+		require.NoError(t, err)
+		chain.pay(t, started.SessionRef, "mobile_money_fincra")
+		chain.refreshUntil(t, started.SessionRef, func(s *checkoutModels.CheckoutSession) bool {
+			return s.Status == checkoutModels.SessionStatusFailed
+		})
 
 		// Cancelling closes the session and goes ahead.
 		res, err := coll.CancelSubscription(tctx, started.SubscriptionID)

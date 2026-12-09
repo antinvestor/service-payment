@@ -130,6 +130,9 @@ func (pb *paymentBusiness) Refund(
 	var remaining decimalx.Decimal
 	created := false
 	err = pb.statusRepo.SaveRefundRequest(ctx, promptID, func(requests []*models.Status) (*models.Status, error) {
+		// Decided afresh on every attempt: a decision that lost a race was
+		// never saved.
+		record, created, remaining = nil, false, decimalx.Zero()
 		pending := decimalx.Zero()
 		for _, r := range requests {
 			if r.EntityID == refundID {
@@ -390,7 +393,9 @@ func (pb *paymentBusiness) refundStatus(ctx context.Context, latest *models.Stat
 	if err != nil {
 		return nil, fmt.Errorf("refunds of prompt %s: %w", promptID, err)
 	}
-	return refundView(record, SummarizeRefunds(reports, nil)), nil
+	reported := SummarizeRefunds(reports, nil)
+	pb.republishIfStale(ctx, record, reported)
+	return refundView(record, reported), nil
 }
 
 // canonical writes a decimal without trailing zeros ("300", "12.5").
@@ -400,50 +405,32 @@ func canonical(d decimalx.Decimal) string {
 	return reduced.Text('f')
 }
 
-// Stale refund requests are sent to their integration again: a lost queue
-// message, a worker that gave up, or a provider callback that never came.
-// Integrations are idempotent on the refund id, so a request already
-// executed is only looked up again.
-const (
-	// RefundRepublishAfter is how long a refund request stays QUEUED
-	// before it is sent again.
-	RefundRepublishAfter = 15 * time.Minute
-	// RefundRepublishWindow bounds how old a request is still sent again.
-	RefundRepublishWindow = 30 * 24 * time.Hour
-	refundRepublishBatch  = 100
-)
+// A refund request still QUEUED after RefundRepublishAfter (its message
+// lost, its worker gave up, or the provider's callback never came) is sent
+// to its integration again when it is read (Status with entity type
+// refund: billing reads its pending refunds on its scheduled refund
+// checks) or retried with its reference. Integrations are idempotent on
+// the refund id, so a request already executed is only looked up again.
+const RefundRepublishAfter = 15 * time.Minute
 
-// RepublishStaleRefunds sends refund requests still QUEUED after
-// RefundRepublishAfter to their integration again; it returns how many.
-func (pb *paymentBusiness) RepublishStaleRefunds(ctx context.Context) (int, error) {
-	now := time.Now()
-	stale, err := pb.statusRepo.ListStaleRefundRequests(ctx,
-		now.Add(-RefundRepublishAfter), now.Add(-RefundRepublishWindow), refundRepublishBatch)
-	if err != nil {
-		return 0, fmt.Errorf("stale refund requests: %w", err)
+// republishIfStale sends a long-queued refund request to its integration
+// again. It is best effort: a failure is logged, the read still answers.
+func (pb *paymentBusiness) republishIfStale(ctx context.Context, record *models.Status, reported RefundSummary) {
+	if record.Status != int32(commonv1.STATUS_QUEUED) || reported.has(record.EntityID) ||
+		time.Since(record.CreatedAt) < RefundRepublishAfter || ctx.Err() != nil {
+		return
 	}
-	sent := 0
-	for _, record := range stale {
-		logger := util.Log(ctx).WithField("refund_id", record.EntityID)
-		promptID := record.Extra.GetString(collection.ExtraRefundPromptID)
-		held, heldErr := pb.heldFor(ctx, promptID)
-		if heldErr != nil {
-			logger.WithError(heldErr).Warn("stale refund: its prompt cannot be read")
-			continue
-		}
-		if held == nil || held.reported.has(record.EntityID) {
-			continue // settled meanwhile
-		}
-		if pubErr := pb.publishRefund(ctx, held, record); pubErr != nil {
-			logger.WithError(pubErr).Warn("stale refund could not be queued again")
-			continue
-		}
-		sent++
+	logger := util.Log(ctx).WithField("refund_id", record.EntityID)
+	held, err := pb.heldFor(ctx, record.Extra.GetString(collection.ExtraRefundPromptID))
+	if err != nil || held == nil {
+		logger.WithError(err).Warn("stale refund: its prompt cannot be read")
+		return
 	}
-	if sent > 0 {
-		util.Log(ctx).WithField("refunds", sent).Info("stale refund requests sent to their integration again")
+	if err = pb.publishRefund(ctx, held, record); err != nil {
+		logger.WithError(err).Warn("stale refund could not be queued again")
+		return
 	}
-	return sent, nil
+	logger.Info("stale refund request sent to its integration again")
 }
 
 // heldFor is the prompt's payment and its reported refunds, without the

@@ -181,6 +181,7 @@ in `plan_state.status`; it gives the finer detail the UI shows.
 | The customer catches up within grace | `PARTIALLY_PAID` | `active` |
 | Paid in full (early or on schedule) | `PAID` | `completed` |
 | Deposit never paid (window over) | `VOIDED` | `lapsed` |
+| Cancelled while awaiting the deposit, nothing paid | `VOIDED` (no receipts to credit: the existing void) | `cancelled` |
 | Cancelled by the customer or merchant after the deposit | `CREDITED` | `cancelled` |
 | Grace over and the entry still unpaid | `CREDITED` | `forfeited` |
 
@@ -843,6 +844,119 @@ testing-go. The tests cover:
   without a negative sales leg.
 - **Tenancy.** Plans, quotes and cancellations are refused across
   partitions. The policy is read per partition.
+
+## 9a. How the lifecycle build (PR 4) settled the open details
+
+**The plan workflow** is its own one-shot, `billing.invoice.plan.<id>`,
+calling `POST /_internal/billing/invoices/{id}/plan` (same service-token
+auth as the settle and renew callbacks). It is not folded into the
+settlement one-shot: that one polls a checkout session for minutes to
+hours with an attempt budget and then stops, while the plan follows a
+calendar of weeks. Each plan fire still settles the plan's retired
+sessions and its live session first, so a payment that landed is counted
+before any transition.
+
+- The workflow is armed at `plan_next_at` rounded **up** to the minute
+  (Trustage cron resolution), never at or before now. A fire up to one
+  minute early acts as if on time; otherwise a fire before `plan_next_at`
+  only re-arms (duplicate fires are no-ops under the invoice lock).
+- It is armed after creation, after every payment, after a cancel and
+  after every fire, and re-armed on read (`GetInvoice`, `CollectPayment`,
+  `RecordPayment`) when `plan_next_at` has passed. It is archived once the
+  plan needs nothing more (completed, lapsed, refund covered).
+- `plan_next_at` counts the transitions (deposit window end, the next due
+  date, grace end, the refund check) even when they have passed, but
+  reminders only while ahead: a late fire sends, for each unpaid entry,
+  only the **latest** reminder that has come (the others are recorded as
+  handled), never a backlog.
+
+**Reminders.** Keys `"<entry>:<offset>"` and `"<entry>:final"` in
+`plan_state.reminders`, written in the step's transaction. Offsets at or
+before the due date use `.reminder`, offsets after it `.missed`; the final
+notice is one day before grace ends. The deposit (entry 1) has no
+reminders: the window ends it. Later entries keep their reminders while an
+earlier one is overdue.
+
+**Ending a plan** (`EndLayaway`, used by `CancelLayaway` and the
+workflow's `SYSTEM` end):
+
+- Nothing paid: the invoice is voided, plan status `cancelled` (a caller)
+  or `lapsed` (the deposit window). No credit note.
+- Something paid: `CREDITED`, plan status `cancelled` or `forfeited`;
+  `fee = floor(amount_paid × fee% )` in minor units; one CANCELLATION
+  credit note (reference `layaway-end:<invoice>`) for `total − paid`;
+  `data.refundDueAmount = paid − fee` with the refund-due flag (reason
+  `layaway_ended`); `plan_state` gets `ended_at`, `ended_by`
+  (`customer` | `merchant` | `system`), `end_reason`, `fee`, `refunded`
+  and `refund_check_at` (end + 7 days, when a refund is due).
+- A deposit window that ends with **part** of the deposit paid is a
+  forfeit (`CREDITED`, refund less any fee), since it cannot be voided.
+- The live session is closed first. A paid one is settled before the
+  end; one with a payment started on it joins `retired_sessions` (still
+  watched); while a payment on it may still succeed the end is refused
+  (`ErrInvoicePaymentInFlight`) and the workflow retries in 5 minutes.
+- A `SYSTEM` end re-checks the schedule under the lock (with the fire's
+  one-minute tolerance): a payment that caught up meanwhile keeps the
+  plan. An end the invoice no longer allows is not retried.
+- `VoidInvoice` on a running plan with nothing paid cancels the plan too
+  (status `cancelled`, `ended_by` merchant), so its state and workflow
+  never disagree with the invoice.
+- A fire that comes more than the grace period late forfeits the plan
+  directly, without the missed or final notices it would have sent on
+  time.
+
+**`CancelLayaway` rules.**
+
+- Idempotent: a plan that already ended without completing (cancelled,
+  forfeited, lapsed) is returned as it is.
+- `FailedPrecondition` for an invoice without a plan or a plan paid in
+  full (commerce reads it as "not running").
+- `SYSTEM` (and unspecified) is `InvalidArgument` from callers.
+- The initiator is trusted only from a caller holding `credit_note_issue`
+  (checked explicitly in the method: staff, or a product's service account
+  that verified its buyer owns the sale). It may send `CUSTOMER` or
+  `MERCHANT`. Any other caller may only send `CUSTOMER` (`MERCHANT` is
+  `PermissionDenied`) and may only cancel a plan whose `profile_id` is its
+  own (`PermissionDenied` otherwise); the business method enforces the
+  profile match too.
+- `CUSTOMER` is `PermissionDenied` when the partition's
+  `billing_layaway_customer_cancel` is false (read live at cancel time).
+
+**After the end.** Only refund and chargeback credit notes are accepted
+(others: `FailedPrecondition`), each up to the refund still due
+(`refundDueAmount − refunds credited`), whatever receipt it names. They add
+to `amount_credited` and `plan_state.refunded`, never change the state and
+never publish. A platform payment that lands later is receipted
+(`overpaid`), `refundDueAmount` grows by it and the refund check is armed;
+a recorded (cash) payment is refused.
+
+**Refunds.** The refund watcher reads every platform receipt's prompt of
+an invoice (one per instalment) and caps an ended plan's refund credit at
+the refund still due. On an ended plan it runs at each refund check. The
+check (end + 7 days, then weekly) compares the refund credit notes with
+`refundDueAmount`; short, it counts
+`billing_layaway_refund_overdue_total`, logs at error and sets
+`plan_state.refund_pending`; covered, it stops.
+
+**Revenue.** The paid message gains `outcome` (`paid` on every paid
+invoice, `layaway_fee` for the fee) and `plan_kind` (`layaway`). The
+payment core posts both under `invoice/<id>/revenue` (a plan either
+completes or ends early, never both) and still skips `commerce.order`; it
+records `outcome` and `plan_kind` on the posting. No change in what it
+posts, so billing and the core can deploy in either order.
+
+**Notifications** go only to invoices billing delivers (`deliver = true`
+or billing's own). `.started` when the deposit is paid, `.completed` at
+payoff, `.ended` for a cancel, a forfeit or a lapse. The notification id
+is `layaway_<invoice>_<key>` (deduplicated by service-notification). The
+link is the plan's live pay page while it can still take a payment,
+else the hosted invoice: a notification never opens or replaces a
+checkout session, so it cannot close a page the customer has open. A
+reminder that the plan overtook (paid, ended) is not sent.
+
+**API fields.** `LayawayPlan.fee`, `refund_due` and `refunded` are zero
+while the plan runs; `ended_at`, `end_reason` and `ended_by` are set once
+it ends; `next_minimum` is the deposit while awaiting it in either mode.
 
 ## 10. Owner decisions (approved 2026-12-04) and phase 2
 

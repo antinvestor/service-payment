@@ -35,9 +35,14 @@ import (
 // InvoiceDataRefundDue marks such an invoice (RFC3339 time it was
 // flagged); InvoiceDataRefundDueReason says why. Operations refund the
 // payment and record it with a refund credit note (IssueCreditNote).
+//
+// InvoiceDataRefundDueAmount is how much is due back, when it is known and
+// is not the whole amount paid (a layaway plan that ended: what was paid
+// less its cancellation fee, plus any payment that landed after it ended).
 const (
 	InvoiceDataRefundDue       = "refundDue"
 	InvoiceDataRefundDueReason = "refundDueReason"
+	InvoiceDataRefundDueAmount = "refundDueAmount"
 )
 
 // Why a payment is due back.
@@ -52,6 +57,9 @@ const (
 	// another currency than the invoice's. It is not receipted (a receipt
 	// is in the invoice's currency); the money goes back.
 	RefundDueOtherCurrency = "paid_in_other_currency"
+	// RefundDueLayawayEnded: a layaway plan was cancelled or forfeited;
+	// what was paid, less the cancellation fee, goes back.
+	RefundDueLayawayEnded = "layaway_ended"
 )
 
 // ErrPaymentHeldForRefund: the checkout session's payment cannot be
@@ -184,6 +192,41 @@ func markRefundDue(d data.JSONMap, reason string, now time.Time) data.JSONMap {
 	return d
 }
 
+// addRefundDueAmount returns d with amount added to its refund due amount.
+func addRefundDueAmount(d data.JSONMap, amount decimalx.Decimal) data.JSONMap {
+	if d == nil {
+		d = data.JSONMap{}
+	}
+	d[InvoiceDataRefundDueAmount] = refundDueAmountIn(d).Add(amount).String()
+	return d
+}
+
+// refundDueAmountIn reads data's refund due amount (zero when unset).
+func refundDueAmountIn(d data.JSONMap) decimalx.Decimal {
+	s, _ := d[InvoiceDataRefundDueAmount].(string)
+	if s == "" {
+		return decimalx.Zero()
+	}
+	v, err := decimalx.NewFromString(s)
+	if err != nil {
+		return decimalx.Zero()
+	}
+	return v
+}
+
+// refundDueAmountOf is how much the invoice owes back: its refund due
+// amount when one is recorded, else (a payment after a void) all it was
+// paid.
+func refundDueAmountOf(inv *models.Invoice) decimalx.Decimal {
+	if inv == nil {
+		return decimalx.Zero()
+	}
+	if _, ok := inv.Data[InvoiceDataRefundDueAmount]; ok {
+		return refundDueAmountIn(inv.Data)
+	}
+	return dec(inv.AmountPaid)
+}
+
 // refundDue reports whether the invoice is flagged for a refund.
 func refundDue(inv *models.Invoice) bool {
 	if inv == nil {
@@ -201,6 +244,7 @@ func reportRefundDue(ctx context.Context, inv *models.Invoice) {
 		WithField("invoice_id", inv.GetID()).
 		WithField("subscription_id", inv.SubscriptionID).
 		WithField("amount_paid", dec(inv.AmountPaid).String()).
+		WithField("refund_due_amount", refundDueAmountOf(inv).String()).
 		WithField("currency", inv.Currency).
 		WithField("reason", reason).
 		Error("billing: payment received that applies to nothing; refund due")

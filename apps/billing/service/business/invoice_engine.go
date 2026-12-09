@@ -60,6 +60,16 @@ type InvoiceEngine interface {
 	GetCreditNote(ctx context.Context, creditNoteID string) (*models.CreditNote, error)
 	ListReceipts(ctx context.Context, invoiceID string) ([]*models.Receipt, error)
 	ListCreditNotes(ctx context.Context, invoiceID string) ([]*models.CreditNote, error)
+	// EndLayaway ends a running layaway plan (cancel, forfeit or lapse);
+	// a plan that already ended is returned as it is.
+	EndLayaway(ctx context.Context, invoiceID string, in EndLayawayInput) (*models.Invoice, error)
+	// AdvancePlan is one plan workflow step (reminders, overdue, grace,
+	// refund check) when the plan needs attention now.
+	AdvancePlan(ctx context.Context, invoiceID string) (*PlanStep, error)
+	// ArmPlan arms the plan's workflow at its plan_next_at.
+	ArmPlan(ctx context.Context, inv *models.Invoice)
+	// RearmLatePlan re-arms a plan whose plan_next_at has passed.
+	RearmLatePlan(ctx context.Context, inv *models.Invoice)
 }
 
 type invoiceEngine struct {
@@ -71,6 +81,7 @@ type invoiceEngine struct {
 	creditNoteRepo repository.CreditNoteRepository
 	issuers        IssuerSource
 	layaway        LayawayPolicySource
+	planSched      PlanScheduler
 	events         EventEmitter
 	paidEvents     EventEmitter
 	now            func() time.Time
@@ -305,6 +316,8 @@ func (e *invoiceEngine) GetInvoice(ctx context.Context, invoiceID string) (*mode
 		return nil, err
 	}
 	invoice.Lines = lines
+	// A plan whose fire was lost is woken again by its next read.
+	e.RearmLatePlan(ctx, invoice)
 
 	return invoice, nil
 }
@@ -378,16 +391,30 @@ func (e *invoiceEngine) VoidInvoice(ctx context.Context, invoiceID string) (resu
 		if dec(locked.AmountPaid).IsPositive() {
 			return apperrors.ErrInvoiceNotVoidable.Extend("Cannot void an invoice with payments; issue a credit note")
 		}
-		return tx.Model(locked).UpdateColumns(map[string]any{
+		updates := map[string]any{
 			"state":       models.InvoiceStateVoided,
 			"modified_at": now,
 			"version":     gorm.Expr("version + 1"),
-		}).Error
+		}
+		if planRunning(locked) {
+			// Voiding a plan nothing was paid on cancels it: its status and
+			// workflow follow, so a payment that still lands is refunded
+			// like any after a plan ended.
+			state := planStateEndedBy(locked.PlanState, PlanStatusCancelled, LayawayInitiatorMerchant, "Invoice voided", now)
+			updates[models.InvoiceColumnPlanState] = state
+			updates[models.InvoiceColumnPlanNextAt] = planNextAt(locked, state, dec(locked.AmountPaid), now)
+		}
+		return tx.Model(locked).UpdateColumns(updates).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	return e.invoiceRepo.GetByID(ctx, invoiceID)
+	voided, err := e.invoiceRepo.GetByID(ctx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	e.armPlan(ctx, voided)
+	return voided, nil
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure
@@ -412,16 +439,21 @@ func (e *invoiceEngine) RecordPayment(
 		return nil, nil, err
 	}
 	ctx = inOwnerTenancy(ctx, &invoice.BaseModel)
+	// A plan whose fire was lost is woken again, whatever this payment does.
+	e.RearmLatePlan(ctx, invoice)
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
 	var becamePaid *InvoicePaid
 	heldForRefund := false
+	var notices []planNotice
 	record := func() error {
 		becamePaid = nil
 		heldForRefund = false
+		notices = nil
 		return e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 			var txErr error
-			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid, &heldForRefund)
+			receipt, txErr = e.recordPaymentInTx(ctx, tx, invoiceID, ev, issuer, now, &becamePaid, &heldForRefund,
+				&notices)
 			return txErr
 		})
 	}
@@ -443,9 +475,11 @@ func (e *invoiceEngine) RecordPayment(
 	}
 	e.publishPaid(ctx, becamePaid)
 	if heldForRefund {
-		// Received after the void: held for refund.
+		// Received after the void or after the plan ended: held for refund.
 		reportRefundDue(ctx, result)
 	}
+	e.notifyPlan(ctx, result, notices)
+	e.armPlan(ctx, result)
 	return result, receipt, nil
 }
 

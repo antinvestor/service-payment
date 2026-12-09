@@ -215,6 +215,18 @@ func TestPrompt_RedeliveryAfterPaymentReportsSuccess(t *testing.T) {
 	assert.NotContains(t, ex, "checkout_url")
 }
 
+func TestPrompt_CheckoutWithoutLinkFails(t *testing.T) {
+	h := newHarness(t, "checkout")
+	h.srv.CheckoutWithoutLink = true
+	h.prompt(t, checkoutPrompt(t, 500, 0), map[string]string{})
+
+	st, ex := h.events.last(t)
+	assert.Equal(t, commonv1.STATUS_FAILED, st.GetStatus(), "a checkout nobody can open is not left in process")
+	assert.Equal(t, "PROVIDER_ERROR", ex["failure_code"])
+	assert.Equal(t, "The payment provider returned no checkout link", ex["failure_message"])
+	assert.NotContains(t, ex, "checkout_url")
+}
+
 func TestPrompt_FractionalAmountIsRefused(t *testing.T) {
 	h := newHarness(t, "checkout")
 	h.prompt(t, checkoutPrompt(t, 100, 400_000_000), map[string]string{})

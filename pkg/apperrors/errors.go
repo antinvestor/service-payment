@@ -280,10 +280,12 @@ var (
 	ErrInvoiceNotPayable = NewApplicationError(
 		ErrorCodeInvoiceNotPayable, "Invoice must be in issued state to record payment")
 	// ErrInvoicePaymentInFlight indicates a charge of the invoice is still
-	// awaiting the payer, so a second way to pay it is not opened.
+	// awaiting the payer (a PIN request on their phone, or a provider's
+	// payment page open), so a second way to pay it is not opened and the
+	// invoice is not voided under it.
 	ErrInvoicePaymentInFlight = NewApplicationError(ErrorCodeInvoicePaymentInFlight,
-		"A payment request for this invoice is awaiting approval on the payer's phone; "+
-			"approve it or try again in a few minutes")
+		"A payment of this invoice is in progress and may still complete; "+
+			"finish or abandon it, or try again in a few minutes")
 	// ErrCreditGrantNotFound indicates the requested credit grant does not exist.
 	ErrCreditGrantNotFound = NewApplicationError(ErrorCodeCreditGrantNotFound, "Credit grant not found")
 	// ErrCreditInsufficientFunds indicates insufficient credit balance.

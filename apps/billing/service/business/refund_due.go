@@ -18,12 +18,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 )
 
 // Money billing received but cannot apply is never left unaccounted: it
@@ -45,7 +48,129 @@ const (
 	// RefundDueEndedSubscription: a renewal invoice was paid after its
 	// subscription was cancelled or expired, so it renews nothing.
 	RefundDueEndedSubscription = "subscription_ended"
+	// RefundDueOtherCurrency: a payment of the invoice moved money in
+	// another currency than the invoice's. It is not receipted (a receipt
+	// is in the invoice's currency); the money goes back.
+	RefundDueOtherCurrency = "paid_in_other_currency"
 )
+
+// ErrPaymentHeldForRefund: the checkout session's payment cannot be
+// applied to its invoice (it moved money in another currency); nothing is
+// receipted and the invoice is flagged for a refund. Settlement stops: a
+// retry cannot change the outcome.
+var ErrPaymentHeldForRefund = errors.New("the payment cannot be applied to the invoice; it is held for a refund")
+
+// PaymentHeldForRefundError is ErrPaymentHeldForRefund with the flagged
+// invoice.
+type PaymentHeldForRefundError struct {
+	Invoice *models.Invoice
+	Reason  string
+}
+
+func (e *PaymentHeldForRefundError) Error() string {
+	return fmt.Sprintf("%s: invoice %s (%s)", ErrPaymentHeldForRefund.Error(), e.Invoice.GetID(), e.Reason)
+}
+
+func (e *PaymentHeldForRefundError) Unwrap() []error {
+	return []error{ErrPaymentHeldForRefund, ErrCurrencyMismatch}
+}
+
+// InvoiceDataHeldPayments lists every payment held for a refund without
+// a receipt (a payment in another currency): {prompt_id, session_ref,
+// amount, currency, reason, at}, one entry per prompt. The refund-due flag
+// says the invoice needs a refund; this list says which payments and how
+// much.
+const InvoiceDataHeldPayments = "heldPayments"
+
+// heldPayment is one InvoiceDataHeldPayments entry.
+type heldPayment struct {
+	PromptID   string
+	SessionRef string
+	Amount     decimalx.Decimal
+	Currency   string
+	Reason     string
+}
+
+// recordHeldPayment adds p to the invoice's held payments (once per
+// prompt; a payment without a prompt is keyed by its session) and sets
+// the refund-due flag when it is not set, with a version-guarded update.
+// added is false for a payment already recorded (a replay), which
+// changes nothing.
+func recordHeldPayment(
+	ctx context.Context, invoiceRepo repository.InvoiceRepository, invoiceID string, p heldPayment, now time.Time,
+) (inv *models.Invoice, added bool, err error) {
+	key := func(m map[string]any) string {
+		if id, _ := m["prompt_id"].(string); id != "" {
+			return "prompt:" + id
+		}
+		ref, _ := m["session_ref"].(string)
+		return "session:" + ref
+	}
+	entry := map[string]any{
+		"prompt_id": p.PromptID, "session_ref": p.SessionRef, "amount": p.Amount.String(),
+		"currency": p.Currency, "reason": p.Reason, "at": now.UTC().Format(time.RFC3339),
+	}
+	for range invoiceUpdateAttempts {
+		inv, err = invoiceRepo.GetByID(ctx, invoiceID)
+		if err != nil {
+			return nil, false, err
+		}
+		list, _ := inv.Data[InvoiceDataHeldPayments].([]any)
+		seen := false
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok && key(m) == key(entry) {
+				seen = true
+			}
+		}
+		if seen {
+			// A replay: recorded already. A refund-due flag operations
+			// cleared since is not set again.
+			return inv, false, nil
+		}
+		inv.Data = markRefundDue(inv.Data, p.Reason, now)
+		inv.Data[InvoiceDataHeldPayments] = append(slices.Clone(list), entry)
+		rows, err := invoiceRepo.Update(ctx, inv)
+		if err != nil {
+			return nil, false, err
+		}
+		if rows > 0 {
+			return inv, true, nil
+		}
+	}
+	return nil, false, fmt.Errorf("invoice %s changed concurrently; held payment not recorded", invoiceID)
+}
+
+// holdForRefund holds a payment in another currency for a refund, as a
+// payment after a void is: nothing is receipted, the payment is added to
+// the invoice's held payments (with the refund-due flag), logged at error
+// for operations and counted. It returns the PaymentHeldForRefundError to
+// report, or the error that kept the record from being written
+// (settlement then retries).
+func (c *checkoutIntegration) holdForRefund(
+	ctx context.Context, inv *models.Invoice, sessionRef, promptID string, amount decimalx.Decimal, currency string,
+) error {
+	flagged, added, err := recordHeldPayment(ctx, c.invoiceRepo, inv.GetID(), heldPayment{
+		PromptID: promptID, SessionRef: sessionRef, Amount: amount, Currency: currency, Reason: RefundDueOtherCurrency,
+	}, c.now())
+	if err != nil {
+		return fmt.Errorf("hold the payment in %s on invoice %s for a refund: %w", currency, inv.GetID(), err)
+	}
+	if !added {
+		// A replay: counted and reported when it was first held.
+		return &PaymentHeldForRefundError{Invoice: flagged, Reason: RefundDueOtherCurrency}
+	}
+	c.obs.RecordPaymentHeldForRefund(ctx)
+	util.Log(ctx).
+		WithField("invoice_id", inv.GetID()).
+		WithField("session_ref", sessionRef).
+		WithField("prompt_id", promptID).
+		WithField("amount", amount.String()).
+		WithField("currency", currency).
+		WithField("invoice_currency", inv.Currency).
+		WithField("reason", RefundDueOtherCurrency).
+		Error("billing: payment in another currency than its invoice; not receipted, refund due")
+	return &PaymentHeldForRefundError{Invoice: flagged, Reason: RefundDueOtherCurrency}
+}
 
 // markRefundDue returns d with the refund-due flag set (kept when set).
 func markRefundDue(d data.JSONMap, reason string, now time.Time) data.JSONMap {

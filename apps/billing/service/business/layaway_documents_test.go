@@ -172,3 +172,35 @@ func (ts *LayawaySuite) TestHostedPDF_OpensNothingOnABadLink() {
 		assert.Equal(t, http.StatusOK, resp.StatusCode, "the genuine link opens")
 	})
 }
+
+// TestHostedDocuments_CancelledPlanBanner: a plan cancelled through the
+// lifecycle shows its banner on the hosted invoice, with no balance, and
+// the banner reads "refunded" once the refund credit note is written.
+func (ts *LayawaySuite) TestHostedDocuments_CancelledPlanBanner() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newLifecycleEnv(t, dep)
+		h := e.hostedDocs(t)
+		inv := e.create(t, false)
+		e.payPlatform(t, inv.GetID(), "3000")
+		_, latest := e.payPlatform(t, inv.GetID(), "3000")
+		ended, err := e.plans.Cancel(e.ctx, inv.GetID(), business.CancelLayawayRequest{
+			Initiator: business.LayawayInitiatorMerchant, Reason: "changed my mind", Staff: true,
+		})
+		require.NoError(t, err)
+		on := documents.ShortDate(*business.LayawayViewOf(ended, e.clock.Now()).EndedAt)
+
+		_, page := h.get(t, business.DocumentKindInvoice, ended, ended.GetID(), ended.LinkVersion, "")
+		assert.Contains(t, page, "Plan cancelled on "+on+"; KES 6,000.00 to be refunded")
+		assert.Contains(t, page, `<div class="status">Plan cancelled</div>`)
+		assert.NotContains(t, page, "<dt>Balance</dt>", "an ended plan owes nothing more")
+		assert.NotContains(t, page, "To change or cancel this plan")
+
+		_, ended, err = e.engine.IssueCreditNote(e.ctx, inv.GetID(), business.CreditNoteInput{
+			Reason: models.CreditNoteReasonRefund, Amount: money(t, "6000"), Reference: "refund-" + util.IDString(),
+			ReceiptID: latest.GetID(), PromptID: latest.PromptID,
+		})
+		require.NoError(t, err)
+		_, page = h.get(t, business.DocumentKindInvoice, ended, ended.GetID(), ended.LinkVersion, "")
+		assert.Contains(t, page, "Plan cancelled on "+on+"; KES 6,000.00 refunded")
+	})
+}

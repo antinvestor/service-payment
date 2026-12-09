@@ -333,49 +333,49 @@ func TestInvoiceView_EndedPlanBanners(t *testing.T) {
 	}{
 		{
 			name: "cancelled, refund pending", status: PlanStatusCancelled, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "6000"},
 			notes:   []*models.CreditNote{cancellation},
 			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", tone: documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, part refunded", status: PlanStatusCancelled, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "6000"},
 			notes:   []*models.CreditNote{cancellation, refund("2000")},
 			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded (KES 2,000.00 refunded so far)",
 			tone:    documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, refunded by credit notes", status: PlanStatusCancelled, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "6000"},
 			notes:   []*models.CreditNote{cancellation, refund("2000"), refund("4000")},
 			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled, refunded per the lifecycle's figure", status: PlanStatusCancelled, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanRefunded: "6000"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z", PlanStateRefunded: "6000"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "6000"},
 			text:    "Plan cancelled on 12 Dec 2026; KES 6,000.00 refunded", tone: documents.ToneOK, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled with a fee, refund due from the invoice flag", status: PlanStatusCancelled, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z", docPlanFee: "600"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "5400"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z", PlanStateFee: "600"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "5400"},
 			text:    "Plan cancelled on 12 Dec 2026; KES 5,400.00 to be refunded after a KES 600.00 cancellation fee",
 			tone:    documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "cancelled before the lifecycle records a refund: paid less the fee", status: PlanStatusCancelled,
-			paid: "6000", state: data.JSONMap{docPlanFee: 300.0},
+			paid: "6000", state: data.JSONMap{PlanStateFee: "300"},
 			text: "Plan cancelled; KES 5,700.00 to be refunded after a KES 300.00 cancellation fee",
 			tone: documents.ToneWarn, label: "Plan cancelled",
 		},
 		{
 			name: "forfeited", status: PlanStatusForfeited, paid: "6000",
-			state:   data.JSONMap{docPlanEndedAt: "2026-12-26T10:00:00Z"},
-			invData: data.JSONMap{docInvoiceRefundDueAmount: "6000"},
+			state:   data.JSONMap{PlanStateEndedAt: "2026-12-26T10:00:00Z"},
+			invData: data.JSONMap{InvoiceDataRefundDueAmount: "6000"},
 			text:    "Plan ended on 26 Dec 2026 (instalment missed); KES 6,000.00 to be refunded",
 			tone:    documents.ToneWarn, label: "Plan ended",
 		},
@@ -464,7 +464,7 @@ func TestReceiptView_InstalmentLineFromFrozenData(t *testing.T) {
 
 	t.Run("money received after the plan ended", func(t *testing.T) {
 		ended := planInvoice(t, fixed, "Sofa", "6000", PlanStatusCancelled,
-			data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"})
+			data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z"})
 		after := at.AddDate(0, 0, 5)
 		// The plan applied nothing: no plan position was frozen.
 		v := receiptView(docService(docEngine{}, after), ended, receipt(t, "RCT-9", "3000", "KES", after, nil))
@@ -578,8 +578,8 @@ func TestDocumentPreview(t *testing.T) {
 	write("receipt", receiptView(s, inv, engine.receipts[0]))
 
 	cancelled := planInvoice(t, buildPlan(t, "12000", "KES", "3000", false), "Sofa — 3 seater, grey", "6000",
-		PlanStatusCancelled, data.JSONMap{docPlanEndedAt: "2026-12-12T09:00:00Z"})
-	cancelled.Data = data.JSONMap{docInvoiceRefundDueAmount: "6000"}
+		PlanStatusCancelled, data.JSONMap{PlanStateEndedAt: "2026-12-12T09:00:00Z"})
+	cancelled.Data = data.JSONMap{InvoiceDataRefundDueAmount: "6000"}
 	cancelled.State, cancelled.AmountCredited = models.InvoiceStateCredited, dp(t, "6000") // the cancellation credit note
 	write("invoice-cancelled", invoiceView(docService(docEngine{receipts: engine.receipts}, now), cancelled))
 }

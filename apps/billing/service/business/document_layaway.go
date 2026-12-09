@@ -36,18 +36,6 @@ import (
 // reserves goods.
 const SourceTypeCommerceOrder = "commerce.order"
 
-// plan_state keys the plan lifecycle writes when a plan ends
-// (docs/layaway.md §3.3); documents read each when present. The plan
-// lifecycle writes the same key strings.
-const (
-	docPlanEndedAt  = "ended_at"
-	docPlanRefunded = "refunded"
-	docPlanFee      = "fee"
-	// docInvoiceRefundDueAmount is the refund-due amount on invoices.data
-	// beside the refund-due flag (§3.3 step 3).
-	docInvoiceRefundDueAmount = "refundDueAmount"
-)
-
 // jsonDecimal reads a decimal stored as a string or a number.
 func jsonDecimal(m data.JSONMap, key string) (decimalx.Decimal, bool) {
 	switch v := m[key].(type) {
@@ -279,23 +267,23 @@ func planSection(inv *models.Invoice, issuer documents.Party, lv *LayawayView,
 }
 
 // planRefund is what an ended plan owes back and what has gone back: the
-// invoice's refund-due amount (else the money paid less any fee), and the
-// refund credit notes (or the lifecycle's own refunded figure, whichever
-// is larger).
+// invoice's refund-due amount (else the money paid less the fee), and the
+// refund and chargeback credit notes (or the lifecycle's own refunded
+// figure, whichever is larger).
 func planRefund(inv *models.Invoice, lv *LayawayView, creditNotes []*models.CreditNote) (due, refunded, fee decimalx.Decimal) {
-	fee, _ = jsonDecimal(inv.PlanState, docPlanFee)
-	due, ok := jsonDecimal(inv.Data, docInvoiceRefundDueAmount)
-	if !ok {
+	fee = lv.Fee
+	if _, ok := inv.Data[InvoiceDataRefundDueAmount]; ok {
+		due = refundDueAmountIn(inv.Data)
+	} else {
 		due = lv.Paid.Sub(fee)
 	}
-	refunded, _ = jsonDecimal(inv.PlanState, docPlanRefunded)
 	notes := decimalx.Zero()
 	for _, cn := range creditNotes {
-		if cn.Reason == models.CreditNoteReasonRefund {
+		if cn.Reason == models.CreditNoteReasonRefund || cn.Reason == models.CreditNoteReasonChargeback {
 			notes = notes.Add(dec(cn.Amount))
 		}
 	}
-	return due, decimalx.Max(refunded, notes), fee
+	return due, decimalx.Max(lv.Refunded, notes), fee
 }
 
 // planBanner is the notice across a plan invoice that ended: cancelled,
@@ -304,8 +292,8 @@ func planRefund(inv *models.Invoice, lv *LayawayView, creditNotes []*models.Cred
 func planBanner(inv *models.Invoice, lv *LayawayView, creditNotes []*models.CreditNote) *documents.Notice {
 	ccy := inv.Currency
 	on := ""
-	if t := planStateTime(inv.PlanState, docPlanEndedAt); t != nil {
-		on = " on " + documents.ShortDate(*t)
+	if lv.EndedAt != nil {
+		on = " on " + documents.ShortDate(*lv.EndedAt)
 	}
 	var text string
 	switch lv.Status {
@@ -410,7 +398,7 @@ func paidAfterPlanEnded(inv *models.Invoice, r *models.Receipt) bool {
 	if !planEnded(status) || status == PlanStatusCompleted {
 		return false
 	}
-	endedAt := planStateTime(inv.PlanState, docPlanEndedAt)
+	endedAt := planStateTime(inv.PlanState, PlanStateEndedAt)
 	return endedAt != nil && !r.PaidAt.Before(*endedAt)
 }
 

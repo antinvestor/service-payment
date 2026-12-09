@@ -82,11 +82,19 @@ type View struct {
 	Status  string
 	Issuer  Party
 	Primary string
-	Fields  []Field
-	Lines   []Line
-	Totals  []Row
-	Notes   []string
-	Footer  []string
+	// Banner is a notice across the top of the document: an ended plan.
+	Banner *Notice
+	// PlanLine is a receipt's place in its plan ("Instalment 2 of 4 …").
+	PlanLine *Notice
+	Fields   []Field
+	Lines    []Line
+	Totals   []Row
+	// Plan is an invoice's payment plan section (nil without a plan).
+	Plan   *Plan
+	Notes  []string
+	Footer []string
+	// PDFURL links the PDF copy of the page ("" for none).
+	PDFURL string
 }
 
 // Render writes v as an HTML page.
@@ -94,12 +102,22 @@ func Render(w io.Writer, v View) error {
 	if !hexColor.MatchString(v.Primary) {
 		v.Primary = DefaultPrimary
 	}
+	if v.Plan != nil {
+		plan := *v.Plan
+		plan.PaidPercent = min(max(plan.PaidPercent, 0), 100)
+		v.Plan = &plan
+	}
 	return page.Execute(w, v)
 }
 
 // Money formats amount in currency with digit grouping and the currency's
 // minor units: "KES 1,234.50".
 func Money(amount decimalx.Decimal, currency string) string {
+	return strings.ToUpper(currency) + " " + Amount(amount, currency)
+}
+
+// Amount is Money without the currency code: "1,234.50".
+func Amount(amount decimalx.Decimal, currency string) string {
 	decimals := int(moneyx.Decimals(currency))
 	minor := amount.ToMinorUnits(int32(decimals)) //nolint:gosec // G115: decimals is 0..4
 	neg := minor < 0
@@ -125,7 +143,7 @@ func Money(amount decimalx.Decimal, currency string) string {
 	if neg {
 		out = "-" + out
 	}
-	return strings.ToUpper(currency) + " " + out
+	return out
 }
 
 func itoa(v int64) string {
@@ -148,4 +166,12 @@ func Date(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format("2 January 2006")
+}
+
+// ShortDate formats t as "3 Dec 2026" (UTC); "" for the zero time.
+func ShortDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2 Jan 2006")
 }

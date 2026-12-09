@@ -116,38 +116,71 @@ func clientAddr(r *http.Request) string {
 // MountDocumentRoutes serves hosted documents at GET /d/{kind}/{token}: a
 // customer opens the link they were sent. The page shows exactly that
 // document, is never cached or indexed, and leaks nothing on a bad link.
+// GET /d/{kind}/{token}/pdf serves the same document as a PDF.
 func MountDocumentRoutes(mux *http.ServeMux, docs *business.DocumentService) {
 	if docs == nil || docs.Links() == nil {
 		return
 	}
 	limiter := newDocumentLimiter()
-	mux.HandleFunc("GET /d/{kind}/{token}", func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Cache-Control", "no-store")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("X-Robots-Tag", "noindex, nofollow")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy",
-			"default-src 'none'; img-src https:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	serve := func(pdf bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("Cache-Control", "no-store")
+			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("X-Robots-Tag", "noindex, nofollow")
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy",
+				"default-src 'none'; img-src https:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
-		if !limiter.allow(clientAddr(r)) {
-			http.Error(w, "Too many requests", http.StatusTooManyRequests)
-			return
+			if !limiter.allow(clientAddr(r)) {
+				http.Error(w, "Too many requests", http.StatusTooManyRequests)
+				return
+			}
+			token := r.PathValue("token")
+			view, err := docs.HostedView(r.Context(), r.PathValue("kind"), token)
+			if err != nil {
+				http.Error(w, "Document not found", http.StatusNotFound)
+				return
+			}
+			var buf bytes.Buffer
+			if pdf {
+				err = documents.RenderPDF(&buf, view)
+			} else {
+				// Relative to /d/{kind}/{token}: the PDF of this page.
+				view.PDFURL = token + "/pdf"
+				err = documents.Render(&buf, view)
+			}
+			if err != nil {
+				util.Log(r.Context()).WithError(err).WithField("pdf", pdf).Error("billing documents: render failed")
+				http.Error(w, "Document unavailable", http.StatusInternalServerError)
+				return
+			}
+			if pdf {
+				h.Set("Content-Type", "application/pdf")
+				h.Set("Content-Disposition", `inline; filename="`+pdfFileName(view.Number)+`"`)
+			} else {
+				h.Set("Content-Type", "text/html; charset=utf-8")
+			}
+			h.Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+			_, _ = w.Write(buf.Bytes())
 		}
-		view, err := docs.HostedView(r.Context(), r.PathValue("kind"), r.PathValue("token"))
-		if err != nil {
-			http.Error(w, "Document not found", http.StatusNotFound)
-			return
+	}
+	mux.HandleFunc("GET /d/{kind}/{token}", serve(false))
+	mux.HandleFunc("GET /d/{kind}/{token}/pdf", serve(true))
+}
+
+// pdfFileName is a document number made safe for a header: letters,
+// digits, '-' and '_' only.
+func pdfFileName(number string) string {
+	name := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return r
 		}
-		var buf bytes.Buffer
-		if err = documents.Render(&buf, view); err != nil {
-			util.Log(r.Context()).WithError(err).Error("billing documents: render failed")
-			http.Error(w, "Document unavailable", http.StatusInternalServerError)
-			return
-		}
-		h.Set("Content-Type", "text/html; charset=utf-8")
-		h.Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
-		_, _ = w.Write(buf.Bytes())
-	})
+		return -1
+	}, number)
+	if name == "" {
+		name = "document"
+	}
+	return name + ".pdf"
 }

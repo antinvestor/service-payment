@@ -16,6 +16,7 @@ package documents_test
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
@@ -75,4 +76,124 @@ func TestRender_UsesTheIssuerColour(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, documents.Render(&buf, documents.View{Title: "Receipt", Number: "RCT-1", Primary: "#123abc"}))
 	assert.Contains(t, buf.String(), "#123abc")
+}
+
+func TestMoney_ThreeDecimalCurrencies(t *testing.T) {
+	d, err := decimalx.NewFromString("26.6665")
+	require.NoError(t, err)
+	assert.Equal(t, "BHD 26.667", documents.Money(d, "BHD"))
+	assert.Equal(t, "26.667", documents.Amount(d, "BHD"))
+}
+
+// planView is the worked example (docs/layaway.md §5) as the business
+// layer words it.
+func planView() documents.View {
+	return documents.View{
+		Title: "Invoice", Number: "INV-2026-000042", Status: "Partly paid",
+		Issuer: documents.Party{Name: "Nyumba Furniture"},
+		Banner: &documents.Notice{Text: "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", Tone: documents.ToneWarn},
+		Lines:  []documents.Line{{Description: "Sofa", Quantity: "1", Amount: "KES 12,000.00"}},
+		Totals: []documents.Row{{Label: "Total", Amount: "KES 12,000.00", Strong: true}},
+		Plan: &documents.Plan{
+			Label: "Layaway", Item: "Sofa", PaidPercent: 50, Progress: "KES 6,000.00 of 12,000.00 paid",
+			Balance: "KES 6,000.00", NextLabel: "Next: instalment 3 of 4", Next: "KES 3,000.00 due 18 Dec 2026",
+			Goods: "Reserved for you until 25 Dec 2026",
+			Entries: []documents.PlanEntry{
+				{N: 1, Label: "Deposit", DueDate: "4 Dec 2026", Amount: "KES 3,000.00", Status: "Paid", State: documents.EntryPaid},
+				{N: 2, Label: "Instalment 2", DueDate: "11 Dec 2026", Amount: "KES 3,000.00", Status: "Paid", State: documents.EntryPaid},
+				{N: 3, Label: "Instalment 3", DueDate: "18 Dec 2026", Amount: "KES 3,000.00", Status: "Upcoming", State: documents.EntryUpcoming},
+				{N: 4, Label: "Instalment 4", DueDate: "25 Dec 2026", Amount: "KES 3,000.00", Status: "Missed", State: documents.EntryMissed},
+			},
+			Payments: []documents.PlanPayment{{Number: "RCT-2026-000101", Date: "4 Dec 2026", Amount: "KES 3,000.00"}},
+			Contact:  "To change or cancel this plan, contact Nyumba Furniture.",
+		},
+	}
+}
+
+func TestRender_PlanSection(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, planView()))
+	out := buf.String()
+	for _, s := range []string{
+		`aria-labelledby="plan-title"`, `<progress value="50" max="100" aria-labelledby="plan-progress">50%</progress>`,
+		`<span id="plan-progress">KES 6,000.00 of 12,000.00 paid</span>`, "Next: instalment 3 of 4",
+		"Reserved for you until 25 Dec 2026", `<span class="pill paid">Paid ✓</span>`,
+		`<span class="pill missed">Missed</span>`, "RCT-2026-000101", `class="notice warn" role="status"`,
+		"Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded", "prefers-color-scheme: dark", "@media print",
+	} {
+		assert.Contains(t, out, s)
+	}
+	assert.NotContains(t, out, "<script")
+	assert.NotContains(t, out, "Total by then", "targets show for flexible plans only")
+}
+
+func TestRender_PlanPercentIsClamped(t *testing.T) {
+	v := planView()
+	v.Plan.PaidPercent = 140
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, v))
+	assert.Contains(t, buf.String(), `<progress value="100" max="100"`)
+	assert.Equal(t, 140, v.Plan.PaidPercent, "the caller's view is not changed")
+}
+
+func TestRender_HostilePlanStringsAreEscaped(t *testing.T) {
+	hostile := `<script>alert(1)</script>"><img src=x onerror=alert(1)>`
+	v := planView()
+	v.Plan.Item, v.Plan.Entries[0].Label, v.Plan.Payments[0].Number = hostile, hostile, hostile
+	v.Plan.Entries[0].State = `x" onmouseover="alert(1)`
+	v.Banner.Tone = `warn" onclick="alert(1)`
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, v))
+	out := buf.String()
+	assert.NotContains(t, out, "<script>")
+	assert.NotContains(t, out, "<img src=x")
+	assert.NotContains(t, out, `" onmouseover="`)
+	assert.NotContains(t, out, `" onclick="`)
+}
+
+func TestRender_WithoutAPlan(t *testing.T) {
+	v := planView()
+	v.Plan, v.Banner = nil, nil
+	var buf bytes.Buffer
+	require.NoError(t, documents.Render(&buf, v))
+	out := buf.String()
+	assert.NotContains(t, out, "Payment plan")
+	assert.NotContains(t, out, "<progress")
+	assert.NotContains(t, out, `class="notice`)
+	assert.NotContains(t, out, "Download PDF")
+}
+
+func TestRenderPDF_CarriesThePlanAndTheReceiptLine(t *testing.T) {
+	v := planView()
+	v.PlanLine = &documents.Notice{Text: "Instalment 2 of 4 — balance KES 6,000.00; next KES 3,000.00 due 18 Dec 2026",
+		Tone: documents.ToneInfo}
+	v.Primary = "not-a-colour"
+	var buf bytes.Buffer
+	require.NoError(t, documents.RenderPDF(&buf, v))
+	raw := buf.Bytes()
+	require.True(t, bytes.HasPrefix(raw, []byte("%PDF-")))
+	require.True(t, bytes.Contains(raw[len(raw)-32:], []byte("%%EOF")))
+
+	text := pdfText(t, raw)
+	for _, s := range []string{
+		"INV-2026-000042", "Payment plan", "KES 6,000.00 of 12,000.00 paid", "50%", "Balance",
+		"Next: instalment 3 of 4", "KES 3,000.00 due 18 Dec 2026", "Reserved for you until 25 Dec 2026",
+		"SCHEDULE", "Deposit", "Instalment 3", "18 Dec 2026", "Upcoming", "Missed", "PAYMENTS TO DATE",
+		"RCT-2026-000101", "Plan cancelled on 12 Dec 2026; KES 6,000.00 to be refunded",
+		"Instalment 2 of 4 — balance KES 6,000.00; next KES 3,000.00 due 18 Dec 2026",
+	} {
+		assert.Contains(t, text, s)
+	}
+}
+
+func TestRenderPDF_LongSchedulesBreakAcrossPages(t *testing.T) {
+	v := planView()
+	for i := 5; i <= 60; i++ {
+		v.Plan.Entries = append(v.Plan.Entries, documents.PlanEntry{N: i, Label: "Instalment " + strconv.Itoa(i),
+			DueDate: "1 Jan 2027", Amount: "KES 100.00", Status: "Upcoming", State: documents.EntryUpcoming})
+	}
+	var buf bytes.Buffer
+	require.NoError(t, documents.RenderPDF(&buf, v))
+	assert.GreaterOrEqual(t, bytes.Count(buf.Bytes(), []byte("/Type /Page\n")), 2)
+	assert.Contains(t, pdfText(t, buf.Bytes()), "Instalment 60")
 }

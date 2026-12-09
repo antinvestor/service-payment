@@ -65,6 +65,9 @@ func (s *stubPaymentClient) Status(context.Context, *commonv1.StatusRequest) (*c
 func (s *stubPaymentClient) Release(context.Context, *paymentv1.ReleaseRequest) (*paymentv1.ReleaseResponse, error) {
 	panic("unexpected")
 }
+func (s *stubPaymentClient) Refund(context.Context, *paymentv1.RefundRequest) (*paymentv1.RefundResponse, error) {
+	panic("unexpected")
+}
 func (s *stubPaymentClient) Search(context.Context, *commonv1.SearchRequest) (paymentv1connect.PaymentServiceSearchClientStream, error) {
 	panic("unexpected")
 }

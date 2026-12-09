@@ -406,38 +406,3 @@ func canonical(d decimalx.Decimal) string {
 	reduced.Reduce(d.Inner())
 	return reduced.Text('f')
 }
-
-// heldFor is the prompt's payment and its reported refunds, without the
-// caller and refundability checks of a new request (nil when it has no
-// successful status).
-func (pb *paymentBusiness) heldFor(ctx context.Context, promptID string) (*refundable, error) {
-	prompt, err := pb.promptRepo.GetByID(ctx, promptID)
-	if err != nil {
-		return nil, err
-	}
-	statuses, err := pb.statusRepo.ListByEntity(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	reports, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
-	if err != nil {
-		return nil, err
-	}
-	for _, st := range statuses {
-		if st.Status == int32(commonv1.STATUS_SUCCESSFUL) && st.Extra.GetString(collection.ExtraRefundID) == "" &&
-			!hasExtra(st.Extra, collection.ExtraFeeAmount) {
-			return &refundable{prompt: prompt, success: st, reported: SummarizeRefunds(reports, nil)}, nil
-		}
-	}
-	return nil, nil //nolint:nilnil // no successful status: nothing to refund
-}
-
-// has reports a refund id among the reported refunds.
-func (s RefundSummary) has(refundID string) bool {
-	for _, r := range s.Refunds {
-		if r.ID == refundID {
-			return true
-		}
-	}
-	return false
-}

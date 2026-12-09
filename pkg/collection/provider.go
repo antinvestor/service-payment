@@ -258,6 +258,17 @@ const (
 	RefundStateFull = "full"
 )
 
+// Prompt amount extras. The payment service's Status of a prompt carries
+// the amount the prompt asked for, so a product settling a variable-amount
+// checkout session receipts what the payment took, not what the session
+// shows now (a retry at another amount overwrites the session's amount).
+const (
+	// ExtraPromptAmount is the prompt's amount, a major-units decimal.
+	ExtraPromptAmount = "prompt_amount"
+	// ExtraPromptCurrency is the prompt's ISO 4217 currency.
+	ExtraPromptCurrency = "prompt_currency"
+)
+
 // Item extras: what the payer is buying, for hosted pages that show a line
 // item (checkout sets them from the session name and description).
 const (

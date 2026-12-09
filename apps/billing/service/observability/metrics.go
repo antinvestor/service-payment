@@ -57,6 +57,10 @@ type Metrics struct {
 	polarSubscriptionsMirrored telemetry.Counter
 	polarStateActive           telemetry.Counter
 	polarStateCancelled        telemetry.Counter
+
+	// Layaway instruments.
+	planPaymentsUnsettled telemetry.Counter
+	paymentsHeldForRefund telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the billing service.
@@ -136,7 +140,33 @@ func NewMetrics() *Metrics {
 			pkgName+"/polar_state_cancelled_total",
 			"Polar subscriptions transitioned to CANCELLED or EXPIRED state",
 		),
+
+		planPaymentsUnsettled: bm.Counter(
+			pkgName+"/plan_payments_unsettled_total",
+			"Payments on retired layaway sessions that could not be settled within the watch window",
+		),
+		paymentsHeldForRefund: bm.Counter(
+			pkgName+"/payments_held_for_refund_total",
+			"Payments received that could not be applied to their invoice and are held for a refund",
+		),
 	}
+}
+
+// RecordPlanPaymentUnsettled counts a retired plan session whose payment
+// could not be settled within its watch window.
+func (m *Metrics) RecordPlanPaymentUnsettled(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.planPaymentsUnsettled.Add(ctx, 1)
+}
+
+// RecordPaymentHeldForRefund counts a payment held for a refund.
+func (m *Metrics) RecordPaymentHeldForRefund(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.paymentsHeldForRefund.Add(ctx, 1)
 }
 
 // StartSpan starts a new traced span and returns the enriched context and span.

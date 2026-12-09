@@ -143,6 +143,14 @@ func (e *invoiceEngine) issueInTx(
 		terms = *inv.PaymentTermsDays
 	}
 	dueAt := now.AddDate(0, 0, terms)
+	if inv.HasPlan() {
+		// A plan is due by its last instalment.
+		plan, planErr := ParseLayawayPlan(inv.Plan)
+		if planErr != nil {
+			return planErr
+		}
+		dueAt = plan.LastDueAt()
+	}
 	customer := data.JSONMap{"profile_id": inv.ProfileID, "contact_id": inv.ContactID}
 	for key, snap := range map[string]string{
 		InvoiceDataCustomerName: "name", InvoiceDataCustomerReference: "reference",
@@ -265,7 +273,10 @@ func (e *invoiceEngine) recordPaymentInTx(
 			"version":     gorm.Expr("version + 1"),
 		}).Error
 	}
-	partAllowed := (ev.AllowPartPayment || inv.AllowPartPayment) && issuer.AllowPartPayments
+	// A plan invoice takes part payments because it has a plan, whatever
+	// the issuer allows now: the policy was checked at issue, and a tenancy
+	// outage (issuer defaults) must not stop a running plan.
+	partAllowed := ((ev.AllowPartPayment || inv.AllowPartPayment) && issuer.AllowPartPayments) || inv.HasPlan()
 	if !platform && amount.LessThan(outstanding) && !partAllowed {
 		return nil, ErrPartPaymentNotAllowed
 	}
@@ -289,7 +300,13 @@ func (e *invoiceEngine) recordPaymentInTx(
 	if err != nil {
 		return nil, err
 	}
+	newPaid := paid.Add(amount)
+	plan, err := planAfterPayment(inv, newPaid, unapplied, now)
+	if err != nil {
+		return nil, err
+	}
 	receipt := &models.Receipt{
+		Data:               plan.receiptData(),
 		ReceiptNumber:      number,
 		InvoiceID:          inv.GetID(),
 		Kind:               kind,
@@ -311,7 +328,6 @@ func (e *invoiceEngine) recordPaymentInTx(
 		return nil, fmt.Errorf("write receipt: %w", err)
 	}
 
-	newPaid := paid.Add(amount)
 	updates := map[string]any{
 		"amount_paid": gorm.Expr("amount_paid + ?", amount),
 		"modified_at": now,
@@ -331,9 +347,13 @@ func (e *invoiceEngine) recordPaymentInTx(
 		if newPaid.GreaterThan(owed) {
 			updates["overpaid"] = true
 		}
+	case plan != nil && plan.stillOverdue:
+		// A plan stays overdue until the overdue entries are covered.
+		updates["state"] = models.InvoiceStateOverdue
 	default:
 		updates["state"] = models.InvoiceStatePartiallyPaid
 	}
+	plan.apply(updates)
 	// UpdateColumns writes the new values into inv too.
 	becomesPaid := inv.State != models.InvoiceStatePaid && updates["state"] == models.InvoiceStatePaid
 	if err = tx.Model(inv).UpdateColumns(updates).Error; err != nil {
@@ -419,6 +439,12 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	}
 	if existing, findErr := findCreditNote(tx, invoiceID, in.Reference); findErr != nil || existing != nil {
 		return existing, findErr
+	}
+	// A running plan is ended by CancelLayaway, which writes its own credit
+	// notes: any other credit could mark the plan invoice PAID and publish
+	// revenue with a stale plan_state (docs/layaway.md §1.3).
+	if planRunning(inv) {
+		return nil, fmt.Errorf("%w: invoice %s", ErrLayawayPlanRunning, inv.GetID())
 	}
 	// A voided invoice charges nothing; only money it received after the
 	// void (InvoiceDataRefundDue) can be returned, as a cash refund.

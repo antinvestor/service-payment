@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
+	"gorm.io/gorm"
 )
 
 // InvoiceSettleResult is the outcome of processing one invoice (Trustage fire).
@@ -65,12 +67,18 @@ type settlementProcessor struct {
 	scheduler   SettlementScheduler
 	refunds     SubscriptionRefundWatcher
 	cfg         SettlementConfig
+	now         func() time.Time
 	obs         *observability.Metrics
 }
 
+// SettlementClock is the settlement processor's clock (tests), passed
+// among NewSettlementProcessor's optional args.
+type SettlementClock func() time.Time
+
 // NewSettlementProcessor constructs the single-invoice settle worker.
-// Optional trailing args: a SettlementScheduler and/or a
-// SubscriptionRefundWatcher (without one, a paid invoice ends its one-shot).
+// Optional trailing args: a SettlementScheduler, a
+// SubscriptionRefundWatcher (without one, a paid invoice ends its one-shot)
+// and/or a SettlementClock.
 func NewSettlementProcessor(
 	invoiceRepo repository.InvoiceRepository,
 	collection CollectionBusiness,
@@ -82,10 +90,15 @@ func NewSettlementProcessor(
 		collection:  collection,
 		scheduler:   NoopSettlementScheduler{},
 		cfg:         cfg,
+		now:         func() time.Time { return time.Now().UTC() },
 		obs:         observability.NewMetrics(),
 	}
 	for _, o := range optional {
 		switch v := o.(type) {
+		case SettlementClock:
+			if v != nil {
+				p.now = v
+			}
 		case SettlementScheduler:
 			if v != nil {
 				p.scheduler = v
@@ -132,6 +145,33 @@ func (s *settlementProcessor) ProcessInvoice(
 	}
 	ctx = inOwnerTenancy(ctx, &inv.BaseModel)
 
+	// A plan's retired sessions are read first: a payment that completes
+	// on one after it was replaced is receipted, never lost. While one is
+	// still watched the one-shot stays armed whatever the live session's
+	// polls decide.
+	if inv.HasPlan() {
+		next, settled := s.settleRetiredSessions(ctx, inv, s.now())
+		if settled {
+			if inv, getErr = s.invoiceRepo.GetByID(ctx, invoiceID); getErr != nil {
+				return out, getErr
+			}
+		}
+		if !next.IsZero() {
+			armed := *s
+			armed.scheduler = keepArmedScheduler{SettlementScheduler: s.scheduler, until: next}
+			return armed.processInvoice(ctx, inv, out)
+		}
+	}
+	return s.processInvoice(ctx, inv, out)
+}
+
+// processInvoice is ProcessInvoice for the invoice read.
+//
+//nolint:gocognit,cyclop,funlen // one settle poll, outcome by outcome
+func (s *settlementProcessor) processInvoice(
+	ctx context.Context, inv *models.Invoice, out *InvoiceSettleResult,
+) (*InvoiceSettleResult, error) {
+	invoiceID := inv.GetID()
 	// Paid → check for a refund while watched, else drop the reminder.
 	if inv.State == models.InvoiceStatePaid {
 		return s.checkPaidInvoice(ctx, inv, out)
@@ -141,8 +181,14 @@ func (s *settlementProcessor) ProcessInvoice(
 	// A voided invoice's checkout session is still watched while its
 	// settle polls last: a payment that completes after the void is
 	// receipted and held for refund, never lost.
-	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" && !refundDue(inv)
-	if inv.State != models.InvoiceStateIssued && !watchVoided {
+	// The watch ends once a payment arrived after the void (a voided
+	// invoice has none before it); a refund-due flag set for another
+	// reason (a payment in another currency) does not end it.
+	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" && !dec(inv.AmountPaid).IsPositive()
+	// A plan is paid in instalments: its live session is settled in any
+	// payable state (issued, part paid, overdue).
+	planOpen := inv.HasPlan() && payable(inv.State)
+	if inv.State != models.InvoiceStateIssued && !watchVoided && !planOpen {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		out.Action = "skipped"
 		out.Reason = "not_issued:" + inv.State
@@ -156,7 +202,7 @@ func (s *settlementProcessor) ProcessInvoice(
 		return out, nil
 	}
 
-	now := time.Now().UTC()
+	now := s.now()
 	attempts := settleAttemptCount(inv.Data) + 1
 	out.Attempt = attempts
 	_ = s.patchInvoiceData(ctx, invoiceID, map[string]any{
@@ -197,8 +243,176 @@ func (s *settlementProcessor) ProcessInvoice(
 		return out, nil
 	}
 
+	if confirmed != nil && planOpen {
+		// One instalment is receipted; the plan's next payment opens its
+		// own session.
+		_ = s.scheduler.CancelReminder(ctx, invoiceID)
+		out.Action = "settled"
+		util.Log(ctx).WithField("invoice_id", invoiceID).WithField("session_ref", sessionRef).
+			Info("settlement: plan instalment settled via trustage reminder")
+		return out, nil
+	}
+
 	// Confirmed but not paid (edge) — treat as pending.
 	return s.rearmPending(ctx, invoiceID, attempts, out, "not_paid")
+}
+
+// retiredOutcome is what one read of a retired session found.
+type retiredOutcome struct {
+	settled bool
+	lastErr string // "" when the payment is just not complete
+}
+
+// settleRetiredSessions reads each retired session of the plan, the ones
+// still watched (RetiredSessionWatchWindow) and the ones whose window just
+// ended: one that completed is settled through ConfirmPayment
+// (SettleFromCheckout, idempotent on its prompt) and dropped. A failed
+// settle is kept on the entry; when the window ends after one, the
+// payment is reported at error, listed in plan_state.unsettled_payments
+// for operations and counted, then dropped. It returns when the one-shot
+// must fire next for the ones still watched (zero: none) and whether any
+// payment settled.
+func (s *settlementProcessor) settleRetiredSessions(
+	ctx context.Context, inv *models.Invoice, now time.Time,
+) (time.Time, bool) {
+	all := retiredSessionsOf(inv.PlanState)
+	if len(all) == 0 {
+		return time.Time{}, false
+	}
+	outcomes := make(map[string]retiredOutcome, len(all))
+	settled := false
+	for _, r := range all {
+		log := util.Log(ctx).WithField("invoice_id", inv.GetID()).WithField("session_ref", r.Ref).
+			WithField("prompt_id", r.PromptID)
+		res, err := s.collection.ConfirmPayment(ctx, r.Ref)
+		switch {
+		case err == nil:
+			outcomes[r.Ref] = retiredOutcome{settled: true}
+			settled = true
+			log.WithField("refund_due", res != nil && res.RefundDue).
+				Info("settlement: a retired plan session completed; its payment is settled")
+		case errors.Is(err, ErrCheckoutNotCompleted):
+			outcomes[r.Ref] = retiredOutcome{}
+		default:
+			outcomes[r.Ref] = retiredOutcome{lastErr: err.Error()}
+			log.WithError(err).Warn("settlement: could not settle a retired plan session; trying again")
+		}
+	}
+	remaining, err := s.applyRetiredOutcomes(ctx, inv.GetID(), outcomes, now)
+	if err != nil {
+		// Kept as they were: settling again is a no-op, and the next fire
+		// reports an expired failure.
+		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
+			Warn("settlement: could not update the plan's retired sessions")
+		remaining = retiredAfterFailedWrite(all, outcomes)
+	}
+	return retiredWatchNext(remaining, now), settled
+}
+
+// retiredAfterFailedWrite is what is left to watch when this fire's
+// outcomes could not be written: the entries as read less the settled
+// ones, with this fire's errors, so a failure found now is still reported
+// at the next fire.
+func retiredAfterFailedWrite(all retiredSessions, outcomes map[string]retiredOutcome) retiredSessions {
+	out := make(retiredSessions, 0, len(all))
+	for _, r := range all {
+		o := outcomes[r.Ref]
+		if o.settled {
+			continue
+		}
+		if o.lastErr != "" {
+			r.LastError = o.lastErr
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// applyRetiredOutcomes writes what the reads found, under the invoice
+// lock: settled entries are dropped, the others keep their last error, and
+// an entry whose window has ended is dropped (reported first when its last
+// settle failed). It returns the entries left.
+func (s *settlementProcessor) applyRetiredOutcomes(
+	ctx context.Context, invoiceID string, outcomes map[string]retiredOutcome, now time.Time,
+) (retiredSessions, error) {
+	var left retiredSessions
+	var unsettled retiredSessions
+	err := s.invoiceRepo.Pool().DB(ctx, false).Transaction(func(tx *gorm.DB) error {
+		left, unsettled = nil, nil
+		locked, err := lockInvoice(tx, invoiceID)
+		if err != nil {
+			return err
+		}
+		state := maps.Clone(locked.PlanState)
+		if state == nil {
+			return nil
+		}
+		changed := false
+		for _, r := range retiredSessionsOf(state) {
+			o, read := outcomes[r.Ref]
+			if read {
+				if o.settled {
+					changed = true
+					continue
+				}
+				changed = changed || r.LastError != o.lastErr
+				r.LastError = o.lastErr
+			}
+			if !now.Before(r.watchEnds()) {
+				changed = true
+				if r.LastError != "" {
+					appendUnsettledPayment(state, r, now)
+					unsettled = append(unsettled, r)
+				}
+				continue
+			}
+			left = append(left, r)
+		}
+		if !changed {
+			// Nothing to write: the version is left alone so a concurrent
+			// session swap is not made to retry.
+			return nil
+		}
+		setRetiredSessions(state, left)
+		return tx.Model(locked).UpdateColumns(map[string]any{
+			models.InvoiceColumnPlanState: state,
+			"modified_at":                 now,
+			"version":                     gorm.Expr("version + 1"),
+		}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range unsettled {
+		s.obs.RecordPlanPaymentUnsettled(ctx)
+		util.Log(ctx).
+			WithField("invoice_id", invoiceID).
+			WithField("session_ref", r.Ref).
+			WithField("prompt_id", r.PromptID).
+			WithField("last_error", r.LastError).
+			Error("billing: a retired plan session's payment could not be settled within its watch window; " +
+				"listed in plan_state.unsettled_payments for operations")
+	}
+	return left, nil
+}
+
+// keepArmedScheduler keeps an invoice's one-shot armed until a time: a
+// cancel re-arms it there, and an earlier fire is kept (a plan's retired
+// sessions are still watched).
+type keepArmedScheduler struct {
+	SettlementScheduler
+	until time.Time
+}
+
+func (k keepArmedScheduler) EnsureAt(ctx context.Context, invoiceID string, nextAt time.Time) error {
+	if nextAt.After(k.until) {
+		nextAt = k.until
+	}
+	return k.SettlementScheduler.EnsureAt(ctx, invoiceID, nextAt)
+}
+
+func (k keepArmedScheduler) CancelReminder(ctx context.Context, invoiceID string) error {
+	return k.SettlementScheduler.EnsureAt(ctx, invoiceID, k.until)
 }
 
 // refundWatchInterval is the refund check cadence; zero without a watcher.
@@ -236,9 +450,12 @@ func (s *settlementProcessor) checkPaidInvoice(
 	out *InvoiceSettleResult,
 ) (*InvoiceSettleResult, error) {
 	out.Paid = true
+	// A paid plan's retired sessions are still watched: the one-shot stays
+	// armed for them (the earlier of the two fires).
+	sched := watchingRetired(s.scheduler, inv, s.now())
 	interval := s.refundWatchInterval()
 	if interval <= 0 {
-		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		_ = sched.CancelReminder(ctx, inv.GetID())
 		out.Action = "skipped"
 		out.Reason = "already_paid"
 		return out, nil
@@ -248,7 +465,7 @@ func (s *settlementProcessor) checkPaidInvoice(
 	switch {
 	case errors.Is(err, errNoPaymentReference):
 		// Paid without a payment (zero total, admin record): nothing to refund.
-		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		_ = sched.CancelReminder(ctx, inv.GetID())
 		out.Action = "skipped"
 		out.Reason = "no_payment_reference"
 		return out, nil
@@ -257,7 +474,7 @@ func (s *settlementProcessor) checkPaidInvoice(
 			Warn("refund check: could not read the invoice payment's refunds")
 		out.Reason = "refund_check_failed: " + err.Error()
 	case check.Refunded:
-		_ = s.scheduler.CancelReminder(ctx, inv.GetID())
+		_ = sched.CancelReminder(ctx, inv.GetID())
 		out.Action = RefundCheckRefunded
 		out.Reason = "refund_state:full"
 		return out, nil
@@ -265,7 +482,7 @@ func (s *settlementProcessor) checkPaidInvoice(
 		out.Reason = "refund_state:" + check.RefundState
 	}
 
-	next, watching, armErr := watchRefundOrStop(ctx, s.scheduler, interval, inv)
+	next, watching, armErr := watchRefundOrStopAt(ctx, sched, interval, inv, s.now())
 	if armErr != nil {
 		out.Action = "error"
 		out.Reason = armErr.Error()
@@ -300,7 +517,7 @@ func (s *settlementProcessor) rearmPending(
 		return out, nil
 	}
 	// nextAttemptIndex for schedule = attempts (0-based next is current count)
-	nextAt, ok := s.cfg.RescheduleAfterPoll(time.Now().UTC(), attempts)
+	nextAt, ok := s.cfg.RescheduleAfterPoll(s.now(), attempts)
 	if !ok {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		out.Action = "exhausted"

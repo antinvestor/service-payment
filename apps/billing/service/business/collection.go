@@ -38,6 +38,10 @@ const (
 	CollectionSourceSubscription  = "subscription"
 )
 
+// ErrInvoiceUpdateConflict: the invoice kept changing while an update was
+// retried; the caller may try again.
+var ErrInvoiceUpdateConflict = errors.New("invoice changed concurrently")
+
 // ErrPlanHasNoUpfrontCharge is returned when StartSubscription finds no flat fee
 // and the caller expected a checkout URL. Callers should treat already_complete=true
 // as success instead.
@@ -267,6 +271,10 @@ func (b *collectionBusiness) CollectPayment(
 		}, nil
 	}
 
+	if invoice.HasPlan() {
+		return b.collectPlanPayment(ctx, invoice.GetID(), in)
+	}
+
 	if invoice.State != models.InvoiceStateIssued {
 		return nil, apperrors.ErrInvoiceNotPayable
 	}
@@ -450,18 +458,32 @@ func (b *collectionBusiness) ConfirmPayment(
 	// SettleFromCheckout is idempotent. The money itself is posted to the
 	// ledger by the payment service, from the prompt that collected it.
 	invoice, err := b.checkout.SettleFromCheckout(ctx, sessionRef)
+	var held *PaymentHeldForRefundError
+	if errors.As(err, &held) {
+		// The payment cannot apply to its invoice (another currency):
+		// nothing was receipted, the invoice is flagged and polling stops
+		// (a plan's retired sessions are still watched).
+		if sched := watchingRetired(b.settleSched, held.Invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, held.Invoice.GetID())
+		}
+		return &ConfirmPaymentResult{
+			InvoiceID: held.Invoice.GetID(), InvoiceState: held.Invoice.State,
+			SubscriptionID: held.Invoice.SubscriptionID, RefundDue: true,
+		}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	if invoice.State == models.InvoiceStatePaid {
 		// Paid → no more settlement polls; a watched invoice keeps its
-		// one-shot for refund checks instead.
-		if b.settleSched != nil {
+		// one-shot for refund checks instead. A plan's retired sessions
+		// keep it armed while they are watched (the earlier fire wins).
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
 			if b.refundWatch > 0 {
-				armRefundWatch(ctx, b.settleSched, b.refundWatch, invoice)
+				armRefundWatch(ctx, sched, b.refundWatch, invoice)
 			} else {
-				_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+				_ = sched.CancelReminder(ctx, invoice.GetID())
 			}
 		}
 	}
@@ -469,8 +491,8 @@ func (b *collectionBusiness) ConfirmPayment(
 	// A payment completed on an invoice voided meanwhile: receipted and
 	// held for refund; it activates and renews nothing.
 	if invoice.State == models.InvoiceStateVoided {
-		if b.settleSched != nil {
-			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, invoice.GetID())
 		}
 		return &ConfirmPaymentResult{
 			InvoiceID: invoice.GetID(), InvoiceState: invoice.State,
@@ -937,20 +959,33 @@ func (b *collectionBusiness) persistCheckoutSession(
 		return nil
 	}
 	// Re-load to avoid overwriting concurrent changes with a stale pointer.
-	fresh, err := b.invoiceRepo.GetByID(ctx, invoice.GetID())
-	if err != nil {
-		return err
-	}
-	if fresh.Data == nil {
-		fresh.Data = make(data.JSONMap)
-	}
-	fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
-	if source != "" {
-		fresh.Data[InvoiceDataCollectionSource] = source
-	}
-	_, err = b.invoiceRepo.Update(ctx, fresh)
-	if err != nil {
-		return err
+	// The update is optimistic on the invoice's version: a concurrent write
+	// (a payment, another session) leaves 0 rows, so re-read and retry
+	// rather than drop the session.
+	var fresh *models.Invoice
+	for attempt := 0; ; attempt++ {
+		var err error
+		if fresh, err = b.invoiceRepo.GetByID(ctx, invoice.GetID()); err != nil {
+			return err
+		}
+		if fresh.Data == nil {
+			fresh.Data = make(data.JSONMap)
+		}
+		fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
+		if source != "" {
+			fresh.Data[InvoiceDataCollectionSource] = source
+		}
+		rows, err := b.invoiceRepo.Update(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		if rows > 0 {
+			break
+		}
+		if attempt+1 >= invoiceUpdateAttempts {
+			return fmt.Errorf("%w: invoice %s changed while its checkout session was saved",
+				ErrInvoiceUpdateConflict, invoice.GetID())
+		}
 	}
 	// Per-invoice Trustage settle one-shot (abandoned browser recovery).
 	if b.settleSched != nil {

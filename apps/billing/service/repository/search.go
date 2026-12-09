@@ -28,12 +28,20 @@ var (
 	catalogVersionSearchColumns = modelColumns(&models.CatalogVersion{}, "")
 	planSearchColumns           = modelColumns(&models.Plan{}, "")
 	discountSearchColumns       = modelColumns(&models.Discount{}, "")
-	invoiceSearchColumns        = modelColumns(&models.Invoice{}, "")
-	receiptSearchColumns        = modelColumns(&models.Receipt{}, "")
-	creditNoteSearchColumns     = modelColumns(&models.CreditNote{}, "")
-	subscriptionSearchColumns   = modelColumns(&models.Subscription{}, "")
-	usageEventSearchColumns     = modelColumns(&models.UsageEvent{}, "")
+	invoiceSearchColumns        = withColumn(modelColumns(&models.Invoice{}, ""),
+		// A layaway plan's status (staff views: active, overdue, …).
+		"plan_status", "plan_state->>'status'")
+	receiptSearchColumns      = modelColumns(&models.Receipt{}, "")
+	creditNoteSearchColumns   = modelColumns(&models.CreditNote{}, "")
+	subscriptionSearchColumns = modelColumns(&models.Subscription{}, "")
+	usageEventSearchColumns   = modelColumns(&models.UsageEvent{}, "")
 )
+
+// withColumn adds a "fields" key that filters on a fixed SQL expression.
+func withColumn(cols searchColumns, key, expr string) searchColumns {
+	cols[key] = expr
+	return cols
+}
 
 // QueryContainer represents the format of query subsection inside `must` or `should`.
 type QueryContainer struct {

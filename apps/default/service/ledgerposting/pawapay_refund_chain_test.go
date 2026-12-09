@@ -301,10 +301,11 @@ func (s *postingSuite) TestRefund_ConcurrentRequestsNeverOverRefund() {
 	s.Len(requests, 2, "the accepted 700 and one 300")
 }
 
-// TestRefund_StaleRequestsAreSentAgainWhenRead: a refund request still
-// queued after a while (its message lost) is sent to its integration again
-// when it is read; a failed or settled one is not.
-func (s *postingSuite) TestRefund_StaleRequestsAreSentAgainWhenRead() {
+// TestRefund_QueuedRequestsAreSentAgainOnRetry: a refund request still
+// queued (its message lost) is sent to its integration again when its
+// reference is retried; a failed or settled one is not, and reading a
+// refund never sends anything.
+func (s *postingSuite) TestRefund_QueuedRequestsAreSentAgainOnRetry() {
 	env := s.startPawapayChain(chainPhone)
 	promptID, depositID := s.paidPawapayPrompt(env)
 	owner := partitionMember(env.payment.ctx, tenantA, partitionA)
@@ -328,7 +329,6 @@ func (s *postingSuite) TestRefund_StaleRequestsAreSentAgainWhenRead() {
 	}
 	old := time.Now().Add(-20 * time.Minute)
 	lost := queued("lost", old)
-	recent := queued("recent", time.Now())
 	failed := queued("failed", old)
 	save(&pmodels.Status{
 		EntityID: failed, EntityType: collection.EntityTypeRefund,
@@ -345,13 +345,19 @@ func (s *postingSuite) TestRefund_StaleRequestsAreSentAgainWhenRead() {
 		},
 	}, time.Now())
 
-	for _, id := range []string{lost, recent, failed, settled} {
+	for _, id := range []string{lost, failed, settled} {
 		s.Require().NotNil(s.refundStatus(env, id), "refund %s reads", id)
+	}
+	s.Zero(env.pawapay.RefundRequestCount(), "a read sends nothing")
+
+	for _, ref := range []string{"lost", "failed", "settled"} {
+		_, err := s.refund(env, promptID, ref, nil, "")
+		s.Require().NoError(err, "retrying %s", ref)
 	}
 	held := s.awaitProviderRefund(env, lost)
 	s.Equal(depositID, held.DepositID)
 	s.Equal("100", held.Amount)
-	for _, id := range []string{recent, failed, settled} {
+	for _, id := range []string{failed, settled} {
 		s.Nil(env.pawapay.Refund(id), "refund %s is not sent again", id)
 	}
 	s.Equal(1, env.pawapay.RefundRequestCount())

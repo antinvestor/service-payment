@@ -78,8 +78,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/antinvestor/common/audit v0.1.1 h1:Elh32TrKBgtKpDduVWkguIq3/FWaEshzqRpoKwxtkP8=
 github.com/antinvestor/common/audit v0.1.1/go.mod h1:RG8WXL20+VGP7MS+igf2zx3tovlY6IR0T952HKjm2wU=
-github.com/antinvestor/common/freshlogin v0.0.0-20261210162007-e80cf58978be h1:kH7YHLEgSEDGgJc9RPlJoAQqTjDg89vKi0xvU1ZksdU=
-github.com/antinvestor/common/freshlogin v0.0.0-20261210162007-e80cf58978be/go.mod h1:2Jw4BqIHXG1aS+P7o58hu4HhJG8FstQzR/o5Scz7lAA=
+github.com/antinvestor/common/freshlogin v0.1.0 h1:FuBUZWmYzTvsBtU/dWyY08yMKHWNYYwWm2c9YZepz44=
+github.com/antinvestor/common/freshlogin v0.1.0/go.mod h1:2Jw4BqIHXG1aS+P7o58hu4HhJG8FstQzR/o5Scz7lAA=
 github.com/antinvestor/common/notification v0.2.1 h1:NIRWNGB39Qj3pwobdwseqf1OvleXqw7Vk7EwUpq54c4=
 github.com/antinvestor/common/notification v0.2.1/go.mod h1:s+ka2NnRfJ6+X6ZgOyWfho+aZf57sEkDwIP99y7D6Rw=
 github.com/antinvestor/common/v3 v3.0.2 h1:8iUxgjReK+oyx7NFC8wJRAPzyO0tDwJVF0Azd17yy54=

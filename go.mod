@@ -27,7 +27,7 @@ require (
 	connectrpc.com/connect v1.21.1
 	connectrpc.com/connect/v2 v2.1.0
 	github.com/antinvestor/common/audit v0.1.1
-	github.com/antinvestor/common/freshlogin v0.0.0-20261210162007-e80cf58978be
+	github.com/antinvestor/common/freshlogin v0.1.0
 	github.com/antinvestor/common/notification v0.2.1
 	github.com/antinvestor/common/v3 v3.0.2
 	github.com/cockroachdb/apd/v3 v3.2.3

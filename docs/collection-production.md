@@ -530,6 +530,41 @@ SUCCESSFUL, ledger receipt) but applied to no invoice, so it must be
 refunded from the Fincra dashboard. Billing's charge wait is 45 seconds;
 an M-Pesa push normally expires within about a minute.
 
+## Fincra refunds: made on the dashboard, confirmed here
+
+Fincra has no refund API for checkout, card or mobile money collections. Its
+refunds API (`POST /collections/refund`, `GET /collections/refund/{reference}`)
+only returns the variance of an under- or overpaid deposit (virtual account
+collections), takes no amount, needs Fincra's approval, and has no refund
+webhook. So Fincra is not in `REFUND_ROUTE_URIS`; it is in
+`DASHBOARD_REFUND_ROUTES=fincra`:
+
+1. `Refund` of a Fincra payment records the request `QUEUED` with
+   `refund_execution=dashboard` and a `refund_instruction` naming the amount,
+   currency, Fincra's reference of the payment and the refund id. Nothing is
+   sent to an integration; the payment service logs the instruction (warn,
+   "refund awaits a refund on the provider's dashboard"). Billing keeps the
+   refund pending.
+2. The operator refunds that amount on app.fincra.com.
+3. The operator confirms it, with the dashboard's refund reference:
+
+   ```sh
+   kubectl -n prod-payments exec deploy/service-payment-fincra -- \
+     /integration confirm-refund <refund id> <Fincra refund reference>
+   ```
+
+   The command runs as the Fincra integration (its service account) and sends
+   `StatusUpdate` of the refund, `SUCCESSFUL`, with
+   `provider_refund_reference`. The payment service reports the refund on its
+   payment, as an integration reports one it executed: the ledger reverses the
+   receipt once (keyed by the refund id), the refund reads `SUCCESSFUL`, and
+   billing issues the credit note. Confirming again changes nothing; a refund
+   an integration executes cannot be confirmed by hand, and only an
+   integration account may confirm.
+
+A route in neither list is refused with `FailedPrecondition` ("refund it on
+the provider's dashboard").
+
 ## Subscription external-entity integration
 
 Subscriptions fan out lifecycle events the same way payment **Send/Receive**

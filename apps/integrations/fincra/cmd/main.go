@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
@@ -68,6 +69,18 @@ func main() {
 	paymentCli, err := setupPaymentClient(ctx, cfg)
 	if err != nil {
 		logger.WithError(err).Fatal("could not setup payment client")
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == confirmRefundCommand {
+		// One-off operator command; the service does not start.
+		refund, confirmErr := confirmRefund(ctx, paymentCli, os.Args[2:])
+		if confirmErr != nil {
+			logger.WithError(confirmErr).Fatal("refund not confirmed")
+		}
+		logger.WithFields(map[string]any{
+			"refund_id": refund.GetId(), "status": refund.GetStatus().String(),
+		}).Info("refund confirmed: reported on its payment for the ledger")
+		return
 	}
 
 	settingsCli, err := setupSettingsClient(ctx, cfg)

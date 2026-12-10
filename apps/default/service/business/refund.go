@@ -30,6 +30,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/cockroachdb/apd/v3"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
@@ -43,6 +44,20 @@ func (pb *paymentBusiness) WithRefundRoutes(routes []string) PaymentBusiness {
 	for _, r := range routes {
 		if r = strings.ToLower(strings.TrimSpace(r)); r != "" {
 			pb.refundRoutes[r] = true
+		}
+	}
+	return pb
+}
+
+// WithDashboardRefundRoutes declares the routes whose refunds are made on
+// the provider's dashboard (DASHBOARD_REFUND_ROUTES): the provider has no
+// refund API for their payments. Such a refund is recorded awaiting the
+// dashboard refund and reported once it is confirmed (ConfirmDashboardRefund).
+func (pb *paymentBusiness) WithDashboardRefundRoutes(routes []string) PaymentBusiness {
+	pb.dashboardRefundRoutes = make(map[string]bool, len(routes))
+	for _, r := range routes {
+		if r = strings.ToLower(strings.TrimSpace(r)); r != "" {
+			pb.dashboardRefundRoutes[r] = true
 		}
 	}
 	return pb
@@ -97,9 +112,11 @@ func (pb *paymentBusiness) Refund(
 	}
 	route := held.route()
 	held.refundRoute = route
-	if !pb.refundRoutes[route] {
+	dashboard := !pb.refundRoutes[route] && pb.dashboardRefundRoutes[route]
+	if !pb.refundRoutes[route] && !dashboard {
 		return nil, connect.NewError(connect.CodeFailedPrecondition,
-			fmt.Sprintf("payments collected by %q cannot be refunded here: no integration executes its refunds", route))
+			fmt.Sprintf("payments collected by %q cannot be refunded here: no integration executes its refunds; "+
+				"refund it on the provider's dashboard", route))
 	}
 
 	var asked *decimalx.Decimal
@@ -164,6 +181,9 @@ func (pb *paymentBusiness) Refund(
 		}
 		remaining = left.Sub(amount)
 		record = newRefundRecord(ctx, held, refundID, reference, amount, remaining.IsZero(), req.GetDescription())
+		if dashboard {
+			markDashboardRefund(record, held)
+		}
 		created = true
 		return record, nil
 	})
@@ -182,7 +202,17 @@ func (pb *paymentBusiness) Refund(
 		return nil, err
 	}
 
-	if created || (record.Status == int32(commonv1.STATUS_QUEUED) && !reportedIDs[refundID]) {
+	switch {
+	case record.Extra.GetString(collection.ExtraRefundExecution) == collection.RefundExecutionDashboard:
+		// No integration can make it: it waits for the refund on the
+		// provider's dashboard and its confirmation.
+		if !reportedIDs[refundID] && record.Status == int32(commonv1.STATUS_QUEUED) {
+			logger.WithFields(map[string]any{
+				"route":       record.Extra.GetString("route"),
+				"instruction": record.Extra.GetString(collection.ExtraRefundInstruction),
+			}).Warn("refund awaits a refund on the provider's dashboard, then its confirmation")
+		}
+	case created || (record.Status == int32(commonv1.STATUS_QUEUED) && !reportedIDs[refundID]):
 		if err = pb.publishRefund(ctx, held, record); err != nil {
 			logger.WithError(err).Warn("could not queue the refund for its integration; a retry with the same reference queues it")
 			return nil, connect.NewError(connect.CodeUnavailable, "the refund is recorded but could not be queued; retry with the same reference")
@@ -310,6 +340,26 @@ func newRefundRecord(
 	return record
 }
 
+// markDashboardRefund records that the refund is made on the provider's
+// dashboard, with what to refund there: the amount and the provider's
+// reference of the payment.
+func markDashboardRefund(record *models.Status, held *refundable) {
+	route := record.Extra.GetString("route")
+	ref := strings.TrimSpace(held.success.Extra.GetString("provider_transaction_id"))
+	if ref == "" {
+		ref = strings.TrimSpace(held.success.Extra.GetString(collection.ExtraChargeID))
+	}
+	if ref == "" {
+		ref = held.prompt.ID
+	}
+	record.Extra[collection.ExtraRefundExecution] = collection.RefundExecutionDashboard
+	record.Extra[collection.ExtraRefundInstruction] = fmt.Sprintf(
+		"%s has no refund API for this payment: refund %s %s of its payment %s on the %s dashboard, "+
+			"then confirm refund %s with the dashboard's refund reference",
+		route, record.Extra.GetString(collection.ExtraRefundAmount), record.Extra.GetString(collection.ExtraRefundCurrency),
+		ref, route, record.EntityID)
+}
+
 // publishRefund sends the refund request to the route's integration.
 func (pb *paymentBusiness) publishRefund(ctx context.Context, held *refundable, record *models.Status) error {
 	full, _ := record.Extra["full"].(bool)
@@ -405,4 +455,75 @@ func canonical(d decimalx.Decimal) string {
 	var reduced apd.Decimal
 	reduced.Reduce(d.Inner())
 	return reduced.Text('f')
+}
+
+// confirmDashboardRefund records a refund made on the provider's dashboard
+// (a RefundExecutionDashboard request) once an operator confirms it: the
+// refund is reported on its prompt, as an integration reports one it
+// executed, so the ledger reverses the receipt once and the refund reads
+// SUCCESSFUL. Only an internal (integration) account confirms, with the
+// provider's refund reference. Confirming again changes nothing.
+func (pb *paymentBusiness) confirmDashboardRefund(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, extras data.JSONMap,
+) (*commonv1.StatusResponse, error) {
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil || !claims.IsInternalSystem() {
+		return nil, connect.NewError(connect.CodePermissionDenied, "only an integration service account may confirm a refund")
+	}
+	refundID := strings.TrimSpace(req.GetId())
+	providerRef := strings.TrimSpace(extras.GetString(collection.ExtraProviderRefundReference))
+	if refundID == "" || providerRef == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			"a dashboard refund is confirmed by its refund id and the provider's refund reference")
+	}
+	statuses, err := pb.statusRepo.ListByEntity(ctx, refundID, collection.EntityTypeRefund)
+	if err != nil {
+		return nil, fmt.Errorf("statuses of refund %s: %w", refundID, err)
+	}
+	record := repository.MergeRefundRequest(statuses)
+	if record == nil || !callerOwns(ctx, &record.BaseModel) {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("refund %s not found", refundID))
+	}
+	if record.Extra.GetString(collection.ExtraRefundExecution) != collection.RefundExecutionDashboard {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			"a refund is reported FAILED here; its success is reported on its prompt with the refund extras")
+	}
+	if record.Status == int32(commonv1.STATUS_FAILED) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf("refund %s failed; it cannot be confirmed", refundID))
+	}
+	promptID := record.Extra.GetString(collection.ExtraRefundPromptID)
+	reports, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
+	if err != nil {
+		return nil, fmt.Errorf("refunds of prompt %s: %w", promptID, err)
+	}
+	summary := SummarizeRefunds(reports, nil)
+	for _, r := range summary.Refunds {
+		if r.ID == refundID {
+			return refundView(record, summary), nil // confirmed before
+		}
+	}
+
+	report, err := structpb.NewStruct(map[string]any{
+		"entity_type":                           entityTypePrompt,
+		collection.ExtraProvider:                record.Extra.GetString("route"),
+		collection.ExtraRefundID:                refundID,
+		collection.ExtraRefundAmount:            record.Extra.GetString(collection.ExtraRefundAmount),
+		collection.ExtraRefundCurrency:          record.Extra.GetString(collection.ExtraRefundCurrency),
+		collection.ExtraRefundReason:            collection.RefundReasonRefund,
+		collection.ExtraProviderRefundReference: providerRef,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("refund %s report: %w", refundID, err)
+	}
+	if _, err = pb.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
+		Id: promptID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: report,
+	}); err != nil {
+		return nil, fmt.Errorf("report refund %s on prompt %s: %w", refundID, promptID, err)
+	}
+	util.Log(ctx).WithFields(map[string]any{
+		"refund_id": refundID, "prompt_id": promptID, "provider_refund_reference": providerRef,
+	}).Info("dashboard refund confirmed; reported on its prompt")
+	view := refundView(record, summary)
+	view.Status, view.State = commonv1.STATUS_SUCCESSFUL, commonv1.STATE_ACTIVE
+	return view, nil
 }

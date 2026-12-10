@@ -157,7 +157,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	for route := range refundURIs {
 		refundRoutes = append(refundRoutes, route)
 	}
-	paymentBusiness = paymentBusiness.WithRefundRoutes(refundRoutes)
+	paymentBusiness = paymentBusiness.WithRefundRoutes(refundRoutes).
+		WithDashboardRefundRoutes(strings.Split(cfg.DashboardRefundRoutes, ","))
 
 	// Setup Connect server
 	connectHandler := setupConnectServer(

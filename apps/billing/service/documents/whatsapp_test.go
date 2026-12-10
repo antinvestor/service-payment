@@ -61,7 +61,9 @@ func TestRegistryFor_WhatsAppTemplates(t *testing.T) {
 				assert.Equal(t, []any{documents.VarDocumentPath}, wa["button_params"])
 				req, err := tpl.SaveRequest(documents.Owner)
 				require.NoError(t, err)
-				assert.Equal(t, meta, req.GetExtra().AsMap()["whatsapp"].(map[string]any)["name"])
+				saved, ok := req.GetExtra().AsMap()["whatsapp"].(map[string]any)
+				require.True(t, ok, "the save request carries extra.whatsapp")
+				assert.Equal(t, meta, saved["name"])
 			}
 			for _, tpl := range documents.Registry().All() {
 				assert.NotContains(t, tpl.Extra, "whatsapp", "the shared registry is not changed")

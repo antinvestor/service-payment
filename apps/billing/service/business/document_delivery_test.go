@@ -323,6 +323,10 @@ func TestDocumentLinks_SignParseVerify(t *testing.T) {
 	_, _, err = links.Parse("statement", token)
 	require.Error(t, err)
 
+	// Path is what the WhatsApp button appends to <base>/d/.
+	assert.Equal(t, "https://pay.example.test/d/"+links.Path(ref, 1), url)
+	assert.Empty(t, off.Path(ref, 1), "no links, no path")
+	assert.Empty(t, links.Path(business.DocumentRef{Kind: business.DocumentKindReceipt, ID: "doc1"}, 1), "incomplete ref")
 }
 
 // knownProfiles is a profile client that knows some profile ids; down

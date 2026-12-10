@@ -78,6 +78,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/antinvestor/common/audit v0.1.1 h1:Elh32TrKBgtKpDduVWkguIq3/FWaEshzqRpoKwxtkP8=
 github.com/antinvestor/common/audit v0.1.1/go.mod h1:RG8WXL20+VGP7MS+igf2zx3tovlY6IR0T952HKjm2wU=
+github.com/antinvestor/common/freshlogin v0.0.0-20261210162007-e80cf58978be h1:kH7YHLEgSEDGgJc9RPlJoAQqTjDg89vKi0xvU1ZksdU=
+github.com/antinvestor/common/freshlogin v0.0.0-20261210162007-e80cf58978be/go.mod h1:2Jw4BqIHXG1aS+P7o58hu4HhJG8FstQzR/o5Scz7lAA=
 github.com/antinvestor/common/notification v0.2.1 h1:NIRWNGB39Qj3pwobdwseqf1OvleXqw7Vk7EwUpq54c4=
 github.com/antinvestor/common/notification v0.2.1/go.mod h1:s+ka2NnRfJ6+X6ZgOyWfho+aZf57sEkDwIP99y7D6Rw=
 github.com/antinvestor/common/v3 v3.0.2 h1:8iUxgjReK+oyx7NFC8wJRAPzyO0tDwJVF0Azd17yy54=
@@ -278,8 +280,8 @@ github.com/panjf2000/ants/v2 v2.12.1 h1:BWvU2wHpyXWxhhNXsGB6JXLCNbshyLd1QxvoAmZn
 github.com/panjf2000/ants/v2 v2.12.1/go.mod h1:tSQuaNQ6r6NRhPt+IZVUevvDyFMTs+eS4ztZc52uJTY=
 github.com/phpdave11/gofpdi v1.0.14-0.20211212211723-1f10f9844311 h1:zyWXQ6vu27ETMpYsEMAsisQ+GqJ4e1TPvSNfdOPF0no=
 github.com/phpdave11/gofpdi v1.0.14-0.20211212211723-1f10f9844311/go.mod h1:vBmVV0Do6hSBHC8uKUQ71JGW+ZGQq74llk/7bXwjDoI=
-github.com/pitabwire/frame/v3 v3.0.8 h1:O4VX2bWwE99wCcymtARA21WwTcmFbsYqrYisXHsJ/0U=
-github.com/pitabwire/frame/v3 v3.0.8/go.mod h1:mV2gshoDN66uhQCnMlPA3PNDzHVNcnfWkbeY1y19TMA=
+github.com/pitabwire/frame/v3 v3.0.9 h1:Rh9fXPqzxuNL72hi24w8f1XLIDWTN6DnGvXt7e2iEEE=
+github.com/pitabwire/frame/v3 v3.0.9/go.mod h1:mV2gshoDN66uhQCnMlPA3PNDzHVNcnfWkbeY1y19TMA=
 github.com/pitabwire/natspubsub v0.8.6 h1:eM/5ZvzUABH7pEsYulzyEtTG+9mHvbaF9TLYrPRrR8U=
 github.com/pitabwire/natspubsub v0.8.6/go.mod h1:0PwXI18GL7f35S7UYdc94si45Awax9VeetgVn3TJOTk=
 github.com/pitabwire/util v0.9.1 h1:V8Ag8TNGXoLztuTCbItj67MmQSS+ObEPzQipUCo2NKY=

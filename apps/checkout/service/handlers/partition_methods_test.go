@@ -18,6 +18,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/antinvestor/common/freshlogin"
 
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/common/v3/permissions"
@@ -78,10 +81,15 @@ func (s *PartitionMethodsRPCSuite) server(t *testing.T, dep *definition.Dependen
 	return ctx, handlers.NewCheckoutServer(biz, testConfig()).WithPartitionMethods(pm)
 }
 
+// asCaller is a person who signed in a few seconds ago, with a verified
+// token for the partition.
 func asCaller(ctx context.Context, tenantID, partitionID string, roles ...string) context.Context {
-	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID, Roles: roles}
+	claims := &security.AuthenticationClaims{
+		TenantID: tenantID, PartitionID: partitionID, Roles: roles,
+		Ext: map[string]any{freshlogin.ClaimAuthTime: float64(time.Now().Add(-5 * time.Second).Unix())},
+	}
 	claims.Subject = util.IDString()
-	return claims.ClaimsToContext(ctx)
+	return claims.ClaimsToContext(security.VerifiedTokenClaimsToContext(ctx, claims))
 }
 
 func connectCode(err error) connect.Code {

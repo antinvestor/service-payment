@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"buf.build/gen/go/antinvestor/audit/connectrpc/go/v2/audit/v1/auditv1connect"
 	auditv1 "buf.build/gen/go/antinvestor/audit/protocolbuffers/go/audit/v1"
 	tenancyv1 "buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go/tenancy/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/common/audit"
+	"github.com/antinvestor/common/freshlogin"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
@@ -139,12 +141,65 @@ func profileTuple(ns, object, relation, profileID string) security.RelationTuple
 	}
 }
 
-// token is a caller's verified token for its own partition.
+// token is a caller's verified token for its own partition, from a login a
+// few seconds ago.
 func token(ctx context.Context, tenantID, partitionID, profileID string, roles ...string) context.Context {
-	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID, ProfileID: profileID, Roles: roles}
+	return tokenWith(ctx, map[string]any{freshlogin.ClaimAuthTime: float64(time.Now().Add(-5 * time.Second).Unix())},
+		tenantID, partitionID, profileID, roles...)
+}
+
+// tokenWith is a verified token carrying the given ext claims.
+func tokenWith(
+	ctx context.Context, ext map[string]any, tenantID, partitionID, profileID string, roles ...string,
+) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: tenantID, PartitionID: partitionID, ProfileID: profileID, Roles: roles, Ext: ext,
+	}
 	claims.Subject = profileID
 	ctx = security.VerifiedTokenClaimsToContext(ctx, claims)
 	return claims.ClaimsToContext(ctx)
+}
+
+// TestUpdateNeedsAFreshLogin: saving a partition's methods needs a login
+// from the last five minutes (design §6). Reading does not, a service
+// account is exempt, and a refused save stores nothing.
+func (s *PartitionMethodsAuthzSuite) TestUpdateNeedsAFreshLogin() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		tenantA, partA, adminA, bot := util.IDString(), util.IDString(), util.IDString(), util.IDString()
+		pathA := fmt.Sprintf("%s/%s", tenantA, partA)
+		e.seed(t,
+			profileTuple("tenancy_access", pathA, "member", adminA),
+			profileTuple("service_checkout", pathA, "admin", adminA),
+			profileTuple("tenancy_access", pathA, "member", bot),
+			profileTuple("service_checkout", pathA, "admin", bot),
+		)
+		stale := float64(time.Now().Add(-10 * time.Minute).Unix())
+
+		for name, ctx := range map[string]context.Context{
+			"stale login":   tokenWith(e.ctx, map[string]any{freshlogin.ClaimAuthTime: stale}, tenantA, partA, adminA, "admin"),
+			"no login time": tokenWith(e.ctx, nil, tenantA, partA, adminA, "admin"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				err := e.update(ctx, "")
+				require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err), "%v", err)
+				var cerr *connect.Error
+				require.ErrorAs(t, err, &cerr)
+				assert.Equal(t, "fresh login required (max_age=300)", cerr.Message())
+				_, err = e.repo.GetByPartition(e.ctx, partA)
+				require.Error(t, err, "a refused save stores nothing")
+				require.NoError(t, e.get(ctx, ""), "reading needs no fresh login")
+			})
+		}
+
+		require.NoError(t, e.update(token(e.ctx, tenantA, partA, adminA, "admin"), ""), "a fresh login saves")
+		stored, err := e.repo.GetByPartition(e.ctx, partA)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"card"}, []string(stored.EnabledMethods))
+
+		saToken := tokenWith(e.ctx, map[string]any{"service_account_id": "sa-" + bot}, tenantA, partA, bot, "internal")
+		require.NoError(t, e.update(saToken, ""), "a service account needs no login")
+	})
 }
 
 // TestAdminsAndOperators: a partition admin manages its own partition, not

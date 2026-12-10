@@ -80,11 +80,22 @@ func (l *DocumentLinks) sign(ref DocumentRef, version int) string {
 // URL is the hosted link of ref at link version version ("" when links
 // are off or ref is incomplete).
 func (l *DocumentLinks) URL(ref DocumentRef, version int) string {
+	path := l.Path(ref, version)
+	if path == "" {
+		return ""
+	}
+	return l.base + "/d/" + path
+}
+
+// Path is the part of the hosted link after "<base>/d/" (kind/token): what
+// a WhatsApp template's dynamic URL button appends. "" when links are off
+// or ref is incomplete.
+func (l *DocumentLinks) Path(ref DocumentRef, version int) string {
 	if l == nil || ref.Kind == "" || ref.TenantID == "" || ref.PartitionID == "" || ref.ID == "" {
 		return ""
 	}
 	token := base64.RawURLEncoding.EncodeToString([]byte(ref.TenantID + "/" + ref.PartitionID + "/" + ref.ID))
-	return l.base + "/d/" + ref.Kind + "/" + token + "." + l.sign(ref, version)
+	return ref.Kind + "/" + token + "." + l.sign(ref, version)
 }
 
 // Parse reads the document a link token names, without checking its

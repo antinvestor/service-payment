@@ -94,7 +94,10 @@ func main() {
 		Endpoint:              cfg.NotificationServiceURI,
 		WorkloadAPITargetPath: cfg.NotificationServiceWorkloadAPITargetPath,
 	}
-	notification.RegisterTemplateSync(service, &cfg, notificationTarget, documents.Registry())
+	notification.RegisterTemplateSync(service, &cfg, notificationTarget, documents.RegistryFor(documents.WhatsAppTemplates{
+		Receipt:    cfg.WhatsAppTemplateReceipt,
+		CreditNote: cfg.WhatsAppTemplateCreditNote,
+	}))
 
 	// Setup Job: migrate + publish service_billing permission manifest only.
 	billingSD := billingpb.File_v1_billing_proto.Services().ByName("BillingService")

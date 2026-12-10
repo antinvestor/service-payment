@@ -200,6 +200,9 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 		assert.Equal(t, paid.GetReceipt().GetReceiptNumber(), p[documents.VarDocumentNumber])
 		assert.Equal(t, "KES 342.00", p[documents.VarAmount])
 		assert.Equal(t, receiptURL, p[documents.VarURL])
+		path, _ := p[documents.VarDocumentPath].(string)
+		assert.True(t, strings.HasPrefix(path, "receipt/"), "the WhatsApp button's path: %q", path)
+		assert.True(t, strings.HasSuffix(receiptURL, "/d/"+path), "the button rebuilds the hosted link")
 		require.NotNil(t, byTemplate[documents.InvoiceIssued])
 		require.NotNil(t, byTemplate[documents.CreditNoteIssued])
 

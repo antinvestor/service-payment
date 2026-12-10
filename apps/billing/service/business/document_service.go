@@ -511,6 +511,28 @@ func (s *DocumentService) recipient(ctx context.Context, doc *loaded) (*commonv1
 	return nil, nil
 }
 
+// lastPayerReceipt is the invoice's latest receipt that names the contact
+// that paid, nil for none: a plan's notices reach a payer without a
+// profile at the number they paid from.
+func (s *DocumentService) lastPayerReceipt(ctx context.Context, inv *models.Invoice) *models.Receipt {
+	if strings.TrimSpace(inv.ContactID) != "" {
+		return nil // the invoice's own contact is used
+	}
+	receipts, err := s.engine.ListReceipts(ctx, inv.GetID())
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", inv.GetID()).
+			Warn("billing documents: receipts unread; the paying contact is not known")
+		return nil
+	}
+	var last *models.Receipt
+	for _, r := range receipts { // in payment order
+		if strings.TrimSpace(r.ContactID) != "" {
+			last = r
+		}
+	}
+	return last
+}
+
 // profileExists reports whether id names a profile; true without a
 // profile client.
 func (s *DocumentService) profileExists(ctx context.Context, id string) (bool, error) {

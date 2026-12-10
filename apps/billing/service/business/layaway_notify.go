@@ -132,7 +132,7 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 		util.Log(ctx).WithField("invoice_id", notice.InvoiceID).Warn("layaway: no invoice to notify about")
 		return nil
 	}
-	recipient, err := n.docs.recipient(ctx, &loaded{invoice: inv})
+	recipient, err := n.docs.recipient(ctx, &loaded{invoice: inv, receipt: n.docs.lastPayerReceipt(ctx, inv)})
 	if err != nil {
 		return err
 	}

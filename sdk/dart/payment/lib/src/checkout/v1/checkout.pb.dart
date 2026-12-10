@@ -695,8 +695,9 @@ class CheckoutSession extends $pb.GeneratedMessage {
   InstalmentProgress ensureProgress() => $_ensure(21);
 
   /// The contact the latest attempt was paid from when it is not one of the
-  /// payer's profile contacts (a one-off or guest number): a contact id,
-  /// never the number. Billing sends the receipt to it when the payer has no
+  /// payer's profile contacts (a one-off number the payer typed, or any
+  /// number when they have no profile contacts): a contact id, never the
+  /// number. Billing sends the receipt to it when the payer has no
   /// profile. Empty for card payments and for numbers on the profile
   /// (paid_contact_id).
   @$pb.TagNumber(23)

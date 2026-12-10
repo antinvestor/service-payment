@@ -870,7 +870,11 @@ Checkout derives its catalog from the deployed payment routes:
   a card path; a stale `version` is answered Aborted and saving the stored
   set again is a no-op. Only which methods are enabled is stored; the order
   is always the fallback chain below. A partition admin manages only its own
-  partition; platform operators (internal role) may name any.
+  partition; platform operators (internal role) may name any. Operators call
+  with their root-partition claims and the target `partition_id` in the
+  request body, never via `X-Partition-Id`: Keto checks their role on the
+  root partition, and checkout reads the target's tenant from tenancy
+  (`TENANCY_SERVICE_URI` is required for this).
 - `CHECKOUT_PARTITION_METHODS` (retiring) restricts keys for partitions with
   nothing saved, with a warning naming the partition (once per process); with neither, the whole
   catalog is offered. Disjoint session/partition allowlists offer nothing,

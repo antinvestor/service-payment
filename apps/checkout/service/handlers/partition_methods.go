@@ -82,7 +82,10 @@ func (s *CheckoutServer) UpdatePartitionMethods(
 
 // methodsTarget is the partition a call acts on and, when the caller's
 // claims are for it, its tenant. A caller acts on its own partition; only
-// platform operators (internal role) may name another one.
+// platform operators (internal role) may name another one. Operators call
+// with their root-partition claims, where Keto holds their owner or admin
+// role, and put the target partition_id in the request body, never an
+// X-Partition-Id switch; the target's tenant is then read from tenancy.
 func (s *CheckoutServer) methodsTarget(ctx context.Context, requested string) (string, string, error) {
 	if s.methods == nil {
 		return "", "", connect.NewError(connect.CodeUnimplemented, "partition payment methods are not configured")

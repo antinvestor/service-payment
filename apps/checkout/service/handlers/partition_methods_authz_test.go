@@ -16,12 +16,14 @@ package handlers_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"buf.build/gen/go/antinvestor/audit/connectrpc/go/v2/audit/v1/auditv1connect"
 	auditv1 "buf.build/gen/go/antinvestor/audit/protocolbuffers/go/audit/v1"
+	tenancyv1 "buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go/tenancy/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/common/audit"
 	"github.com/pitabwire/frame/v3/frametests/definition"
@@ -35,6 +37,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
+	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/antinvestor/service-payments/apps/checkout/tests"
 )
 
@@ -68,6 +71,8 @@ func (a *auditRecorder) CreateAuditEntry(
 
 type authzEnv struct {
 	ctx      context.Context
+	repo     repository.PartitionMethodRepository
+	tenants  partitionDirectory
 	auth     security.Authorizer
 	server   *handlers.CheckoutServer
 	chain    []connect.ServerInterceptor
@@ -78,13 +83,14 @@ func (s *PartitionMethodsAuthzSuite) env(t *testing.T, dep *definition.Dependenc
 	ctx, svc, res := s.CreateService(t, dep)
 	auth := svc.SecurityManager().GetAuthorizer(ctx)
 	reg := pawapayFirstRegistry(t)
-	pm := business.NewPartitionMethods(res.PartitionMethodRepository, reg, nil)
+	tenants := partitionDirectory{}
+	pm := business.NewPartitionMethods(res.PartitionMethodRepository, reg, nil).WithPartitions(tenants)
 	biz := business.NewCheckoutBusiness(testConfig(), reg, newFakeSessionRepo(), newFakeLinkRepo(),
 		&fakePaymentClient{}, &fakeProfileClient{}, nil).WithPartitionMethods(pm)
 	recorder := &auditRecorder{}
 	chain := append(handlers.AuthzInterceptors(auth), audit.NewInterceptor("service_payment_checkout", recorder))
 	return authzEnv{
-		ctx: ctx, auth: auth, recorder: recorder, chain: chain,
+		ctx: ctx, auth: auth, recorder: recorder, chain: chain, repo: res.PartitionMethodRepository, tenants: tenants,
 		server: handlers.NewCheckoutServer(biz, testConfig()).WithPartitionMethods(pm),
 	}
 }
@@ -142,29 +148,27 @@ func token(ctx context.Context, tenantID, partitionID, profileID string, roles .
 }
 
 // TestAdminsAndOperators: a partition admin manages its own partition, not
-// another one; a platform operator switched into another partition
-// (X-Partition-Id) manages it through the service relation, and the audit
-// entry names the partition it changed.
+// another one. A platform operator calls with its root-partition token
+// (internal role) and names the partition in the request: Keto checks its
+// root role, the save lands on the named partition, and the audit entry
+// names it. A root owner without the internal role cannot name another
+// partition.
 func (s *PartitionMethodsAuthzSuite) TestAdminsAndOperators() {
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := s.env(t, dep)
 		tenantA, partA, adminA := util.IDString(), util.IDString(), util.IDString()
-		tenantB, partB, adminB := util.IDString(), util.IDString(), util.IDString()
-		rootTenant, rootPart, operator := util.IDString(), util.IDString(), util.IDString()
-		pathA, pathB := fmt.Sprintf("%s/%s", tenantA, partA), fmt.Sprintf("%s/%s", tenantB, partB)
+		tenantB, partB := util.IDString(), util.IDString()
+		rootTenant, rootPart, operator, rootOwner := util.IDString(), util.IDString(), util.IDString(), util.IDString()
+		pathA, rootPath := fmt.Sprintf("%s/%s", tenantA, partA), fmt.Sprintf("%s/%s", rootTenant, rootPart)
+		e.tenants[partB] = &tenancyv1.PartitionObject{Id: partB, TenantId: tenantB}
 
 		e.seed(t,
 			profileTuple("tenancy_access", pathA, "member", adminA),
 			profileTuple("service_checkout", pathA, "admin", adminA),
-			profileTuple("tenancy_access", pathB, "member", adminB),
-			profileTuple("service_checkout", pathB, "admin", adminB),
-			// The platform bridge: whoever has service access to the
-			// partition's data holds service_checkout#service there.
-			security.RelationTuple{
-				Object:   security.ObjectRef{Namespace: "service_checkout", ID: pathB},
-				Relation: "service",
-				Subject:  security.SubjectRef{Namespace: "tenancy_access", ID: pathB, Relation: "service"},
-			},
+			// Tenancy's access sync for the root partition's owners.
+			profileTuple("service_checkout", rootPath, "owner", operator),
+			profileTuple("tenancy_access", rootPath, "member", rootOwner),
+			profileTuple("service_checkout", rootPath, "owner", rootOwner),
 		)
 
 		admin := token(e.ctx, tenantA, partA, adminA, "admin")
@@ -181,13 +185,22 @@ func (s *PartitionMethodsAuthzSuite) TestAdminsAndOperators() {
 		require.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err),
 			"a token for a partition the admin is not in is refused by Keto: %v", err)
 
-		// The operator's token is for the root partition; the header switch
-		// moves its claims to partition B.
-		op := token(e.ctx, rootTenant, rootPart, operator, "admin", "internal")
-		op = security.EnrichTenancyClaims(op, tenantB, partB, "")
+		owner := token(e.ctx, rootTenant, rootPart, rootOwner, "owner")
+		err = e.update(owner, partB)
+		require.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err),
+			"a root owner without the internal role cannot name another partition: %v", err)
+
+		op := token(e.ctx, rootTenant, rootPart, operator, "owner", "internal")
 		recorded := len(e.recorder.entries)
 		require.NoError(t, e.get(op, partB), "operator reads partition B")
 		require.NoError(t, e.update(op, partB), "operator saves partition B")
+
+		stored, err := e.repo.GetByPartition(e.ctx, partB)
+		require.NoError(t, err, "the save landed on the named partition")
+		assert.Equal(t, []string{"card"}, []string(stored.EnabledMethods))
+		assert.Equal(t, tenantB, stored.TenantID, "under the partition's own tenant")
+		_, err = e.repo.GetByPartition(e.ctx, rootPart)
+		require.Error(t, err, "nothing is saved on the operator's own partition")
 
 		require.Len(t, e.recorder.entries, recorded+1, "the save is audited")
 		entry := e.recorder.entries[len(e.recorder.entries)-1]
@@ -198,4 +211,13 @@ func (s *PartitionMethodsAuthzSuite) TestAdminsAndOperators() {
 		assert.Equal(t, true, details["platform_operator"])
 		assert.Equal(t, rootPart, details["operator_partition_id"])
 	})
+}
+
+type partitionDirectory map[string]*tenancyv1.PartitionObject
+
+func (d partitionDirectory) GetPartition(_ context.Context, id string) (*tenancyv1.PartitionObject, error) {
+	if p, ok := d[id]; ok {
+		return p, nil
+	}
+	return nil, errors.New("partition not found")
 }

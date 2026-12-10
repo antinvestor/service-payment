@@ -195,6 +195,24 @@ try {
     await page.context().close();
   });
 
+  await check('every rail failed: the page says so, leads with card and keeps the methods to retry', async () => {
+    const page = await newPage();
+    await page.goto(base + '/c/pv-all-failed');
+    assert.match(await page.textContent('#pay-error'), /None of these methods could take this payment/);
+    assert.match(await page.textContent('#pay-error'), /Pay by card below/);
+    const order = await page.evaluate(() => {
+      const paths = document.getElementById('payment-paths');
+      const methods = document.getElementById('method-chips');
+      return Boolean(paths && methods && (paths.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+    assert.equal(order, true, 'the card path comes before the methods');
+    assert.match(await page.getAttribute('#payment-paths a.payment-path', 'href'), /currency=USD/);
+    assert.deepEqual(await page.$$eval('input[name=method]', (els) => els.map((e) => e.value)), ['mpesa', 'card']);
+    assert.equal(await page.isEnabled('#pay-btn'), true, 'the payer may try a method again');
+    assert.deepEqual(page.errors, []);
+    await page.context().close();
+  });
+
   await check('reload resumes the prompt where it was', async () => {
     const page = await newPage();
     await page.goto(base + '/c/pv-waiting?reset');
@@ -317,6 +335,7 @@ try {
     ['otp', '/c/pv-otp'],
     ['bank-transfer', '/c/pv-bank'],
     ['provider-unavailable', '/c/pv-unavailable'],
+    ['all-failed', '/c/pv-all-failed'],
     ['failed', '/c/pv-failed'],
     ['success', '/c/pv-done'],
     ['expired', '/c/pv-expired'],

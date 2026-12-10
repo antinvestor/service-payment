@@ -1256,6 +1256,8 @@ func (b *CheckoutBusiness) Pay(
 	recordPromptID(session, promptID)
 	session.Metadata[metaPromptSentAt] = now.UTC().Format(time.RFC3339Nano)
 	delete(session.Metadata, MetaFailureCode)
+	// Nor is an earlier prompt's amount mismatch this prompt's failure.
+	delete(session.Metadata, metaAmountMismatchPrompt)
 	// The previous prompt's provider checkout is not this prompt's.
 	delete(session.Metadata, "_client_secret")
 	delete(session.Metadata, "_client_options")
@@ -1811,7 +1813,8 @@ func (b *CheckoutBusiness) RefreshStatus(
 	}
 	if currentMismatch {
 		session.Metadata = ensureMetadata(session.Metadata)
-		session.Metadata["_amount_mismatch_prompt"] = session.PromptID
+		session.Metadata[metaAmountMismatchPrompt] = session.PromptID
+		noteAttemptFailure(session)
 		return b.failSession(ctx, session)
 	}
 	if current == nil {
@@ -1822,6 +1825,7 @@ func (b *CheckoutBusiness) RefreshStatus(
 			session.Metadata = ensureMetadata(session.Metadata)
 			session.Metadata[MetaFailureCode] = code
 		}
+		noteAttemptFailure(session)
 		return b.failSession(ctx, session)
 	}
 	// Capture provider next steps (3DS URL, PIN/OTP, charge/token ids) while processing.
@@ -1985,6 +1989,10 @@ const (
 // MetaFailureCode is the session metadata key holding the failure_code of
 // the current prompt when it failed.
 const MetaFailureCode = "_failure_code"
+
+// metaAmountMismatchPrompt names the current prompt when its provider
+// reported success for another amount or currency.
+const metaAmountMismatchPrompt = "_amount_mismatch_prompt"
 
 // MetaPaidMethodType and MetaPaidContactID record the latest attempt's
 // instrument class and payer phone contact id (CheckoutSession

@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -496,7 +497,7 @@ func (s *WebServer) buildMethods(
 	}
 	filter.ClueMethod = clueKey
 	filter.GuestMethod = guestMethod
-	filter.Avoid = business.UnavailableMethod(session)
+	filter.Avoid = business.FailedRails(session)
 
 	resolved := s.registry.Resolve(filter)
 	if len(resolved.Available) == 0 {
@@ -518,10 +519,16 @@ func (s *WebServer) buildMethods(
 
 // paymentPaths are the links off the page to pay another way (see
 // business.PaymentPaths), labelled in the page language when the product
-// gave no label.
+// gave no label. A method whose rail could not take this payment does not
+// count as a way to pay by its instrument: a card rail that failed so
+// still leaves the product's card alternative on the page.
 func (s *WebServer) paymentPaths(session *models.CheckoutSession, offered []MethodChoice, lang string) []PathChoice {
+	failed := business.FailedRails(session)
 	methods := make([]business.Method, 0, len(offered))
 	for _, c := range offered {
+		if slices.ContainsFunc(failed, func(k string) bool { return strings.EqualFold(k, c.Key) }) {
+			continue
+		}
 		if m, ok := s.registry.Get(c.Key); ok {
 			methods = append(methods, m)
 		}
@@ -631,6 +638,7 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
 	data.PaymentPaths = s.paymentPaths(session, data.Methods, lang)
+	data.AllMethodsFailed = allMethodsFailed(session, data.Methods)
 
 	// Card form when selected method is embedded card and encryption is configured.
 	selectedEmbed := false
@@ -815,6 +823,9 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		data := s.pageDataFor(session, r)
 		data.Prompt = s.promptPageFor(r, session)
 		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session, data.Prompt != nil)
+		if data.AllMethodsFailed {
+			data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.PaymentPaths)
+		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
@@ -862,6 +873,31 @@ func (s *WebServer) renderGone(
 	data.GoneTitle = T(data.Lang, titleKey)
 	data.GoneHint = T(data.Lang, hintKey)
 	s.renderPage(w, r, code, "gone", data)
+}
+
+// allMethodsFailed reports a page whose every method's rail could not take
+// this payment: no untried method is left to lead.
+func allMethodsFailed(session *models.CheckoutSession, offered []MethodChoice) bool {
+	failed := business.FailedRails(session)
+	if len(offered) == 0 || len(failed) == 0 {
+		return false
+	}
+	for _, c := range offered {
+		if !slices.ContainsFunc(failed, func(k string) bool { return strings.EqualFold(k, c.Key) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// allFailedCopy explains that none of the session's methods could take the
+// payment: the payer may try one again or, where the page has one, pay by
+// card.
+func allFailedCopy(lang string, paths []PathChoice) (string, string) {
+	if slices.ContainsFunc(paths, func(p PathChoice) bool { return p.Card }) {
+		return T(lang, "all_failed_title"), T(lang, "all_failed_card")
+	}
+	return T(lang, "all_failed_title"), T(lang, "all_failed_retry")
 }
 
 // failureCopy returns the title and the explanation for a failed session,

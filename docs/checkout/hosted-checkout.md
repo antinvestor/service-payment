@@ -189,7 +189,8 @@ for provider field libraries that style the elements they inject, and
   values, return-origin allow-list, theme contrast, amount formatting, CSP.
 - `make checkout-browser-test` — Chromium against the real handlers over a
   scripted payment service (`TestBrowserPreview`): double tap sends one
-  payment, polling to success, provider-unavailable, lost connection,
+  payment, polling to success, provider-unavailable, every rail failed
+  (card path first, methods kept to retry), lost connection,
   resume after reload, reduced motion; approve on your phone (help after
   20 s announced once, countdown to confirming, expired prompt sent again to
   success, declined with the ways forward, countdown resumed after reload,
@@ -201,3 +202,5 @@ for provider field libraries that style the elements they inject, and
 ![Approve on your phone](screenshots/approve-help-phone-light.png)
 
 ![Pay](screenshots/pay-phone-light.png)
+
+![Every rail failed](screenshots/all-failed-phone-light.png)

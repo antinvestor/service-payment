@@ -110,6 +110,8 @@
         {{- end}}
         {{- end}}
 
+        {{- if .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
+
         {{- if .Methods}}
         <fieldset class="methods" id="method-chips">
           <legend class="field-label">{{t .Lang "choose_method"}}</legend>
@@ -129,14 +131,7 @@
         </fieldset>
         {{- end}}
 
-        {{- if .PaymentPaths}}
-        <div class="payment-paths" id="payment-paths">
-          <p class="field-label">{{t .Lang "other_ways"}}</p>
-          {{- range .PaymentPaths}}
-          <a class="btn btn-quiet payment-path" href="{{.URL}}" rel="noopener">{{if .Card}}{{template "icon_card_sm"}}{{else}}{{template "icon_phone_sm"}}{{end}}<span>{{.Label}}</span></a>
-          {{- end}}
-        </div>
-        {{- end}}
+        {{- if not .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
 
         {{- if not .RequireProfileContacts}}
         {{- if not .PayerName}}
@@ -223,4 +218,15 @@
         </details>
         {{- end}}
       </section>
+{{end}}
+
+{{define "payment_paths"}}
+        {{- if .PaymentPaths}}
+        <div class="payment-paths{{if .AllMethodsFailed}} payment-paths-lead{{end}}" id="payment-paths">
+          <p class="field-label">{{t .Lang "other_ways"}}</p>
+          {{- range .PaymentPaths}}
+          <a class="btn btn-quiet payment-path" href="{{.URL}}" rel="noopener">{{if .Card}}{{template "icon_card_sm"}}{{else}}{{template "icon_phone_sm"}}{{end}}<span>{{.Label}}</span></a>
+          {{- end}}
+        </div>
+        {{- end}}
 {{end}}

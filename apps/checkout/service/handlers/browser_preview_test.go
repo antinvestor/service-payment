@@ -317,6 +317,19 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 			business.MetaFailureCode: business.FailureCodeProviderUnavailable,
 		}
 	}
+	// pawaPay-style chain: M-PESA could not take the payment, then the card
+	// rail could not either; the product's USD card is the way left.
+	seeds["pv-all-failed"] = func() {
+		s := base("pv-all-failed", models.SessionStatusFailed)
+		s.Attempts = 2
+		s.Metadata = map[string]any{
+			"_method": "card", business.MetaFailureCode: "CHANNEL_UNAVAILABLE",
+			business.MetaFailedRails: []any{"mpesa", "card"},
+		}
+		s.Alternatives = map[string]any{"items": []any{map[string]any{
+			"method_type": "card", "label": "Pay by card in USD (US$11.60)", "url": "https://stawi.org/billing/pay?currency=USD",
+		}}}
+	}
 	seeds["pv-done"] = func() { base("pv-done", models.SessionStatusCompleted).ReturnURL = "" }
 	seeds["pv-expired"] = func() { base("pv-expired", models.SessionStatusExpired) }
 	return seeds

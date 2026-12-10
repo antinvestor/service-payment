@@ -1042,7 +1042,16 @@ its usual return page.
 operator has no channel or is closed (`unsupported_network`,
 `network_closed`, `market_not_allowed`, an amount outside the operator's
 limits), the failure screen offers no resend to the same rail, lists it
-last and preselects the next method.
+last and preselects the next method. The session remembers every rail that
+failed this way (metadata `_failed_rails`, in the order they failed): all of
+them rank below the methods not yet tried, so when pawaPay and then Fincra
+cannot take the payment, card leads and pawaPay is not preselected again. A
+failed card rail does not count as the session's card path, so the product's
+card alternative (or the hand-back) stays on the page. Any other failure on a
+rail (a wrong PIN, a prompt not approved, a timeout, not enough balance)
+keeps it offered first, and takes it off the list if it was on it. When every
+method on the page has failed, the page says none of them could take the
+payment, leads with the card path and keeps the methods to try again.
 
 `TestLocalityCheckout_*ThroughPawapay` and `TestPawapay*` in
 `apps/default/service/ledgerposting` run it end to end (checkout, payment

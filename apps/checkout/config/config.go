@@ -66,6 +66,8 @@ type CheckoutConfig struct {
 	// Format: {"partition-uuid":["mpesa","card"],"*":["card"]}
 	// "*" is the default when the session partition has no explicit entry.
 	// Empty = no partition-level filtering (only currency/locality/session).
+	// Retiring: a set saved with UpdatePartitionMethods wins; this applies
+	// only to partitions with nothing saved, with a warning.
 	PartitionMethodsJSON string `env:"CHECKOUT_PARTITION_METHODS"`
 
 	// CardEncryptionKey is the base64 AES-256 key of a card provider that
@@ -81,6 +83,17 @@ type CheckoutConfig struct {
 	// partition_view on the partitions it serves.
 	TenancyServiceURI                   string `env:"TENANCY_SERVICE_URI"`
 	TenancyServiceWorkloadAPITargetPath string `env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/identity/sa/service-tenancy"`
+	// PartitionMethodsCacheSeconds is how long a partition's resolved payment
+	// methods are reused by the page. A save is seen at once on the process
+	// that took it and within this time on the others.
+	PartitionMethodsCacheSeconds int `env:"CHECKOUT_PARTITION_METHODS_CACHE_SECONDS" envDefault:"30"`
+
+	// AuditServiceURI is the audit service that records who changed what
+	// (UpdatePartitionMethods and other writes by people). Empty = entries
+	// are only logged.
+	AuditServiceURI                   string `env:"AUDIT_SERVICE_URI"`
+	AuditServiceWorkloadAPITargetPath string `env:"AUDIT_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/audit/sa/service-audit"`
+
 	// PresentationCacheSeconds is how long a partition's presentation is
 	// cached before tenancy is asked again.
 	PresentationCacheSeconds int `env:"CHECKOUT_PRESENTATION_CACHE_SECONDS" envDefault:"300"`

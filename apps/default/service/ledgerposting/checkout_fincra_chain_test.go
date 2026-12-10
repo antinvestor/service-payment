@@ -389,7 +389,7 @@ func (s *postingSuite) TestLocalityCheckout_KESMobileMoneyThroughFincra() {
 			sess := s.openSession(env, "1300", "KES", []string{"mobile_money"})
 
 			// Checkout offers only Fincra mobile money for a KES session.
-			res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(sess, ""))
+			res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(s.T().Context(), sess, ""))
 			s.Require().Len(res.Available, 1)
 			s.Equal("mobile_money", res.Selected.Key)
 			s.Equal("fincra", res.Selected.Route)
@@ -482,7 +482,7 @@ func (s *postingSuite) TestLocalityCheckout_USDCardThroughFincraHostedCheckout()
 	env := s.startChain(fincraClient.CollectionModeDirect)
 	sess := s.openSession(env, "10", "USD", []string{"card"})
 
-	res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(sess, ""))
+	res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(s.T().Context(), sess, ""))
 	s.Require().Len(res.Available, 1)
 	s.Equal("card", res.Selected.Key)
 

@@ -16,10 +16,13 @@ package tests
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"testing"
 
 	aconfig "github.com/antinvestor/service-payments/apps/checkout/config"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/antinvestor/service-payments/apps/checkout/tests/testketo"
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
 
 	// Register PostgreSQL driver for database connections.
@@ -41,8 +44,9 @@ const (
 
 // ServiceResources holds the shared service dependencies for the test suite.
 type ServiceResources struct {
-	SessionRepository repository.SessionRepository
-	LinkRepository    repository.LinkRepository
+	SessionRepository         repository.SessionRepository
+	LinkRepository            repository.LinkRepository
+	PartitionMethodRepository repository.PartitionMethodRepository
 }
 
 // BaseTestSuite is the frametests-backed suite for checkout repository tests.
@@ -50,6 +54,12 @@ type BaseTestSuite struct {
 	frametests.FrameBaseTestSuite
 	ctx       context.Context
 	resources *ServiceResources
+
+	// WithKeto starts Keto with the shipped checkout OPL and points the
+	// service's authorizer at it. Set it before the suite runs.
+	WithKeto     bool
+	ketoReadURI  string
+	ketoWriteURI string
 }
 
 // ServiceResources returns cached service dependencies, creating them once.
@@ -67,9 +77,37 @@ func initResources(_ context.Context) []definition.TestResource {
 	return []definition.TestResource{pg}
 }
 
+func initResourcesWithKeto(ctx context.Context) []definition.TestResource {
+	pg := initResources(ctx)[0]
+	keto := testketo.NewWithOpts(definition.WithDependancies(pg))
+	return []definition.TestResource{pg, keto}
+}
+
 func (bs *BaseTestSuite) SetupSuite() {
 	bs.InitResourceFunc = initResources
+	if bs.WithKeto {
+		bs.InitResourceFunc = initResourcesWithKeto
+	}
 	bs.FrameBaseTestSuite.SetupSuite()
+	if !bs.WithKeto {
+		return
+	}
+
+	ctx := bs.T().Context()
+	var ketoDep definition.DependancyConn
+	for _, res := range bs.Resources() {
+		if res.Name() == testketo.ImageName {
+			ketoDep = res
+			break
+		}
+	}
+	bs.Require().NotNil(ketoDep, "keto dependency should be available")
+	writeURL, err := url.Parse(string(ketoDep.GetDS(ctx)))
+	bs.Require().NoError(err)
+	bs.ketoWriteURI = writeURL.Host
+	readPort, err := ketoDep.PortMapping(ctx, "4466/tcp")
+	bs.Require().NoError(err)
+	bs.ketoReadURI = fmt.Sprintf("%s:%s", writeURL.Hostname(), readPort)
 }
 
 func (bs *BaseTestSuite) CreateService(
@@ -104,6 +142,10 @@ func (bs *BaseTestSuite) CreateService(
 
 	cfg.DatabasePrimaryURL = []string{testDS.String()}
 	cfg.DatabaseReplicaURL = []string{testDS.String()}
+	if bs.WithKeto {
+		cfg.AuthorizationServiceReadURI = bs.ketoReadURI
+		cfg.AuthorizationServiceWriteURI = bs.ketoWriteURI
+	}
 
 	// Drop application queries to an unprivileged role so Postgres RLS
 	// is actually enforced (the testcontainer user is a superuser which
@@ -128,8 +170,9 @@ func (bs *BaseTestSuite) CreateService(
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
 	resources := &ServiceResources{
-		SessionRepository: sessionRepo,
-		LinkRepository:    linkRepo,
+		SessionRepository:         sessionRepo,
+		LinkRepository:            linkRepo,
+		PartitionMethodRepository: repository.NewPartitionMethodRepository(ctx, dbPool, workMan),
 	}
 
 	err = repository.Migrate(ctx, dbManager, "../../migrations/0001")

@@ -87,7 +87,7 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 				require.NotNil(t, sess)
 				assert.Equal(t, tc.currency, sess.Currency)
 				assert.Equal(t, []any{tc.method}, sess.Methods["keys"])
-				offered := ch.biz.Registry().Resolve(ch.biz.MethodFilterFor(sess, ""))
+				offered := ch.biz.Registry().Resolve(ch.biz.MethodFilterFor(t.Context(), sess, ""))
 				require.Len(t, offered.Available, 1, "only the asked-for Fincra method is offered")
 				assert.Equal(t, tc.method, offered.Selected.Key)
 

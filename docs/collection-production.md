@@ -919,8 +919,26 @@ Checkout derives its catalog from the deployed payment routes:
   flow (push / redirect), whole-amount rule, subscription support.
 - `CHECKOUT_METHODS` optionally overrides or extends entries by key
   (unset fields inherit from the descriptor).
-- `CHECKOUT_PARTITION_METHODS` restricts keys per partition; disjoint
-  session/partition allowlists offer nothing.
+- A partition's enabled methods are saved with
+  `CheckoutService.UpdatePartitionMethods` (read with `GetPartitionMethods`;
+  permissions `checkout_methods_manage` for owner, admin and service,
+  `checkout_methods_view` for owner, admin, operator and service). Every key must be
+  in the catalog and the set must include a card method, so every payer has
+  a card path; a stale `version` is answered Aborted and saving the stored
+  set again is a no-op. Only which methods are enabled is stored; the order
+  is always the fallback chain below. A partition admin manages only its own
+  partition; platform operators (internal role) may name any. Operators call
+  with their root-partition claims and the target `partition_id` in the
+  request body, never via `X-Partition-Id`: Keto checks their role on the
+  root partition, and checkout reads the target's tenant from tenancy
+  (`TENANCY_SERVICE_URI` is required for this).
+- `CHECKOUT_PARTITION_METHODS` (retiring) restricts keys for partitions with
+  nothing saved, with a warning naming the partition (once per process); with neither, the whole
+  catalog is offered. Disjoint session/partition allowlists offer nothing,
+  and the page still shows the card alternative or hand-back. A partition's
+  resolution is cached for `CHECKOUT_PARTITION_METHODS_CACHE_SECONDS`
+  (default 30): a save is seen at once on the process that took it and
+  within that time on the others.
 - Every route in `CHECKOUT_ROUTES` needs a prompt queue in the payment
   service's `INITIATE_PROMPT_ROUTE_URIS`; the payment service refuses a
   prompt on a route it has no queue for (FailedPrecondition) instead of

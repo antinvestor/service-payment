@@ -22,6 +22,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/tests"
 	_ "github.com/lib/pq"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -263,5 +264,49 @@ func (rs *RepositorySuite) TestSessionBoundsAndProgressRoundTrip() {
 		schedule, ok := fetched.Progress["schedule"].([]any)
 		require.True(t, ok)
 		require.Len(t, schedule, 1)
+	})
+}
+
+// TestPartitionMethods_StoreAndCompareAndSet: one live setting per
+// partition; updates are a compare-and-set on the version.
+func (rs *RepositorySuite) TestPartitionMethods_StoreAndCompareAndSet() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PartitionMethodRepository
+		partition := util.IDString()
+
+		_, err := repo.GetByPartition(ctx, partition)
+		require.True(t, data.ErrorIsNoRows(err), "nothing saved yet: %v", err)
+
+		setting := &models.PartitionMethodSetting{EnabledMethods: models.StringList{"mobile_money", "card"}}
+		setting.TenantID, setting.PartitionID = "tenant-a", partition
+		require.NoError(t, repo.Create(ctx, setting))
+
+		got, err := repo.GetByPartition(ctx, partition)
+		require.NoError(t, err)
+		assert.Equal(t, models.StringList{"mobile_money", "card"}, got.EnabledMethods)
+		assert.Equal(t, uint(1), got.Version)
+
+		dup := &models.PartitionMethodSetting{EnabledMethods: models.StringList{"card"}}
+		dup.TenantID, dup.PartitionID = "tenant-a", partition
+		err = repo.Create(ctx, dup)
+		require.True(t, data.ErrorIsDuplicateKey(err), "a second live row for the partition is refused: %v", err)
+
+		ok, err := repo.UpdateEnabled(ctx, got.ID, got.Version, []string{"card"})
+		require.NoError(t, err)
+		require.True(t, ok)
+		ok, err = repo.UpdateEnabled(ctx, got.ID, got.Version, []string{"mobile_money", "card"})
+		require.NoError(t, err)
+		assert.False(t, ok, "a stale version changes nothing")
+
+		got, err = repo.GetByPartition(ctx, partition)
+		require.NoError(t, err)
+		assert.Equal(t, models.StringList{"card"}, got.EnabledMethods)
+		assert.Equal(t, uint(2), got.Version)
+
+		require.NoError(t, repo.Delete(ctx, got.ID))
+		again := &models.PartitionMethodSetting{EnabledMethods: models.StringList{"card"}}
+		again.TenantID, again.PartitionID = "tenant-a", partition
+		require.NoError(t, repo.Create(ctx, again), "a deleted setting does not block a new one")
 	})
 }

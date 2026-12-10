@@ -61,3 +61,14 @@ type LinkRepository interface {
 	datastore.BaseRepository[*models.CheckoutLink]
 	GetByRef(ctx context.Context, ref string) (*models.CheckoutLink, error)
 }
+
+// PartitionMethodRepository stores each partition's enabled payment methods.
+type PartitionMethodRepository interface {
+	datastore.BaseRepository[*models.PartitionMethodSetting]
+	// GetByPartition returns the partition's live setting, or a not-found
+	// error when none is saved.
+	GetByPartition(ctx context.Context, partitionID string) (*models.PartitionMethodSetting, error)
+	// UpdateEnabled replaces the setting's methods only while it still has
+	// the version the caller read; it reports whether it did.
+	UpdateEnabled(ctx context.Context, id string, version uint, methods []string) (bool, error)
+}

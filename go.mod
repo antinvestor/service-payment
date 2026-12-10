@@ -5,6 +5,8 @@ go 1.26.0
 toolchain go1.26.9
 
 require (
+	buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.0.0-20260929093104-d5d34f953660.1
+	buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20260929093104-d5d34f953660.2
 	buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.0.2-20261204102058-8b697b73b447.1
 	buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261204102058-8b697b73b447.2
 	buf.build/gen/go/antinvestor/common/protocolbuffers/go v1.36.12-20260509050709-3f270876dbf3.2
@@ -24,6 +26,7 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	connectrpc.com/connect v1.21.1
 	connectrpc.com/connect/v2 v2.1.0
+	github.com/antinvestor/common/audit v0.1.1
 	github.com/antinvestor/common/notification v0.2.1
 	github.com/antinvestor/common/v3 v3.0.2
 	github.com/cockroachdb/apd/v3 v3.2.3

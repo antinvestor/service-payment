@@ -1,3 +1,7 @@
+buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.0.0-20260929093104-d5d34f953660.1 h1:ZugQQFB580OjOpX95qYVwLgVJ4BUXmEOH7ZQE5jAa6s=
+buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.0.0-20260929093104-d5d34f953660.1/go.mod h1:7iK0v6OMDPhQKcbt0IIpcqkmHoM+WVJSXjHaSrtK6j0=
+buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20260929093104-d5d34f953660.2 h1:ZY9Oh1IzKhBQupcljNZSBQ0KzZBtwz4kLnYbvsnvE7s=
+buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20260929093104-d5d34f953660.2/go.mod h1:2M48o5NSbpBfSLoYKEq1ClTK5BNYBI294fRWfPGq7vI=
 buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.0.2-20261204102058-8b697b73b447.1 h1:IFuS3P7qbkgBbe+wBCTHgr0K02n13M/4K68wjlb07zo=
 buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.0.2-20261204102058-8b697b73b447.1/go.mod h1:/obKNq7rbeQ+g/loapte6l1z2fnhuin2Y+Ul8zn/jDo=
 buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261204102058-8b697b73b447.2 h1:FWFBl0rN+jqkAjPP5IMikyi29YrAJeNlwBIkkuOyDJY=
@@ -72,6 +76,8 @@ github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
+github.com/antinvestor/common/audit v0.1.1 h1:Elh32TrKBgtKpDduVWkguIq3/FWaEshzqRpoKwxtkP8=
+github.com/antinvestor/common/audit v0.1.1/go.mod h1:RG8WXL20+VGP7MS+igf2zx3tovlY6IR0T952HKjm2wU=
 github.com/antinvestor/common/notification v0.2.1 h1:NIRWNGB39Qj3pwobdwseqf1OvleXqw7Vk7EwUpq54c4=
 github.com/antinvestor/common/notification v0.2.1/go.mod h1:s+ka2NnRfJ6+X6ZgOyWfho+aZf57sEkDwIP99y7D6Rw=
 github.com/antinvestor/common/v3 v3.0.2 h1:8iUxgjReK+oyx7NFC8wJRAPzyO0tDwJVF0Azd17yy54=

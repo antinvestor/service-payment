@@ -49,8 +49,8 @@ func TestPay_PartitionAllowlistEnforced(t *testing.T) {
 	_, err := b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "mpesa", PhoneNumber: "254700000001"})
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 	assert.Nil(t, payCli.lastPrompt, "no prompt may be sent for a partition-excluded method")
-	assert.Equal(t, []string{"mtn_momo"}, b.PartitionAllowlist("part-a"))
-	assert.Nil(t, b.PartitionAllowlist("other"))
+	assert.Equal(t, []string{"mtn_momo"}, b.PartitionAllowlist(context.Background(), "part-a"))
+	assert.Nil(t, b.PartitionAllowlist(context.Background(), "other"))
 }
 
 // The prompt carries provider-portable extras: product reference, cancel

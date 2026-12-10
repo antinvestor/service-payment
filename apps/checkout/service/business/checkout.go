@@ -250,9 +250,9 @@ type CheckoutBusiness struct {
 	now         func() time.Time
 	cluesSync   bool               // true in tests only: makes writeClues run synchronously
 	workMan     workerpool.Manager // nil in tests → falls back to synchronous execution
-	// partitions restricts methods per partition; the same allowlist the
-	// pay page applies, so Pay refuses what the page would not show.
-	partitions PartitionAllowlists
+	// partitionMethods restricts methods per partition; the same allowlist
+	// the pay page applies, so Pay refuses what the page would not show.
+	partitionMethods PartitionMethodSource
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.
@@ -281,10 +281,16 @@ func NewCheckoutBusiness(
 }
 
 // WithPartitionAllowlists returns a copy of b that enforces per-partition
-// method allowlists (CHECKOUT_PARTITION_METHODS) when a payment is submitted.
+// method allowlists from CHECKOUT_PARTITION_METHODS alone.
 func (b *CheckoutBusiness) WithPartitionAllowlists(p PartitionAllowlists) *CheckoutBusiness {
+	return b.WithPartitionMethods(p)
+}
+
+// WithPartitionMethods returns a copy of b whose sessions offer only the
+// methods src allows for their partition.
+func (b *CheckoutBusiness) WithPartitionMethods(src PartitionMethodSource) *CheckoutBusiness {
 	cp := *b
-	cp.partitions = p
+	cp.partitionMethods = src
 	return &cp
 }
 
@@ -293,9 +299,12 @@ func (b *CheckoutBusiness) Registry() *MethodRegistry {
 	return b.registry
 }
 
-// PartitionAllowlist returns the configured allowlist for a partition (nil = none).
-func (b *CheckoutBusiness) PartitionAllowlist(partitionID string) []string {
-	return b.partitions.ForPartition(partitionID)
+// PartitionAllowlist returns the method keys a partition allows (nil = none).
+func (b *CheckoutBusiness) PartitionAllowlist(ctx context.Context, partitionID string) []string {
+	if b.partitionMethods == nil {
+		return nil
+	}
+	return b.partitionMethods.Allowlist(ctx, partitionID)
 }
 
 // Now is the business clock (the pages compare plan dates against it).
@@ -506,7 +515,9 @@ func PrefillPhones(prefill map[string]any) []string {
 
 // MethodFilterFor builds the resolution context for a session: what the pay
 // page shows and what Pay accepts share this one definition.
-func (b *CheckoutBusiness) MethodFilterFor(session *models.CheckoutSession, extraPhone string) MethodFilter {
+func (b *CheckoutBusiness) MethodFilterFor(
+	ctx context.Context, session *models.CheckoutSession, extraPhone string,
+) MethodFilter {
 	// Variable sessions carry no amount until Pay sets it; "" is unrestricted.
 	amount := session.Amount
 	country := ""
@@ -520,7 +531,7 @@ func (b *CheckoutBusiness) MethodFilterFor(session *models.CheckoutSession, extr
 		Phones:             PrefillPhones(session.Prefill),
 		Country:            country,
 		SessionRestriction: SessionRestrictionKeys(session.Methods),
-		PartitionAllowlist: b.partitions.ForPartition(session.PartitionID),
+		PartitionAllowlist: b.PartitionAllowlist(ctx, session.PartitionID),
 		HasProductID:       SessionProductID(session) != "",
 	}
 }
@@ -1099,7 +1110,7 @@ func (b *CheckoutBusiness) Pay(
 
 	// Method validation: the same resolution the page used (partition
 	// allowlist, session restriction, currency, amount, locality, product).
-	method, methodErr := b.resolveMethod(session, in)
+	method, methodErr := b.resolveMethod(ctx, session, in)
 	if methodErr != nil {
 		b.obs.RecordPayFailure(ctx, "unknown_method")
 		err = methodErr
@@ -1308,10 +1319,11 @@ func (b *CheckoutBusiness) Pay(
 // resolveMethod validates the submitted method against the session's
 // resolution so a crafted POST cannot pick a rail the page never offered.
 func (b *CheckoutBusiness) resolveMethod(
+	ctx context.Context,
 	session *models.CheckoutSession,
 	in PayInput,
 ) (Method, error) {
-	return b.registry.MethodForPay(b.MethodFilterFor(session, in.PhoneNumber), in.MethodKey)
+	return b.registry.MethodForPay(b.MethodFilterFor(ctx, session, in.PhoneNumber), in.MethodKey)
 }
 
 // sendPrompt builds the prompt request, calls the payment service, and returns the promptID.

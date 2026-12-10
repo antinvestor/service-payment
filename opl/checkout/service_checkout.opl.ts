@@ -36,6 +36,8 @@ class service_checkout implements Namespace {
     granted_checkout_session_view: (profile_user | service_checkout)[]
     granted_checkout_link_create: (profile_user | service_checkout)[]
     granted_checkout_session_cancel: (profile_user | service_checkout)[]
+    granted_checkout_methods_view: (profile_user | service_checkout)[]
+    granted_checkout_methods_manage: (profile_user | service_checkout)[]
   }
 
   permits = {
@@ -68,5 +70,18 @@ class service_checkout implements Namespace {
       this.related.owner.includes(ctx.subject) ||
       this.related.service.includes(ctx.subject) ||
       this.related.granted_checkout_session_cancel.includes(ctx.subject),
+
+    checkout_methods_view: (ctx: Context): boolean =>
+      this.related.admin.includes(ctx.subject) ||
+      this.related.operator.includes(ctx.subject) ||
+      this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
+      this.related.granted_checkout_methods_view.includes(ctx.subject),
+
+    checkout_methods_manage: (ctx: Context): boolean =>
+      this.related.admin.includes(ctx.subject) ||
+      this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
+      this.related.granted_checkout_methods_manage.includes(ctx.subject),
   }
 }

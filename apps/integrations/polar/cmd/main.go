@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/polar/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/polar/service/queue"
 	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/util"
@@ -112,11 +113,16 @@ func setupSettingsClient(
 	ctx context.Context,
 	cfg aconfig.PolarConfig,
 ) (settingsv1connect.SettingsServiceClient, error) {
-	return connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.SettingsServiceURI,
 		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceSettings,
 	}, settingsv1connect.NewSettingsServiceClient)
+	if err != nil {
+		return nil, err
+	}
+	// Credentials are secret settings: read them through ResolveSecret.
+	return settingsclient.ResolvingSecrets(cli), nil
 }
 
 // setupBillingClient dials billing's collection API for subscription mirrors.

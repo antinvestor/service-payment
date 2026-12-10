@@ -645,7 +645,11 @@
         if (radio.checked) anyChecked = true;
       }
     });
-    if (!anyChecked && firstVisible) firstVisible.checked = true;
+    // Once every method failed to take the payment, the payer picks the
+    // one to try again: none is chosen for them.
+    var chipSet = $('method-chips');
+    var noPreselect = chipSet && chipSet.getAttribute('data-no-preselect') === '1';
+    if (!anyChecked && firstVisible && !noPreselect) firstVisible.checked = true;
     syncMethodUI();
   }
 

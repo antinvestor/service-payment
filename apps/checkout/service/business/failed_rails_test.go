@@ -16,10 +16,12 @@ package business_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -256,6 +258,84 @@ func TestFailedRails(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, business.FailedRails(tt.session))
+		})
+	}
+}
+
+// TestRailRefusedAtSend_JoinsFailedRails: the payment service will not
+// send a prompt on pawaPay (no integration serves the route). The attempt
+// counts, pawaPay is kept on the stored session's failed rails and the
+// next method leads; when card is refused too after Fincra failed, every
+// method has failed and none is preselected.
+func (s *FailedRailsSuite) TestRailRefusedAtSend_JoinsFailedRails() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		ref := e.newSession(t)
+		e.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition,
+			"no payment integration serves this route: pawapay")
+
+		_, err := e.biz.Pay(e.ctx, ref, business.PayInput{MethodKey: "mobile_money", PhoneNumber: ghanaNumber})
+
+		require.ErrorIs(t, err, business.ErrRailUnavailable)
+		stored, err := e.repo.GetByRef(e.ctx, ref)
+		require.NoError(t, err)
+		assert.Equal(t, 1, stored.Attempts, "the refused attempt counts")
+		assert.Equal(t, models.SessionStatusPending, stored.Status, "no prompt was sent")
+		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
+		keys, selected := e.resolve(stored)
+		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_fincra", selected, "the next method leads")
+
+		e.payCli.promptErr = nil
+		stored = e.attemptFails(t, ref, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra"}, business.FailedRails(stored),
+			"a rail refused at send stays failed after the next one fails")
+
+		stored.LastAttemptAt = nil // past the cooldown
+		_, err = e.repo.Update(e.ctx, stored)
+		require.NoError(t, err)
+		e.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition,
+			"no payment integration serves this route: fincra")
+		_, err = e.biz.Pay(e.ctx, ref, business.PayInput{MethodKey: "card", PhoneNumber: ghanaNumber})
+		require.ErrorIs(t, err, business.ErrRailUnavailable)
+
+		stored, err = e.repo.GetByRef(e.ctx, ref)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, business.FailedRails(stored))
+		keys, selected = e.resolve(stored)
+		assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys)
+		assert.Empty(t, selected, "pawaPay is not preselected once every method failed")
+	})
+}
+
+// TestPromptErrorNotAboutTheRail_LeavesFailedRails: a prompt that could not
+// be sent for a reason that says nothing about the rail (the payment
+// service is down, the request was cancelled) keeps the rail offered.
+func TestPromptErrorNotAboutTheRail_LeavesFailedRails(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "payment service unavailable", err: connect.NewError(connect.CodeUnavailable, "down")},
+		{name: "payer number refused", err: connect.NewError(connect.CodeInvalidArgument, "no such contact")},
+		{name: "plain error", err: errors.New("boom")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessionRepo := newFakeSessionRepo()
+			payCli := &fakePaymentClient{promptErr: tt.err}
+			b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+			sessionRepo.sessions["sess-not-rail"] = &models.CheckoutSession{
+				Ref: "sess-not-rail", Status: models.SessionStatusPending, ExpiresAt: fixedNow().Add(20 * time.Minute),
+				Amount: "100.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+			}
+
+			_, err := b.Pay(context.Background(), "sess-not-rail",
+				business.PayInput{MethodKey: "mpesa", PhoneNumber: "254712345678"})
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, business.ErrRailUnavailable)
+			assert.Empty(t, business.FailedRails(sessionRepo.sessions["sess-not-rail"]))
 		})
 	}
 }

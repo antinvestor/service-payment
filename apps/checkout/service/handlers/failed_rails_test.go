@@ -16,11 +16,14 @@ package handlers_test
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,4 +211,80 @@ func TestPayPage_AllRailsFailed(t *testing.T) {
 			assert.Contains(t, body, `id="pay-form"`)
 		})
 	}
+}
+
+// TestPayPage_AllRailsFailed_NothingPreselected: once every method failed
+// to take the payment, none is chosen for the payer, so a retry never
+// starts on pawaPay again by default; the payer picks the one to try.
+func TestPayPage_AllRailsFailed_NothingPreselected(t *testing.T) {
+	h := newHarnessWith(t, localCardRegistry(t))
+	s := ghanaSession(h, "sess-all-failed-none-chosen")
+
+	attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK")
+	attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+	body := attemptFails(t, h, s, "card", business.FailureCodeProviderUnavailable)
+
+	keys, checked := renderedMethods(body)
+	assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys, "every method stays to try again")
+	assert.Empty(t, checked, "no failed method is preselected, pawaPay included")
+	assert.Contains(t, body, `id="method-chips" data-no-preselect="1"`, "the page script chooses none either")
+}
+
+// TestPay_RailRefusedAtSend: the payment service will not send the prompt
+// because no integration serves the rail (FailedPrecondition). The rail
+// joins the failed rails and the page offers the next method first; when
+// it was the last untried method, the page says none could take the
+// payment and chooses none.
+func TestPay_RailRefusedAtSend(t *testing.T) {
+	refused := connect.NewError(connect.CodeFailedPrecondition, "no payment integration serves this route: pawapay")
+
+	t.Run("the next method leads", func(t *testing.T) {
+		h := newHarnessWith(t, localCardRegistry(t))
+		s := ghanaSession(h, "sess-refused-at-send")
+		h.payCli.promptErr = refused
+
+		rec := h.postPay(t, s.Ref, url.Values{"method": {"mobile_money"}, "contact_id": {"c-gh"}})
+
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		body := rec.Body.String()
+		assert.Contains(t, body, "This payment method is unavailable right now")
+		keys, checked := renderedMethods(body)
+		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_fincra", checked, "pawaPay is not preselected again")
+		stored := h.sessionRepo.sessions[s.Ref]
+		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
+		assert.Equal(t, 1, stored.Attempts, "the refused attempt still counts")
+	})
+
+	t.Run("every method has now failed", func(t *testing.T) {
+		h := newHarnessWith(t, localCardRegistry(t))
+		s := ghanaSession(h, "sess-refused-last")
+		attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK")
+		attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+		s.LastAttemptAt = nil // past the cooldown
+		h.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition, "no payment integration serves this route: fincra")
+
+		rec := h.postPay(t, s.Ref, url.Values{"method": {"card"}, "contact_id": {"c-gh"}})
+
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		body := rec.Body.String()
+		assert.Contains(t, body, "None of these methods could take this payment")
+		_, checked := renderedMethods(body)
+		assert.Empty(t, checked)
+		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"},
+			business.FailedRails(h.sessionRepo.sessions[s.Ref]))
+	})
+
+	t.Run("a payment service outage says nothing about the rail", func(t *testing.T) {
+		h := newHarnessWith(t, localCardRegistry(t))
+		s := ghanaSession(h, "sess-refused-outage")
+		h.payCli.promptErr = connect.NewError(connect.CodeUnavailable, "payment service down")
+
+		rec := h.postPay(t, s.Ref, url.Values{"method": {"mobile_money"}, "contact_id": {"c-gh"}})
+
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		_, checked := renderedMethods(rec.Body.String())
+		assert.Equal(t, "mobile_money", checked)
+		assert.Empty(t, business.FailedRails(h.sessionRepo.sessions[s.Ref]))
+	})
 }

@@ -209,6 +209,8 @@ try {
     assert.match(await page.getAttribute('#payment-paths a.payment-path', 'href'), /currency=USD/);
     assert.deepEqual(await page.$$eval('input[name=method]', (els) => els.map((e) => e.value)), ['mpesa', 'card']);
     assert.equal(await page.isEnabled('#pay-btn'), true, 'the payer may try a method again');
+    assert.equal(await page.$$eval('input[name=method]:checked', (els) => els.length), 0,
+      'no failed method is chosen for the payer');
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });

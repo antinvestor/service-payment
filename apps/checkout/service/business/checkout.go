@@ -71,6 +71,11 @@ var (
 	// ErrPaymentInProgress is returned when a new attempt is made while the
 	// previous prompt may still be completed by the payer.
 	ErrPaymentInProgress = errors.New("a payment is already in progress; complete or wait for it before trying again")
+	// ErrRailUnavailable is returned when the payment service refused to
+	// send the prompt because no integration serves the method's rail. The
+	// rail joins the session's failed rails, so the page offers the next
+	// method first.
+	ErrRailUnavailable = errors.New("the payment method's rail cannot take this payment now")
 )
 
 // Ref length constants.
@@ -1234,12 +1239,21 @@ func (b *CheckoutBusiness) Pay(
 	// Build and send prompt; on failure the attempt is already persisted.
 	promptID, promptErr := b.sendPrompt(ctx, session, method, msisdn, in)
 	if promptErr != nil {
-		b.obs.RecordPayFailure(ctx, "prompt_error")
 		restorePromptMetadata(session, previous)
+		err = promptErr
+		if railRefusedPrompt(promptErr) {
+			// The rail cannot take the payment (no integration serves it):
+			// the page offers the next method first, as after a prompt
+			// that failed at the provider for the same reason.
+			b.obs.RecordPayFailure(ctx, "rail_unavailable")
+			noteRailRefused(session, in.MethodKey)
+			err = fmt.Errorf("%w: %w", ErrRailUnavailable, promptErr)
+		} else {
+			b.obs.RecordPayFailure(ctx, "prompt_error")
+		}
 		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
 			util.Log(ctx).WithError(updateErr).Warn("could not restore the previous prompt's view")
 		}
-		err = promptErr
 		return nil, err
 	}
 

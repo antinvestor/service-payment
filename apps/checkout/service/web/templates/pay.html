@@ -113,12 +113,12 @@
         {{- if .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
 
         {{- if .Methods}}
-        <fieldset class="methods" id="method-chips">
+        <fieldset class="methods" id="method-chips"{{if .AllMethodsFailed}} data-no-preselect="1"{{end}}>
           <legend class="field-label">{{t .Lang "choose_method"}}</legend>
           <div class="method-list">
             {{- range .Methods}}
             <label class="method chip{{if .Selected}} chip-selected{{end}}" data-embed="{{if .Embed}}1{{else}}0{{end}}" data-key="{{.Key}}" data-card="{{if or .Card .Embed}}1{{else}}0{{end}}">
-              <input type="radio" name="method" value="{{.Key}}"{{if .Selected}} checked{{end}}>
+              <input type="radio" name="method" value="{{.Key}}" required{{if .Selected}} checked{{end}}>
               <span class="method-ico">{{if or .Card .Embed}}{{template "icon_card"}}{{else}}{{template "icon_phone"}}{{end}}</span>
               <span class="method-text">
                 <span class="method-name">{{.Name}}</span>

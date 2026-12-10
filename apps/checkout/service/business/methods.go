@@ -629,6 +629,12 @@ func (r *MethodRegistry) Resolve(f MethodFilter) MethodResolution {
 
 	available = rankMethods(available, f.ClueMethod, f.GuestMethod, phone, country)
 	available = avoidLast(available, f.Avoid)
+	if allAvoided(available, f.Avoid) {
+		// Every method failed to take this payment: none is chosen for the
+		// payer, who picks the one to try again (the page leads with its
+		// other ways to pay).
+		return MethodResolution{Available: available, Reason: "all_unavailable"}
+	}
 	selected, reason := preselect(available, f.ClueMethod, f.GuestMethod, phone, country)
 	if containsFold(f.Avoid, selected.Key) && !containsFold(f.Avoid, available[0].Key) {
 		selected, reason = available[0], "next_after_unavailable"
@@ -896,6 +902,19 @@ func avoidLast(methods []Method, avoid []string) []Method {
 		out = append(out, m)
 	}
 	return append(out, avoided...)
+}
+
+// allAvoided reports whether every method is one to avoid.
+func allAvoided(methods []Method, avoid []string) bool {
+	if len(avoid) == 0 {
+		return false
+	}
+	for _, m := range methods {
+		if !containsFold(avoid, m.Key) {
+			return false
+		}
+	}
+	return true
 }
 
 func findMethod(methods []Method, key string) (Method, bool) {

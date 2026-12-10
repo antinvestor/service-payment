@@ -509,10 +509,18 @@ func (s *WebServer) buildMethods(
 	if len(available) == 0 {
 		return nil
 	}
-	// Re-pick selected if filtered out.
+	// Re-pick selected if filtered out: the first method offered that has
+	// not failed to take this payment, else none (the payer picks one to
+	// try again).
 	selected := resolved.Selected
-	if !business.MethodAllowedForContact(selected, kind) {
-		selected = available[0]
+	if selected.Key != "" && !business.MethodAllowedForContact(selected, kind) {
+		selected = business.Method{}
+		for _, m := range available {
+			if !slices.ContainsFunc(filter.Avoid, func(k string) bool { return strings.EqualFold(k, m.Key) }) {
+				selected = m
+				break
+			}
+		}
 	}
 	return methodChoices(available, selected)
 }
@@ -1084,6 +1092,12 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
 		return
 
+	case errors.Is(payErr, business.ErrRailUnavailable):
+		// The rail is now among the session's failed rails: the page
+		// offers the next method first.
+		s.reRenderPayWithError(w, r, ref, "fail_unavailable", http.StatusServiceUnavailable)
+		return
+
 	case errors.Is(payErr, business.ErrMethodPhoneUnsupported):
 		s.reRenderPayWithError(w, r, ref, "number_unsupported", http.StatusBadRequest)
 		return
@@ -1137,6 +1151,9 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 	}
 	data.FailureReason = T(data.Lang, msgKey)
 	data.FailureHint = ""
+	if msgKey == "fail_unavailable" && data.AllMethodsFailed {
+		data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.PaymentPaths)
+	}
 	s.renderPage(w, r, code, "pay", data)
 }
 

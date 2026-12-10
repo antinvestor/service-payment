@@ -862,8 +862,19 @@ Checkout derives its catalog from the deployed payment routes:
   flow (push / redirect), whole-amount rule, subscription support.
 - `CHECKOUT_METHODS` optionally overrides or extends entries by key
   (unset fields inherit from the descriptor).
-- `CHECKOUT_PARTITION_METHODS` restricts keys per partition; disjoint
-  session/partition allowlists offer nothing.
+- A partition's enabled methods are saved with
+  `CheckoutService.UpdatePartitionMethods` (read with `GetPartitionMethods`;
+  permissions `checkout_methods_manage` for owner and admin,
+  `checkout_methods_view` for owner, admin and operator). Every key must be
+  in the catalog and the set must include a card method, so every payer has
+  a card path; a stale `version` is answered Aborted and saving the stored
+  set again is a no-op. Only which methods are enabled is stored; the order
+  is always the fallback chain below. A partition admin manages only its own
+  partition; platform operators (internal role) may name any.
+- `CHECKOUT_PARTITION_METHODS` (retiring) restricts keys for partitions with
+  nothing saved, with a warning naming the partition; with neither, the whole
+  catalog is offered. Disjoint session/partition allowlists offer nothing,
+  and the page still shows the card alternative or hand-back.
 - Every route in `CHECKOUT_ROUTES` needs a prompt queue in the payment
   service's `INITIATE_PROMPT_ROUTE_URIS`; the payment service refuses a
   prompt on a route it has no queue for (FailedPrecondition) instead of

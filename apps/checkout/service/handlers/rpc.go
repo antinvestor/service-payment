@@ -37,6 +37,7 @@ import (
 type CheckoutServer struct {
 	business *business.CheckoutBusiness
 	cfg      *config.CheckoutConfig
+	methods  *business.PartitionMethods
 }
 
 // Ensure interface is satisfied at compile time.
@@ -190,7 +191,7 @@ func (s *CheckoutServer) ListPaymentMethods(
 		Country:            req.GetCountry(),
 		Phones:             req.GetPhones(),
 		SessionRestriction: req.GetMethods(),
-		PartitionAllowlist: s.business.PartitionAllowlist(partitionID),
+		PartitionAllowlist: s.business.PartitionAllowlist(ctx, partitionID),
 		HasProductID:       business.MetadataProductID(req.GetMetadata()) != "",
 	}
 	for _, key := range req.GetMethods() {

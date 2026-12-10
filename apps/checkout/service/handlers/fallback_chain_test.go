@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
+	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
@@ -247,4 +248,37 @@ func TestInternalCreateSession_Alternatives(t *testing.T) {
 			}
 		})
 	}
+}
+
+type savedMethods []string
+
+func (s savedMethods) Allowlist(context.Context, string) []string { return s }
+
+// TestPayPage_EmptyResolutionKeepsTheCardPath: the partition's saved set
+// has a card method, but none of its methods takes the session's currency
+// (card in USD/NGN/ZAR, the session in KES). The page offers no method and
+// still gives the payer a way to pay by card: the hand-back to the product.
+func TestPayPage_EmptyResolutionKeepsTheCardPath(t *testing.T) {
+	reg := pawapayFirstRegistry(t)
+	h := newHarnessWith(t, reg)
+	h.biz = h.biz.WithPartitionMethods(savedMethods{"card"})
+	renderer, err := handlers.NewRenderer(testSecret)
+	require.NoError(t, err)
+	h.router = handlers.NewWebServer(h.biz, renderer, reg, testConfig(), nil).NewRouter()
+
+	s := h.addPendingSession("sess-empty-resolution")
+	s.Currency, s.Amount = "KES", "1300"
+	s.ReturnURL = "https://merchant.example.com/return"
+	s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone"}}
+	s.Prefill["clueContactId"] = "c-ke"
+	s.Prefill["clueProvider"] = ""
+
+	body := h.page(t, s.Ref)
+
+	keys, _ := renderedMethods(body)
+	assert.Empty(t, keys, "no saved method takes KES")
+	paths := renderedPaths(body)
+	require.Len(t, paths, 1)
+	assert.True(t, strings.HasPrefix(paths[0],
+		"https://merchant.example.com/return?checkout_alternative=card&checkout_ref="), paths[0])
 }

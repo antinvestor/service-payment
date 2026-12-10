@@ -487,7 +487,7 @@ func (s *WebServer) buildMethods(
 
 	// One definition of "what this session may pay with" (business), plus
 	// the request-only signals: geo headers, device cookie, clue phone.
-	filter := s.business.MethodFilterFor(session, phone)
+	filter := s.business.MethodFilterFor(r.Context(), session, phone)
 	filter.Phone = phone
 	if len(contactPhones) > 0 {
 		filter.Phones = append(filter.Phones, contactPhones...)

@@ -41,8 +41,9 @@ const (
 
 // ServiceResources holds the shared service dependencies for the test suite.
 type ServiceResources struct {
-	SessionRepository repository.SessionRepository
-	LinkRepository    repository.LinkRepository
+	SessionRepository         repository.SessionRepository
+	LinkRepository            repository.LinkRepository
+	PartitionMethodRepository repository.PartitionMethodRepository
 }
 
 // BaseTestSuite is the frametests-backed suite for checkout repository tests.
@@ -128,8 +129,9 @@ func (bs *BaseTestSuite) CreateService(
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
 	resources := &ServiceResources{
-		SessionRepository: sessionRepo,
-		LinkRepository:    linkRepo,
+		SessionRepository:         sessionRepo,
+		LinkRepository:            linkRepo,
+		PartitionMethodRepository: repository.NewPartitionMethodRepository(ctx, dbPool, workMan),
 	}
 
 	err = repository.Migrate(ctx, dbManager, "../../migrations/0001")

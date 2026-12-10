@@ -28,6 +28,7 @@ import (
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/antinvestor/common/audit"
 	apis "github.com/antinvestor/common/v3"
 	"github.com/antinvestor/common/v3/connection"
 	"github.com/antinvestor/common/v3/permissions"
@@ -115,6 +116,17 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	sessionRepo := repository.NewSessionRepository(ctx, dbPool, workMan)
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
+	partitions, err := setupPartitions(ctx, cfg)
+	if err != nil {
+		log.WithError(err).Error("could not setup tenancy client")
+		return
+	}
+	partitionMethods := business.NewPartitionMethods(
+		repository.NewPartitionMethodRepository(ctx, dbPool, workMan), registry, partitionAllowlists)
+	if partitions != nil {
+		partitionMethods = partitionMethods.WithPartitions(partitions)
+	}
+
 	paymentCli, err := setupPaymentClient(ctx, cfg)
 	if err != nil {
 		log.WithError(err).Error("could not setup payment client")
@@ -128,7 +140,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	}
 
 	checkoutBiz := business.NewCheckoutBusiness(&cfg, registry, sessionRepo, linkRepo, paymentCli, profileCli, workMan).
-		WithPartitionAllowlists(partitionAllowlists)
+		WithPartitionMethods(partitionMethods)
 
 	renderer, err := handlers.NewRenderer([]byte(cfg.SigningSecret))
 	if err != nil {
@@ -136,7 +148,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		return
 	}
 
-	presentation, err := setupPresentation(ctx, svc, cfg)
+	presentation, err := setupPresentation(svc, cfg, partitions)
 	if err != nil {
 		log.WithError(err).Error("invalid checkout presentation configuration")
 		return
@@ -144,8 +156,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 
 	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg, partitionAllowlists).
 		WithPresentation(presentation)
-	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg)
-	rpcHandler := setupConnectServer(ctx, svc.SecurityManager(), rpcServer)
+	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg).WithPartitionMethods(partitionMethods)
+	rpcHandler := setupConnectServer(ctx, svc.SecurityManager(), rpcServer, setupAuditInterceptor(ctx, cfg))
 
 	mux := webServer.NewRouter()
 	mux.Handle("/"+checkoutv1connect.CheckoutServiceName+"/", rpcHandler)
@@ -172,11 +184,12 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 }
 
 // setupConnectServer wires the interceptor stack:
-// DefaultList (otelconnect → validation → auth → claims) → TenancyAccess → FunctionAccess.
+// DefaultList (otelconnect → validation → auth → claims) → TenancyAccess → FunctionAccess → Audit.
 func setupConnectServer(
 	ctx context.Context,
 	securityMan security.Manager,
 	implementation checkoutv1connect.CheckoutServiceHandler,
+	auditInterceptor connect.ServerInterceptor,
 ) http.Handler {
 	auth := securityMan.GetAuthorizer(ctx)
 
@@ -208,7 +221,7 @@ func setupConnectServer(
 	// Layer 3: TenancyTxInterceptor is automatically included in DefaultList.
 	defaultInterceptorList, err := connectInterceptors.DefaultList(
 		ctx, securityMan.GetAuthenticator(ctx),
-		tenancyAccessInterceptor, functionAccessInterceptor)
+		tenancyAccessInterceptor, functionAccessInterceptor, auditInterceptor)
 	if err != nil {
 		util.Log(ctx).WithError(err).Fatal("main -- Could not create default interceptors")
 	}
@@ -224,20 +237,33 @@ func setupConnectServer(
 	return mux
 }
 
-// setupPresentation returns how partitions are presented on the hosted page:
-// from their tenancy properties when TENANCY_SERVICE_URI is set, else the
-// house style for every partition.
-func setupPresentation(
-	ctx context.Context,
-	svc *frame.Service,
-	cfg aconfig.CheckoutConfig,
-) (business.PresentationResolver, error) {
-	defaults := business.PresentationDefaultsFromConfig(&cfg)
-	if err := business.ValidatePresentationDefaults(defaults); err != nil {
-		return nil, err
+// setupAuditInterceptor records writes made by people (UpdatePartitionMethods
+// and the other non-idempotent RPCs) in the audit service. Without
+// AUDIT_SERVICE_URI, or when its client cannot be built, entries are only
+// logged.
+func setupAuditInterceptor(ctx context.Context, cfg aconfig.CheckoutConfig) connect.ServerInterceptor {
+	serviceName := cfg.Name()
+	if cfg.AuditServiceURI == "" {
+		util.Log(ctx).Warn("AUDIT_SERVICE_URI is empty: audit entries are only logged")
+		return audit.NewInterceptor(serviceName, nil)
 	}
+	auditCli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.AuditServiceURI,
+		WorkloadAPITargetPath: cfg.AuditServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceAudit,
+	}, audit.NewConnectClient)
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("audit client not available: audit entries are only logged")
+		return audit.NewInterceptor(serviceName, nil)
+	}
+	return audit.NewInterceptor(serviceName, auditCli)
+}
+
+// setupPartitions returns the tenancy partitions reader when
+// TENANCY_SERVICE_URI is set, else nil.
+func setupPartitions(ctx context.Context, cfg aconfig.CheckoutConfig) (business.PartitionGetter, error) {
 	if cfg.TenancyServiceURI == "" {
-		return business.StaticPresentation{Defaults: defaults}, nil
+		return nil, nil //nolint:nilnil // tenancy is optional
 	}
 	tenancyCli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.TenancyServiceURI,
@@ -247,9 +273,27 @@ func setupPresentation(
 	if err != nil {
 		return nil, fmt.Errorf("tenancy client: %w", err)
 	}
+	return business.TenancyPartitions{Client: tenancyCli}, nil
+}
+
+// setupPresentation returns how partitions are presented on the hosted page:
+// from their tenancy properties when tenancy is configured, else the house
+// style for every partition.
+func setupPresentation(
+	svc *frame.Service,
+	cfg aconfig.CheckoutConfig,
+	partitions business.PartitionGetter,
+) (business.PresentationResolver, error) {
+	defaults := business.PresentationDefaultsFromConfig(&cfg)
+	if err := business.ValidatePresentationDefaults(defaults); err != nil {
+		return nil, err
+	}
+	if partitions == nil {
+		return business.StaticPresentation{Defaults: defaults}, nil
+	}
 	raw, _ := svc.GetRawCache(business.PresentationCacheName())
 	ttl := time.Duration(cfg.PresentationCacheSeconds) * time.Second
-	return business.NewTenancyPresentation(defaults, business.TenancyPartitions{Client: tenancyCli}, raw, ttl), nil
+	return business.NewTenancyPresentation(defaults, partitions, raw, ttl), nil
 }
 
 func setupPaymentClient(

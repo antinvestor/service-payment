@@ -137,7 +137,7 @@ func (s *postingSuite) postPawapayCallback(env *chainEnv, kind string, body []by
 func (s *postingSuite) payWithPawapay(env *chainEnv, amount, currency string) (*checkoutModels.CheckoutSession, string, string) {
 	sess := s.openSession(env, amount, currency, []string{"mobile_money"})
 
-	res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(sess, ""))
+	res := env.checkout.Registry().Resolve(env.checkout.MethodFilterFor(s.T().Context(), sess, ""))
 	s.Require().NotEmpty(res.Available)
 	s.Equal("mobile_money", res.Selected.Key, "pawaPay mobile money is offered first")
 	s.Equal("pawapay", res.Selected.Route)
@@ -364,7 +364,7 @@ func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
 
 	kenyan := s.startPawapayChainWith(chainPhone, noKenya)
 	sess := s.openSession(kenyan, "1300", "KES", []string{"mobile_money"})
-	res := kenyan.checkout.Registry().Resolve(kenyan.checkout.MethodFilterFor(sess, ""))
+	res := kenyan.checkout.Registry().Resolve(kenyan.checkout.MethodFilterFor(s.T().Context(), sess, ""))
 	s.Equal("mobile_money_fincra", res.Selected.Key)
 	for _, m := range res.Available {
 		s.NotEqual("pawapay", m.Route, "pawaPay is not offered where the account is not active")
@@ -377,7 +377,7 @@ func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
 
 	ghanaian := s.startPawapayChainWith("233241234567", noKenya)
 	gh := s.openSession(ghanaian, "150", "GHS", []string{"mobile_money"})
-	res = ghanaian.checkout.Registry().Resolve(ghanaian.checkout.MethodFilterFor(gh, ""))
+	res = ghanaian.checkout.Registry().Resolve(ghanaian.checkout.MethodFilterFor(s.T().Context(), gh, ""))
 	s.Equal("mobile_money", res.Selected.Key)
 	s.Equal("pawapay", res.Selected.Route)
 }

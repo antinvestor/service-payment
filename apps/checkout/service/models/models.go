@@ -15,6 +15,10 @@
 package models
 
 import (
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/pitabwire/frame/v3/data"
@@ -107,4 +111,55 @@ func (l *CheckoutLink) IsUsable(now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// PartitionMethodSetting is the set of payment methods a partition has
+// enabled (UpdatePartitionMethods). One live row per partition: the partition
+// is the embedded PartitionID, unique among rows not deleted. The order
+// methods are offered in is the platform fallback chain, never this list's.
+type PartitionMethodSetting struct {
+	data.BaseModel
+
+	// EnabledMethods are catalog keys, stored in catalog order. Its tag also
+	// declares the unique index on partition_id.
+	EnabledMethods StringList `gorm:"type:jsonb;not null;uniqueIndex:uq_checkout_partition_methods_partition,expression:partition_id,where:deleted_at IS NULL" json:"enabled_methods"`
+}
+
+func (*PartitionMethodSetting) TableName() string { return "checkout_partition_methods" }
+
+// StringList is a list of strings stored as a JSON array.
+type StringList []string
+
+// Value implements driver.Valuer.
+func (l StringList) Value() (driver.Value, error) {
+	if l == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]string(l))
+	if err != nil {
+		return nil, fmt.Errorf("marshal string list: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan implements sql.Scanner.
+func (l *StringList) Scan(value any) error {
+	var raw []byte
+	switch v := value.(type) {
+	case nil:
+		*l = nil
+		return nil
+	case []byte:
+		raw = v
+	case string:
+		raw = []byte(v)
+	default:
+		return errors.New("string list: unsupported column type")
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fmt.Errorf("unmarshal string list: %w", err)
+	}
+	*l = out
+	return nil
 }

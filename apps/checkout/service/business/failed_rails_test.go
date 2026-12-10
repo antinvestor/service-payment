@@ -117,7 +117,7 @@ func (e railsEnv) attemptFails(t *testing.T, ref, method, code string) *models.C
 
 // resolve is the method order and preselection the page shows the payer.
 func (e railsEnv) resolve(session *models.CheckoutSession) ([]string, string) {
-	f := e.biz.MethodFilterFor(session, ghanaNumber)
+	f := e.biz.MethodFilterFor(e.ctx, session, ghanaNumber)
 	f.Phone = ghanaNumber
 	f.Avoid = business.FailedRails(session)
 	res := e.reg.Resolve(f)

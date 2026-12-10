@@ -309,6 +309,77 @@ message CreateCheckoutLinkResponse {
   CheckoutLink data = 1;
 }
 
+// MethodOption is one method in the deployed catalog (CHECKOUT_METHODS) a
+// partition may enable.
+message MethodOption {
+  // Registry key.
+  string key = 1;
+  // Display name.
+  string label = 2;
+  // card | mobile_money | bank_transfer.
+  string kind = 3;
+  // ISO 4217 currencies accepted (empty = any).
+  repeated string currencies = 4;
+  // ISO 3166-1 alpha-2 countries served (empty = any).
+  repeated string countries = 5;
+  // Payment service route (integration) that collects on this method.
+  string provider = 6;
+}
+
+// GetPartitionMethodsRequest names the partition whose payment methods are
+// read. Empty means the caller's partition; only platform operators may
+// name another one.
+message GetPartitionMethodsRequest {
+  string partition_id = 1 [(buf.validate.field).string.max_len = 50];
+}
+
+// GetPartitionMethodsResponse is a partition's enabled payment methods.
+// The order methods are offered in is the platform fallback chain and is
+// not configurable.
+message GetPartitionMethodsResponse {
+  // Every method in the deployed catalog.
+  repeated MethodOption catalog = 1;
+  // The effective enabled set, in catalog order.
+  repeated string enabled = 2;
+  // Where enabled comes from: "admin" (saved with UpdatePartitionMethods),
+  // "env" (CHECKOUT_PARTITION_METHODS, retiring) or "default" (the whole
+  // catalog).
+  string source = 3;
+  // Version of the saved set; 0 when none is saved. Pass it to
+  // UpdatePartitionMethods.
+  int64 version = 4;
+}
+
+// UpdatePartitionMethodsRequest saves a partition's enabled payment
+// methods. Every key must be in the catalog and at least one must be a card
+// method, so every payer can pay.
+message UpdatePartitionMethodsRequest {
+  // Empty means the caller's partition; only platform operators may name
+  // another one.
+  string partition_id = 1 [(buf.validate.field).string.max_len = 50];
+  repeated string enabled = 2 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 50
+    items: {
+      string: {
+        min_len: 1
+        max_len: 64
+      }
+    }
+  }];
+  // The version read with GetPartitionMethods (0 when none was saved).
+  // A different saved version answers Aborted.
+  int64 version = 3 [(buf.validate.field).int64.gte = 0];
+}
+
+// UpdatePartitionMethodsResponse is the partition's methods after the save.
+message UpdatePartitionMethodsResponse {
+  repeated MethodOption catalog = 1;
+  repeated string enabled = 2;
+  string source = 3;
+  int64 version = 4;
+}
+
 service CheckoutService {
   option (common.v1.service_permissions) = {
     namespace: "service_checkout"
@@ -316,11 +387,53 @@ service CheckoutService {
       "checkout_session_create",
       "checkout_session_view",
       "checkout_link_create",
-      "checkout_session_cancel"
+      "checkout_session_cancel",
+      "checkout_methods_view",
+      "checkout_methods_manage"
     ]
     role_bindings: [
       {
         role: ROLE_OWNER
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
+        ]
+      },
+      {
+        role: ROLE_ADMIN
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
+        ]
+      },
+      {
+        role: ROLE_OPERATOR
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view"
+        ]
+      },
+      {
+        role: ROLE_VIEWER
+        permissions: ["checkout_session_view"]
+      },
+      {
+        role: ROLE_MEMBER
+        permissions: ["checkout_session_view"]
+      },
+      {
+        role: ROLE_SERVICE
         permissions: [
           "checkout_session_create",
           "checkout_session_view",
@@ -374,6 +487,23 @@ service CheckoutService {
   rpc CreateCheckoutLink(CreateCheckoutLinkRequest) returns (CreateCheckoutLinkResponse) {
     option (common.v1.method_permissions) = {
       permissions: ["checkout_link_create"]
+    };
+  }
+
+  // GetPartitionMethods returns the payment-method catalog and the methods a
+  // partition has enabled.
+  rpc GetPartitionMethods(GetPartitionMethodsRequest) returns (GetPartitionMethodsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_methods_view"]
+    };
+  }
+
+  // UpdatePartitionMethods saves the methods a partition offers. The set
+  // must include a card method; saving the set already saved is a no-op.
+  rpc UpdatePartitionMethods(UpdatePartitionMethodsRequest) returns (UpdatePartitionMethodsResponse) {
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_methods_manage"]
     };
   }
 }

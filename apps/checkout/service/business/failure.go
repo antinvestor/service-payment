@@ -78,7 +78,7 @@ func FailureKind(session *models.CheckoutSession) string {
 	if session == nil || session.Metadata == nil {
 		return FailureKindGeneric
 	}
-	if v, _ := session.Metadata["_amount_mismatch_prompt"].(string); v != "" {
+	if v, _ := session.Metadata[metaAmountMismatchPrompt].(string); v != "" {
 		return FailureKindAmount
 	}
 	code, _ := session.Metadata[MetaFailureCode].(string)

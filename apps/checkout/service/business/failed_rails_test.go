@@ -199,6 +199,27 @@ func (s *FailedRailsSuite) TestAllRailsFail_EveryRailKept() {
 	})
 }
 
+// TestRefreshStatus_AmountMismatchLeavesTheFailedRails: a rail that could
+// not take the payment before, tried again, reaches the payer's wallet
+// (it reports a payment, for another amount): it is no longer demoted.
+func TestRefreshStatus_AmountMismatchLeavesTheFailedRails(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{statusByID: map[string]*commonv1.StatusResponse{
+		"prompt-2": successWith(t, "prompt-2", map[string]any{"amount": "1", "currency": "KES"}),
+	}}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+	s := processingSession("sess-mismatch-rail", "prompt-2", fixedNow())
+	s.Metadata["_method"] = "mpesa"
+	s.Metadata[business.MetaFailedRails] = []any{"card", "mpesa"}
+	sessionRepo.sessions[s.Ref] = s
+
+	updated, err := b.RefreshStatus(context.Background(), s)
+
+	require.NoError(t, err)
+	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+	assert.Equal(t, []string{"card"}, business.FailedRails(updated))
+}
+
 // TestFailedRails reads the failed rails of sessions, including those
 // failed before the list was kept.
 func TestFailedRails(t *testing.T) {

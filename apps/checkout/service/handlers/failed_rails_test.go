@@ -245,7 +245,7 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 
 		rec := h.postPay(t, s.Ref, url.Values{"method": {"mobile_money"}, "contact_id": {"c-gh"}})
 
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		body := rec.Body.String()
 		assert.Contains(t, body, "This payment method is unavailable right now")
 		keys, checked := renderedMethods(body)
@@ -253,7 +253,14 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		assert.Equal(t, "mobile_money_fincra", checked, "pawaPay is not preselected again")
 		stored := h.sessionRepo.sessions[s.Ref]
 		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
-		assert.Equal(t, 1, stored.Attempts, "the refused attempt still counts")
+		assert.Zero(t, stored.Attempts, "nothing was sent: the attempt is not counted")
+		assert.Nil(t, stored.LastAttemptAt, "and starts no cooldown")
+
+		// The next method is tried at once and its prompt is sent.
+		h.payCli.promptErr = nil
+		rec = h.postPay(t, s.Ref, url.Values{"method": {"mobile_money_fincra"}, "contact_id": {"c-gh"}})
+		assert.Equal(t, http.StatusSeeOther, rec.Code, "no cooldown after a refusal: %s", rec.Body.String())
+		assert.Equal(t, 1, h.sessionRepo.sessions[s.Ref].Attempts)
 	})
 
 	t.Run("every method has now failed", func(t *testing.T) {
@@ -262,17 +269,19 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK")
 		attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
 		s.LastAttemptAt = nil // past the cooldown
+		s.Attempts = 2        // one attempt left: a refusal does not use it
 		h.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition, "no payment integration serves this route: fincra")
 
 		rec := h.postPay(t, s.Ref, url.Values{"method": {"card"}, "contact_id": {"c-gh"}})
 
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		body := rec.Body.String()
 		assert.Contains(t, body, "None of these methods could take this payment")
 		_, checked := renderedMethods(body)
 		assert.Empty(t, checked)
 		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"},
 			business.FailedRails(h.sessionRepo.sessions[s.Ref]))
+		assert.Equal(t, 2, h.sessionRepo.sessions[s.Ref].Attempts, "the last attempt is still there to retry")
 	})
 
 	t.Run("a payment service outage says nothing about the rail", func(t *testing.T) {

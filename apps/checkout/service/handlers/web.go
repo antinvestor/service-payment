@@ -1095,7 +1095,7 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 	case errors.Is(payErr, business.ErrRailUnavailable):
 		// The rail is now among the session's failed rails: the page
 		// offers the next method first.
-		s.reRenderPayWithError(w, r, ref, "fail_unavailable", http.StatusServiceUnavailable)
+		s.reRenderPayWithError(w, r, ref, "fail_unavailable", http.StatusUnprocessableEntity)
 		return
 
 	case errors.Is(payErr, business.ErrMethodPhoneUnsupported):

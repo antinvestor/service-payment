@@ -1053,7 +1053,8 @@ keeps it offered first, and takes it off the list if it was on it. A rail
 whose prompt the payment service will not even send (no integration serves
 its route: `FailedPrecondition`) joins the list the same way: the pay page
 shows "This payment method is unavailable right now" and the next method
-leads. A payment service outage or a refused payer number says nothing about
+leads. Nothing was sent, so the attempt is not counted: no cooldown before
+the next method, and the attempt cap is untouched. A payment service outage or a refused payer number says nothing about
 the rail and leaves the list alone. When every method on the page has
 failed, the page says none of them could take the payment, leads with the
 card path and keeps the methods to try again, with none chosen: the payer

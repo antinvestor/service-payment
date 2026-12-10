@@ -1150,7 +1150,7 @@ func (b *CheckoutBusiness) Pay(
 	// toward cooldown and max-attempts throttling. The claim is atomic: of
 	// two concurrent attempts (a double tap, two tabs) only one sends.
 	now := b.now()
-	readAttempts := session.Attempts
+	readAttempts, readLastAttempt := session.Attempts, session.LastAttemptAt
 	claimed, claimErr := b.sessionRepo.ClaimAttempt(ctx, session.Ref, readAttempts, now)
 	if claimErr != nil {
 		err = fmt.Errorf("claim attempt: %w", claimErr)
@@ -1252,7 +1252,18 @@ func (b *CheckoutBusiness) Pay(
 			b.obs.RecordPayFailure(ctx, "prompt_error")
 		}
 		if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
-			util.Log(ctx).WithError(updateErr).Warn("could not restore the previous prompt's view")
+			util.Log(ctx).WithError(updateErr).Warn("could not record the failed send on the session")
+		}
+		if errors.Is(err, ErrRailUnavailable) {
+			// Nothing was sent: the attempt is not counted, so the next
+			// method can be tried at once (no cooldown) and a session
+			// whose every rail was refused can still be paid.
+			released, releaseErr := b.sessionRepo.ReleaseAttempt(ctx, session.Ref, session.Attempts, readAttempts, readLastAttempt)
+			if releaseErr != nil {
+				util.Log(ctx).WithError(releaseErr).Warn("could not release the attempt of a refused prompt")
+			} else if released {
+				session.Attempts, session.LastAttemptAt = readAttempts, readLastAttempt
+			}
 		}
 		return nil, err
 	}

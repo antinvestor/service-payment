@@ -20,9 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/antinvestor/common/freshlogin"
-
 	"connectrpc.com/connect/v2"
+	"github.com/antinvestor/common/freshlogin"
 	"github.com/antinvestor/common/v3/permissions"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/frame/v3/security"

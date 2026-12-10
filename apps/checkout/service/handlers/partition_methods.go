@@ -131,7 +131,8 @@ func auditPartitionMethods(ctx context.Context, partitionID string) context.Cont
 func partitionMethodsError(ctx context.Context, err error) error {
 	var connectErr *connect.Error
 	switch {
-	case errors.As(err, &connectErr):
+	case errors.As(err, &connectErr) && connectErr.Code() == connect.CodeUnauthenticated:
+		// The fresh-login refusal: clients re-authenticate on its message.
 		return connectErr
 	case errors.Is(err, business.ErrInvalidPartitionMethods):
 		return connect.NewError(connect.CodeInvalidArgument, err.Error())

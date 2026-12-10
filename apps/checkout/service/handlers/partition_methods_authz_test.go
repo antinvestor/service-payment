@@ -160,6 +160,18 @@ func tokenWith(
 	return claims.ClaimsToContext(ctx)
 }
 
+// unverified carries claims that no verified token backs (as a queue
+// consumer's rebuilt claims are): an auth_time there is not trusted.
+func unverified(
+	ctx context.Context, ext map[string]any, tenantID, partitionID, profileID string, roles ...string,
+) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: tenantID, PartitionID: partitionID, ProfileID: profileID, Roles: roles, Ext: ext,
+	}
+	claims.Subject = profileID
+	return claims.ClaimsToContext(ctx)
+}
+
 // TestUpdateNeedsAFreshLogin: saving a partition's methods needs a login
 // from the last five minutes (design §6). Reading does not, a service
 // account is exempt, and a refused save stores nothing.
@@ -179,6 +191,8 @@ func (s *PartitionMethodsAuthzSuite) TestUpdateNeedsAFreshLogin() {
 		for name, ctx := range map[string]context.Context{
 			"stale login":   tokenWith(e.ctx, map[string]any{freshlogin.ClaimAuthTime: stale}, tenantA, partA, adminA, "admin"),
 			"no login time": tokenWith(e.ctx, nil, tenantA, partA, adminA, "admin"),
+			"no verified token": unverified(e.ctx, map[string]any{freshlogin.ClaimAuthTime: float64(time.Now().Unix())},
+				tenantA, partA, adminA, "admin"),
 		} {
 			t.Run(name, func(t *testing.T) {
 				err := e.update(ctx, "")

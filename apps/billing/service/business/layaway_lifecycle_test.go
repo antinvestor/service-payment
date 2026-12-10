@@ -1117,3 +1117,40 @@ func (ts *LayawaySuite) TestRefundInvoicePayment_RefundsANamedInstalment() {
 			"the credited refund is no longer pending")
 	})
 }
+
+// A plan of a payer without a profile (the invoice names a profile id with
+// no profile behind it, and no contact) sends its notices to the contact
+// the last instalment was paid from.
+func (ts *LayawaySuite) TestLayawayNotifier_ProfileLessPayerGetsNoticesAtPayingContact() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := ts.newLifecycleEnv(t, dep)
+		in := e.input(t, "12000", weekly4(t))
+		in.ContactID, in.ProfileID = "", "zz-no-such-profile"
+		inv, created, err := e.engine.CreateInvoice(e.ctx, in)
+		require.NoError(t, err)
+		require.True(t, created)
+		for _, payer := range []string{"c-first-phone", "c-second-phone"} {
+			a := money(t, "3000")
+			_, _, err = e.engine.RecordPayment(e.ctx, inv.GetID(), business.PaymentEvidence{
+				Kind: models.ReceiptKindRecorded, Amount: &a, Reference: "cash-" + util.IDString(),
+				PayerContactID: payer,
+			})
+			require.NoError(t, err)
+		}
+		links, err := business.NewDocumentLinks(testLinkKey, "https://pay.example.test")
+		require.NoError(t, err)
+		sender := &captureSender{}
+		docs := business.NewDocumentService(e.engine, fakeIssuers{tenancy: e.tenancy}, links, sender,
+			business.WithDocumentProfiles(&knownProfiles{}))
+		_, err = e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID()})
+		require.NoError(t, err)
+		notifier := business.NewLayawayNotifier(docs, e.integ)
+
+		require.NoError(t, notifier.Send(e.ctx, &business.LayawayNotice{InvoiceID: inv.GetID(), TenantID: inv.TenantID,
+			PartitionID: inv.PartitionID, Template: business.LayawayTemplateReminder, Key: "3:-3"}))
+		sent := sender.all()
+		require.Len(t, sent, 1)
+		assert.Equal(t, "c-second-phone", sent[0].GetRecipient().GetContactId(), "the contact the last instalment came from")
+		assert.Empty(t, sent[0].GetRecipient().GetProfileId())
+	})
+}

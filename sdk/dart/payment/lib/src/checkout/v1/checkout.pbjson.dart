@@ -204,6 +204,7 @@ const CheckoutSession$json = {
       '6': '.checkout.v1.InstalmentProgress',
       '10': 'progress'
     },
+    {'1': 'payer_contact_id', '3': 23, '4': 1, '5': 9, '10': 'payerContactId'},
   ],
   '3': [CheckoutSession_MetadataEntry$json],
 };
@@ -235,9 +236,9 @@ final $typed_data.Uint8List checkoutSessionDescriptor = $convert.base64Decode(
     'CVIOcGFpZE1ldGhvZFR5cGUSJgoPcGFpZF9jb250YWN0X2lkGBMgASgJUg1wYWlkQ29udGFjdE'
     'lkEi8KCmFtb3VudF9taW4YFCABKAsyEC5jb21tb24udjEuTW9uZXlSCWFtb3VudE1pbhIvCgph'
     'bW91bnRfbWF4GBUgASgLMhAuY29tbW9uLnYxLk1vbmV5UglhbW91bnRNYXgSOwoIcHJvZ3Jlc3'
-    'MYFiABKAsyHy5jaGVja291dC52MS5JbnN0YWxtZW50UHJvZ3Jlc3NSCHByb2dyZXNzGjsKDU1l'
-    'dGFkYXRhRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZhbHVlOgI4AQ'
-    '==');
+    'MYFiABKAsyHy5jaGVja291dC52MS5JbnN0YWxtZW50UHJvZ3Jlc3NSCHByb2dyZXNzEigKEHBh'
+    'eWVyX2NvbnRhY3RfaWQYFyABKAlSDnBheWVyQ29udGFjdElkGjsKDU1ldGFkYXRhRW50cnkSEA'
+    'oDa2V5GAEgASgJUgNrZXkSFAoFdmFsdWUYAiABKAlSBXZhbHVlOgI4AQ==');
 
 @$core.Deprecated('Use checkoutLinkDescriptor instead')
 const CheckoutLink$json = {

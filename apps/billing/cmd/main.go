@@ -191,7 +191,15 @@ func main() {
 		log.Info("INVOICE_PAID_QUEUE_URI unset — paid invoices are not published for revenue recognition")
 	}
 	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo, engineOpts...)
-	documentSvc := business.NewDocumentService(invoiceEng, issuers, documentLinks, documentSender)
+	// Profile client: document recipients (a profile id that names no
+	// profile is addressed by the payer's contact) and off-session renewal
+	// instruments.
+	profileCli, profileErr := setupProfileClient(ctx, cfg)
+	if profileErr != nil {
+		log.WithError(profileErr).Warn("profile client unavailable — documents trust the invoice profile id; instrument pin falls back to subscription data only")
+	}
+	documentSvc := business.NewDocumentService(invoiceEng, issuers, documentLinks, documentSender,
+		business.WithDocumentProfiles(profileCli))
 
 	checkoutCli, checkoutErr := setupCheckoutClient(ctx, cfg)
 	if checkoutErr != nil {
@@ -211,10 +219,6 @@ func main() {
 	}
 	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL,
 		business.WithPromptAmounts(business.NewPromptAmountReader(paymentCli)))
-	profileCli, profileErr := setupProfileClient(ctx, cfg)
-	if profileErr != nil {
-		log.WithError(profileErr).Warn("profile client unavailable — instrument pin falls back to subscription data only")
-	}
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)
 	renewalCfg := business.NewRenewalConfigFromEnv(

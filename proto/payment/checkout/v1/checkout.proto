@@ -106,6 +106,13 @@ message CheckoutSession {
   common.v1.Money amount_max = 21;
   // Payment plan progress shown above the amount (layaway).
   InstalmentProgress progress = 22;
+  // The contact the latest attempt was paid from when it is not one of the
+  // payer's profile contacts (a one-off number the payer typed, or any
+  // number when they have no profile contacts): a contact id, never the
+  // number. Billing sends the receipt to it when the payer has no
+  // profile. Empty for card payments and for numbers on the profile
+  // (paid_contact_id).
+  string payer_contact_id = 23;
 }
 
 message CheckoutLink {

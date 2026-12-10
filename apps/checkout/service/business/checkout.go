@@ -1565,9 +1565,13 @@ type payContactResolved struct {
 	OneOff bool
 }
 
-// metaOneOffContactID holds the profile-service contact id of a one-off
-// number (a standalone contact, never linked to the payer's profile).
-const metaOneOffContactID = "_one_off_contact_id"
+// MetaOneOffContactID holds the profile-service contact id of a one-off
+// number (a standalone contact, never linked to the payer's profile). The
+// session exposes it as payer_contact_id, where billing sends a receipt
+// for a payer without a profile.
+const MetaOneOffContactID = "_one_off_contact_id"
+
+const metaOneOffContactID = MetaOneOffContactID
 
 // OneOffContactID is the contact choice of a signed-in payer who types a
 // mobile money number for this payment only. The number is not added to

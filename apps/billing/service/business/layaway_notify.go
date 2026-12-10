@@ -21,7 +21,6 @@ import (
 	"strings"
 	"time"
 
-	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	notificationv1 "buf.build/gen/go/antinvestor/notification/protocolbuffers/go/notification/v1"
 	"github.com/antinvestor/common/notification"
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
@@ -133,7 +132,11 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 		util.Log(ctx).WithField("invoice_id", notice.InvoiceID).Warn("layaway: no invoice to notify about")
 		return nil
 	}
-	if inv.ProfileID == "" && inv.ContactID == "" {
+	recipient, err := n.docs.recipient(ctx, &loaded{invoice: inv, receipt: n.docs.lastPayerReceipt(ctx, inv)})
+	if err != nil {
+		return err
+	}
+	if recipient == nil {
 		util.Log(ctx).WithField("invoice_id", inv.GetID()).Info("layaway: no recipient; not notified")
 		return nil
 	}
@@ -189,14 +192,11 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 	}
 	key := strings.NewReplacer(":", "_", "-", "m").Replace(notice.Key)
 	msg := notificationv1.Notification_builder{
-		Id:       "layaway_" + inv.GetID() + "_" + key,
-		Type:     "billing_layaway",
-		Template: notice.Template,
-		Payload:  body,
-		Recipient: commonv1.ContactLink_builder{
-			ProfileId: inv.ProfileID,
-			ContactId: inv.ContactID,
-		}.Build(),
+		Id:          "layaway_" + inv.GetID() + "_" + key,
+		Type:        "billing_layaway",
+		Template:    notice.Template,
+		Payload:     body,
+		Recipient:   recipient,
 		Language:    notification.DefaultLanguage,
 		OutBound:    true,
 		AutoRelease: true,

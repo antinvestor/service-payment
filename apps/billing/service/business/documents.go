@@ -59,6 +59,11 @@ type PaymentEvidence struct {
 	Reference     string
 	PaymentMethod string
 	PaymentRoute  string
+	// PayerContactID is the profile-service contact that paid (the phone a
+	// mobile money payment came from, on the payer's profile or a one-off
+	// number), when known. The receipt keeps it when the invoice names no
+	// contact, and goes to it when the payer has no profile.
+	PayerContactID string
 	// PaidAt is when the money moved; zero means now.
 	PaidAt time.Time
 	// AllowPartPayment lets a recorded payment below the outstanding
@@ -323,7 +328,7 @@ func (e *invoiceEngine) recordPaymentInTx(
 		PaymentRoute:       ev.PaymentRoute,
 		LedgerTxnID:        ledgerTxn,
 		ProfileID:          inv.ProfileID,
-		ContactID:          inv.ContactID,
+		ContactID:          firstNonEmpty(strings.TrimSpace(inv.ContactID), strings.TrimSpace(ev.PayerContactID)),
 	}
 	receipt.GenID(ctx)
 	receipt.CopyPartitionInfo(&inv.BaseModel)

@@ -151,7 +151,74 @@ func (s *postingSuite) TestFincraRefund_OnlyADashboardRefundIsConfirmed() {
 	refund, err := s.refund(env, promptID, "r", nil, "")
 	s.Require().NoError(err)
 	err = s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "FD-REF-2")
-	s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "%v", err)
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "%v", err)
+}
+
+// TestFincraRefund_DashboardRefundNotMade: a dashboard refund reported
+// FAILED (fail-refund) cannot be confirmed afterwards and its amount is
+// refundable again; another provider's account cannot confirm it.
+func (s *postingSuite) TestFincraRefund_DashboardRefundNotMade() {
+	env := s.startChain(fincraClient.CollectionModeDirect)
+	env.payment.pb.WithRefundRoutes(nil).WithDashboardRefundRoutes([]string{"fincra"})
+	promptID := s.paidFincraPrompt(env)
+
+	refund, err := s.refund(env, promptID, "not-made", nil, "")
+	s.Require().NoError(err)
+	s.Equal("0", moneyText(refund.GetRefundable()))
+
+	other := confirmRequest(s, refund.GetRefundId(), "FD-REF-3")
+	other.Extras.Fields[collection.ExtraProvider] = structpb.NewStringValue("pawapay")
+	_, err = env.payCli.StatusUpdate(s.T().Context(), other)
+	s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "another rail's account: %v", err)
+
+	failed, err := structpb.NewStruct(map[string]any{
+		"entity_type": collection.EntityTypeRefund, collection.ExtraProvider: "fincra",
+		collection.ExtraRefundFailure: "DASHBOARD_REFUND_NOT_MADE", "error": "customer withdrew the request",
+	})
+	s.Require().NoError(err)
+	_, err = env.payCli.StatusUpdate(s.T().Context(), &commonv1.StatusUpdateRequest{
+		Id: refund.GetRefundId(), State: commonv1.STATE_INACTIVE, Status: commonv1.STATUS_FAILED, Extras: failed,
+	})
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool {
+		st := s.refundStatus(env, refund.GetRefundId())
+		return st != nil && st.GetStatus() == commonv1.STATUS_FAILED
+	}, 30*time.Second, 100*time.Millisecond, "the refund reads failed")
+
+	err = s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "FD-REF-3")
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "a failed refund is not confirmed: %v", err)
+	again, err := s.refund(env, promptID, "after-not-made", nil, "")
+	s.Require().NoError(err)
+	s.Equal("1300", moneyText(again.GetAmount()), "the amount is refundable again")
+}
+
+// TestFincraRefund_ConfirmNeverOverReverses: a chargeback of the whole
+// payment reported after the dashboard refund was requested leaves nothing
+// to reverse, so the confirmation is refused and nothing more is posted.
+func (s *postingSuite) TestFincraRefund_ConfirmNeverOverReverses() {
+	env := s.startChain(fincraClient.CollectionModeDirect)
+	env.payment.pb.WithRefundRoutes(nil).WithDashboardRefundRoutes([]string{"fincra"})
+	promptID := s.paidFincraPrompt(env)
+
+	refund, err := s.refund(env, promptID, "late", nil, "")
+	s.Require().NoError(err)
+	chargeback, err := structpb.NewStruct(map[string]any{
+		"entity_type": "prompt", collection.ExtraProvider: "fincra", collection.ExtraRefundID: "cb-1",
+		collection.ExtraRefundAmount: "1300", collection.ExtraRefundCurrency: "KES",
+		collection.ExtraRefundReason: collection.RefundReasonChargeback,
+	})
+	s.Require().NoError(err)
+	_, err = env.payCli.StatusUpdate(s.T().Context(), &commonv1.StatusUpdateRequest{
+		Id: promptID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: chargeback,
+	})
+	s.Require().NoError(err)
+	s.requireRefund(env.ledger, partitionA, promptID, "cb-1", "KES", decimalx.NewFromInt64(1300))
+
+	err = s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "FD-REF-4")
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "nothing is left to reverse: %v", err)
+	_, err = env.ledger.txns.GetTransaction(env.ledger.inPartition(tenantA, partitionA),
+		s.refundTxID(partitionA, promptID, refund.GetRefundId()))
+	s.Require().Error(err, "no second reversal")
 }
 
 func confirmRequest(s *postingSuite, refundID, providerRef string) *commonv1.StatusUpdateRequest {

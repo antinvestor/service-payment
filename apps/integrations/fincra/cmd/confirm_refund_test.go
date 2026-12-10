@@ -80,3 +80,34 @@ func TestConfirmRefund(t *testing.T) {
 		})
 	}
 }
+
+func TestFailRefund(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "reports the refund not made, with the reason", args: []string{" refund-1 ", "customer", "withdrew"}},
+		{name: "no reason", args: []string{"refund-1"}, wantErr: "usage"},
+		{name: "blank reason", args: []string{"refund-1", " "}, wantErr: "usage"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pay := &fakeConfirmer{}
+
+			_, err := failRefund(t.Context(), pay, tt.args)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "refund-1", pay.got.GetId())
+			assert.Equal(t, commonv1.STATUS_FAILED, pay.got.GetStatus())
+			extras := pay.got.GetExtras().AsMap()
+			assert.Equal(t, collection.EntityTypeRefund, extras["entity_type"])
+			assert.Equal(t, dashboardRefundNotMade, extras[collection.ExtraRefundFailure])
+			assert.Equal(t, "customer withdrew", extras["error"])
+		})
+	}
+}

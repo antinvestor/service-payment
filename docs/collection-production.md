@@ -562,6 +562,25 @@ webhook. So Fincra is not in `REFUND_ROUTE_URIS`; it is in
    an integration executes cannot be confirmed by hand, and only an
    integration account may confirm.
 
+If the refund is not made (the operator decides against it, or the dashboard
+refuses it), report it so its amount is refundable again:
+
+```sh
+kubectl -n prod-payments exec deploy/service-payment-fincra -- \
+  /integration fail-refund <refund id> <reason>
+```
+
+Notes:
+- The ledger reverses the amount the refund requested; refund exactly that
+  amount on the dashboard.
+- Confirm within 30 days: billing stops checking a pending refund after
+  `RefundPendingExpiry`, and the credit note is then not issued by itself.
+- A confirmation is refused when the refund failed, when the Fincra
+  integration is not the caller's rail, or when a refund or chargeback
+  reported since has left less than its amount on the payment.
+- Two confirmations racing within the status save may both write a report;
+  the ledger posts once per refund id, so the books are unaffected.
+
 A route in neither list is refused with `FailedPrecondition` ("refund it on
 the provider's dashboard").
 

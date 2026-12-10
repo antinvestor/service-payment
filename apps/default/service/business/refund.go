@@ -52,7 +52,8 @@ func (pb *paymentBusiness) WithRefundRoutes(routes []string) PaymentBusiness {
 // WithDashboardRefundRoutes declares the routes whose refunds are made on
 // the provider's dashboard (DASHBOARD_REFUND_ROUTES): the provider has no
 // refund API for their payments. Such a refund is recorded awaiting the
-// dashboard refund and reported once it is confirmed (ConfirmDashboardRefund).
+// dashboard refund and reported once it is confirmed (StatusUpdate of the
+// refund, SUCCESSFUL: confirmDashboardRefund).
 func (pb *paymentBusiness) WithDashboardRefundRoutes(routes []string) PaymentBusiness {
 	pb.dashboardRefundRoutes = make(map[string]bool, len(routes))
 	for _, r := range routes {
@@ -462,7 +463,9 @@ func canonical(d decimalx.Decimal) string {
 // refund is reported on its prompt, as an integration reports one it
 // executed, so the ledger reverses the receipt once and the refund reads
 // SUCCESSFUL. Only an internal (integration) account confirms, with the
-// provider's refund reference. Confirming again changes nothing.
+// provider's refund reference. Confirming again, in sequence, changes nothing;
+// two confirmations racing within the status save may both write a report,
+// which the ledger (keyed by refund id) and SummarizeRefunds absorb.
 func (pb *paymentBusiness) confirmDashboardRefund(
 	ctx context.Context, req *commonv1.StatusUpdateRequest, extras data.JSONMap,
 ) (*commonv1.StatusResponse, error) {
@@ -485,8 +488,14 @@ func (pb *paymentBusiness) confirmDashboardRefund(
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Sprintf("refund %s not found", refundID))
 	}
 	if record.Extra.GetString(collection.ExtraRefundExecution) != collection.RefundExecutionDashboard {
-		return nil, connect.NewError(connect.CodeInvalidArgument,
-			"a refund is reported FAILED here; its success is reported on its prompt with the refund extras")
+		return nil, connect.NewError(connect.CodeFailedPrecondition,
+			fmt.Sprintf("refund %s is executed by its integration; its provider reports it", refundID))
+	}
+	// The integration of the route confirms its own dashboard refunds.
+	if named := strings.ToLower(strings.TrimSpace(extras.GetString(collection.ExtraProvider))); named != "" &&
+		named != strings.ToLower(record.Extra.GetString("route")) {
+		return nil, connect.NewError(connect.CodePermissionDenied,
+			fmt.Sprintf("refund %s is a %s refund; %s cannot confirm it", refundID, record.Extra.GetString("route"), named))
 	}
 	if record.Status == int32(commonv1.STATUS_FAILED) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf("refund %s failed; it cannot be confirmed", refundID))
@@ -501,6 +510,21 @@ func (pb *paymentBusiness) confirmDashboardRefund(
 		if r.ID == refundID {
 			return refundView(record, summary), nil // confirmed before
 		}
+	}
+	// Never reverse more than the payment collected: a refund or chargeback
+	// reported since the request was made may already have returned it.
+	held, err := pb.refundableOf(ctx, promptID)
+	if err != nil {
+		return nil, err
+	}
+	amount, err := decimalx.NewFromString(record.Extra.GetString(collection.ExtraRefundAmount))
+	if err != nil {
+		return nil, fmt.Errorf("refund %s amount: %w", refundID, err)
+	}
+	if amount.GreaterThan(held.paid.Sub(held.reported.Refunded)) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf(
+			"refund %s of %s is more than is left of prompt %s; it cannot be confirmed (report it FAILED)",
+			refundID, canonical(amount), promptID))
 	}
 
 	report, err := structpb.NewStruct(map[string]any{

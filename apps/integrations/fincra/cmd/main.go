@@ -71,15 +71,19 @@ func main() {
 		logger.WithError(err).Fatal("could not setup payment client")
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == confirmRefundCommand {
+	if len(os.Args) > 1 && (os.Args[1] == confirmRefundCommand || os.Args[1] == failRefundCommand) {
 		// One-off operator command; the service does not start.
-		refund, confirmErr := confirmRefund(ctx, paymentCli, os.Args[2:])
+		run := confirmRefund
+		if os.Args[1] == failRefundCommand {
+			run = failRefund
+		}
+		refund, confirmErr := run(ctx, paymentCli, os.Args[2:])
 		if confirmErr != nil {
-			logger.WithError(confirmErr).Fatal("refund not confirmed")
+			logger.WithError(confirmErr).Fatal("refund not updated")
 		}
 		logger.WithFields(map[string]any{
 			"refund_id": refund.GetId(), "status": refund.GetStatus().String(),
-		}).Info("refund confirmed: reported on its payment for the ledger")
+		}).Info("refund updated")
 		return
 	}
 

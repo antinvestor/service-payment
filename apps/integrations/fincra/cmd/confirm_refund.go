@@ -69,7 +69,44 @@ func confirmRefund(ctx context.Context, payment refundConfirmer, args []string) 
 		Extras: extras,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("confirm refund %s (%s): %w", args[0], connect.CodeOf(err), err)
+		return nil, fmt.Errorf("confirm refund %s (%s): %w", strings.TrimSpace(args[0]), connect.CodeOf(err), err)
+	}
+	return resp.GetData(), nil
+}
+
+// failRefundCommand reports a refund awaiting Fincra's dashboard as not
+// made (the operator decided against it, or the dashboard refused it): its
+// amount is refundable again.
+//
+//	kubectl exec deploy/service-payment-fincra -- /integration fail-refund <refund id> <reason>
+const failRefundCommand = "fail-refund"
+
+// dashboardRefundNotMade is the refund_failure of a dashboard refund the
+// operator reported as not made.
+const dashboardRefundNotMade = "DASHBOARD_REFUND_NOT_MADE"
+
+var errFailRefundUsage = errors.New("usage: fail-refund <refund id> <reason>")
+
+// failRefund reports the dashboard refund args name FAILED, with the reason.
+func failRefund(ctx context.Context, payment refundConfirmer, args []string) (*commonv1.StatusResponse, error) {
+	if len(args) < 2 || strings.TrimSpace(args[0]) == "" || strings.TrimSpace(strings.Join(args[1:], " ")) == "" {
+		return nil, errFailRefundUsage
+	}
+	refundID := strings.TrimSpace(args[0])
+	extras, err := structpb.NewStruct(map[string]any{
+		"entity_type":                 collection.EntityTypeRefund,
+		collection.ExtraProvider:      providerName,
+		collection.ExtraRefundFailure: dashboardRefundNotMade,
+		"error":                       strings.TrimSpace(strings.Join(args[1:], " ")),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fail refund: %w", err)
+	}
+	resp, err := payment.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
+		Id: refundID, State: commonv1.STATE_INACTIVE, Status: commonv1.STATUS_FAILED, Extras: extras,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fail refund %s (%s): %w", refundID, connect.CodeOf(err), err)
 	}
 	return resp.GetData(), nil
 }

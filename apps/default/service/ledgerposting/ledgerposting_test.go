@@ -129,10 +129,13 @@ func useOwnEventsQueue(cfg *config.ConfigurationDefault) {
 // serviceCaller is an internal service account acting for a partition, as
 // the authentication interceptor builds it from the token and the
 // X-Tenant-Id / X-Partition-Id headers.
-func serviceCaller(ctx context.Context, tenantID, partitionID string) context.Context {
+func serviceCaller(ctx context.Context, tenantID, partitionID string, serviceName ...string) context.Context {
 	claims := &security.AuthenticationClaims{
 		TenantID: rootTenant, PartitionID: rootPartition, ProfileID: "service-payment-profile",
 		Roles: []string{security.ConstantSystemInternalRole},
+	}
+	if len(serviceName) > 0 {
+		claims.ServiceName = serviceName[0] // the token's service_name: the caller's service account
 	}
 	claims.Subject = "service-payment-profile"
 	ctx = claims.ClaimsToContext(ctx)
@@ -149,7 +152,7 @@ func asServiceAccount() connect.ServerInterceptor {
 				return connect.NewError(connect.CodeUnauthenticated, "no call info")
 			}
 			h := info.RequestHeader()
-			return next(serviceCaller(ctx, h.Get("X-Tenant-Id"), h.Get("X-Partition-Id")), spec, stream)
+			return next(serviceCaller(ctx, h.Get("X-Tenant-Id"), h.Get("X-Partition-Id"), h.Get("X-Ai-Api-Client")), spec, stream)
 		}
 	}
 }

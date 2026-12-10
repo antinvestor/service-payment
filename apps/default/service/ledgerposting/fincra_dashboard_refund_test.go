@@ -151,6 +151,16 @@ func (s *postingSuite) TestFincraRefund_MadeOnTheDashboardThenConfirmed() {
 		}
 	}
 	s.Equal(1, count, "one refund report however often it is confirmed")
+
+	// Once refunded, it cannot be reported failed (that would free its amount again).
+	failed, err := structpb.NewStruct(map[string]any{
+		"entity_type": collection.EntityTypeRefund, collection.ExtraRefundFailure: "DASHBOARD_REFUND_NOT_MADE",
+	})
+	s.Require().NoError(err)
+	_, err = env.payment.pb.StatusUpdate(s.integrationCaller("service_payment_fincra"), &commonv1.StatusUpdateRequest{
+		Id: refund.GetRefundId(), State: commonv1.STATE_INACTIVE, Status: commonv1.STATUS_FAILED, Extras: failed,
+	})
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "a refunded refund cannot fail: %v", err)
 }
 
 // TestFincraRefund_NoDashboardRouteIsRefusedClearly: a route that neither
@@ -198,9 +208,18 @@ func (s *postingSuite) TestFincraRefund_DashboardRefundNotMade() {
 		collection.ExtraRefundFailure: "DASHBOARD_REFUND_NOT_MADE", "error": "customer withdrew the request",
 	})
 	s.Require().NoError(err)
-	_, err = env.payCli.StatusUpdate(s.T().Context(), &commonv1.StatusUpdateRequest{
+	notMade := &commonv1.StatusUpdateRequest{
 		Id: refund.GetRefundId(), State: commonv1.STATE_INACTIVE, Status: commonv1.STATUS_FAILED, Extras: failed,
-	})
+	}
+	// Only the Fincra integration reports it not made: it makes the amount refundable again.
+	for name, caller := range map[string]context.Context{
+		"another integration (pawaPay)":        s.integrationCaller("service_payment_pawapay"),
+		"an internal account with no identity": s.integrationCaller(""),
+	} {
+		_, err = env.payment.pb.StatusUpdate(caller, notMade)
+		s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "%s cannot fail it: %v", name, err)
+	}
+	_, err = env.payment.pb.StatusUpdate(s.integrationCaller("service_payment_fincra"), notMade)
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool {
 		st := s.refundStatus(env, refund.GetRefundId())
@@ -212,6 +231,37 @@ func (s *postingSuite) TestFincraRefund_DashboardRefundNotMade() {
 	again, err := s.refund(env, promptID, "after-not-made", nil, "")
 	s.Require().NoError(err)
 	s.Equal("1300", moneyText(again.GetAmount()), "the amount is refundable again")
+}
+
+// TestFincraRefund_ConfirmNeverOverReversesAPartRefunded: a refund of the
+// whole payment awaits the dashboard; meanwhile part of the payment is
+// reported refunded. Confirming would reverse more than is left, so it is
+// refused and nothing is posted.
+func (s *postingSuite) TestFincraRefund_ConfirmNeverOverReversesAPartRefunded() {
+	env := s.startChain(fincraClient.CollectionModeDirect)
+	env.payment.pb.WithRefundRoutes(nil).WithDashboardRefundRoutes([]string{"fincra"})
+	promptID := s.paidFincraPrompt(env)
+
+	refund, err := s.refund(env, promptID, "whole", nil, "")
+	s.Require().NoError(err)
+	s.Equal("1300", moneyText(refund.GetAmount()))
+	part, err := structpb.NewStruct(map[string]any{
+		"entity_type": "prompt", collection.ExtraProvider: "fincra", collection.ExtraRefundID: "part-1",
+		collection.ExtraRefundAmount: "500", collection.ExtraRefundCurrency: "KES",
+		collection.ExtraRefundReason: collection.RefundReasonRefund,
+	})
+	s.Require().NoError(err)
+	_, err = env.payment.pb.StatusUpdate(s.integrationCaller("service_payment_fincra"), &commonv1.StatusUpdateRequest{
+		Id: promptID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: part,
+	})
+	s.Require().NoError(err)
+	s.requireRefund(env.ledger, partitionA, promptID, "part-1", "KES", decimalx.NewFromInt64(500))
+
+	err = s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "FD-REF-5")
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "1300 is more than the 800 left: %v", err)
+	_, err = env.ledger.txns.GetTransaction(env.ledger.inPartition(tenantA, partitionA),
+		s.refundTxID(partitionA, promptID, refund.GetRefundId()))
+	s.Require().Error(err, "nothing reversed for the refused confirmation")
 }
 
 // TestFincraRefund_ConfirmNeverOverReverses: a chargeback of the whole

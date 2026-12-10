@@ -461,17 +461,52 @@ func canonical(d decimalx.Decimal) string {
 // routeServiceAccount is the service account (token service_name) of the
 // integration serving route: service_payment_<route>, the platform's
 // naming of its integration accounts (service_payment_fincra,
-// service_payment_pawapay).
+// service_payment_pawapay, service_payment_paysafe). Only refund routes
+// (REFUND_ROUTE_URIS, DASHBOARD_REFUND_ROUTES) are ever looked up.
 func routeServiceAccount(route string) string {
 	return "service_payment_" + strings.ReplaceAll(strings.ToLower(strings.TrimSpace(route)), "-", "_")
+}
+
+// checkRefundFailure admits a FAILED report of refund refundID only from
+// its route's integration (routeServiceAccount of the request's route, as
+// the caller's token says) and only while no success of it was reported
+// on its prompt: a failure makes the amount refundable again. It returns
+// the refund's prompt id.
+func (pb *paymentBusiness) checkRefundFailure(ctx context.Context, refundID string) (string, error) {
+	statuses, err := pb.statusRepo.ListByEntity(ctx, refundID, collection.EntityTypeRefund)
+	if err != nil {
+		return "", fmt.Errorf("statuses of refund %s: %w", refundID, err)
+	}
+	record := repository.MergeRefundRequest(statuses)
+	if record == nil {
+		return "", connect.NewError(connect.CodeNotFound, fmt.Sprintf("refund %s not found", refundID))
+	}
+	route := strings.ToLower(strings.TrimSpace(record.Extra.GetString("route")))
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil || route == "" || strings.TrimSpace(claims.GetServiceName()) != routeServiceAccount(route) {
+		return "", connect.NewError(connect.CodePermissionDenied,
+			fmt.Sprintf("refund %s is reported by %s only", refundID, routeServiceAccount(route)))
+	}
+	promptID := record.Extra.GetString(collection.ExtraRefundPromptID)
+	reports, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
+	if err != nil {
+		return "", fmt.Errorf("refunds of prompt %s: %w", promptID, err)
+	}
+	for _, r := range SummarizeRefunds(reports, nil).Refunds {
+		if r.ID == refundID {
+			return "", connect.NewError(connect.CodeFailedPrecondition,
+				fmt.Sprintf("refund %s was reported refunded; it cannot fail", refundID))
+		}
+	}
+	return promptID, nil
 }
 
 // confirmDashboardRefund records a refund made on the provider's dashboard
 // (a RefundExecutionDashboard request) once an operator confirms it: the
 // refund is reported on its prompt, as an integration reports one it
 // executed, so the ledger reverses the receipt once and the refund reads
-// SUCCESSFUL. Only the service account of the route's integration confirms, with the
-// provider's refund reference. Confirming again, in sequence, changes nothing;
+// SUCCESSFUL. Only the service account of the route's integration
+// confirms, with the provider's refund reference. Confirming again, in sequence, changes nothing;
 // two confirmations racing within the status save may both write a report,
 // which the ledger (keyed by refund id) and SummarizeRefunds absorb.
 func (pb *paymentBusiness) confirmDashboardRefund(

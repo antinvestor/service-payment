@@ -667,11 +667,15 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 	owner := entity.owner
 	if entityType == collection.EntityTypeRefund {
-		// The failure is found with its request by the request's prompt,
-		// whatever the integration sent.
-		if request, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil {
-			extras[collection.ExtraRefundPromptID] = request.Extra.GetString(collection.ExtraRefundPromptID)
+		// Only the refund's route reports it failed, and never once it was
+		// reported refunded. The failure is found with its request by the
+		// request's prompt, whatever the integration sent.
+		promptID, refusal := pb.checkRefundFailure(ctx, req.GetId())
+		if refusal != nil {
+			logger.WithError(refusal).Warn("refund failure refused")
+			return nil, refusal
 		}
+		extras[collection.ExtraRefundPromptID] = promptID
 	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update

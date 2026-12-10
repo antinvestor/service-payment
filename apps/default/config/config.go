@@ -47,6 +47,13 @@ type PaymentConfig struct {
 	// payment on a route not listed cannot be refunded through Refund.
 	// Example: {"pawapay":"nats://…pawapay.refunds"}
 	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
+	// DashboardRefundRoutes lists (comma separated) the routes whose
+	// provider has no refund API for their collections (Fincra): a refund
+	// of such a payment is recorded as awaiting a refund made on the
+	// provider's dashboard, and is reported refunded once that is
+	// confirmed (StatusUpdate of the refund, SUCCESSFUL). A route in
+	// REFUND_ROUTE_URIS is executed by its integration instead.
+	DashboardRefundRoutes string `env:"DASHBOARD_REFUND_ROUTES"`
 	// PaymentRoutes is the JSON list of payment routes the setup Job writes
 	// (repository.RouteConfig): which queue receives and sends payments, by
 	// partition, mode and contact kind.

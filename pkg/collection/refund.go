@@ -81,6 +81,19 @@ const (
 	ExtraRefundPromptID = "prompt_id"
 	// ExtraRefundReference is the caller's idempotency key.
 	ExtraRefundReference = "reference"
+	// ExtraRefundExecution says how the refund is made: RefundExecutionDashboard
+	// when the provider has no refund API for the payment and the refund
+	// is made on its dashboard, then confirmed. Absent: its integration
+	// executes it.
+	ExtraRefundExecution = "refund_execution"
+	// ExtraRefundInstruction tells the operator what to refund on the
+	// provider's dashboard (a RefundExecutionDashboard refund).
+	ExtraRefundInstruction = "refund_instruction"
+	// ExtraProviderRefundReference is the provider's reference of a refund
+	// made on its dashboard, given when it is confirmed.
+	ExtraProviderRefundReference = "provider_refund_reference"
+
+	RefundExecutionDashboard = "dashboard"
 )
 
 // RefundID is the refund id of the caller's reference on a prompt: a UUID

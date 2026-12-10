@@ -47,4 +47,7 @@ type PaymentBusiness interface {
 	// WithRefundRoutes declares the routes whose integration executes
 	// refunds (REFUND_ROUTE_URIS); other routes' payments cannot be refunded.
 	WithRefundRoutes(routes []string) PaymentBusiness
+	// WithDashboardRefundRoutes declares the routes whose refunds are made
+	// on the provider's dashboard and confirmed here (no refund API).
+	WithDashboardRefundRoutes(routes []string) PaymentBusiness
 }

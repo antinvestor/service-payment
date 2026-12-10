@@ -530,6 +530,63 @@ SUCCESSFUL, ledger receipt) but applied to no invoice, so it must be
 refunded from the Fincra dashboard. Billing's charge wait is 45 seconds;
 an M-Pesa push normally expires within about a minute.
 
+## Fincra refunds: made on the dashboard, confirmed here
+
+Fincra has no refund API for checkout, card or mobile money collections. Its
+refunds API (`POST /collections/refund`, `GET /collections/refund/{reference}`)
+only returns the variance of an under- or overpaid deposit (virtual account
+collections), takes no amount, needs Fincra's approval, and has no refund
+webhook. So Fincra is not in `REFUND_ROUTE_URIS`; it is in
+`DASHBOARD_REFUND_ROUTES=fincra`:
+
+1. `Refund` of a Fincra payment records the request `QUEUED` with
+   `refund_execution=dashboard` and a `refund_instruction` naming the amount,
+   currency, Fincra's reference of the payment and the refund id. Nothing is
+   sent to an integration; the payment service logs the instruction (warn,
+   "refund awaits a refund on the provider's dashboard"). Billing keeps the
+   refund pending.
+2. The operator refunds that amount on app.fincra.com.
+3. The operator confirms it, with the dashboard's refund reference:
+
+   ```sh
+   kubectl -n prod-payments exec deploy/service-payment-fincra -- \
+     /integration confirm-refund <refund id> <Fincra refund reference>
+   ```
+
+   The command runs as the Fincra integration (its service account) and sends
+   `StatusUpdate` of the refund, `SUCCESSFUL`, with
+   `provider_refund_reference`. The payment service reports the refund on its
+   payment, as an integration reports one it executed: the ledger reverses the
+   receipt once (keyed by the refund id), the refund reads `SUCCESSFUL`, and
+   billing issues the credit note. Confirming again changes nothing; a refund
+   an integration executes cannot be confirmed by hand, and only the
+   integration's own service account may confirm.
+
+If the refund is not made (the operator decides against it, or the dashboard
+refuses it), report it so its amount is refundable again:
+
+```sh
+kubectl -n prod-payments exec deploy/service-payment-fincra -- \
+  /integration fail-refund <refund id> <reason>
+```
+
+Notes:
+- The ledger reverses the amount the refund requested; refund exactly that
+  amount on the dashboard.
+- Confirm within 30 days: billing stops checking a pending refund after
+  `RefundPendingExpiry`, and the credit note is then not issued by itself.
+- Only the route's integration confirms: the caller's authenticated
+  service account (token `service_name`) must be `service_payment_<route>`
+  (`service_payment_fincra`); a provider named in the request is no
+  identity. A confirmation is also refused when the refund failed, or when
+  a refund or chargeback reported since has left less than its amount on
+  the payment.
+- Two confirmations racing within the status save may both write a report;
+  the ledger posts once per refund id, so the books are unaffected.
+
+A route in neither list is refused with `FailedPrecondition` ("refund it on
+the provider's dashboard").
+
 ## Subscription external-entity integration
 
 Subscriptions fan out lifecycle events the same way payment **Send/Receive**

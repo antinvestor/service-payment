@@ -114,6 +114,9 @@ type paymentBusiness struct {
 	promptRoutes map[string]bool
 	// refundRoutes are the routes with a refund queue (REFUND_ROUTE_URIS).
 	refundRoutes map[string]bool
+	// dashboardRefundRoutes are the routes whose refunds are made on the
+	// provider's dashboard (DASHBOARD_REFUND_ROUTES).
+	dashboardRefundRoutes map[string]bool
 	// promptStallTimeout is how long a payer's prompt may stay QUEUED (no
 	// integration took it up) before it is failed; 0 never fails one.
 	promptStallTimeout time.Duration
@@ -649,6 +652,10 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
+	if entityType == collection.EntityTypeRefund && req.GetStatus() == commonv1.STATUS_SUCCESSFUL {
+		// A refund made on the provider's dashboard, confirmed.
+		return pb.confirmDashboardRefund(ctx, req, extras)
+	}
 	if err = checkLedgerOnlyEntity(ctx, req, entityType, extras); err != nil {
 		logger.WithError(err).WithField("entity_type", entityType).Warn("status update refused")
 		return nil, err
@@ -660,11 +667,15 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 	owner := entity.owner
 	if entityType == collection.EntityTypeRefund {
-		// The failure is found with its request by the request's prompt,
-		// whatever the integration sent.
-		if request, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil {
-			extras[collection.ExtraRefundPromptID] = request.Extra.GetString(collection.ExtraRefundPromptID)
+		// Only the refund's route reports it failed, and never once it was
+		// reported refunded. The failure is found with its request by the
+		// request's prompt, whatever the integration sent.
+		promptID, refusal := pb.checkRefundFailure(ctx, req.GetId())
+		if refusal != nil {
+			logger.WithError(refusal).Warn("refund failure refused")
+			return nil, refusal
 		}
+		extras[collection.ExtraRefundPromptID] = promptID
 	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update
@@ -840,7 +851,8 @@ func checkLedgerOnlyEntity(
 		}
 		if req.GetStatus() != commonv1.STATUS_FAILED {
 			return connect.NewError(connect.CodeInvalidArgument,
-				"a refund is reported FAILED here; its success is reported on its prompt with the refund extras")
+				"a refund is reported FAILED here; its success is reported on its prompt with the refund extras "+
+					"(or, made on the provider's dashboard, confirmed SUCCESSFUL here)")
 		}
 	case collection.EntityTypeSettlement:
 		claims := security.ClaimsFromContext(ctx)

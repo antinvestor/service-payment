@@ -88,6 +88,13 @@ type BillingConfig struct {
 	// DocumentBaseURL is where hosted documents are served (/d/... is
 	// routed to billing).
 	DocumentBaseURL string `envDefault:"https://pay.stawi.org" env:"BILLING_DOCUMENT_BASE_URL"`
+	// WhatsAppTemplateReceipt / WhatsAppTemplateCreditNote name the Meta
+	// template a receipt / credit note is sent as on WhatsApp (billing_receipt,
+	// billing_credit_note). Leave empty until Meta approves it, then set it and
+	// re-run the setup Job; while empty, a WhatsApp send is free-form text and
+	// service-notification falls back to email when Meta refuses it.
+	WhatsAppTemplateReceipt    string `envDefault:"" env:"WHATSAPP_TEMPLATE_RECEIPT"`
+	WhatsAppTemplateCreditNote string `envDefault:"" env:"WHATSAPP_TEMPLATE_CREDIT_NOTE"`
 
 	// RenewalLeadHours start collecting this many hours before period end.
 	// Used when scheduling the per-subscription Trustage one-shot.

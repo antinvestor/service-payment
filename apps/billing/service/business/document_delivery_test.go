@@ -200,6 +200,9 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 		assert.Equal(t, paid.GetReceipt().GetReceiptNumber(), p[documents.VarDocumentNumber])
 		assert.Equal(t, "KES 342.00", p[documents.VarAmount])
 		assert.Equal(t, receiptURL, p[documents.VarURL])
+		path, _ := p[documents.VarDocumentPath].(string)
+		assert.True(t, strings.HasPrefix(path, "receipt/"), "the WhatsApp button's path: %q", path)
+		assert.True(t, strings.HasSuffix(receiptURL, "/d/"+path), "the button rebuilds the hosted link")
 		require.NotNil(t, byTemplate[documents.InvoiceIssued])
 		require.NotNil(t, byTemplate[documents.CreditNoteIssued])
 
@@ -320,6 +323,10 @@ func TestDocumentLinks_SignParseVerify(t *testing.T) {
 	_, _, err = links.Parse("statement", token)
 	require.Error(t, err)
 
+	// Path is what the WhatsApp button appends to <base>/d/.
+	assert.Equal(t, "https://pay.example.test/d/"+links.Path(ref, 1), url)
+	assert.Empty(t, off.Path(ref, 1), "no links, no path")
+	assert.Empty(t, links.Path(business.DocumentRef{Kind: business.DocumentKindReceipt, ID: "doc1"}, 1), "incomplete ref")
 }
 
 // knownProfiles is a profile client that knows some profile ids; down

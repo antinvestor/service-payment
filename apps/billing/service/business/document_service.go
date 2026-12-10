@@ -437,6 +437,11 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 		documents.VarInvoiceNumber: inv.InvoiceNumber,
 		documents.VarURL:           s.links.URL(ref, doc.version),
 	}
+	// The WhatsApp template's button rebuilds the link from its path; without
+	// a link the template cannot be sent and the document goes by email.
+	if path := s.links.Path(ref, doc.version); path != "" {
+		payload[documents.VarDocumentPath] = path
+	}
 	var template string
 	switch d.Kind {
 	case DocumentKindReceipt:

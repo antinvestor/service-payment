@@ -521,3 +521,9 @@ func promptStatus(t *testing.T, c *fincraChain, tenantID, partitionID, promptID 
 	require.NoError(t, err)
 	return resp
 }
+
+func (r *chainSessions) ReleaseAttempt(ctx context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fakeCheckoutSessionRepo.ReleaseAttempt(ctx, ref, claimed, prev, prevAt)
+}

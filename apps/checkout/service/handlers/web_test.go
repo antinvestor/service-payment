@@ -1048,3 +1048,12 @@ func TestHandlePay_PaymentInProgress_RedirectsToLivePrompt(t *testing.T) {
 	assert.Equal(t, "/c/sess-busy", rec.Header().Get("Location"))
 	assert.Equal(t, 1, h.sessionRepo.sessions["sess-busy"].Attempts)
 }
+
+func (f *fakeSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != claimed {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = prev, prevAt
+	return true, nil
+}

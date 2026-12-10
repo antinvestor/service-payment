@@ -51,7 +51,7 @@ func pawapayFirstRegistry(t *testing.T) *business.MethodRegistry {
 }
 
 var (
-	methodChip   = regexp.MustCompile(`<input type="radio" name="method" value="([a-z_]+)"( checked)?>`)
+	methodChip   = regexp.MustCompile(`<input type="radio" name="method" value="([a-z_]+)" required( checked)?>`)
 	checkedPayer = regexp.MustCompile(`name="contact_id" value="([^"]+)"[^>]*checked`)
 )
 

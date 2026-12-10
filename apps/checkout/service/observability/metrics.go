@@ -187,7 +187,7 @@ func (m *Metrics) RecordPayAttempt(ctx context.Context, methodKey string, variab
 // RecordPayFailure increments the pay/failures counter with a bounded reason label.
 // reason must be one of the sentinel names defined in the business package
 // (session_gone, too_many_attempts, cooldown, unknown_method, amount_required,
-// contact_required, prompt_error) or "unknown".
+// contact_required, prompt_error, rail_unavailable) or "unknown".
 func (m *Metrics) RecordPayFailure(ctx context.Context, reason string) {
 	if m == nil {
 		return

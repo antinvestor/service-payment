@@ -17,6 +17,8 @@ package business
 import (
 	"strings"
 
+	"connectrpc.com/connect/v2"
+
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 )
 
@@ -141,6 +143,33 @@ func noteAttemptFailure(session *models.CheckoutSession) {
 		return
 	}
 	session.Metadata[MetaFailedRails] = kept
+}
+
+// railRefusedPrompt reports a prompt the payment service would not send
+// because its rail cannot take it: no integration serves the route
+// (FailedPrecondition). The payer's number, a payment service outage or a
+// cancelled request say nothing about the rail.
+func railRefusedPrompt(err error) bool {
+	return connect.CodeOf(err) == connect.CodeFailedPrecondition
+}
+
+// noteRailRefused adds key to the session's failed rails after its prompt
+// could not be sent: the rail cannot take the payment, the same as a prompt
+// that failed with FailureKindUnavailable.
+func noteRailRefused(session *models.CheckoutSession, key string) {
+	key = strings.TrimSpace(key)
+	if session == nil || key == "" {
+		return
+	}
+	session.Metadata = ensureMetadata(session.Metadata)
+	failed := storedFailedRails(session.Metadata)
+	kept := make([]any, 0, len(failed)+1)
+	for _, k := range failed {
+		if !strings.EqualFold(k, key) {
+			kept = append(kept, k)
+		}
+	}
+	session.Metadata[MetaFailedRails] = append(kept, key)
 }
 
 // FailedRails are the method keys whose rail could not take this

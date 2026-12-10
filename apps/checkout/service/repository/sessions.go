@@ -131,6 +131,21 @@ func (r *sessionRepository) ClaimAttempt(ctx context.Context, ref string, readAt
 	return res.RowsAffected == 1, nil
 }
 
+// ReleaseAttempt sets the attempt count and last attempt time back to what
+// they were before the caller's claim (compare-and-set on the claimed count).
+func (r *sessionRepository) ReleaseAttempt(
+	ctx context.Context, ref string, claimed, prevAttempts int, prevAt *time.Time,
+) (bool, error) {
+	res := r.Pool().DB(ctx, false).
+		Table((&models.CheckoutSession{}).TableName()).
+		Where("ref = ? AND attempts = ? AND deleted_at IS NULL", ref, claimed).
+		Updates(map[string]any{"attempts": prevAttempts, "last_attempt_at": prevAt, "modified_at": time.Now()})
+	if res.Error != nil {
+		return false, fmt.Errorf("release checkout attempt: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // ExpireUnattempted closes an open session that has the attempt count the
 // caller read (compare-and-set against ClaimAttempt).
 func (r *sessionRepository) ExpireUnattempted(ctx context.Context, ref string, readAttempts int) (bool, error) {

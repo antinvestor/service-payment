@@ -563,3 +563,14 @@ func (s *postingSuite) TestLocalityCheckout_GHSMobileMoneyOTPThroughFincra() {
 	s.requireStatus(env.ledger, promptID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(env.ledger, tenantA, partitionA, promptID, "GHS", decimalx.NewFromInt64(150))
 }
+
+func (f *chainSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != claimed {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = prev, prevAt
+	return true, nil
+}

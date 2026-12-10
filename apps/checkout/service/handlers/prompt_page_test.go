@@ -296,7 +296,7 @@ func TestPayAnother(t *testing.T) {
 		},
 		{
 			"another way: card", 130 * time.Second, "method", "page-pay",
-			[]string{`<input type="radio" name="method" value="card" checked>`, `<input type="radio" name="method" value="mpesa">`},
+			[]string{`<input type="radio" name="method" value="card" required checked>`, `<input type="radio" name="method" value="mpesa" required>`},
 		},
 		{"unknown value is ignored", 130 * time.Second, "everything", "page-confirm", nil},
 	}

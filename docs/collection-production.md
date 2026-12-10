@@ -1049,9 +1049,16 @@ cannot take the payment, card leads and pawaPay is not preselected again. A
 failed card rail does not count as the session's card path, so the product's
 card alternative (or the hand-back) stays on the page. Any other failure on a
 rail (a wrong PIN, a prompt not approved, a timeout, not enough balance)
-keeps it offered first, and takes it off the list if it was on it. When every
-method on the page has failed, the page says none of them could take the
-payment, leads with the card path and keeps the methods to try again.
+keeps it offered first, and takes it off the list if it was on it. A rail
+whose prompt the payment service will not even send (no integration serves
+its route: `FailedPrecondition`) joins the list the same way: the pay page
+shows "This payment method is unavailable right now" and the next method
+leads. Nothing was sent, so the attempt is not counted: no cooldown before
+the next method, and the attempt cap is untouched. A payment service outage or a refused payer number says nothing about
+the rail and leaves the list alone. When every method on the page has
+failed, the page says none of them could take the payment, leads with the
+card path and keeps the methods to try again, with none chosen: the payer
+picks the one to retry, so pawaPay never comes back as the default.
 
 `TestLocalityCheckout_*ThroughPawapay` and `TestPawapay*` in
 `apps/default/service/ledgerposting` run it end to end (checkout, payment

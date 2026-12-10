@@ -860,3 +860,12 @@ func draftInvoice(
 	require.NoError(t, err)
 	return inv
 }
+
+func (f *fakeCheckoutSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != claimed {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = prev, prevAt
+	return true, nil
+}

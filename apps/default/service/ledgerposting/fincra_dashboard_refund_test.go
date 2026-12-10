@@ -23,6 +23,8 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	"connectrpc.com/connect/v2"
+	"github.com/pitabwire/frame/v3/security"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -54,19 +56,28 @@ func (s *postingSuite) paidFincraPrompt(env *chainEnv) string {
 	return promptID
 }
 
-// confirmDashboardRefund is what the Fincra integration's confirm-refund
-// command sends once the refund was made on Fincra's dashboard.
-func (s *postingSuite) confirmDashboardRefund(ctx context.Context, env *chainEnv, refundID, providerRef string) error {
-	extras, err := structpb.NewStruct(map[string]any{
-		"entity_type":                           collection.EntityTypeRefund,
-		collection.ExtraProvider:                "fincra",
-		collection.ExtraProviderRefundReference: providerRef,
-	})
-	s.Require().NoError(err)
-	_, err = env.payCli.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
-		Id: refundID, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: extras,
-	})
+// integrationCaller is an integration's authenticated service account
+// (token service_name; "" for an internal account without one) acting in
+// tenant A's partition.
+func (s *postingSuite) integrationCaller(serviceName string) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: rootTenant, PartitionID: rootPartition, ProfileID: serviceName + "-profile",
+		ServiceName: serviceName, Roles: []string{security.ConstantSystemInternalRole},
+	}
+	claims.Subject = claims.ProfileID
+	return security.EnrichTenancyClaims(claims.ClaimsToContext(s.T().Context()), tenantA, partitionA, util.IDString())
+}
+
+// confirmAs confirms a dashboard refund as caller: what the Fincra
+// integration's confirm-refund command sends.
+func (s *postingSuite) confirmAs(ctx context.Context, env *chainEnv, refundID, providerRef string) error {
+	_, err := env.payment.pb.StatusUpdate(ctx, confirmRequest(s, refundID, providerRef))
 	return err
+}
+
+// confirmDashboardRefund confirms as the Fincra integration.
+func (s *postingSuite) confirmDashboardRefund(_ context.Context, env *chainEnv, refundID, providerRef string) error {
+	return s.confirmAs(s.integrationCaller("service_payment_fincra"), env, refundID, providerRef)
 }
 
 // TestFincraRefund_MadeOnTheDashboardThenConfirmed: Fincra has no refund
@@ -104,8 +115,21 @@ func (s *postingSuite) TestFincraRefund_MadeOnTheDashboardThenConfirmed() {
 	// A confirmation needs the dashboard's reference, and an integration account.
 	err = s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "")
 	s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "%v", err)
-	_, err = env.payment.pb.StatusUpdate(s.refundCaller(), confirmRequest(s, refund.GetRefundId(), "FD-REF-1"))
-	s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "a partition admin cannot confirm: %v", err)
+	// Only the Fincra integration's own account confirms, whatever the request names.
+	for name, caller := range map[string]context.Context{
+		"a partition admin":                      s.refundCaller(),
+		"another integration (pawaPay)":          s.integrationCaller("service_payment_pawapay"),
+		"an internal account with no identity":   s.integrationCaller(""),
+		"an account named like fincra (no rule)": s.integrationCaller("fincra"),
+	} {
+		err = s.confirmAs(caller, env, refund.GetRefundId(), "FD-REF-1")
+		s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "%s cannot confirm: %v", name, err)
+	}
+	// The request's provider field is not an identity: pawaPay naming fincra is still refused.
+	spoof := confirmRequest(s, refund.GetRefundId(), "FD-REF-1")
+	spoof.Extras.Fields[collection.ExtraProvider] = structpb.NewStringValue("fincra")
+	_, err = env.payment.pb.StatusUpdate(s.integrationCaller("service_payment_pawapay"), spoof)
+	s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "a provider named in the request is no identity: %v", err)
 
 	s.Require().NoError(s.confirmDashboardRefund(s.T().Context(), env, refund.GetRefundId(), "FD-REF-1"))
 	s.requireRefund(env.ledger, partitionA, promptID, refund.GetRefundId(), "KES", threeHundred)
@@ -166,9 +190,7 @@ func (s *postingSuite) TestFincraRefund_DashboardRefundNotMade() {
 	s.Require().NoError(err)
 	s.Equal("0", moneyText(refund.GetRefundable()))
 
-	other := confirmRequest(s, refund.GetRefundId(), "FD-REF-3")
-	other.Extras.Fields[collection.ExtraProvider] = structpb.NewStringValue("pawapay")
-	_, err = env.payCli.StatusUpdate(s.T().Context(), other)
+	err = s.confirmAs(s.integrationCaller("service_payment_pawapay"), env, refund.GetRefundId(), "FD-REF-3")
 	s.Equal(connect.CodePermissionDenied, connect.CodeOf(err), "another rail's account: %v", err)
 
 	failed, err := structpb.NewStruct(map[string]any{

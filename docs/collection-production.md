@@ -559,8 +559,8 @@ webhook. So Fincra is not in `REFUND_ROUTE_URIS`; it is in
    payment, as an integration reports one it executed: the ledger reverses the
    receipt once (keyed by the refund id), the refund reads `SUCCESSFUL`, and
    billing issues the credit note. Confirming again changes nothing; a refund
-   an integration executes cannot be confirmed by hand, and only an
-   integration account may confirm.
+   an integration executes cannot be confirmed by hand, and only the
+   integration's own service account may confirm.
 
 If the refund is not made (the operator decides against it, or the dashboard
 refuses it), report it so its amount is refundable again:
@@ -575,9 +575,12 @@ Notes:
   amount on the dashboard.
 - Confirm within 30 days: billing stops checking a pending refund after
   `RefundPendingExpiry`, and the credit note is then not issued by itself.
-- A confirmation is refused when the refund failed, when the Fincra
-  integration is not the caller's rail, or when a refund or chargeback
-  reported since has left less than its amount on the payment.
+- Only the route's integration confirms: the caller's authenticated
+  service account (token `service_name`) must be `service_payment_<route>`
+  (`service_payment_fincra`); a provider named in the request is no
+  identity. A confirmation is also refused when the refund failed, or when
+  a refund or chargeback reported since has left less than its amount on
+  the payment.
 - Two confirmations racing within the status save may both write a report;
   the ledger posts once per refund id, so the books are unaffected.
 

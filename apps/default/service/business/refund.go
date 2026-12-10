@@ -458,11 +458,19 @@ func canonical(d decimalx.Decimal) string {
 	return reduced.Text('f')
 }
 
+// routeServiceAccount is the service account (token service_name) of the
+// integration serving route: service_payment_<route>, the platform's
+// naming of its integration accounts (service_payment_fincra,
+// service_payment_pawapay).
+func routeServiceAccount(route string) string {
+	return "service_payment_" + strings.ReplaceAll(strings.ToLower(strings.TrimSpace(route)), "-", "_")
+}
+
 // confirmDashboardRefund records a refund made on the provider's dashboard
 // (a RefundExecutionDashboard request) once an operator confirms it: the
 // refund is reported on its prompt, as an integration reports one it
 // executed, so the ledger reverses the receipt once and the refund reads
-// SUCCESSFUL. Only an internal (integration) account confirms, with the
+// SUCCESSFUL. Only the service account of the route's integration confirms, with the
 // provider's refund reference. Confirming again, in sequence, changes nothing;
 // two confirmations racing within the status save may both write a report,
 // which the ledger (keyed by refund id) and SummarizeRefunds absorb.
@@ -491,11 +499,12 @@ func (pb *paymentBusiness) confirmDashboardRefund(
 		return nil, connect.NewError(connect.CodeFailedPrecondition,
 			fmt.Sprintf("refund %s is executed by its integration; its provider reports it", refundID))
 	}
-	// The integration of the route confirms its own dashboard refunds.
-	if named := strings.ToLower(strings.TrimSpace(extras.GetString(collection.ExtraProvider))); named != "" &&
-		named != strings.ToLower(record.Extra.GetString("route")) {
+	// Only the integration of the refund's route confirms it, as its
+	// authenticated service account says, never as the request says.
+	route := strings.ToLower(strings.TrimSpace(record.Extra.GetString("route")))
+	if caller := strings.TrimSpace(claims.GetServiceName()); route == "" || caller != routeServiceAccount(route) {
 		return nil, connect.NewError(connect.CodePermissionDenied,
-			fmt.Sprintf("refund %s is a %s refund; %s cannot confirm it", refundID, record.Extra.GetString("route"), named))
+			fmt.Sprintf("refund %s is confirmed by %s only", refundID, routeServiceAccount(route)))
 	}
 	if record.Status == int32(commonv1.STATUS_FAILED) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf("refund %s failed; it cannot be confirmed", refundID))

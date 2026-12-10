@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antinvestor/common/freshlogin"
 	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
@@ -180,8 +181,15 @@ func (p *PartitionMethods) Get(ctx context.Context, partitionID string) (Partiti
 	return PartitionMethodsView{Catalog: p.registry.current(), Enabled: enabled, Source: source}, nil
 }
 
-// Update validates and saves the partition's enabled methods.
+// Update validates and saves the partition's enabled methods. Changing how a
+// partition takes money is a risky action: a person must have signed in
+// within the last five minutes (freshlogin; service accounts are exempt),
+// else the connect CodeUnauthenticated "fresh login required" error is
+// returned and nothing is saved.
 func (p *PartitionMethods) Update(ctx context.Context, in PartitionMethodsUpdate) (PartitionMethodsView, error) {
+	if err := freshlogin.Require(ctx, freshlogin.DefaultMaxAge); err != nil {
+		return PartitionMethodsView{}, err
+	}
 	keys, err := p.validate(in.Enabled)
 	if err != nil {
 		return PartitionMethodsView{}, err

@@ -23,8 +23,11 @@ import (
 	"time"
 
 	tenancyv1 "buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go/tenancy/v1"
+	"connectrpc.com/connect/v2"
+	"github.com/antinvestor/common/freshlogin"
 	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +59,38 @@ type methodsEnv struct {
 
 func (s *PartitionMethodsSuite) env(t *testing.T, dep *definition.DependencyOption) methodsEnv {
 	ctx, _, res := s.CreateService(t, dep)
-	return methodsEnv{ctx: ctx, repo: res.PartitionMethodRepository, reg: chainRegistry(t)}
+	return methodsEnv{ctx: signedIn(ctx, time.Now()), repo: res.PartitionMethodRepository, reg: chainRegistry(t)}
+}
+
+// signedIn is ctx with the verified token of a person who signed in at.
+func signedIn(ctx context.Context, at time.Time) context.Context {
+	claims := &security.AuthenticationClaims{
+		TenantID: testTenant, Ext: map[string]any{freshlogin.ClaimAuthTime: float64(at.Unix())},
+	}
+	claims.Subject = util.IDString()
+	return security.VerifiedTokenClaimsToContext(ctx, claims)
+}
+
+// TestUpdateNeedsAFreshLogin: a save from a login older than five minutes
+// is refused with the fresh-login error and stores nothing.
+func (s *PartitionMethodsSuite) TestUpdateNeedsAFreshLogin() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		pm := e.methods(nil)
+		partition := util.IDString()
+
+		_, err := pm.Update(signedIn(e.ctx, time.Now().Add(-6*time.Minute)), business.PartitionMethodsUpdate{
+			PartitionID: partition, TenantID: testTenant, Enabled: []string{"card"},
+		})
+		var cerr *connect.Error
+		require.ErrorAs(t, err, &cerr)
+		assert.Equal(t, connect.CodeUnauthenticated, cerr.Code())
+		assert.Equal(t, "fresh login required (max_age=300)", cerr.Message())
+		_, err = e.repo.GetByPartition(e.ctx, partition)
+		require.Error(t, err, "nothing is stored")
+
+		e.save(t, pm, partition, "card")
+	})
 }
 
 func (e methodsEnv) methods(env business.PartitionAllowlists) *business.PartitionMethods {

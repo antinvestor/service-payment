@@ -36,7 +36,8 @@ import (
 
 // TestPartitionMethodsPermissions: reading needs checkout_methods_view
 // (owner, admin, operator); saving needs checkout_methods_manage (owner,
-// admin). The function access interceptor enforces both from the proto.
+// admin), both also bound to service so platform operators acting in a
+// partition pass. The function access interceptor enforces both from the proto.
 func TestPartitionMethodsPermissions(t *testing.T) {
 	sd := checkoutv1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService")
 	procs := permissions.BuildProcedureMap(sd)
@@ -55,8 +56,8 @@ func TestPartitionMethodsPermissions(t *testing.T) {
 		}
 		return roles
 	}
-	assert.Equal(t, []string{"owner", "admin"}, holders("checkout_methods_manage"))
-	assert.Equal(t, []string{"owner", "admin", "operator"}, holders("checkout_methods_view"))
+	assert.Equal(t, []string{"owner", "admin", "service"}, holders("checkout_methods_manage"))
+	assert.Equal(t, []string{"owner", "admin", "operator", "service"}, holders("checkout_methods_view"))
 }
 
 // PartitionMethodsRPCSuite runs the partition methods RPCs on a real store.

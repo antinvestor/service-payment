@@ -20,12 +20,17 @@ import (
 	"strings"
 
 	"connectrpc.com/connect/v2"
+	"github.com/antinvestor/common/audit"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 
 	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 )
+
+// AuditResourcePartitionMethods is the audit resource type of a partition's
+// payment methods; the resource id is the partition.
+const AuditResourcePartitionMethods = "checkout_partition_methods"
 
 // WithPartitionMethods returns a copy of s that serves the partition
 // payment-method RPCs from pm.
@@ -62,12 +67,14 @@ func (s *CheckoutServer) UpdatePartitionMethods(
 	if err != nil {
 		return nil, err
 	}
+	ctx = auditPartitionMethods(ctx, partitionID)
 	view, err := s.methods.Update(ctx, business.PartitionMethodsUpdate{
 		PartitionID: partitionID, TenantID: tenantID, Enabled: req.GetEnabled(), Version: req.GetVersion(),
 	})
 	if err != nil {
 		return nil, partitionMethodsError(ctx, err)
 	}
+	audit.WithResourceVersion(ctx, view.Version)
 	return &checkoutv1.UpdatePartitionMethodsResponse{
 		Catalog: toMethodOptions(view.Catalog), Enabled: view.Enabled, Source: view.Source, Version: view.Version,
 	}, nil
@@ -100,6 +107,22 @@ func (s *CheckoutServer) methodsTarget(ctx context.Context, requested string) (s
 			"payment methods of another partition are managed by platform operators only")
 	}
 	return target, "", nil
+}
+
+// auditPartitionMethods names the partition changed in the audit entry and,
+// for a platform operator, that it acted as one and from which partition
+// its token was issued.
+func auditPartitionMethods(ctx context.Context, partitionID string) context.Context {
+	ctx = audit.WithResource(ctx, AuditResourcePartitionMethods, partitionID)
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil || !claims.IsInternalSystem() {
+		return ctx
+	}
+	ctx = audit.WithDetail(ctx, "platform_operator", true)
+	if token := security.VerifiedTokenClaimsFromContext(ctx); token != nil {
+		ctx = audit.WithDetail(ctx, "operator_partition_id", token.GetPartitionID())
+	}
+	return ctx
 }
 
 func partitionMethodsError(ctx context.Context, err error) error {

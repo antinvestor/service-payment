@@ -20,7 +20,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
 
@@ -64,14 +67,42 @@ type PartitionMethods struct {
 	registry   *MethodRegistry
 	env        PartitionAllowlists
 	partitions PartitionGetter
+	// envWarned holds the partitions already warned about the env fallback
+	// on this process (shared by copies).
+	envWarned *sync.Map
+	cache     cache.Cache[string, cachedAllowlist]
+	cacheTTL  time.Duration
 }
+
+// cachedAllowlist is a partition's resolved allowlist (nil = no restriction).
+type cachedAllowlist struct {
+	Keys []string `json:"k"`
+}
+
+// partitionMethodsCacheName names the in-memory cache of resolved allowlists.
+const partitionMethodsCacheName = "checkout_partition_methods"
+
+// PartitionMethodsCacheName is the frame cache the resolutions are kept in.
+func PartitionMethodsCacheName() string { return partitionMethodsCacheName }
 
 // NewPartitionMethods returns the partition method settings over repo, with
 // env as the retiring CHECKOUT_PARTITION_METHODS fallback.
 func NewPartitionMethods(
 	repo repository.PartitionMethodRepository, registry *MethodRegistry, env PartitionAllowlists,
 ) *PartitionMethods {
-	return &PartitionMethods{repo: repo, registry: registry, env: env}
+	return &PartitionMethods{repo: repo, registry: registry, env: env, envWarned: &sync.Map{}}
+}
+
+// WithCache keeps each partition's resolved allowlist in raw for ttl. A save
+// on this process invalidates its partition at once; other processes see
+// it when their entry expires.
+func (p *PartitionMethods) WithCache(raw cache.RawCache, ttl time.Duration) *PartitionMethods {
+	cp := *p
+	if raw != nil && ttl > 0 {
+		cp.cache = cache.NewGenericCache[string, cachedAllowlist](raw, nil)
+		cp.cacheTTL = ttl
+	}
+	return &cp
 }
 
 // WithPartitions sets where a partition's tenant is read when the caller
@@ -102,8 +133,34 @@ type PartitionMethodsUpdate struct {
 // Allowlist implements PartitionMethodSource. A store that cannot be read
 // falls back like a partition with nothing saved, so payers can still pay.
 func (p *PartitionMethods) Allowlist(ctx context.Context, partitionID string) []string {
-	keys, _, _ := p.resolve(ctx, partitionID)
+	if p.cache != nil && partitionID != "" {
+		if hit, ok, err := p.cache.Get(ctx, partitionID); err == nil && ok {
+			return hit.Keys
+		}
+	}
+	setting, err := p.stored(ctx, partitionID)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("partition_id", partitionID).
+			Error("partition payment methods unreadable; using the configured fallback")
+		keys, _ := p.fallback(ctx, partitionID)
+		return keys // not cached: the next render reads the store again
+	}
+	keys, _ := p.resolve(ctx, partitionID, setting)
+	if p.cache != nil && partitionID != "" {
+		if cacheErr := p.cache.Set(ctx, partitionID, cachedAllowlist{Keys: keys}, p.cacheTTL); cacheErr != nil {
+			util.Log(ctx).WithError(cacheErr).Debug("partition payment methods: cache write failed")
+		}
+	}
 	return keys
+}
+
+func (p *PartitionMethods) invalidate(ctx context.Context, partitionID string) {
+	if p.cache == nil {
+		return
+	}
+	if err := p.cache.Delete(ctx, partitionID); err != nil {
+		util.Log(ctx).WithError(err).Warn("partition payment methods: cache invalidation failed")
+	}
 }
 
 // Get returns the catalog and the partition's effective enabled set.
@@ -115,7 +172,7 @@ func (p *PartitionMethods) Get(ctx context.Context, partitionID string) (Partiti
 	if setting != nil {
 		return p.view(setting), nil
 	}
-	keys, source, _ := p.resolve(ctx, partitionID)
+	keys, source := p.fallback(ctx, partitionID)
 	enabled := p.inCatalogOrder(keys)
 	if source == MethodsSourceDefault {
 		enabled = p.inCatalogOrder(p.catalogKeys())
@@ -149,6 +206,7 @@ func (p *PartitionMethods) Update(ctx context.Context, in PartitionMethodsUpdate
 	if !ok {
 		return PartitionMethodsView{}, ErrPartitionMethodsVersion
 	}
+	p.invalidate(ctx, in.PartitionID)
 	setting.EnabledMethods = keys
 	setting.Version++
 	return p.view(setting), nil
@@ -173,6 +231,7 @@ func (p *PartitionMethods) create(
 		}
 		return PartitionMethodsView{}, fmt.Errorf("save partition methods: %w", err)
 	}
+	p.invalidate(ctx, in.PartitionID)
 	return p.view(setting), nil
 }
 
@@ -211,22 +270,38 @@ func (p *PartitionMethods) validate(keys []string) ([]string, error) {
 	return p.inCatalogOrder(cleaned), nil
 }
 
-// resolve is the allowlist for a partition and where it came from.
-func (p *PartitionMethods) resolve(ctx context.Context, partitionID string) ([]string, string, error) {
-	setting, err := p.stored(ctx, partitionID)
-	if err != nil {
-		util.Log(ctx).WithError(err).WithField("partition_id", partitionID).
-			Error("partition payment methods unreadable; using the configured fallback")
-	}
+// resolve is the allowlist for a partition given its stored setting (nil
+// when none is saved) and where it came from.
+func (p *PartitionMethods) resolve(
+	ctx context.Context, partitionID string, setting *models.PartitionMethodSetting,
+) ([]string, string) {
 	if setting != nil {
-		return []string(setting.EnabledMethods), MethodsSourceAdmin, err
+		return []string(setting.EnabledMethods), MethodsSourceAdmin
 	}
-	if keys := p.env.ForPartition(partitionID); keys != nil {
-		util.Log(ctx).WithField("partition_id", partitionID).
-			Warn("partition payment methods come from CHECKOUT_PARTITION_METHODS; save them with UpdatePartitionMethods")
-		return keys, MethodsSourceEnv, err
+	return p.fallback(ctx, partitionID)
+}
+
+// fallback is the allowlist of a partition with nothing saved:
+// CHECKOUT_PARTITION_METHODS, else no restriction.
+func (p *PartitionMethods) fallback(ctx context.Context, partitionID string) ([]string, string) {
+	keys := p.env.ForPartition(partitionID)
+	if keys == nil {
+		return nil, MethodsSourceDefault
 	}
-	return nil, MethodsSourceDefault, err
+	log := util.Log(ctx).WithField("partition_id", partitionID)
+	if p.firstEnvUse(partitionID) {
+		log.Warn("partition payment methods come from CHECKOUT_PARTITION_METHODS; save them with UpdatePartitionMethods")
+	} else {
+		log.Debug("partition payment methods come from CHECKOUT_PARTITION_METHODS")
+	}
+	return keys, MethodsSourceEnv
+}
+
+// firstEnvUse reports whether this is the first env fallback for the
+// partition on this process.
+func (p *PartitionMethods) firstEnvUse(partitionID string) bool {
+	_, seen := p.envWarned.LoadOrStore(partitionID, struct{}{})
+	return !seen
 }
 
 // stored is the partition's saved setting, nil when none is saved.

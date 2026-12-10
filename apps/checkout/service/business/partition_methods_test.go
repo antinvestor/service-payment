@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	tenancyv1 "buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go/tenancy/v1"
+	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -326,4 +328,52 @@ func (f partitionDirectory) GetPartition(_ context.Context, id string) (*tenancy
 		return p, nil
 	}
 	return nil, errors.New("not found")
+}
+
+// countingRepo counts the store reads a resolution makes.
+type countingRepo struct {
+	repository.PartitionMethodRepository
+	reads atomic.Int32
+}
+
+func (c *countingRepo) GetByPartition(ctx context.Context, partitionID string) (*models.PartitionMethodSetting, error) {
+	c.reads.Add(1)
+	return c.PartitionMethodRepository.GetByPartition(ctx, partitionID)
+}
+
+// TestGetReadsTheStoreOnce: with nothing saved, Get resolves the env or
+// default set from the one read it made.
+func (s *PartitionMethodsSuite) TestGetReadsTheStoreOnce() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		repo := &countingRepo{PartitionMethodRepository: e.repo}
+		pm := business.NewPartitionMethods(repo, e.reg, business.PartitionAllowlists{"*": {"card"}})
+
+		view, err := pm.Get(e.ctx, util.IDString())
+		require.NoError(t, err)
+		assert.Equal(t, business.MethodsSourceEnv, view.Source)
+		assert.Equal(t, int32(1), repo.reads.Load())
+	})
+}
+
+// TestAllowlistIsCachedAndAnUpdateInvalidatesIt: page renders reuse the
+// cached resolution; a save on this process is seen at once.
+func (s *PartitionMethodsSuite) TestAllowlistIsCachedAndAnUpdateInvalidatesIt() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.env(t, dep)
+		repo := &countingRepo{PartitionMethodRepository: e.repo}
+		pm := business.NewPartitionMethods(repo, e.reg, business.PartitionAllowlists{"*": {"none"}}).
+			WithCache(cache.NewInMemoryCache(), time.Minute)
+		partition := util.IDString()
+
+		assert.Equal(t, []string{"none"}, pm.Allowlist(e.ctx, partition))
+		assert.Equal(t, []string{"none"}, pm.Allowlist(e.ctx, partition))
+		assert.Equal(t, int32(1), repo.reads.Load(), "the second render is served from the cache")
+
+		_, err := pm.Update(e.ctx, business.PartitionMethodsUpdate{
+			PartitionID: partition, TenantID: testTenant, Enabled: []string{"card"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"card"}, pm.Allowlist(e.ctx, partition), "the save invalidated the cache")
+	})
 }

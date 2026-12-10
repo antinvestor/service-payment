@@ -31,7 +31,6 @@ import (
 	"github.com/antinvestor/common/audit"
 	apis "github.com/antinvestor/common/v3"
 	"github.com/antinvestor/common/v3/connection"
-	"github.com/antinvestor/common/v3/permissions"
 	"github.com/antinvestor/common/v3/servicecatalog"
 	aconfig "github.com/antinvestor/service-payments/apps/checkout/config"
 	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
@@ -44,16 +43,11 @@ import (
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/frame/v3/security"
-	"github.com/pitabwire/frame/v3/security/authorizer"
 	connectInterceptors "github.com/pitabwire/frame/v3/security/interceptors/connect"
 	"github.com/pitabwire/frame/v3/setup"
 	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
-
-// namespaceTenancyAccess is the Keto namespace used by TenancyAccessChecker.
-// All services in this repo share the same constant value.
-const namespaceTenancyAccess = "tenancy_access"
 
 func main() { //nolint:funlen // service wiring is sequential bootstrap
 	ctx := context.Background()
@@ -69,7 +63,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	}
 
 	ctx, svc := frame.NewServiceWithContext(ctx, frame.WithConfig(&cfg), frame.WithDatastore(),
-		frame.WithInMemoryCache(business.PresentationCacheName()))
+		frame.WithInMemoryCache(business.PresentationCacheName()),
+		frame.WithInMemoryCache(business.PartitionMethodsCacheName()))
 
 	svc.Setup().RegisterFunc(setup.NameMigrate, func(ctx context.Context) error {
 		return repository.Migrate(ctx, svc.DatastoreManager(), cfg.GetDatabaseMigrationPath())
@@ -125,6 +120,10 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		repository.NewPartitionMethodRepository(ctx, dbPool, workMan), registry, partitionAllowlists)
 	if partitions != nil {
 		partitionMethods = partitionMethods.WithPartitions(partitions)
+	}
+	if raw, ok := svc.GetRawCache(business.PartitionMethodsCacheName()); ok {
+		partitionMethods = partitionMethods.WithCache(raw,
+			time.Duration(cfg.PartitionMethodsCacheSeconds)*time.Second)
 	}
 
 	paymentCli, err := setupPaymentClient(ctx, cfg)
@@ -191,37 +190,11 @@ func setupConnectServer(
 	implementation checkoutv1connect.CheckoutServiceHandler,
 	auditInterceptor connect.ServerInterceptor,
 ) http.Handler {
-	auth := securityMan.GetAuthorizer(ctx)
+	interceptors := append(handlers.AuthzInterceptors(securityMan.GetAuthorizer(ctx)), auditInterceptor)
 
-	// Layer 1: TenancyAccessChecker verifies caller can access the partition.
-	// Self-heal missing #service tuples for internal service bots.
-	tenancyAccessChecker := authorizer.NewTenancyAccessChecker(auth, namespaceTenancyAccess,
-		authorizer.WithOnTenancyAccessDenied(func(ctx context.Context, a security.Authorizer, path, subjectID string) error {
-			claims := security.ClaimsFromContext(ctx)
-			if claims == nil || !claims.IsInternalSystem() {
-				util.Log(ctx).WithFields(map[string]any{"tenant_id": path, "subject_id": subjectID}).
-					Error("PERMISSION DENIED: tenancy access denied")
-				return nil
-			}
-			return a.WriteTuple(ctx, security.RelationTuple{
-				Object:   security.ObjectRef{Namespace: namespaceTenancyAccess, ID: path},
-				Relation: "service",
-				Subject:  security.SubjectRef{Namespace: "profile_user", ID: subjectID},
-			})
-		}),
-	)
-	tenancyAccessInterceptor := connectInterceptors.NewTenancyAccessInterceptor(tenancyAccessChecker)
-
-	// Layer 2: FunctionAccessInterceptor enforces per-RPC permissions automatically.
-	sd := checkoutv1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService")
-	procMap := permissions.BuildProcedureMap(sd)
-	functionChecker := authorizer.NewFunctionChecker(auth, permissions.ForService(sd).Namespace)
-	functionAccessInterceptor := connectInterceptors.NewFunctionAccessInterceptor(functionChecker, procMap)
-
-	// Layer 3: TenancyTxInterceptor is automatically included in DefaultList.
+	// DefaultList (with TenancyTxInterceptor) → tenancy access → function access → audit.
 	defaultInterceptorList, err := connectInterceptors.DefaultList(
-		ctx, securityMan.GetAuthenticator(ctx),
-		tenancyAccessInterceptor, functionAccessInterceptor, auditInterceptor)
+		ctx, securityMan.GetAuthenticator(ctx), interceptors...)
 	if err != nil {
 		util.Log(ctx).WithError(err).Fatal("main -- Could not create default interceptors")
 	}
@@ -247,11 +220,13 @@ func setupAuditInterceptor(ctx context.Context, cfg aconfig.CheckoutConfig) conn
 		util.Log(ctx).Warn("AUDIT_SERVICE_URI is empty: audit entries are only logged")
 		return audit.NewInterceptor(serviceName, nil)
 	}
-	auditCli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+	// audit.NewServiceClient sets its short timeout (audit.ClientTimeout) on
+	// the client, so a slow audit service never holds a write for long.
+	auditCli, err := audit.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.AuditServiceURI,
 		WorkloadAPITargetPath: cfg.AuditServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceAudit,
-	}, audit.NewConnectClient)
+	})
 	if err != nil {
 		util.Log(ctx).WithError(err).Warn("audit client not available: audit entries are only logged")
 		return audit.NewInterceptor(serviceName, nil)

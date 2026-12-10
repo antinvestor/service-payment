@@ -75,11 +75,13 @@ class service_checkout implements Namespace {
       this.related.admin.includes(ctx.subject) ||
       this.related.operator.includes(ctx.subject) ||
       this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
       this.related.granted_checkout_methods_view.includes(ctx.subject),
 
     checkout_methods_manage: (ctx: Context): boolean =>
       this.related.admin.includes(ctx.subject) ||
       this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
       this.related.granted_checkout_methods_manage.includes(ctx.subject),
   }
 }

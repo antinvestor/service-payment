@@ -394,7 +394,8 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 		return nil
 	}
 	inv := doc.invoice
-	if inv.ProfileID == "" && inv.ContactID == "" {
+	recipient := documentRecipient(doc)
+	if recipient == nil {
 		util.Log(ctx).WithField("invoice_id", inv.GetID()).Info("billing documents: no recipient; not delivered")
 		return nil
 	}
@@ -433,14 +434,11 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 		return fmt.Errorf("delivery payload: %w", err)
 	}
 	msg := notificationv1.Notification_builder{
-		Id:       strings.ReplaceAll(d.Kind, "-", "_") + "_" + d.ID,
-		Type:     "billing_document",
-		Template: template,
-		Payload:  body,
-		Recipient: commonv1.ContactLink_builder{
-			ProfileId: inv.ProfileID,
-			ContactId: inv.ContactID,
-		}.Build(),
+		Id:          strings.ReplaceAll(d.Kind, "-", "_") + "_" + d.ID,
+		Type:        "billing_document",
+		Template:    template,
+		Payload:     body,
+		Recipient:   recipient,
 		Language:    notification.DefaultLanguage,
 		OutBound:    true,
 		AutoRelease: true,
@@ -449,6 +447,34 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 		return fmt.Errorf("send %s %s: %w", d.Kind, d.ID, err) // redelivered by the queue
 	}
 	return nil
+}
+
+// documentRecipient is who a document goes to, nil for nobody. The payer's
+// profile-service contact comes first (a receipt's paying contact, else the
+// invoice's contact): a payer need not have a profile, and a contact alone
+// reaches them. The profile id is used only when no contact is known.
+func documentRecipient(doc *loaded) *commonv1.ContactLink {
+	contactID := strings.TrimSpace(doc.invoice.ContactID)
+	if doc.receipt != nil {
+		contactID = firstNonEmpty(strings.TrimSpace(doc.receipt.ContactID), contactID)
+	}
+	if contactID != "" {
+		return commonv1.ContactLink_builder{ContactId: contactID}.Build()
+	}
+	if profileID := strings.TrimSpace(doc.invoice.ProfileID); profileID != "" {
+		return commonv1.ContactLink_builder{ProfileId: profileID}.Build()
+	}
+	return nil
+}
+
+// firstNonEmpty is the first non-empty value, "" when all are empty.
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // DeliverDocumentEvent is the queue handler that delivers documents.

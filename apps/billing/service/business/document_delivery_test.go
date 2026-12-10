@@ -29,6 +29,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
 	"github.com/antinvestor/service-payments/apps/billing/service/handlers"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
@@ -184,7 +185,7 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 		for _, n := range sent {
 			byTemplate[n.GetTemplate()] = n
 			assert.Equal(t, req.GetContactId(), n.GetRecipient().GetContactId())
-			assert.Equal(t, req.GetProfileId(), n.GetRecipient().GetProfileId())
+			assert.Empty(t, n.GetRecipient().GetProfileId(), "addressed by the contact; a payer need not have a profile")
 			assert.Equal(t, "en", n.GetLanguage())
 		}
 		rcpt := byTemplate[documents.ReceiptIssued]
@@ -315,4 +316,60 @@ func TestDocumentLinks_SignParseVerify(t *testing.T) {
 	_, _, err = links.Parse("statement", token)
 	require.Error(t, err)
 
+}
+
+// TestDelivery_RecipientIsThePayersContact: billing documents go to the
+// payer's profile-service contact (the invoice's, else the contact that
+// paid), and to the profile only when no contact is known. A payer need
+// not have a profile: a profile id with no profile behind it made
+// service-notification drop every receipt ("profile not found").
+func (ts *DocumentsSuite) TestDelivery_RecipientIsThePayersContact() {
+	cases := []struct {
+		name           string
+		invoiceProfile string
+		invoiceContact string
+		payerContact   string
+		wantInvoice    [2]string // contact, profile
+		wantReceipt    [2]string
+	}{
+		{name: "profile only, paid from a contact: receipt to the paying contact",
+			invoiceProfile: "prof-a", payerContact: "c-payer",
+			wantInvoice: [2]string{"", "prof-a"}, wantReceipt: [2]string{"c-payer", ""}},
+		{name: "profile only, no paying contact: both to the profile",
+			invoiceProfile: "prof-b",
+			wantInvoice:    [2]string{"", "prof-b"}, wantReceipt: [2]string{"", "prof-b"}},
+		{name: "invoice contact wins over the paying contact",
+			invoiceProfile: "prof-c", invoiceContact: "c-invoice", payerContact: "c-payer",
+			wantInvoice: [2]string{"c-invoice", ""}, wantReceipt: [2]string{"c-invoice", ""}},
+		{name: "contact only",
+			invoiceContact: "c-only",
+			wantInvoice:    [2]string{"c-only", ""}, wantReceipt: [2]string{"c-only", ""}},
+	}
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newDeliveryEnv(t, dep)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := len(env.sender.all())
+				req := orderRequest("ord-" + util.IDString())
+				req.ProfileId, req.ContactId, req.Deliver = tc.invoiceProfile, tc.invoiceContact, true
+				created, err := env.server.CreateInvoice(env.ctx, req)
+				require.NoError(t, err)
+				_, receipt, err := env.engine.RecordPayment(env.ctx, created.GetData().GetId(), business.PaymentEvidence{
+					Kind: models.ReceiptKindRecorded, Reference: "pay-" + util.IDString(),
+					PaymentMethod: "mobile_money", PayerContactID: tc.payerContact,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantReceipt[0], receipt.ContactID, "the receipt keeps the payer's contact")
+
+				sent := env.sender.all()[before:]
+				require.Len(t, sent, 2, "the invoice and its receipt")
+				got := map[string][2]string{}
+				for _, n := range sent {
+					got[n.GetTemplate()] = [2]string{n.GetRecipient().GetContactId(), n.GetRecipient().GetProfileId()}
+				}
+				assert.Equal(t, tc.wantInvoice, got[documents.InvoiceIssued], "invoice recipient")
+				assert.Equal(t, tc.wantReceipt, got[documents.ReceiptIssued], "receipt recipient")
+			})
+		}
+	})
 }

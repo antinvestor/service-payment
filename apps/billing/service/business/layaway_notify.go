@@ -21,7 +21,6 @@ import (
 	"strings"
 	"time"
 
-	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	notificationv1 "buf.build/gen/go/antinvestor/notification/protocolbuffers/go/notification/v1"
 	"github.com/antinvestor/common/notification"
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
@@ -189,14 +188,11 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 	}
 	key := strings.NewReplacer(":", "_", "-", "m").Replace(notice.Key)
 	msg := notificationv1.Notification_builder{
-		Id:       "layaway_" + inv.GetID() + "_" + key,
-		Type:     "billing_layaway",
-		Template: notice.Template,
-		Payload:  body,
-		Recipient: commonv1.ContactLink_builder{
-			ProfileId: inv.ProfileID,
-			ContactId: inv.ContactID,
-		}.Build(),
+		Id:          "layaway_" + inv.GetID() + "_" + key,
+		Type:        "billing_layaway",
+		Template:    notice.Template,
+		Payload:     body,
+		Recipient:   documentRecipient(&loaded{invoice: inv}),
 		Language:    notification.DefaultLanguage,
 		OutBound:    true,
 		AutoRelease: true,

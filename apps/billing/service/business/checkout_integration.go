@@ -614,7 +614,7 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		CheckoutSessionRef: sessionRef,
 		PaymentMethod:      session.GetPaidMethod(),
 		PaymentRoute:       session.GetPaidRoute(),
-		PayerContactID:     session.GetPaidContactId(),
+		PayerContactID:     firstNonEmpty(session.GetPayerContactId(), session.GetPaidContactId()),
 	})
 	if err != nil {
 		return nil, err
@@ -702,6 +702,6 @@ func (c *checkoutIntegration) PaymentEvidence(
 		CheckoutSessionRef: sessionRef,
 		PaymentMethod:      session.GetPaidMethod(),
 		PaymentRoute:       session.GetPaidRoute(),
-		PayerContactID:     session.GetPaidContactId(),
+		PayerContactID:     firstNonEmpty(session.GetPayerContactId(), session.GetPaidContactId()),
 	}, nil
 }

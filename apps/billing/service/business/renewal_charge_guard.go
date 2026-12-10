@@ -131,6 +131,7 @@ func savedChargeEvidence(sub *models.Subscription, promptID string) PaymentEvide
 	if inst := mobileMoneyInstrumentFromData(sub.Data); inst != nil {
 		ev.PaymentMethod = inst.MethodType
 		ev.PaymentRoute = inst.Route
+		ev.PayerContactID = inst.ContactID
 	}
 	return ev
 }

@@ -526,7 +526,9 @@ func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_FullFlow() {
 		if stored.Metadata == nil {
 			stored.Metadata = data.JSONMap{}
 		}
-		stored.Metadata[checkoutBusiness.MetaPaidContactID] = "c-paying-phone"
+		// The payer typed a number that is not on a profile (a one-off
+		// number; the payer may have no profile at all).
+		stored.Metadata[checkoutBusiness.MetaOneOffContactID] = "c-paying-phone"
 
 		// Now settle.
 		paid, err := integ.SettleFromCheckout(ctx, checkout.SessionRef)
@@ -537,7 +539,8 @@ func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_FullFlow() {
 		assert.NotNil(t, paid.PaidAt, "PaidAt must be set")
 
 		// The invoice names no contact: the receipt keeps the contact that
-		// paid, so it can be delivered without a profile.
+		// paid (the session's payer_contact_id), so it can be delivered
+		// without a profile.
 		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, invoice.GetID())
 		require.NoError(t, err)
 		require.Len(t, receipts, 1)

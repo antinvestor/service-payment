@@ -23,6 +23,8 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	notificationv1 "buf.build/gen/go/antinvestor/notification/protocolbuffers/go/notification/v1"
+	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/common/notification"
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -59,6 +61,24 @@ type DocumentService struct {
 	links   *DocumentLinks
 	sender  notification.Sender
 	now     func() time.Time
+	// profiles, when set, tells whether a profile id names a profile.
+	profiles ProfileGetter
+}
+
+// ProfileGetter reads a profile by id (the service-profile client).
+type ProfileGetter interface {
+	GetById(context.Context, *profilev1.GetByIdRequest) (*profilev1.GetByIdResponse, error)
+}
+
+// WithDocumentProfiles lets delivery check that an invoice's profile id
+// names a profile before addressing a document to it. Without it a
+// profile id is trusted.
+func WithDocumentProfiles(p ProfileGetter) DocumentOption {
+	return func(s *DocumentService) {
+		if p != nil {
+			s.profiles = p
+		}
+	}
 }
 
 // DocumentOption configures a DocumentService.
@@ -394,7 +414,15 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 		return nil
 	}
 	inv := doc.invoice
-	recipient := documentRecipient(doc)
+	if doc.creditNote != nil && doc.creditNote.ReceiptID != "" {
+		if r, rErr := s.engine.GetReceipt(ctx, doc.creditNote.ReceiptID); rErr == nil {
+			doc.receipt = r // a refund's credit note goes where its receipt went
+		}
+	}
+	recipient, err := s.recipient(ctx, doc)
+	if err != nil {
+		return err // redelivered by the queue
+	}
 	if recipient == nil {
 		util.Log(ctx).WithField("invoice_id", inv.GetID()).Info("billing documents: no recipient; not delivered")
 		return nil
@@ -449,22 +477,54 @@ func (s *DocumentService) Deliver(ctx context.Context, d *DocumentDelivery) erro
 	return nil
 }
 
-// documentRecipient is who a document goes to, nil for nobody. The payer's
-// profile-service contact comes first (a receipt's paying contact, else the
-// invoice's contact): a payer need not have a profile, and a contact alone
-// reaches them. The profile id is used only when no contact is known.
-func documentRecipient(doc *loaded) *commonv1.ContactLink {
-	contactID := strings.TrimSpace(doc.invoice.ContactID)
+// recipient is who a document goes to, nil for nobody.
+//
+//   - The invoice names a contact: its profile and that contact, as issued
+//     (service-notification routes by the contact, falling back from a
+//     profile id that names no profile).
+//   - Else a profile id that names a profile: the profile, routed by its own
+//     reachable contacts and channel choices.
+//   - Else the contact that paid (a receipt's, or the receipt a refund's
+//     credit note is for): a payer need not have a profile.
+//
+// A transient profile lookup error is returned so the delivery is retried.
+func (s *DocumentService) recipient(ctx context.Context, doc *loaded) (*commonv1.ContactLink, error) {
+	inv := doc.invoice
+	profileID := strings.TrimSpace(inv.ProfileID)
+	if contactID := strings.TrimSpace(inv.ContactID); contactID != "" {
+		return commonv1.ContactLink_builder{ProfileId: profileID, ContactId: contactID}.Build(), nil
+	}
+	if profileID != "" {
+		exists, err := s.profileExists(ctx, profileID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return commonv1.ContactLink_builder{ProfileId: profileID}.Build(), nil
+		}
+	}
 	if doc.receipt != nil {
-		contactID = firstNonEmpty(strings.TrimSpace(doc.receipt.ContactID), contactID)
+		if payer := strings.TrimSpace(doc.receipt.ContactID); payer != "" {
+			return commonv1.ContactLink_builder{ContactId: payer}.Build(), nil
+		}
 	}
-	if contactID != "" {
-		return commonv1.ContactLink_builder{ContactId: contactID}.Build()
+	return nil, nil
+}
+
+// profileExists reports whether id names a profile; true without a
+// profile client.
+func (s *DocumentService) profileExists(ctx context.Context, id string) (bool, error) {
+	if s.profiles == nil {
+		return true, nil
 	}
-	if profileID := strings.TrimSpace(doc.invoice.ProfileID); profileID != "" {
-		return commonv1.ContactLink_builder{ProfileId: profileID}.Build()
+	if _, err := s.profiles.GetById(ctx, &profilev1.GetByIdRequest{Id: id}); err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			util.Log(ctx).WithField("profile_id", id).Info("billing documents: no such profile; addressing the payer's contact")
+			return false, nil
+		}
+		return false, fmt.Errorf("profile %s: %w", id, err)
 	}
-	return nil
+	return true, nil
 }
 
 // firstNonEmpty is the first non-empty value, "" when all are empty.

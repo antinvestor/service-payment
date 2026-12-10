@@ -132,7 +132,11 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 		util.Log(ctx).WithField("invoice_id", notice.InvoiceID).Warn("layaway: no invoice to notify about")
 		return nil
 	}
-	if inv.ProfileID == "" && inv.ContactID == "" {
+	recipient, err := n.docs.recipient(ctx, &loaded{invoice: inv})
+	if err != nil {
+		return err
+	}
+	if recipient == nil {
 		util.Log(ctx).WithField("invoice_id", inv.GetID()).Info("layaway: no recipient; not notified")
 		return nil
 	}
@@ -192,7 +196,7 @@ func (n *LayawayNotifier) Send(ctx context.Context, notice *LayawayNotice) error
 		Type:        "billing_layaway",
 		Template:    notice.Template,
 		Payload:     body,
-		Recipient:   documentRecipient(&loaded{invoice: inv}),
+		Recipient:   recipient,
 		Language:    notification.DefaultLanguage,
 		OutBound:    true,
 		AutoRelease: true,

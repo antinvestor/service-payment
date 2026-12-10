@@ -429,9 +429,15 @@ type CheckoutSession struct {
 	AmountMin *v1.Money `protobuf:"bytes,20,opt,name=amount_min,json=amountMin,proto3" json:"amount_min,omitempty"`
 	AmountMax *v1.Money `protobuf:"bytes,21,opt,name=amount_max,json=amountMax,proto3" json:"amount_max,omitempty"`
 	// Payment plan progress shown above the amount (layaway).
-	Progress      *InstalmentProgress `protobuf:"bytes,22,opt,name=progress,proto3" json:"progress,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Progress *InstalmentProgress `protobuf:"bytes,22,opt,name=progress,proto3" json:"progress,omitempty"`
+	// The contact the latest attempt was paid from when it is not one of the
+	// payer's profile contacts (a one-off or guest number): a contact id,
+	// never the number. Billing sends the receipt to it when the payer has no
+	// profile. Empty for card payments and for numbers on the profile
+	// (paid_contact_id).
+	PayerContactId string `protobuf:"bytes,23,opt,name=payer_contact_id,json=payerContactId,proto3" json:"payer_contact_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CheckoutSession) Reset() {
@@ -616,6 +622,13 @@ func (x *CheckoutSession) GetProgress() *InstalmentProgress {
 		return x.Progress
 	}
 	return nil
+}
+
+func (x *CheckoutSession) GetPayerContactId() string {
+	if x != nil {
+		return x.PayerContactId
+	}
+	return ""
 }
 
 type CheckoutLink struct {
@@ -1694,7 +1707,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\rwhole_amounts\x18\b \x01(\bR\fwholeAmounts\x12$\n" +
 	"\rsubscriptions\x18\t \x01(\bR\rsubscriptions\x12.\n" +
 	"\x13requires_product_id\x18\n" +
-	" \x01(\bR\x11requiresProductId\"\xaf\a\n" +
+	" \x01(\bR\x11requiresProductId\"\xd9\a\n" +
 	"\x0fCheckoutSession\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\tR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1726,7 +1739,8 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"amount_min\x18\x14 \x01(\v2\x10.common.v1.MoneyR\tamountMin\x12/\n" +
 	"\n" +
 	"amount_max\x18\x15 \x01(\v2\x10.common.v1.MoneyR\tamountMax\x12;\n" +
-	"\bprogress\x18\x16 \x01(\v2\x1f.checkout.v1.InstalmentProgressR\bprogress\x1a;\n" +
+	"\bprogress\x18\x16 \x01(\v2\x1f.checkout.v1.InstalmentProgressR\bprogress\x12(\n" +
+	"\x10payer_contact_id\x18\x17 \x01(\tR\x0epayerContactId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xef\x03\n" +

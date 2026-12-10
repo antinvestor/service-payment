@@ -313,6 +313,7 @@ func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.Check
 		proto.PaidRoute, _ = s.Metadata["_route"].(string)
 		proto.PaidMethodType, _ = s.Metadata[business.MetaPaidMethodType].(string)
 		proto.PaidContactId, _ = s.Metadata[business.MetaPaidContactID].(string)
+		proto.PayerContactId, _ = s.Metadata[business.MetaOneOffContactID].(string)
 	}
 
 	// Amount

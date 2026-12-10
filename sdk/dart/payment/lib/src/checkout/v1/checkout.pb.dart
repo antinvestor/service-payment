@@ -380,6 +380,7 @@ class CheckoutSession extends $pb.GeneratedMessage {
     $0.Money? amountMin,
     $0.Money? amountMax,
     InstalmentProgress? progress,
+    $core.String? payerContactId,
   }) {
     final result = CheckoutSession._();
     if (ref != null) result.ref = ref;
@@ -404,6 +405,7 @@ class CheckoutSession extends $pb.GeneratedMessage {
     if (amountMin != null) result.amountMin = amountMin;
     if (amountMax != null) result.amountMax = amountMax;
     if (progress != null) result.progress = progress;
+    if (payerContactId != null) result.payerContactId = payerContactId;
     return result;
   }
 
@@ -453,6 +455,7 @@ class CheckoutSession extends $pb.GeneratedMessage {
         subBuilder: $0.Money.$_createMessage)
     ..aOM<InstalmentProgress>(22, _omitFieldNames ? '' : 'progress',
         subBuilder: InstalmentProgress.$_createMessage)
+    ..aOS(23, _omitFieldNames ? '' : 'payerContactId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -690,6 +693,20 @@ class CheckoutSession extends $pb.GeneratedMessage {
   void clearProgress() => $_clearField(22);
   @$pb.TagNumber(22)
   InstalmentProgress ensureProgress() => $_ensure(21);
+
+  /// The contact the latest attempt was paid from when it is not one of the
+  /// payer's profile contacts (a one-off or guest number): a contact id,
+  /// never the number. Billing sends the receipt to it when the payer has no
+  /// profile. Empty for card payments and for numbers on the profile
+  /// (paid_contact_id).
+  @$pb.TagNumber(23)
+  $core.String get payerContactId => $_getSZ(22);
+  @$pb.TagNumber(23)
+  set payerContactId($core.String value) => $_setString(22, value);
+  @$pb.TagNumber(23)
+  $core.bool hasPayerContactId() => $_has(22);
+  @$pb.TagNumber(23)
+  void clearPayerContactId() => $_clearField(23);
 }
 
 class CheckoutLink extends $pb.GeneratedMessage {

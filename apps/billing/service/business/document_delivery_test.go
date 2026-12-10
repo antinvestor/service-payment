@@ -26,6 +26,8 @@ import (
 
 	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
 	notificationv1 "buf.build/gen/go/antinvestor/notification/protocolbuffers/go/notification/v1"
+	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/documents"
 	"github.com/antinvestor/service-payments/apps/billing/service/handlers"
@@ -33,6 +35,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
+	"github.com/pitabwire/util/decimalx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,7 +85,8 @@ type deliveryEnv struct {
 	web    *httptest.Server
 }
 
-func (ts *DocumentsSuite) newDeliveryEnv(t *testing.T, dep *definition.DependencyOption) *deliveryEnv {
+func (ts *DocumentsSuite) newDeliveryEnv(t *testing.T, dep *definition.DependencyOption,
+	opts ...business.DocumentOption) *deliveryEnv {
 	t.Helper()
 	ctx, svc, resources := ts.CreateService(t, dep)
 	issuer := business.Issuer{DisplayName: "Mama Mboga Shop", TaxID: "P051234567Z", PrimaryColour: "#aa3300"}
@@ -96,7 +100,7 @@ func (ts *DocumentsSuite) newDeliveryEnv(t *testing.T, dep *definition.Dependenc
 		business.WithIssuerSource(business.StaticIssuerSource{Default: issuer}),
 		business.WithDocumentEvents(events))
 	env.engine, env.resources.InvoiceEngine = engine, engine
-	docs := business.NewDocumentService(engine, business.StaticIssuerSource{Default: issuer}, links, sender)
+	docs := business.NewDocumentService(engine, business.StaticIssuerSource{Default: issuer}, links, sender, opts...)
 	events.deliver = docs.Deliver
 
 	ch := newCheckoutTestHarness(t)
@@ -185,7 +189,7 @@ func (ts *DocumentsSuite) TestDelivery_InvoiceReceiptAndCreditNote() {
 		for _, n := range sent {
 			byTemplate[n.GetTemplate()] = n
 			assert.Equal(t, req.GetContactId(), n.GetRecipient().GetContactId())
-			assert.Empty(t, n.GetRecipient().GetProfileId(), "addressed by the contact; a payer need not have a profile")
+			assert.Equal(t, req.GetProfileId(), n.GetRecipient().GetProfileId())
 			assert.Equal(t, "en", n.GetLanguage())
 		}
 		rcpt := byTemplate[documents.ReceiptIssued]
@@ -318,35 +322,57 @@ func TestDocumentLinks_SignParseVerify(t *testing.T) {
 
 }
 
-// TestDelivery_RecipientIsThePayersContact: billing documents go to the
-// payer's profile-service contact (the invoice's, else the contact that
-// paid), and to the profile only when no contact is known. A payer need
-// not have a profile: a profile id with no profile behind it made
+// knownProfiles is a profile client that knows some profile ids; down
+// fails every lookup as unavailable.
+type knownProfiles struct {
+	ids  map[string]bool
+	down bool
+}
+
+func (k *knownProfiles) GetById(_ context.Context, req *profilev1.GetByIdRequest) (*profilev1.GetByIdResponse, error) {
+	if k.down {
+		return nil, connect.NewError(connect.CodeUnavailable, "profile service down")
+	}
+	if !k.ids[req.GetId()] {
+		return nil, connect.NewError(connect.CodeNotFound, "profile not found")
+	}
+	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{Id: req.GetId()}}, nil
+}
+
+// TestDelivery_RecipientIsThePayer: a document goes to the invoice's
+// contact (with its profile) when it names one, else to the invoice's
+// profile when that profile exists, else to the contact that paid. A
+// profile id with no profile behind it (a payer without a profile) made
 // service-notification drop every receipt ("profile not found").
-func (ts *DocumentsSuite) TestDelivery_RecipientIsThePayersContact() {
+func (ts *DocumentsSuite) TestDelivery_RecipientIsThePayer() {
+	type to struct{ contact, profile string }
 	cases := []struct {
 		name           string
 		invoiceProfile string
 		invoiceContact string
 		payerContact   string
-		wantInvoice    [2]string // contact, profile
-		wantReceipt    [2]string
+		wantInvoice    *to // nil: not delivered
+		wantReceipt    *to
+		wantCredit     *to
 	}{
-		{name: "profile only, paid from a contact: receipt to the paying contact",
-			invoiceProfile: "prof-a", payerContact: "c-payer",
-			wantInvoice: [2]string{"", "prof-a"}, wantReceipt: [2]string{"c-payer", ""}},
-		{name: "profile only, no paying contact: both to the profile",
-			invoiceProfile: "prof-b",
-			wantInvoice:    [2]string{"", "prof-b"}, wantReceipt: [2]string{"", "prof-b"}},
-		{name: "invoice contact wins over the paying contact",
-			invoiceProfile: "prof-c", invoiceContact: "c-invoice", payerContact: "c-payer",
-			wantInvoice: [2]string{"c-invoice", ""}, wantReceipt: [2]string{"c-invoice", ""}},
+		{name: "real profile, paid from a contact: profile routing kept",
+			invoiceProfile: "prof-real", payerContact: "c-payer",
+			wantInvoice: &to{"", "prof-real"}, wantReceipt: &to{"", "prof-real"}, wantCredit: &to{"", "prof-real"}},
+		{name: "no such profile, paid from a contact: receipt and its credit note to the paying contact",
+			invoiceProfile: "zz-synthetic-payer", payerContact: "c-payer",
+			wantReceipt: &to{"c-payer", ""}, wantCredit: &to{"c-payer", ""}},
+		{name: "no such profile, no contact anywhere: nothing sent",
+			invoiceProfile: "zz-synthetic-payer"},
+		{name: "invoice contact: sent with its profile, as issued",
+			invoiceProfile: "zz-synthetic-payer", invoiceContact: "c-invoice", payerContact: "c-payer",
+			wantInvoice: &to{"c-invoice", "zz-synthetic-payer"}, wantReceipt: &to{"c-invoice", "zz-synthetic-payer"},
+			wantCredit: &to{"c-invoice", "zz-synthetic-payer"}},
 		{name: "contact only",
 			invoiceContact: "c-only",
-			wantInvoice:    [2]string{"c-only", ""}, wantReceipt: [2]string{"c-only", ""}},
+			wantInvoice:    &to{"c-only", ""}, wantReceipt: &to{"c-only", ""}, wantCredit: &to{"c-only", ""}},
 	}
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
-		env := ts.newDeliveryEnv(t, dep)
+		env := ts.newDeliveryEnv(t, dep, business.WithDocumentProfiles(&knownProfiles{ids: map[string]bool{"prof-real": true}}))
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				before := len(env.sender.all())
@@ -354,22 +380,44 @@ func (ts *DocumentsSuite) TestDelivery_RecipientIsThePayersContact() {
 				req.ProfileId, req.ContactId, req.Deliver = tc.invoiceProfile, tc.invoiceContact, true
 				created, err := env.server.CreateInvoice(env.ctx, req)
 				require.NoError(t, err)
-				_, receipt, err := env.engine.RecordPayment(env.ctx, created.GetData().GetId(), business.PaymentEvidence{
+				invID := created.GetData().GetId()
+				_, receipt, err := env.engine.RecordPayment(env.ctx, invID, business.PaymentEvidence{
 					Kind: models.ReceiptKindRecorded, Reference: "pay-" + util.IDString(),
 					PaymentMethod: "mobile_money", PayerContactID: tc.payerContact,
 				})
 				require.NoError(t, err)
-				assert.Equal(t, tc.wantReceipt[0], receipt.ContactID, "the receipt keeps the payer's contact")
+				_, _, err = env.engine.IssueCreditNote(env.ctx, invID, business.CreditNoteInput{
+					Reason: models.CreditNoteReasonRefund, Amount: decimalx.NewFromInt64(10), Currency: "KES",
+					Reference: "refund-" + util.IDString(), ReceiptID: receipt.GetID(),
+				})
+				require.NoError(t, err)
 
-				sent := env.sender.all()[before:]
-				require.Len(t, sent, 2, "the invoice and its receipt")
-				got := map[string][2]string{}
-				for _, n := range sent {
-					got[n.GetTemplate()] = [2]string{n.GetRecipient().GetContactId(), n.GetRecipient().GetProfileId()}
+				got := map[string]*to{}
+				for _, n := range env.sender.all()[before:] {
+					got[n.GetTemplate()] = &to{n.GetRecipient().GetContactId(), n.GetRecipient().GetProfileId()}
 				}
 				assert.Equal(t, tc.wantInvoice, got[documents.InvoiceIssued], "invoice recipient")
 				assert.Equal(t, tc.wantReceipt, got[documents.ReceiptIssued], "receipt recipient")
+				assert.Equal(t, tc.wantCredit, got[documents.CreditNoteIssued], "credit note recipient")
 			})
 		}
+	})
+}
+
+// A profile lookup that fails for a reason other than "not found" fails
+// the delivery, so the queue redelivers it; nothing is sent meanwhile.
+func (ts *DocumentsSuite) TestDelivery_ProfileLookupOutageIsRetried() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newDeliveryEnv(t, dep, business.WithDocumentProfiles(&knownProfiles{down: true}))
+		req := orderRequest("ord-" + util.IDString())
+		req.ContactId, req.Deliver = "", false // a profile-only invoice, delivered below
+		resp, err := env.server.CreateInvoice(env.ctx, req)
+		require.NoError(t, err)
+		created, err := env.engine.GetInvoice(env.ctx, resp.GetData().GetId())
+		require.NoError(t, err)
+		d := &business.DocumentDelivery{Kind: business.DocumentKindInvoice, ID: created.GetID(),
+			TenantID: created.TenantID, PartitionID: created.PartitionID}
+		require.Error(t, env.docs.Deliver(env.ctx, d))
+		assert.Empty(t, env.sender.all())
 	})
 }

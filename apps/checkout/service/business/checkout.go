@@ -1822,6 +1822,7 @@ func (b *CheckoutBusiness) RefreshStatus(
 			session.Metadata = ensureMetadata(session.Metadata)
 			session.Metadata[MetaFailureCode] = code
 		}
+		noteAttemptFailure(session)
 		return b.failSession(ctx, session)
 	}
 	// Capture provider next steps (3DS URL, PIN/OTP, charge/token ids) while processing.

@@ -105,3 +105,77 @@ func UnavailableMethod(session *models.CheckoutSession) string {
 	key, _ := session.Metadata["_method"].(string)
 	return key
 }
+
+// MetaFailedRails is the session metadata key listing, in the order they
+// failed, the method keys whose rail could not take this payment
+// (FailureKindUnavailable). The page demotes every one of them below the
+// methods not yet tried, so a rail that failed earlier does not lead again
+// after the next one fails too.
+const MetaFailedRails = "_failed_rails"
+
+// noteAttemptFailure records the outcome of the failed attempt on the
+// session's failed rails: a rail that could not take the payment joins
+// them; any other failure (a declined PIN, a timeout, not enough balance)
+// shows the rail can reach the payer, so it leaves them and the payer may
+// try it again.
+func noteAttemptFailure(session *models.CheckoutSession) {
+	if session == nil || session.Metadata == nil {
+		return
+	}
+	key, _ := session.Metadata["_method"].(string)
+	if key == "" {
+		return
+	}
+	failed := storedFailedRails(session.Metadata)
+	kept := make([]any, 0, len(failed)+1)
+	for _, k := range failed {
+		if !strings.EqualFold(k, key) {
+			kept = append(kept, k)
+		}
+	}
+	if FailureKind(session) == FailureKindUnavailable {
+		kept = append(kept, key)
+	}
+	if len(kept) == 0 {
+		delete(session.Metadata, MetaFailedRails)
+		return
+	}
+	session.Metadata[MetaFailedRails] = kept
+}
+
+// FailedRails are the method keys whose rail could not take this
+// session's payment, in the order they failed. It includes the last
+// attempt's rail when that attempt failed that way, so sessions failed
+// before the list was kept still demote it.
+func FailedRails(session *models.CheckoutSession) []string {
+	if session == nil || session.Metadata == nil {
+		return nil
+	}
+	failed := storedFailedRails(session.Metadata)
+	if last := UnavailableMethod(session); last != "" && !containsFold(failed, last) {
+		failed = append(failed, last)
+	}
+	return failed
+}
+
+func storedFailedRails(meta map[string]any) []string {
+	var out []string
+	add := func(k string) {
+		if k = strings.TrimSpace(k); k != "" && !containsFold(out, k) {
+			out = append(out, k)
+		}
+	}
+	switch list := meta[MetaFailedRails].(type) {
+	case []any:
+		for _, v := range list {
+			if k, ok := v.(string); ok {
+				add(k)
+			}
+		}
+	case []string:
+		for _, k := range list {
+			add(k)
+		}
+	}
+	return out
+}

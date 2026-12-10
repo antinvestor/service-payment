@@ -127,8 +127,12 @@ type PageData struct {
 	// alternatives (card in USD) and, without any card here, a hand-back
 	// to the product to pay by card.
 	PaymentPaths []PathChoice
-	CSRF         string
-	Status       string
+	// AllMethodsFailed: every method on the page has a rail that could not
+	// take this payment; the page leads with the ways to pay by card and
+	// keeps the methods to try again.
+	AllMethodsFailed bool
+	CSRF             string
+	Status           string
 	// FailureReason is the payer-facing explanation of the last failure
 	// (title), FailureHint what to do about it.
 	FailureReason string
@@ -426,6 +430,9 @@ var translations = map[string]map[string]string{
 		"announce_completed": "Payment successful.",
 		// Failures
 		"failed_title":               "Payment failed",
+		"all_failed_title":           "None of these methods could take this payment",
+		"all_failed_card":            "You have not been charged. Pay by card below, or try one of the methods again.",
+		"all_failed_retry":           "You have not been charged. Try one of the methods again, or come back later.",
 		"announce_failed":            "The payment did not go through.",
 		"fail_generic":               "The payment did not go through. You can try again.",
 		"fail_unavailable":           "This payment method is unavailable right now. You have not been charged — try another method or try again later.",
@@ -615,6 +622,9 @@ var translations = map[string]map[string]string{
 		"return_to":                    "Retour à",
 		"announce_completed":           "Paiement réussi.",
 		"failed_title":                 "Paiement échoué",
+		"all_failed_title":             "Aucun de ces moyens n’a pu prendre ce paiement",
+		"all_failed_card":              "Aucun montant n’a été débité. Payez par carte ci-dessous, ou réessayez l’un des moyens.",
+		"all_failed_retry":             "Aucun montant n’a été débité. Réessayez l’un des moyens, ou revenez plus tard.",
 		"announce_failed":              "Le paiement n’a pas abouti.",
 		"fail_generic":                 "Le paiement n’a pas abouti. Vous pouvez réessayer.",
 		"fail_unavailable":             "Ce moyen de paiement est indisponible pour le moment. Aucun montant n’a été débité : essayez un autre moyen ou réessayez plus tard.",

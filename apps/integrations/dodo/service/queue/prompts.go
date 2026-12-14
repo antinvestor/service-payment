@@ -22,8 +22,8 @@ import (
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/config"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
@@ -34,41 +34,40 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// Extras returned on the prompt status once a checkout exists.
+// Extras returned on the prompt status once a checkout session exists.
 const (
 	ExtraCheckoutID = "checkout_id"
-	extraPolarEvent = "polar_event_type"
 )
 
 type promptHandler struct {
 	credentialResolver
 	emitter    *events.StatusEmitter
-	polarCli   client.PolarClient
+	dodoCli    client.DodoClient
 	paymentCli paymentv1connect.PaymentServiceClient
 	metrics    *integrationobs.Metrics
 }
 
-// NewPromptHandler creates the worker that turns a prompt into a Polar
+// NewPromptHandler creates the worker that turns a prompt into a Dodo
 // checkout session. paymentCli (optional) lets a redelivered prompt find the
-// checkout it already opened instead of opening a second one.
+// session it already opened instead of opening a second one.
 func NewPromptHandler(
 	eventsMan frameEvents.Manager,
-	polarCli client.PolarClient,
+	dodoCli client.DodoClient,
 	settingsCli settingsv1connect.SettingsServiceClient,
 	paymentCli paymentv1connect.PaymentServiceClient,
-	cfg *config.PolarConfig,
+	cfg *config.DodoConfig,
 ) queue.SubscribeWorker {
 	return &promptHandler{
 		credentialResolver: credentialResolver{settingsCli: settingsCli, cfg: cfg},
 		emitter:            events.NewStatusEmitter(eventsMan),
-		polarCli:           polarCli,
+		dodoCli:            dodoCli,
 		paymentCli:         paymentCli,
-		metrics:            integrationobs.NewMetrics("polar"),
+		metrics:            integrationobs.NewMetrics("dodo"),
 	}
 }
 
 func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
-	logger := util.Log(ctx).WithField("type", "polar.prompt")
+	logger := util.Log(ctx).WithField("type", "dodo.prompt")
 	defer logger.Release()
 
 	prompt := paymentv1.InitiatePromptRequest{}
@@ -96,10 +95,10 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	extras := extraStrings(prompt.GetExtra())
 	productID := extras[collection.ExtraProductID]
 	if productID == "" {
-		logger.Error("prompt carries no product_id; Polar charges catalog products only")
+		logger.Error("prompt carries no product_id; Dodo charges catalog products only")
 		h.metrics.QueueFailed(ctx, "prompt", "rejected")
 		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID,
-			"Polar needs product_id: the plan's Polar product", nil)
+			"Dodo needs product_id: the plan's Dodo product", nil)
 	}
 
 	metadata := map[string]string{"prompt_id": promptID}
@@ -111,7 +110,10 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 			metadata[key] = v
 		}
 	}
-	// Tenant and partition round-trip through Polar so webhooks can be scoped.
+	if profileID := firstNonEmpty(extras[collection.ExtraCustomerExternalID], prompt.GetSource().GetProfileId()); profileID != "" {
+		metadata["profile_id"] = profileID
+	}
+	// Tenant and partition round-trip through Dodo so webhooks can be scoped.
 	for _, key := range []string{"tenant_id", "partition_id"} {
 		if v := headers[key]; v != "" {
 			metadata[key] = v
@@ -119,18 +121,19 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	req := &client.CheckoutRequest{
-		ProductIDs:         []string{productID},
-		CustomerEmail:      firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
-		CustomerName:       firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName]),
-		ExternalCustomerID: firstNonEmpty(extras[collection.ExtraCustomerExternalID], prompt.GetSource().GetProfileId()),
-		SuccessURL:         firstNonEmpty(extras[collection.ExtraSuccessURL], extras[collection.ExtraRedirectURL]),
-		Metadata:           metadata,
+		ProductID:     productID,
+		Quantity:      1,
+		CustomerID:    extras[collection.ExtraCustomerID],
+		CustomerEmail: firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
+		CustomerName:  firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName]),
+		ReturnURL:     firstNonEmpty(extras[collection.ExtraSuccessURL], extras[collection.ExtraRedirectURL]),
+		Metadata:      metadata,
 	}
 
-	resp, err := h.polarCli.CreateCheckout(ctx, creds, req)
+	resp, err := h.dodoCli.CreateCheckoutSession(ctx, creds, req)
 	if err != nil {
 		if collection.IsUncertain(err) {
-			// Polar may have opened the checkout: redeliver, the status
+			// Dodo may have opened the session: redeliver, the status
 			// lookup above then finds it on the next attempt.
 			logger.WithError(err).Warn("create checkout outcome unknown; redelivering")
 			h.metrics.QueueFailed(ctx, "prompt", "provider_error")
@@ -141,16 +144,15 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, err.Error(), nil)
 	}
 
-	logger.WithField("checkout_id", resp.ID).Debug("checkout session created")
-	err = h.emitter.Emit(ctx, events.EntityTypePrompt, promptID, resp.ID, commonv1.STATUS_IN_PROCESS, map[string]any{
-		ExtraCheckoutID:                  resp.ID,
-		collection.ExtraCheckoutURL:      resp.URL,
-		collection.ExtraNextAction:       collection.NextActionRedirectURL,
-		collection.ExtraNextActionType:   collection.NextActionRedirectURL,
-		collection.ExtraProvider:         "polar",
-		collection.ExtraPaymentExpiresAt: resp.ExpiresAt,
-		collection.ExtraProductID:        productID,
-		"polar_status":                   resp.Status,
+	logger.WithField("checkout_id", resp.SessionID).Debug("checkout session created")
+	err = h.emitter.Emit(ctx, events.EntityTypePrompt, promptID, resp.SessionID, commonv1.STATUS_IN_PROCESS, map[string]any{
+		ExtraCheckoutID:                resp.SessionID,
+		collection.ExtraCheckoutURL:    resp.CheckoutURL,
+		collection.ExtraNextAction:     collection.NextActionRedirectURL,
+		collection.ExtraNextActionType: collection.NextActionRedirectURL,
+		collection.ExtraProvider:       "dodo",
+		collection.ExtraProductID:      productID,
+		collection.ExtraMode:           creds.Environment,
 	})
 	if err != nil {
 		return err
@@ -159,8 +161,8 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	return nil
 }
 
-// openedCheckoutID returns the checkout id already recorded on the prompt's
-// status, or "" when none (or when no payment client is configured).
+// openedCheckoutID returns the checkout session id already recorded on the
+// prompt's status, or "" when none (or when no payment client is configured).
 func (h *promptHandler) openedCheckoutID(ctx context.Context, promptID string) string {
 	if h.paymentCli == nil || promptID == "" {
 		return ""

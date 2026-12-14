@@ -41,7 +41,7 @@ type ProviderCommandPublisher interface {
 }
 
 // ParseProviderCommandURIs parses BILLING_PROVIDER_COMMAND_URIS:
-// {"polar":"nats://…/polar.subscriptions.dequeue"}.
+// {"dodo":"nats://…/dodo.subscriptions.dequeue"}.
 func ParseProviderCommandURIs(raw string) (map[string]string, error) {
 	out := map[string]string{}
 	if strings.TrimSpace(raw) == "" {

@@ -56,14 +56,14 @@ func TestPay_PartitionAllowlistEnforced(t *testing.T) {
 // The prompt carries provider-portable extras: product reference, cancel
 // URL, stable payer id and the instrument class.
 func TestPay_PromptCarriesPortableExtras(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,polar", "")
+	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
 	require.NoError(t, err)
 	sessionRepo := newFakeSessionRepo()
 	payCli := &fakePaymentClient{}
 	b := newBusiness(defaultConfig(), reg, sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
 
 	sess := &models.CheckoutSession{
-		Ref:            "sess-polar",
+		Ref:            "sess-dodo",
 		Status:         models.SessionStatusPending,
 		ExpiresAt:      fixedNow().Add(20 * time.Minute),
 		Currency:       "USD",
@@ -71,33 +71,33 @@ func TestPay_PromptCarriesPortableExtras(t *testing.T) {
 		AmountOption:   models.AmountOptionFixed,
 		OrderRef:       "inv-1",
 		PayerProfileID: "prof-1",
-		Metadata:       map[string]any{"polarProductId": "prod_123", "subscriptionId": "sub-9", "source": "billing"},
+		Metadata:       map[string]any{"product_id": "prod_123", "subscriptionId": "sub-9", "source": "billing"},
 		Prefill:        map[string]any{"email": "payer@example.com"},
 	}
 	sessionRepo.sessions[sess.Ref] = sess
 
-	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "polar", ContactID: "", Email: "payer@example.com"})
+	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "dodo", ContactID: "", Email: "payer@example.com"})
 	require.NoError(t, err)
 	require.NotNil(t, payCli.lastPrompt)
 	fields := payCli.lastPrompt.GetExtra().GetFields()
-	assert.Equal(t, "polar", payCli.lastPrompt.GetRoute())
+	assert.Equal(t, "dodo", payCli.lastPrompt.GetRoute())
 	assert.Equal(t, "prod_123", fields[collection.ExtraProductID].GetStringValue())
 	assert.Equal(t, "sub-9", fields[collection.ExtraSubscriptionID].GetStringValue())
 	assert.Equal(t, "billing", fields[collection.ExtraCollectionSource].GetStringValue())
 	assert.Equal(t, "prof-1", fields[collection.ExtraCustomerExternalID].GetStringValue())
 	assert.Equal(t, collection.PaymentMethodTypeCard, fields[collection.ExtraPaymentMethodType].GetStringValue())
-	assert.Equal(t, "http://localhost:8080/c/sess-polar", fields[collection.ExtraSuccessURL].GetStringValue())
-	assert.Equal(t, "http://localhost:8080/c/sess-polar?cancelled=1", fields[collection.ExtraCancelURL].GetStringValue())
+	assert.Equal(t, "http://localhost:8080/c/sess-dodo", fields[collection.ExtraSuccessURL].GetStringValue())
+	assert.Equal(t, "http://localhost:8080/c/sess-dodo?cancelled=1", fields[collection.ExtraCancelURL].GetStringValue())
 	assert.Equal(t, "payer@example.com", fields[collection.ExtraCustomerEmail].GetStringValue())
 }
 
 // A session restricted to a product rail must carry the product reference.
 func TestCreateSession_ProductRailNeedsProductID(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,polar", "")
+	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
 	require.NoError(t, err)
 	b := newBusiness(defaultConfig(), reg, newFakeSessionRepo(), newFakeLinkRepo(), &fakePaymentClient{}, &fakeProfileClient{})
 
-	in := business.CreateSessionInput{Name: "Plan", Amount: "10.00", Currency: "USD", Methods: []string{"polar"}}
+	in := business.CreateSessionInput{Name: "Plan", Amount: "10.00", Currency: "USD", Methods: []string{"dodo"}}
 	_, err = b.CreateSession(context.Background(), in)
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 

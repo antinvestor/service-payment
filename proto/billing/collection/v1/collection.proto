@@ -153,11 +153,11 @@ message CancelSubscriptionResponse {
 
 // CollectionService is the merchant-facing simplified payment collection API.
 // SyncProviderSubscriptionRequest mirrors a provider-managed subscription
-// (Polar) into billing. Integration workers call it from provider
+// (Dodo) into billing. Integration workers call it from provider
 // webhooks; billing keeps the subscription row, lifecycle fan-out and
 // renewal bookkeeping in step with the provider.
 message SyncProviderSubscriptionRequest {
-  // Payment route of the provider (polar).
+  // Payment route of the provider (dodo).
   string provider = 1 [(buf.validate.field).string.min_len = 1];
   // Normalized event: subscription.updated, subscription.billed,
   // subscription.payment_failed.
@@ -221,7 +221,7 @@ service CollectionService {
   }
 
   // SyncProviderSubscription mirrors provider-managed subscription state
-  // (webhooks from Polar) into billing. Grant provider_subscription_sync
+  // (webhooks from Dodo) into billing. Grant provider_subscription_sync
   // to integration service accounts only.
   rpc SyncProviderSubscription(SyncProviderSubscriptionRequest) returns (SyncProviderSubscriptionResponse) {
     option (common.v1.method_permissions) = {

@@ -14,8 +14,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY ./pkg ./pkg
-COPY ./apps/billing/gen ./apps/billing/gen
-COPY ./apps/integrations/polar ./apps/integrations/polar
+COPY ./apps/integrations/dodo ./apps/integrations/dodo
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath \
      -ldflags="-s -w \
@@ -23,7 +22,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
          -X github.com/pitabwire/frame/v3/version.Version=${VERSION} \
          -X github.com/pitabwire/frame/v3/version.Commit=${REVISION} \
          -X github.com/pitabwire/frame/v3/version.Date=${BUILDTIME}" \
-     -o /app/binary ./apps/integrations/polar/cmd/
+     -o /app/binary ./apps/integrations/dodo/cmd/
 
 # ---------- Final ----------
 FROM cgr.dev/chainguard/static:latest
@@ -37,7 +36,7 @@ ARG REPOSITORY
 ARG VERSION
 ARG REVISION
 ARG BUILDTIME
-LABEL org.opencontainers.image.title="Payments Polar.sh Integration"
+LABEL org.opencontainers.image.title="Payments Dodo Payments Integration"
 LABEL org.opencontainers.image.version=$VERSION
 LABEL org.opencontainers.image.revision=$REVISION
 LABEL org.opencontainers.image.created=$BUILDTIME

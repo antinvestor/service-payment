@@ -30,62 +30,24 @@ import (
 	"github.com/pitabwire/util"
 )
 
-// Provider-managed subscriptions: the provider (Polar) charges the
+// Provider-managed subscriptions: the provider (Stripe, Dodo) charges the
 // payer on its own schedule and reports every change by webhook; billing
-// mirrors that state, fans lifecycle events out to product systems and
-// never raises its own renewal charges for these subscriptions.
-
-// Subscription.Data keys for provider-managed subscriptions. The Polar names
-// are kept for rows written before the generalisation.
-const (
-	PolarDataKeyProductID         = "polarProductId"
-	PolarDataKeySubscriptionID    = "polarSubscriptionId"
-	PolarDataKeyStatus            = "polarStatus"
-	PolarDataKeyCurrentPeriodEnd  = models.SubDataCurrentPeriodEnd
-	PolarDataKeyCollectionMode    = models.SubDataCollectionMode
-	PolarDataKeyCancelAtPeriodEnd = models.SubDataCancelAtPeriodEnd
-
-	polarCollectionModeValue = "polar"
-
-	// Polar subscription status values (also the normalized set in
-	// pkg/collection used by every provider).
-	PolarStatusActive   = collection.SubscriptionStatusActive
-	PolarStatusCanceled = collection.SubscriptionStatusCanceled
-	PolarStatusRevoked  = collection.SubscriptionStatusRevoked
-	PolarStatusPastDue  = collection.SubscriptionStatusPastDue
-	PolarStatusUnpaid   = collection.SubscriptionStatusUnpaid
-
-	providerPolar = "polar"
-)
+// mirrors that state, fans lifecycle events out to product systems and never
+// raises its own renewal charges for these subscriptions.
 
 // ProviderProductFor returns the payment provider and the provider's product
-// reference configured on the plan. Plans declare either
-// data.paymentProvider + data.providerProductId, or the legacy
-// data.polarProductId. Empty provider means billing collects the plan itself.
+// reference configured on the plan (data.paymentProvider + data.providerProductId).
+// Empty provider means billing collects the plan itself.
 func ProviderProductFor(plan *models.Plan) (provider, productID string) {
 	if plan == nil || plan.Data == nil {
 		return "", ""
 	}
-	if p, _ := plan.Data[models.PlanDataPaymentProvider].(string); strings.TrimSpace(p) != "" {
-		id, _ := plan.Data[models.PlanDataProviderProductID].(string)
-		if strings.TrimSpace(id) == "" {
-			id, _ = plan.Data[PolarDataKeyProductID].(string)
-		}
-		return strings.ToLower(strings.TrimSpace(p)), strings.TrimSpace(id)
+	p, _ := plan.Data[models.PlanDataPaymentProvider].(string)
+	if strings.TrimSpace(p) == "" {
+		return "", ""
 	}
-	if id, _ := plan.Data[PolarDataKeyProductID].(string); strings.TrimSpace(id) != "" {
-		return providerPolar, strings.TrimSpace(id)
-	}
-	return "", ""
-}
-
-// PolarProductID returns the polar product ID configured on the plan, or "".
-func PolarProductID(plan *models.Plan) string {
-	p, id := ProviderProductFor(plan)
-	if p != providerPolar {
-		return ""
-	}
-	return id
+	id, _ := plan.Data[models.PlanDataProviderProductID].(string)
+	return strings.ToLower(strings.TrimSpace(p)), strings.TrimSpace(id)
 }
 
 // IsProviderCollected reports whether a provider charges this plan.
@@ -94,18 +56,13 @@ func IsProviderCollected(plan *models.Plan) bool {
 	return p != "" && id != ""
 }
 
-// IsPolarCollected reports whether Polar charges this plan.
-func IsPolarCollected(plan *models.Plan) bool {
-	return PolarProductID(plan) != ""
-}
-
 // IsProviderManaged reports whether a subscription row is charged by a provider.
 func IsProviderManaged(sub *models.Subscription) bool {
 	if sub == nil || sub.Data == nil {
 		return false
 	}
 	mode, _ := sub.Data[models.SubDataCollectionMode].(string)
-	return mode == models.CollectionModeProvider || mode == polarCollectionModeValue
+	return mode == models.CollectionModeProvider
 }
 
 // SubscriptionProvider returns the provider route charging a subscription.
@@ -113,13 +70,8 @@ func SubscriptionProvider(sub *models.Subscription) string {
 	if sub == nil || sub.Data == nil {
 		return ""
 	}
-	if p, _ := sub.Data[models.SubDataPaymentProvider].(string); p != "" {
-		return p
-	}
-	if mode, _ := sub.Data[models.SubDataCollectionMode].(string); mode == polarCollectionModeValue {
-		return providerPolar
-	}
-	return ""
+	p, _ := sub.Data[models.SubDataPaymentProvider].(string)
+	return p
 }
 
 // ExternalSubscriptionID returns the provider's id for a subscription.
@@ -127,16 +79,13 @@ func ExternalSubscriptionID(sub *models.Subscription) string {
 	if sub == nil || sub.Data == nil {
 		return ""
 	}
-	if id, _ := sub.Data[models.SubDataExternalSubscriptionID].(string); id != "" {
-		return id
-	}
-	id, _ := sub.Data[PolarDataKeySubscriptionID].(string)
+	id, _ := sub.Data[models.SubDataExternalSubscriptionID].(string)
 	return id
 }
 
-// StartPolarInput carries the parameters needed to open a provider-managed
+// StartProviderInput carries the parameters needed to open a provider-managed
 // subscription.
-type StartPolarInput struct {
+type StartProviderInput struct {
 	ProfileID        string
 	PlanID           string
 	CatalogVersionID string
@@ -145,32 +94,32 @@ type StartPolarInput struct {
 	Data map[string]any
 }
 
-// PolarSubscriptionStart is returned by StartPolarSubscription: the PENDING
-// billing Subscription and the provider product the checkout must charge.
-type PolarSubscriptionStart struct {
-	Subscription   *models.Subscription
-	Provider       string
-	PolarProductID string
+// ProviderSubscriptionStart is returned by StartProviderSubscription: the
+// PENDING billing Subscription and the provider product the checkout charges.
+type ProviderSubscriptionStart struct {
+	Subscription *models.Subscription
+	Provider     string
+	ProductID    string
 }
 
 // MirrorInput carries provider-reported state to apply to the matching
 // billing Subscription.
 type MirrorInput struct {
-	// Provider route (polar). Empty means polar for older callers.
+	// Provider route (stripe, dodo).
 	Provider string
 	// Event is one of the collection.SubscriptionEvent* names; empty means
 	// a status update.
 	Event string
 	// SubscriptionID is billing's id when the provider metadata carried it.
 	SubscriptionID string
-	// PolarSubscriptionID is the provider's subscription id.
-	PolarSubscriptionID string
-	ExternalCustomerID  string
-	ExternalProductID   string
-	ProfileID           string
-	PlanID              string
-	// PolarStatus is the normalized provider status.
-	PolarStatus        string
+	// ProviderSubscriptionID is the provider's subscription id.
+	ProviderSubscriptionID string
+	ExternalCustomerID     string
+	ExternalProductID      string
+	ProfileID              string
+	PlanID                 string
+	// ProviderStatus is the normalized provider status.
+	ProviderStatus     string
 	CancelAtPeriodEnd  bool
 	CurrentPeriodStart string // RFC3339 or empty
 	CurrentPeriodEnd   string // RFC3339 or empty
@@ -180,11 +129,11 @@ type MirrorInput struct {
 	OccurredAt string
 }
 
-// PolarSubscriptionBusiness manages provider-managed subscriptions.
-type PolarSubscriptionBusiness interface {
-	// StartPolarSubscription returns the PENDING subscription for a provider
-	// plan, reusing an open one for the same profile and plan.
-	StartPolarSubscription(ctx context.Context, plan *models.Plan, in StartPolarInput) (*PolarSubscriptionStart, error)
+// ProviderSubscriptionBusiness manages provider-managed subscriptions.
+type ProviderSubscriptionBusiness interface {
+	// StartProviderSubscription returns the PENDING subscription for a
+	// provider plan, reusing an open one for the same profile and plan.
+	StartProviderSubscription(ctx context.Context, plan *models.Plan, in StartProviderInput) (*ProviderSubscriptionStart, error)
 
 	// MirrorSubscriptionState applies provider state to the billing
 	// Subscription and fans lifecycle events out. It is idempotent and
@@ -200,27 +149,27 @@ var ErrStaleProviderEvent = errors.New("provider event is older than the applied
 // provider subscription: webhook metadata can never re-point a row.
 var ErrProviderSubscriptionMismatch = errors.New("provider event does not match the billing subscription it names")
 
-type polarSubscriptionBusiness struct {
+type providerSubscriptionBusiness struct {
 	workMan  workerpool.Manager
 	subRepo  repository.SubscriptionRepository
 	notifier SubscriptionLifecycleNotifier
 	obs      *observability.Metrics
 }
 
-// NewPolarSubscriptionBusiness constructs a PolarSubscriptionBusiness. The
-// optional notifier fans lifecycle events out to product systems.
-func NewPolarSubscriptionBusiness(
+// NewProviderSubscriptionBusiness constructs a ProviderSubscriptionBusiness.
+// The optional notifier fans lifecycle events out to product systems.
+func NewProviderSubscriptionBusiness(
 	workMan workerpool.Manager,
 	subRepo repository.SubscriptionRepository,
 	optional ...SubscriptionLifecycleNotifier,
-) PolarSubscriptionBusiness {
+) ProviderSubscriptionBusiness {
 	notifier := NoopSubscriptionLifecycleNotifier()
 	for _, n := range optional {
 		if n != nil {
 			notifier = n
 		}
 	}
-	return &polarSubscriptionBusiness{
+	return &providerSubscriptionBusiness{
 		workMan:  workMan,
 		subRepo:  subRepo,
 		notifier: notifier,
@@ -228,22 +177,22 @@ func NewPolarSubscriptionBusiness(
 	}
 }
 
-// StartPolarSubscription validates the plan is provider-collected and returns
-// a PENDING subscription carrying the provider metadata. Re-opening the same
-// plan for a profile with a PENDING subscription returns that row, so an
-// abandoned checkout never leaves a trail of pending rows.
+// StartProviderSubscription validates the plan is provider-collected and
+// returns a PENDING subscription carrying the provider metadata. Re-opening
+// the same plan for a profile with a PENDING subscription returns that row,
+// so an abandoned checkout never leaves a trail of pending rows.
 //
 //nolint:nonamedreturns // named err captured by deferred span-end closure
-func (b *polarSubscriptionBusiness) StartPolarSubscription(
+func (b *providerSubscriptionBusiness) StartProviderSubscription(
 	ctx context.Context,
 	plan *models.Plan,
-	in StartPolarInput,
-) (result *PolarSubscriptionStart, err error) {
-	ctx, span := b.obs.StartSpan(ctx, "StartPolarSubscription")
+	in StartProviderInput,
+) (result *ProviderSubscriptionStart, err error) {
+	ctx, span := b.obs.StartSpan(ctx, "StartProviderSubscription")
 	defer func() {
 		b.obs.EndSpan(ctx, span, err)
 		if err == nil {
-			b.obs.RecordPolarSubscriptionStarted(ctx)
+			b.obs.RecordProviderSubscriptionStarted(ctx)
 		}
 	}()
 
@@ -252,7 +201,7 @@ func (b *polarSubscriptionBusiness) StartPolarSubscription(
 	}
 	provider, productID := ProviderProductFor(plan)
 	if provider == "" || productID == "" {
-		return nil, ErrPlanNotPolarCollected
+		return nil, ErrPlanNotProviderCollected
 	}
 	if in.ProfileID == "" {
 		return nil, ErrSubscriptionProfileRequired
@@ -271,7 +220,7 @@ func (b *polarSubscriptionBusiness) StartPolarSubscription(
 		SubscriptionProvider(existing) == provider {
 		util.Log(ctx).WithField("subscription_id", existing.GetID()).
 			Debug("reusing pending provider subscription")
-		return &PolarSubscriptionStart{Subscription: existing, Provider: provider, PolarProductID: productID}, nil
+		return &ProviderSubscriptionStart{Subscription: existing, Provider: provider, ProductID: productID}, nil
 	}
 
 	now := time.Now()
@@ -282,9 +231,6 @@ func (b *polarSubscriptionBusiness) StartPolarSubscription(
 	subData[models.SubDataCollectionMode] = models.CollectionModeProvider
 	subData[models.SubDataPaymentProvider] = provider
 	subData[models.SubDataExternalProductID] = productID
-	if provider == providerPolar {
-		subData[PolarDataKeyProductID] = productID
-	}
 	sub := &models.Subscription{
 		ProfileID:        in.ProfileID,
 		PlanID:           in.PlanID,
@@ -308,7 +254,7 @@ func (b *polarSubscriptionBusiness) StartPolarSubscription(
 		WithField("product_id", productID).
 		Info("provider-managed subscription created in PENDING state")
 
-	return &PolarSubscriptionStart{Subscription: sub, Provider: provider, PolarProductID: productID}, nil
+	return &ProviderSubscriptionStart{Subscription: sub, Provider: provider, ProductID: productID}, nil
 }
 
 // MirrorSubscriptionState applies provider state to the matching billing
@@ -316,7 +262,7 @@ func (b *polarSubscriptionBusiness) StartPolarSubscription(
 // id → newest PENDING row for profile+plan.
 //
 //nolint:nonamedreturns,gocognit // named err captured by deferred closure; one state machine
-func (b *polarSubscriptionBusiness) MirrorSubscriptionState(
+func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 	ctx context.Context,
 	in MirrorInput,
 ) (result *models.Subscription, err error) {
@@ -324,21 +270,19 @@ func (b *polarSubscriptionBusiness) MirrorSubscriptionState(
 	defer func() {
 		b.obs.EndSpan(ctx, span, err)
 		if err == nil {
-			b.obs.RecordPolarSubscriptionMirrored(ctx)
+			b.obs.RecordProviderSubscriptionMirrored(ctx)
 		}
 	}()
 
-	if in.Provider == "" {
-		in.Provider = providerPolar
-	}
 	if in.Event == "" {
 		in.Event = collection.SubscriptionEventUpdated
 	}
-	if in.Event == collection.SubscriptionEventUpdated && in.PolarStatus == "" {
-		return nil, ErrPolarMirrorPolarStatusRequired
+	if in.Event == collection.SubscriptionEventUpdated && in.ProviderStatus == "" {
+		return nil, ErrProviderMirrorStatusRequired
 	}
-	if in.SubscriptionID == "" && in.PolarSubscriptionID == "" && (in.ProfileID == "" || in.PlanID == "") {
-		return nil, ErrPolarMirrorProfileRequired
+	if in.SubscriptionID == "" && in.ProviderSubscriptionID == "" &&
+		(in.ProfileID == "" || in.PlanID == "") {
+		return nil, ErrProviderMirrorProfileRequired
 	}
 
 	sub, err := b.findSubscriptionForMirror(ctx, in)
@@ -358,14 +302,13 @@ func (b *polarSubscriptionBusiness) MirrorSubscriptionState(
 		}
 	}
 
-	// Provider identity: stamped unconditionally (idempotent).
+	// Provider identity: stamped when the event names one (idempotent).
 	sub.Data[models.SubDataCollectionMode] = models.CollectionModeProvider
-	sub.Data[models.SubDataPaymentProvider] = in.Provider
-	if in.PolarSubscriptionID != "" {
-		sub.Data[models.SubDataExternalSubscriptionID] = in.PolarSubscriptionID
-		if in.Provider == providerPolar {
-			sub.Data[PolarDataKeySubscriptionID] = in.PolarSubscriptionID
-		}
+	if in.Provider != "" {
+		sub.Data[models.SubDataPaymentProvider] = in.Provider
+	}
+	if in.ProviderSubscriptionID != "" {
+		sub.Data[models.SubDataExternalSubscriptionID] = in.ProviderSubscriptionID
 	}
 	if in.ExternalCustomerID != "" {
 		sub.Data[models.SubDataProviderCustomerID] = in.ExternalCustomerID
@@ -405,7 +348,7 @@ func (b *polarSubscriptionBusiness) MirrorSubscriptionState(
 		WithField("subscription_id", sub.GetID()).
 		WithField("provider", in.Provider).
 		WithField("event", in.Event).
-		WithField("provider_status", in.PolarStatus).
+		WithField("provider_status", in.ProviderStatus).
 		WithField("billing_state", sub.State).
 		Info("provider subscription state mirrored")
 
@@ -416,7 +359,7 @@ func (b *polarSubscriptionBusiness) MirrorSubscriptionState(
 // Every candidate must already be a provider-managed row of this provider
 // whose product and provider subscription (when known) match the event, so
 // metadata on a webhook can never take over another subscription.
-func (b *polarSubscriptionBusiness) findSubscriptionForMirror(
+func (b *providerSubscriptionBusiness) findSubscriptionForMirror(
 	ctx context.Context,
 	in MirrorInput,
 ) (*models.Subscription, error) {
@@ -432,8 +375,8 @@ func (b *polarSubscriptionBusiness) findSubscriptionForMirror(
 			return nil, err
 		}
 	}
-	if in.PolarSubscriptionID != "" {
-		sub, err := b.subRepo.GetByExternalSubscriptionID(ctx, in.Provider, in.PolarSubscriptionID)
+	if in.ProviderSubscriptionID != "" {
+		sub, err := b.subRepo.GetByExternalSubscriptionID(ctx, in.Provider, in.ProviderSubscriptionID)
 		if err == nil {
 			if bindErr := providerBindingMatches(sub, in); bindErr != nil {
 				return nil, bindErr
@@ -445,12 +388,12 @@ func (b *polarSubscriptionBusiness) findSubscriptionForMirror(
 		}
 	}
 	if in.ProfileID == "" || in.PlanID == "" {
-		return nil, ErrPolarSubscriptionNotFound
+		return nil, ErrProviderSubscriptionNotFound
 	}
 	sub, err := b.subRepo.GetPendingByProfileAndPlan(ctx, in.ProfileID, in.PlanID)
 	if err != nil {
 		if errors.Is(err, apperrors.ErrSubscriptionNotFound) {
-			return nil, ErrPolarSubscriptionNotFound
+			return nil, ErrProviderSubscriptionNotFound
 		}
 		return nil, err
 	}
@@ -467,17 +410,15 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 	if !IsProviderManaged(sub) {
 		return ErrProviderSubscriptionMismatch
 	}
-	if p := SubscriptionProvider(sub); p != "" && p != in.Provider {
+	if p := SubscriptionProvider(sub); p != "" && in.Provider != "" && p != in.Provider {
 		return ErrProviderSubscriptionMismatch
 	}
-	if stored := ExternalSubscriptionID(sub); stored != "" && in.PolarSubscriptionID != "" && stored != in.PolarSubscriptionID {
+	if stored := ExternalSubscriptionID(sub); stored != "" &&
+		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID {
 		return ErrProviderSubscriptionMismatch
 	}
 	if in.ExternalProductID != "" {
 		product := stringData(sub.Data, models.SubDataExternalProductID)
-		if product == "" {
-			product = stringData(sub.Data, PolarDataKeyProductID)
-		}
 		if product != "" && product != in.ExternalProductID {
 			return ErrProviderSubscriptionMismatch
 		}
@@ -486,7 +427,7 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 }
 
 // applyBilled records a successful provider charge for a period.
-func (b *polarSubscriptionBusiness) applyBilled(sub *models.Subscription, in MirrorInput) []string {
+func (b *providerSubscriptionBusiness) applyBilled(sub *models.Subscription, in MirrorInput) []string {
 	if in.ExternalOrderID != "" && stringData(sub.Data, models.SubDataLastProviderOrderID) == in.ExternalOrderID {
 		return nil // already recorded
 	}
@@ -500,7 +441,7 @@ func (b *polarSubscriptionBusiness) applyBilled(sub *models.Subscription, in Mir
 		sub.State = models.SubscriptionStateActive
 		sub.StartAt = time.Now()
 		events = append(events, models.SubscriptionEventActivated)
-		b.obs.RecordPolarStateActive(context.Background())
+		b.obs.RecordProviderStateActive(context.Background())
 	}
 	if pe := parseRFC3339(in.CurrentPeriodEnd); !pe.IsZero() {
 		sub.EndAt = &pe
@@ -513,7 +454,7 @@ func (b *polarSubscriptionBusiness) applyBilled(sub *models.Subscription, in Mir
 // lifecycle events to publish.
 //
 //nolint:gocognit,funlen // one state machine, kept in one place
-func (b *polarSubscriptionBusiness) applyProviderStatus(
+func (b *providerSubscriptionBusiness) applyProviderStatus(
 	ctx context.Context,
 	sub *models.Subscription,
 	in MirrorInput,
@@ -522,8 +463,7 @@ func (b *polarSubscriptionBusiness) applyProviderStatus(
 	before := sub.State
 	wasCancelAtEnd := cancelAtPeriodEnd(sub.Data)
 	wasPastDue := stringData(sub.Data, models.SubDataProviderStatus) == collection.SubscriptionStatusPastDue
-	sub.Data[PolarDataKeyStatus] = in.PolarStatus
-	sub.Data[models.SubDataProviderStatus] = in.PolarStatus
+	sub.Data[models.SubDataProviderStatus] = in.ProviderStatus
 	periodEnd := parseRFC3339(in.CurrentPeriodEnd)
 
 	var events []string
@@ -531,7 +471,7 @@ func (b *polarSubscriptionBusiness) applyProviderStatus(
 		if sub.State == models.SubscriptionStatePending {
 			sub.StartAt = now
 			events = append(events, models.SubscriptionEventActivated)
-			b.obs.RecordPolarStateActive(ctx)
+			b.obs.RecordProviderStateActive(ctx)
 		}
 		sub.State = models.SubscriptionStateActive
 		sub.CancelledAt = nil
@@ -556,11 +496,11 @@ func (b *polarSubscriptionBusiness) applyProviderStatus(
 		delete(sub.Data, models.SubDataCancelAtPeriodEnd)
 		if before != state {
 			events = append(events, models.SubscriptionEventCancelled)
-			b.obs.RecordPolarStateCancelled(ctx)
+			b.obs.RecordProviderStateCancelled(ctx)
 		}
 	}
 
-	switch in.PolarStatus {
+	switch in.ProviderStatus {
 	case collection.SubscriptionStatusActive, collection.SubscriptionStatusTrialing:
 		activate()
 		if in.CancelAtPeriodEnd {
@@ -602,7 +542,7 @@ func (b *polarSubscriptionBusiness) applyProviderStatus(
 		terminate(models.SubscriptionStateExpired)
 	default:
 		util.Log(ctx).
-			WithField("provider_status", in.PolarStatus).
+			WithField("provider_status", in.ProviderStatus).
 			Warn("unknown provider subscription status; billing state left unchanged")
 	}
 	return events

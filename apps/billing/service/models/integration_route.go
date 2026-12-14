@@ -99,7 +99,7 @@ const (
 	SubscriptionEventPaymentFailed = "subscription.payment_failed"
 	SubscriptionEventPastDue       = "subscription.past_due"
 
-	// Provider-managed subscriptions (Polar charges the payer).
+	// Provider-managed subscriptions (Dodo charges the payer).
 	// SubDataCollectionMode is CollectionModeProvider for those rows.
 	SubDataCollectionMode  = "collectionMode"
 	CollectionModeProvider = "provider"
@@ -122,7 +122,7 @@ const (
 // Plan.Data keys that hand collection to a provider.
 const (
 	// PlanDataPaymentProvider is the payment route that charges the plan
-	// (polar). Empty = billing collects the plan itself.
+	// (dodo). Empty = billing collects the plan itself.
 	PlanDataPaymentProvider = "paymentProvider"
 	// PlanDataProviderProductID is the provider's product / price id.
 	PlanDataProviderProductID = "providerProductId"

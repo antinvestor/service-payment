@@ -30,9 +30,6 @@ type SubscriptionRepository interface {
 	datastore.BaseRepository[*models.Subscription]
 	SearchAsESQ(ctx context.Context, query string) (workerpool.JobResultPipe[[]*models.Subscription], error)
 	ListActiveByProfile(ctx context.Context, profileID string) ([]*models.Subscription, error)
-	// GetByPolarSubscriptionID finds a subscription by the polar subscription ID stored in its Data map.
-	// Returns apperrors.ErrSubscriptionNotFound when no match exists.
-	GetByPolarSubscriptionID(ctx context.Context, polarSubscriptionID string) (*models.Subscription, error)
 	// GetPendingByProfileAndPlan returns the first PENDING subscription for the given profile+plan combination.
 	// Returns apperrors.ErrSubscriptionNotFound when no match exists.
 	GetPendingByProfileAndPlan(ctx context.Context, profileID, planID string) (*models.Subscription, error)
@@ -76,28 +73,6 @@ func (r *subscriptionRepository) ListActiveByProfile(
 	return list, nil
 }
 
-func (r *subscriptionRepository) GetByPolarSubscriptionID(
-	ctx context.Context,
-	polarSubscriptionID string,
-) (*models.Subscription, error) {
-	if polarSubscriptionID == "" {
-		return nil, apperrors.ErrUnspecifiedID
-	}
-
-	var sub models.Subscription
-	result := r.Pool().DB(ctx, true).
-		Where("data->>'polarSubscriptionId' = ?", polarSubscriptionID).
-		First(&sub)
-	if result.Error != nil {
-		if data.ErrorIsNoRows(result.Error) {
-			return nil, apperrors.ErrSubscriptionNotFound
-		}
-		return nil, apperrors.ErrSystemFailure.Override(result.Error)
-	}
-
-	return &sub, nil
-}
-
 func (r *subscriptionRepository) GetByExternalSubscriptionID(
 	ctx context.Context,
 	provider, externalID string,
@@ -115,11 +90,10 @@ func (r *subscriptionRepository) GetByExternalSubscriptionID(
 	if result.Error == nil {
 		return &sub, nil
 	}
-	if !data.ErrorIsNoRows(result.Error) {
-		return nil, apperrors.ErrSystemFailure.Override(result.Error)
+	if data.ErrorIsNoRows(result.Error) {
+		return nil, apperrors.ErrSubscriptionNotFound
 	}
-	// Rows written before the generalisation carry the Polar key only.
-	return r.GetByPolarSubscriptionID(ctx, externalID)
+	return nil, apperrors.ErrSystemFailure.Override(result.Error)
 }
 
 func (r *subscriptionRepository) GetPendingByProfileAndPlan(

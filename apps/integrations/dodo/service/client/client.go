@@ -42,53 +42,53 @@ const (
 	maxResponseBytes          = 1 << 20
 )
 
-// APIError is a Polar answer with a non-2xx status.
+// APIError is a Dodo answer with a non-2xx status.
 type APIError struct {
 	StatusCode int
 	Body       string
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("polar api status %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("dodo api status %d: %s", e.StatusCode, e.Body)
 }
 
-// IsNotFound reports whether Polar answered 404.
+// IsNotFound reports whether Dodo answered 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
-type polarClient struct {
+type dodoClient struct {
 	httpClient *http.Client
 	metrics    *integrationobs.Metrics
 }
 
-// NewClient creates a Polar client on a frame HTTP client with a fixed
+// NewClient creates a Dodo client on a frame HTTP client with a fixed
 // outbound timeout (set once here, never per call).
-func NewClient(ctx context.Context) PolarClient {
+func NewClient(ctx context.Context) DodoClient {
 	return NewClientWithHTTP(frameclient.NewHTTPClient(ctx, frameclient.WithHTTPTimeout(httpClientTimeout)))
 }
 
 // NewClientWithHTTP wraps a caller-supplied HTTP client (tests).
-func NewClientWithHTTP(httpClient *http.Client) PolarClient {
-	return &polarClient{httpClient: httpClient, metrics: integrationobs.NewMetrics("polar")}
+func NewClientWithHTTP(httpClient *http.Client) DodoClient {
+	return &dodoClient{httpClient: httpClient, metrics: integrationobs.NewMetrics("dodo")}
 }
 
 // do sends one request. Transport failures and 5xx answers are reported as
 // outcome-unknown (collection.Uncertain) so workers redeliver instead of
-// failing a payment Polar may have accepted.
-func (c *polarClient) do(ctx context.Context, creds *PolarCredentials, method, path string, body any, out any) error {
+// failing a payment Dodo may have accepted.
+func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, path string, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("encode polar request: %w", err)
+			return fmt.Errorf("encode dodo request: %w", err)
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, creds.BaseURL()+path, reader)
 	if err != nil {
-		return fmt.Errorf("build polar request: %w", err)
+		return fmt.Errorf("build dodo request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+creds.APIKey)
 	req.Header.Set("Accept", "application/json")
@@ -97,15 +97,15 @@ func (c *polarClient) do(ctx context.Context, creds *PolarCredentials, method, p
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return collection.Uncertain(fmt.Errorf("polar %s %s: %w", method, path, err))
+		return collection.Uncertain(fmt.Errorf("dodo %s %s: %w", method, path, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if readErr != nil {
-		return collection.Uncertain(fmt.Errorf("read polar response: %w", readErr))
+		return collection.Uncertain(fmt.Errorf("read dodo response: %w", readErr))
 	}
 	util.Log(ctx).WithFields(map[string]any{"method": method, "path": path, "status": resp.StatusCode}).
-		Debug("polar response")
+		Debug("dodo response")
 	if resp.StatusCode >= http.StatusInternalServerError {
 		return collection.Uncertain(&APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
 	}
@@ -114,88 +114,97 @@ func (c *polarClient) do(ctx context.Context, creds *PolarCredentials, method, p
 	}
 	if out != nil && len(respBody) > 0 {
 		if err = json.Unmarshal(respBody, out); err != nil {
-			return fmt.Errorf("decode polar response: %w", err)
+			return fmt.Errorf("decode dodo response: %w", err)
 		}
 	}
 	return nil
 }
 
 //nolint:nonamedreturns // named retErr captured by deferred metrics done callback
-func (c *polarClient) CreateCheckout(
+func (c *dodoClient) CreateCheckoutSession(
 	ctx context.Context,
-	creds *PolarCredentials,
+	creds *DodoCredentials,
 	req *CheckoutRequest,
 ) (_ *CheckoutResponse, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "create_checkout")
 	defer func() { done(retErr) }()
 
-	if len(req.ProductIDs) == 0 {
-		return nil, errors.New("polar checkout needs at least one product id")
+	if strings.TrimSpace(req.ProductID) == "" {
+		return nil, errors.New("dodo checkout needs a product id")
+	}
+	qty := req.Quantity
+	if qty <= 0 {
+		qty = 1
 	}
 	payload := checkoutPayload{
-		Products:           req.ProductIDs,
-		CustomerEmail:      req.CustomerEmail,
-		CustomerName:       req.CustomerName,
-		ExternalCustomerID: req.ExternalCustomerID,
-		SuccessURL:         req.SuccessURL,
-		Amount:             req.Amount,
-		Metadata:           req.Metadata,
+		ProductCart: []productCartItem{{ProductID: req.ProductID, Quantity: qty}},
+		Metadata:    req.Metadata,
+		ReturnURL:   req.ReturnURL,
+	}
+	switch {
+	case req.CustomerID != "":
+		payload.Customer = &checkoutCustomer{CustomerID: req.CustomerID}
+	case req.CustomerEmail != "":
+		payload.Customer = &checkoutCustomer{Email: req.CustomerEmail, Name: req.CustomerName}
 	}
 	var out CheckoutResponse
-	if err := c.do(ctx, creds, http.MethodPost, "/v1/checkouts/", payload, &out); err != nil {
+	if err := c.do(ctx, creds, http.MethodPost, "/checkouts", payload, &out); err != nil {
 		return nil, err
+	}
+	if out.CheckoutURL == "" {
+		return nil, fmt.Errorf("dodo checkout %s has no checkout_url", out.SessionID)
 	}
 	return &out, nil
 }
 
 //nolint:nonamedreturns // named retErr captured by deferred metrics done callback
-func (c *polarClient) GetCheckout(
+func (c *dodoClient) GetCheckoutSession(
 	ctx context.Context,
-	creds *PolarCredentials,
-	checkoutID string,
-) (_ *CheckoutResponse, retErr error) {
+	creds *DodoCredentials,
+	sessionID string,
+) (_ *CheckoutStatus, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_checkout")
 	defer func() { done(retErr) }()
-	var out CheckoutResponse
-	if err := c.do(ctx, creds, http.MethodGet, "/v1/checkouts/"+checkoutID, nil, &out); err != nil {
+	var out CheckoutStatus
+	if err := c.do(ctx, creds, http.MethodGet, "/checkouts/"+sessionID, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 //nolint:nonamedreturns // named retErr captured by deferred metrics done callback
-func (c *polarClient) GetSubscription(
+func (c *dodoClient) GetSubscription(
 	ctx context.Context,
-	creds *PolarCredentials,
+	creds *DodoCredentials,
 	subscriptionID string,
 ) (_ *Subscription, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_subscription")
 	defer func() { done(retErr) }()
 	var out Subscription
-	if err := c.do(ctx, creds, http.MethodGet, "/v1/subscriptions/"+subscriptionID, nil, &out); err != nil {
+	if err := c.do(ctx, creds, http.MethodGet, "/subscriptions/"+subscriptionID, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 //nolint:nonamedreturns // named retErr captured by deferred metrics done callback
-func (c *polarClient) CancelSubscription(
+func (c *dodoClient) CancelSubscription(
 	ctx context.Context,
-	creds *PolarCredentials,
+	creds *DodoCredentials,
 	subscriptionID string,
 	atPeriodEnd bool,
 ) (_ *Subscription, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "cancel_subscription")
 	defer func() { done(retErr) }()
-	var out Subscription
-	var err error
+	var body map[string]any
 	if atPeriodEnd {
-		err = c.do(ctx, creds, http.MethodPatch, "/v1/subscriptions/"+subscriptionID,
-			map[string]any{"cancel_at_period_end": true}, &out)
+		body = map[string]any{"cancel_at_next_billing_date": true}
 	} else {
-		err = c.do(ctx, creds, http.MethodDelete, "/v1/subscriptions/"+subscriptionID+"/revoke", nil, &out)
+		// status is sent on its own: Dodo refuses it combined with other fields.
+		body = map[string]any{"status": "cancelled"}
 	}
-	if err != nil {
+	var out Subscription
+	if err := c.do(ctx, creds, http.MethodPatch, "/subscriptions/"+subscriptionID, body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -205,7 +214,7 @@ func (c *polarClient) CancelSubscription(
 // base64(HMAC-SHA256(secret, "{id}.{timestamp}.{body}")) must match one of
 // the "v1,<sig>" entries of webhook-signature, and the timestamp must be
 // within five minutes of now.
-func (c *polarClient) VerifyWebhookSignature(
+func (c *dodoClient) VerifyWebhookSignature(
 	payload []byte,
 	headers map[string]string,
 	webhookSecret string,
@@ -258,7 +267,9 @@ func (c *polarClient) VerifyWebhookSignature(
 		return nil, fmt.Errorf("decode webhook event: %w", unmarshalErr)
 	}
 	event.ID = webhookID
-	event.Timestamp = ts.UTC().Format(time.RFC3339)
+	if event.Timestamp == "" {
+		event.Timestamp = ts.UTC().Format(time.RFC3339)
+	}
 	return &event, nil
 }
 
@@ -279,10 +290,9 @@ func parseTimestamp(ts string) (time.Time, error) {
 	return time.Unix(epoch, 0), nil
 }
 
-// decodeWebhookSecret returns the HMAC key. Polar's dashboard shows a plain
-// secret: its bytes are the key. A Standard Webhooks "whsec_" secret carries
-// the key base64-encoded. An empty secret is refused: it would verify any
-// payload.
+// decodeWebhookSecret returns the HMAC key. Dodo's dashboard shows a Standard
+// Webhooks "whsec_" secret whose remainder is the base64 key; a plain value is
+// used byte for byte. An empty secret is refused: it would verify any payload.
 func decodeWebhookSecret(secret string) ([]byte, error) {
 	secret = strings.TrimSpace(secret)
 	if secret == "" {

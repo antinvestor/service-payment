@@ -32,16 +32,16 @@ type paymentHandler struct {
 }
 
 // NewPaymentHandler creates a queue worker for the payment queue.
-// Polar.sh does not support disbursements, so every payout is refused.
+// Dodo Payments has no disbursement API, so every payout is refused.
 func NewPaymentHandler(eventsMan frameEvents.Manager) queue.SubscribeWorker {
 	return &paymentHandler{
 		emitter: events.NewStatusEmitter(eventsMan),
-		metrics: integrationobs.NewMetrics("polar"),
+		metrics: integrationobs.NewMetrics("dodo"),
 	}
 }
 
 func (h *paymentHandler) Handle(ctx context.Context, _ map[string]string, payload []byte) error {
-	logger := util.Log(ctx).WithField("type", "polar.payment")
+	logger := util.Log(ctx).WithField("type", "dodo.payment")
 	defer logger.Release()
 
 	payment := paymentv1.Payment{}
@@ -50,8 +50,8 @@ func (h *paymentHandler) Handle(ctx context.Context, _ map[string]string, payloa
 		h.metrics.QueueFailed(ctx, "payment", "unmarshal_error")
 		return nil
 	}
-	logger.WithField("payment_id", payment.GetId()).Warn("Polar does not support disbursements")
+	logger.WithField("payment_id", payment.GetId()).Warn("Dodo does not support disbursements")
 	h.metrics.QueueFailed(ctx, "payment", "rejected")
 	return h.emitter.Fail(ctx, events.EntityTypePayment, payment.GetId(),
-		"Polar.sh does not support disbursement payments", nil)
+		"Dodo Payments does not support disbursement payments", nil)
 }

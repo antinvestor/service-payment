@@ -238,8 +238,8 @@ type checkoutTestHarness struct {
 
 func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 	t.Helper()
-	// M-PESA from the descriptor plus Polar so provider plans can open checkout.
-	return newCheckoutTestHarnessWithRoutes(t, "mpesa,polar",
+	// M-PESA from the descriptor plus Dodo so provider plans can open checkout.
+	return newCheckoutTestHarnessWithRoutes(t, "mpesa,dodo",
 		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`)
 }
 

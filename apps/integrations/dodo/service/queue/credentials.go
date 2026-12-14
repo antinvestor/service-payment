@@ -22,35 +22,34 @@ import (
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/config"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 )
 
-// credentialResolver picks the Polar credentials for a queue message:
+// credentialResolver picks the Dodo credentials for a queue message:
 // a settings connection named in the headers, else header overrides, else
 // the service defaults.
 type credentialResolver struct {
 	settingsCli settingsv1connect.SettingsServiceClient
-	cfg         *config.PolarConfig
+	cfg         *config.DodoConfig
 }
 
-func (r credentialResolver) resolve(ctx context.Context, headers map[string]string) (*client.PolarCredentials, error) {
+func (r credentialResolver) resolve(ctx context.Context, headers map[string]string) (*client.DodoCredentials, error) {
 	if connection := headers[config.HeaderConnectionCredentials]; connection != "" {
 		return r.fromSettings(ctx, connection)
 	}
-	creds := &client.PolarCredentials{
-		APIKey:         headerOrDefault(headers, config.HeaderAPIKey, r.cfg.APIKey),
-		WebhookSecret:  headerOrDefault(headers, config.HeaderWebhookSecret, r.cfg.WebhookSecret),
-		OrganizationID: headerOrDefault(headers, config.HeaderOrganizationID, r.cfg.OrganizationID),
-		Environment:    headerOrDefault(headers, config.HeaderEnvironment, r.cfg.Environment),
+	creds := &client.DodoCredentials{
+		APIKey:        headerOrDefault(headers, config.HeaderAPIKey, r.cfg.APIKey),
+		WebhookSecret: headerOrDefault(headers, config.HeaderWebhookSecret, r.cfg.WebhookSecret),
+		Environment:   headerOrDefault(headers, config.HeaderEnvironment, r.cfg.Environment),
 	}
 	if creds.APIKey == "" {
-		return nil, errors.New("missing required Polar API key")
+		return nil, errors.New("missing required Dodo API key")
 	}
 	return creds, nil
 }
 
-func (r credentialResolver) fromSettings(ctx context.Context, connection string) (*client.PolarCredentials, error) {
+func (r credentialResolver) fromSettings(ctx context.Context, connection string) (*client.DodoCredentials, error) {
 	if r.settingsCli == nil {
 		return nil, errors.New("settings client not configured; cannot resolve connection credentials")
 	}
@@ -69,17 +68,16 @@ func (r credentialResolver) fromSettings(ctx context.Context, connection string)
 	if err = json.Unmarshal([]byte(settingResp.GetData().GetValue()), &credMap); err != nil {
 		return nil, fmt.Errorf("failed to parse settings credentials: %w", err)
 	}
-	creds := &client.PolarCredentials{
-		APIKey:         credMap[config.HeaderAPIKey],
-		WebhookSecret:  credMap[config.HeaderWebhookSecret],
-		OrganizationID: credMap[config.HeaderOrganizationID],
-		Environment:    credMap[config.HeaderEnvironment],
+	creds := &client.DodoCredentials{
+		APIKey:        credMap[config.HeaderAPIKey],
+		WebhookSecret: credMap[config.HeaderWebhookSecret],
+		Environment:   credMap[config.HeaderEnvironment],
 	}
 	if creds.Environment == "" {
 		creds.Environment = r.cfg.Environment
 	}
 	if creds.APIKey == "" {
-		return nil, errors.New("settings connection has no Polar API key")
+		return nil, errors.New("settings connection has no Dodo API key")
 	}
 	return creds, nil
 }

@@ -19,8 +19,8 @@ import (
 	"encoding/json"
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/config"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
 	"github.com/pitabwire/frame/v3/queue"
@@ -29,26 +29,26 @@ import (
 
 type subscriptionHandler struct {
 	credentialResolver
-	polarCli client.PolarClient
-	metrics  *integrationobs.Metrics
+	dodoCli client.DodoClient
+	metrics *integrationobs.Metrics
 }
 
 // NewSubscriptionHandler creates the worker that executes billing's
-// provider commands (collection.ProviderCommand) against Polar.
+// provider commands (collection.ProviderCommand) against Dodo.
 func NewSubscriptionHandler(
-	polarCli client.PolarClient,
+	dodoCli client.DodoClient,
 	settingsCli settingsv1connect.SettingsServiceClient,
-	cfg *config.PolarConfig,
+	cfg *config.DodoConfig,
 ) queue.SubscribeWorker {
 	return &subscriptionHandler{
 		credentialResolver: credentialResolver{settingsCli: settingsCli, cfg: cfg},
-		polarCli:           polarCli,
-		metrics:            integrationobs.NewMetrics("polar"),
+		dodoCli:            dodoCli,
+		metrics:            integrationobs.NewMetrics("dodo"),
 	}
 }
 
 func (h *subscriptionHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
-	logger := util.Log(ctx).WithField("type", "polar.subscription")
+	logger := util.Log(ctx).WithField("type", "dodo.subscription")
 	defer logger.Release()
 
 	var cmd collection.ProviderCommand
@@ -75,20 +75,20 @@ func (h *subscriptionHandler) Handle(ctx context.Context, headers map[string]str
 			h.metrics.QueueFailed(ctx, "subscription", "rejected")
 			return nil
 		}
-		_, err = h.polarCli.CancelSubscription(ctx, creds, cmd.ExternalSubscriptionID, cmd.AtPeriodEnd)
+		_, err = h.dodoCli.CancelSubscription(ctx, creds, cmd.ExternalSubscriptionID, cmd.AtPeriodEnd)
 		if err != nil {
 			if collection.IsUncertain(err) {
 				logger.WithError(err).Warn("cancel outcome unknown; redelivering")
 				h.metrics.QueueFailed(ctx, "subscription", "provider_error")
 				return err
 			}
-			// Already cancelled / unknown at Polar: the webhook mirror holds
+			// Already cancelled / unknown at Dodo: the webhook mirror holds
 			// the truth, nothing more to do here.
-			logger.WithError(err).Warn("cancel refused by Polar")
+			logger.WithError(err).Warn("cancel refused by Dodo")
 			h.metrics.QueueFailed(ctx, "subscription", "rejected")
 			return nil
 		}
-		logger.WithField("at_period_end", cmd.AtPeriodEnd).Info("subscription cancelled at Polar")
+		logger.WithField("at_period_end", cmd.AtPeriodEnd).Info("subscription cancelled at Dodo")
 	default:
 		logger.Warn("unknown provider command, skipping")
 		h.metrics.QueueFailed(ctx, "subscription", "rejected")

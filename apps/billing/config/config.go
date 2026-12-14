@@ -59,7 +59,7 @@ type BillingConfig struct {
 
 	// ProviderCommandURIs maps a provider route to the queue its integration
 	// worker consumes commands from (cancel at the provider, …).
-	// Example: {"polar":"nats://…/polar.subscriptions.dequeue"}
+	// Example: {"dodo":"nats://…/dodo.subscriptions.dequeue"}
 	ProviderCommandURIs string `env:"BILLING_PROVIDER_COMMAND_URIS"`
 
 	// Payment service for server-side COF (card-on-file) renewals

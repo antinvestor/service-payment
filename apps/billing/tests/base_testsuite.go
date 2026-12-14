@@ -45,16 +45,16 @@ const (
 )
 
 type ServiceResources struct {
-	CatalogBusiness           business.CatalogBusiness
-	SubscriptionBusiness      business.SubscriptionBusiness
-	PolarSubscriptionBusiness business.PolarSubscriptionBusiness
-	UsageIngestion            business.UsageIngestionBusiness
-	MeteringEngine            business.MeteringEngine
-	PricingEngine             *business.PricingEngine
-	DiscountEngine            business.DiscountEngine
-	CreditEngine              business.CreditEngine
-	InvoiceEngine             business.InvoiceEngine
-	BillingWorkflow           business.BillingWorkflow
+	CatalogBusiness              business.CatalogBusiness
+	SubscriptionBusiness         business.SubscriptionBusiness
+	ProviderSubscriptionBusiness business.ProviderSubscriptionBusiness
+	UsageIngestion               business.UsageIngestionBusiness
+	MeteringEngine               business.MeteringEngine
+	PricingEngine                *business.PricingEngine
+	DiscountEngine               business.DiscountEngine
+	CreditEngine                 business.CreditEngine
+	InvoiceEngine                business.InvoiceEngine
+	BillingWorkflow              business.BillingWorkflow
 
 	// Repositories for direct access in tests
 	CatalogVersionRepo repository.CatalogVersionRepository
@@ -156,7 +156,7 @@ func (bs *BaseTestSuite) CreateService(
 	// Business layers
 	catalogBus := business.NewCatalogBusiness(workMan, catalogVersionRepo, planRepo, componentRepo, tierRepo)
 	subscriptionBus := business.NewSubscriptionBusiness(workMan, subscriptionRepo)
-	polarSubBus := business.NewPolarSubscriptionBusiness(workMan, subscriptionRepo)
+	providerSubBus := business.NewProviderSubscriptionBusiness(workMan, subscriptionRepo)
 	usageIngestionBus := business.NewUsageIngestionBusiness(workMan, usageEventRepo)
 	meteringEng := business.NewMeteringEngine(workMan, usageEventRepo, meteredUsageRepo)
 	pricingEng := business.NewPricingEngine()
@@ -168,22 +168,22 @@ func (bs *BaseTestSuite) CreateService(
 		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, nil)
 
 	resources := &ServiceResources{
-		CatalogBusiness:           catalogBus,
-		SubscriptionBusiness:      subscriptionBus,
-		PolarSubscriptionBusiness: polarSubBus,
-		UsageIngestion:            usageIngestionBus,
-		MeteringEngine:            meteringEng,
-		PricingEngine:             pricingEng,
-		DiscountEngine:            discountEng,
-		CreditEngine:              creditEng,
-		InvoiceEngine:             invoiceEng,
-		BillingWorkflow:           billingWorkflow,
-		ComponentRepo:             componentRepo,
-		CatalogVersionRepo:        catalogVersionRepo,
-		PlanRepo:                  planRepo,
-		BillingRunRepo:            billingRunRepo,
-		InvoiceRepo:               invoiceRepo,
-		SubscriptionRepo:          subscriptionRepo,
+		CatalogBusiness:              catalogBus,
+		SubscriptionBusiness:         subscriptionBus,
+		ProviderSubscriptionBusiness: providerSubBus,
+		UsageIngestion:               usageIngestionBus,
+		MeteringEngine:               meteringEng,
+		PricingEngine:                pricingEng,
+		DiscountEngine:               discountEng,
+		CreditEngine:                 creditEng,
+		InvoiceEngine:                invoiceEng,
+		BillingWorkflow:              billingWorkflow,
+		ComponentRepo:                componentRepo,
+		CatalogVersionRepo:           catalogVersionRepo,
+		PlanRepo:                     planRepo,
+		BillingRunRepo:               billingRunRepo,
+		InvoiceRepo:                  invoiceRepo,
+		SubscriptionRepo:             subscriptionRepo,
 	}
 
 	err = repository.Migrate(ctx, dbManager, BillingMigrationsPath())

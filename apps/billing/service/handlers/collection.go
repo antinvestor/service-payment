@@ -27,14 +27,14 @@ import (
 // CollectionServer implements the simplified CollectionService Connect RPC handler.
 type CollectionServer struct {
 	Collection business.CollectionBusiness
-	Providers  business.PolarSubscriptionBusiness
+	Providers  business.ProviderSubscriptionBusiness
 }
 
 // NewCollectionServer creates a CollectionService handler. providers may be
 // omitted, in which case SyncProviderSubscription answers Unimplemented.
 func NewCollectionServer(
 	collection business.CollectionBusiness,
-	providers ...business.PolarSubscriptionBusiness,
+	providers ...business.ProviderSubscriptionBusiness,
 ) collectionv1connect.CollectionServiceHandler {
 	s := &CollectionServer{Collection: collection}
 	for _, p := range providers {
@@ -54,20 +54,20 @@ func (s *CollectionServer) SyncProviderSubscription(
 		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
 	}
 	sub, err := s.Providers.MirrorSubscriptionState(ctx, business.MirrorInput{
-		Provider:            req.GetProvider(),
-		Event:               req.GetEvent(),
-		SubscriptionID:      req.GetSubscriptionId(),
-		PolarSubscriptionID: req.GetExternalSubscriptionId(),
-		ExternalCustomerID:  req.GetExternalCustomerId(),
-		ExternalProductID:   req.GetExternalProductId(),
-		ProfileID:           req.GetProfileId(),
-		PlanID:              req.GetPlanId(),
-		PolarStatus:         req.GetStatus(),
-		CancelAtPeriodEnd:   req.GetCancelAtPeriodEnd(),
-		CurrentPeriodStart:  req.GetCurrentPeriodStart(),
-		CurrentPeriodEnd:    req.GetCurrentPeriodEnd(),
-		ExternalOrderID:     req.GetExternalOrderId(),
-		OccurredAt:          req.GetOccurredAt(),
+		Provider:               req.GetProvider(),
+		Event:                  req.GetEvent(),
+		SubscriptionID:         req.GetSubscriptionId(),
+		ProviderSubscriptionID: req.GetExternalSubscriptionId(),
+		ExternalCustomerID:     req.GetExternalCustomerId(),
+		ExternalProductID:      req.GetExternalProductId(),
+		ProfileID:              req.GetProfileId(),
+		PlanID:                 req.GetPlanId(),
+		ProviderStatus:         req.GetStatus(),
+		CancelAtPeriodEnd:      req.GetCancelAtPeriodEnd(),
+		CurrentPeriodStart:     req.GetCurrentPeriodStart(),
+		CurrentPeriodEnd:       req.GetCurrentPeriodEnd(),
+		ExternalOrderID:        req.GetExternalOrderId(),
+		OccurredAt:             req.GetOccurredAt(),
 	})
 	if err != nil {
 		if errors.Is(err, business.ErrStaleProviderEvent) && sub != nil {
@@ -75,7 +75,7 @@ func (s *CollectionServer) SyncProviderSubscription(
 				SubscriptionId: sub.GetID(), SubscriptionState: sub.State, Applied: false,
 			}, nil
 		}
-		if errors.Is(err, business.ErrPolarSubscriptionNotFound) {
+		if errors.Is(err, business.ErrProviderSubscriptionNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
 		}
 		return nil, toConnectError(err)

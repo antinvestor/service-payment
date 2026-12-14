@@ -442,8 +442,8 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 }
 
 // productIDKeys are the metadata keys product apps use for a provider
-// catalog product (Polar product). First non-empty wins.
-var productIDKeys = []string{collection.ExtraProductID, "productId", "polarProductId"}
+// catalog product (Dodo product). First non-empty wins.
+var productIDKeys = []string{collection.ExtraProductID, "productId", "dodoProductId"}
 
 // MetadataProductID returns the provider product reference in session metadata.
 func MetadataProductID(meta map[string]string) string {

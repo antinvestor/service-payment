@@ -955,7 +955,7 @@ class CancelSubscriptionResponse extends $pb.GeneratedMessage {
 
 /// CollectionService is the merchant-facing simplified payment collection API.
 /// SyncProviderSubscriptionRequest mirrors a provider-managed subscription
-/// (Polar) into billing. Integration workers call it from provider
+/// (Dodo) into billing. Integration workers call it from provider
 /// webhooks; billing keeps the subscription row, lifecycle fan-out and
 /// renewal bookkeeping in step with the provider.
 class SyncProviderSubscriptionRequest extends $pb.GeneratedMessage {
@@ -1064,7 +1064,7 @@ class SyncProviderSubscriptionRequest extends $pb.GeneratedMessage {
           SyncProviderSubscriptionRequest.$_createMessage);
   static SyncProviderSubscriptionRequest? _defaultInstance;
 
-  /// Payment route of the provider (polar).
+  /// Payment route of the provider (dodo).
   @$pb.TagNumber(1)
   $core.String get provider => $_getSZ(0);
   @$pb.TagNumber(1)
@@ -1334,7 +1334,7 @@ class CollectionServiceApi {
           'ConfirmPayment', request, ConfirmPaymentResponse());
 
   /// SyncProviderSubscription mirrors provider-managed subscription state
-  /// (webhooks from Polar) into billing. Grant provider_subscription_sync
+  /// (webhooks from Dodo) into billing. Grant provider_subscription_sync
   /// to integration service accounts only.
   $async.Future<SyncProviderSubscriptionResponse> syncProviderSubscription(
           $pb.ClientContext? ctx, SyncProviderSubscriptionRequest request) =>

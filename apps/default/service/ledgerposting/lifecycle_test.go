@@ -117,7 +117,7 @@ func (s *postingSuite) TestPostDeposit_ConcurrentPostersPostOnce() {
 func (s *postingSuite) TestSuccessfulPrompt_WithoutFundsPostsNothing() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	prompt := s.newPrompt(env, "polar", "USD", decimalx.NewFromInt64(20))
+	prompt := s.newPrompt(env, "dodo", "USD", decimalx.NewFromInt64(20))
 
 	s.updatePrompt(env, prompt.ID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
 		collection.ExtraFundsCollected: "false", "subscription_status": "trialing",
@@ -134,7 +134,7 @@ func (s *postingSuite) TestSuccessfulPrompt_WithoutFundsPostsNothing() {
 	// The payment is saved by the same handler that would queue the
 	// receipt; with that done, the receipt must never appear, while a
 	// receipt queued after it does.
-	marker := s.newPrompt(env, "polar", "USD", decimalx.NewFromInt64(1))
+	marker := s.newPrompt(env, "dodo", "USD", decimalx.NewFromInt64(1))
 	s.updatePrompt(env, marker.ID, commonv1.STATUS_SUCCESSFUL, nil)
 	s.requireStatus(l, marker.ID, ledgerv1.TransactionStatus_POSTED)
 	s.Never(func() bool {

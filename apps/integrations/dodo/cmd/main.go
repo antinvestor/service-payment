@@ -23,12 +23,11 @@ import (
 	"github.com/antinvestor/common/v3/connection"
 	"github.com/antinvestor/common/v3/servicecatalog"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
-	aconfig "github.com/antinvestor/service-payments/apps/integrations/polar/config"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/client"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/handlers"
-	"github.com/antinvestor/service-payments/apps/integrations/polar/service/queue"
+	aconfig "github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/handlers"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
 	"github.com/antinvestor/service-payments/pkg/events"
-	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/util"
@@ -37,16 +36,16 @@ import (
 func main() {
 	ctx := context.Background()
 
-	cfg, err := config.LoadWithOIDC[aconfig.PolarConfig](ctx)
+	cfg, err := config.LoadWithOIDC[aconfig.DodoConfig](ctx)
 	if err != nil {
 		util.Log(ctx).With("err", err).Error("could not process configs")
 		return
 	}
 	if cfg.Name() == "" {
-		cfg.ServiceName = "integration_payment_polar"
+		cfg.ServiceName = "integration_payment_dodo"
 	}
 	if err = cfg.Validate(); err != nil {
-		util.Log(ctx).WithError(err).Fatal("invalid Polar configuration")
+		util.Log(ctx).WithError(err).Fatal("invalid Dodo configuration")
 		return
 	}
 
@@ -74,12 +73,12 @@ func main() {
 		logger.Warn("BILLING_SERVICE_URI unset — subscription webhooks are acknowledged but not mirrored")
 	}
 
-	polarCli := client.NewClient(ctx)
+	dodoCli := client.NewClient(ctx)
 
-	webhookServer := handlers.NewPolarWebhookServer(paymentCli, billingCli, polarCli, &cfg)
+	webhookServer := handlers.NewDodoWebhookServer(paymentCli, billingCli, dodoCli, &cfg)
 	paymentWorker := queue.NewPaymentHandler(eventsMan)
-	promptWorker := queue.NewPromptHandler(eventsMan, polarCli, settingsCli, paymentCli, &cfg)
-	subscriptionWorker := queue.NewSubscriptionHandler(polarCli, settingsCli, &cfg)
+	promptWorker := queue.NewPromptHandler(eventsMan, dodoCli, settingsCli, paymentCli, &cfg)
+	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg)
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
@@ -91,7 +90,7 @@ func main() {
 
 	svc.Init(ctx, serviceOptions...)
 
-	logger.WithField("environment", cfg.Environment).Info("Initiating Polar.sh integration server operations")
+	logger.WithField("environment", cfg.Environment).Info("Initiating Dodo Payments integration server operations")
 	err = svc.Run(ctx, "")
 	if err != nil {
 		logger.WithError(err).Error("could not run Server")
@@ -100,7 +99,7 @@ func main() {
 
 func setupPaymentClient(
 	ctx context.Context,
-	cfg aconfig.PolarConfig,
+	cfg aconfig.DodoConfig,
 ) (paymentv1connect.PaymentServiceClient, error) {
 	return connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.PaymentServiceURI,
@@ -111,25 +110,20 @@ func setupPaymentClient(
 
 func setupSettingsClient(
 	ctx context.Context,
-	cfg aconfig.PolarConfig,
+	cfg aconfig.DodoConfig,
 ) (settingsv1connect.SettingsServiceClient, error) {
-	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+	return connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.SettingsServiceURI,
 		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceSettings,
 	}, settingsv1connect.NewSettingsServiceClient)
-	if err != nil {
-		return nil, err
-	}
-	// Credentials are secret settings: read them through ResolveSecret.
-	return settingsclient.ResolvingSecrets(cli), nil
 }
 
 // setupBillingClient dials billing's collection API for subscription mirrors.
 // Returns nil when BILLING_SERVICE_URI is unset.
 func setupBillingClient(
 	ctx context.Context,
-	cfg aconfig.PolarConfig,
+	cfg aconfig.DodoConfig,
 ) (collectionv1connect.CollectionServiceClient, error) {
 	if cfg.BillingServiceURI == "" {
 		return nil, nil //nolint:nilnil // unset is a valid "not configured"

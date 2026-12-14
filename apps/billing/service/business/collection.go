@@ -135,7 +135,7 @@ type collectionBusiness struct {
 	scheduler    RenewalScheduler    // optional — per-sub Trustage renew
 	settleSched  SettlementScheduler // optional — per-invoice Trustage settle
 	refundWatch  time.Duration       // optional — refund checks on paid invoices
-	providerSubs PolarSubscriptionBusiness
+	providerSubs ProviderSubscriptionBusiness
 	commands     ProviderCommandPublisher
 	// collector reads a renewal's saved-instrument charge (optional): a
 	// pay link is not opened while that charge awaits the payer.
@@ -149,7 +149,7 @@ type CollectionOptions struct {
 	Scheduler           RenewalScheduler
 	SettlementScheduler SettlementScheduler
 	// ProviderSubscriptions opens and mirrors provider-managed subscriptions.
-	ProviderSubscriptions PolarSubscriptionBusiness
+	ProviderSubscriptions ProviderSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
 	// Collector reads renewal charges (PIN prompts, saved cards): while
@@ -181,7 +181,7 @@ func NewCollectionBusiness(
 	var inst InstrumentSource
 	var sched RenewalScheduler = NoopRenewalScheduler{}
 	var settleSched SettlementScheduler = NoopSettlementScheduler{}
-	var providerSubs PolarSubscriptionBusiness
+	var providerSubs ProviderSubscriptionBusiness
 	var refundWatch time.Duration
 	var collector PaymentCollector
 	commands := NoopProviderCommandPublisher()
@@ -356,7 +356,7 @@ func (b *collectionBusiness) StartSubscription(
 		return nil, err
 	}
 
-	// A provider product (Polar) is charged by the provider.
+	// A provider product (Dodo) is charged by the provider.
 	if provider, productID := ProviderProductFor(plan); provider != "" && productID != "" {
 		return b.startProviderSubscription(ctx, in, plan, components, provider, productID)
 	}
@@ -806,9 +806,6 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataProviderEventAt:        {},
 	models.SubDataLastProviderOrderID:    {},
 	models.SubDataCheckoutSessionRef:     {},
-	PolarDataKeyProductID:                {},
-	PolarDataKeySubscriptionID:           {},
-	PolarDataKeyStatus:                   {},
 }
 
 // buildSubscriptionData packs external-entity integration fields into Data.
@@ -1283,7 +1280,7 @@ func (b *collectionBusiness) startProviderSubscription(
 	if upfront.IsZero() {
 		return nil, fmt.Errorf("%w: provider plans need a flat fee so checkout can show the charge", ErrPlanHasNoUpfrontCharge)
 	}
-	start, err := b.providerSubs.StartPolarSubscription(ctx, plan, StartPolarInput{
+	start, err := b.providerSubs.StartProviderSubscription(ctx, plan, StartProviderInput{
 		ProfileID:        in.ProfileID,
 		PlanID:           in.PlanID,
 		CatalogVersionID: in.CatalogVersionID,

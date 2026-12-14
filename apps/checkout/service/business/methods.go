@@ -57,7 +57,7 @@ type Method struct {
 	// Empty means "derive from the provider descriptor or the key".
 	MethodType string `json:"method_type,omitempty"`
 	// RequiresProductID marks providers that charge a catalog product
-	// (Polar) so a session must carry product_id metadata to offer them.
+	// (Dodo) so a session must carry product_id metadata to offer them.
 	RequiresProductID bool `json:"requires_product_id,omitempty"`
 	// Subscriptions marks providers that manage recurring billing themselves.
 	Subscriptions bool `json:"subscriptions,omitempty"`

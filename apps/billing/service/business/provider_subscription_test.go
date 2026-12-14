@@ -15,6 +15,7 @@
 package business_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -41,38 +43,95 @@ func rfc3339In(d time.Duration) string {
 	return time.Now().Add(d).UTC().Format(time.RFC3339)
 }
 
+// makeProviderCatalogPlan creates a minimal catalog version and a plan carrying
+// a provider product. ctx must carry auth claims so RLS policies allow reads.
+func makeProviderCatalogPlan(
+	ctx context.Context,
+	t *testing.T,
+	resources *billingTests.ServiceResources,
+	productID string,
+) (*models.CatalogVersion, *models.Plan) {
+	t.Helper()
+
+	cv := &models.CatalogVersion{
+		CatalogID: util.IDString(),
+		Version:   1,
+		Name:      "test catalog",
+		Currency:  "KES",
+	}
+	cv.GenID(ctx)
+	created, err := resources.CatalogBusiness.CreateCatalogVersion(ctx, cv)
+	require.NoError(t, err)
+
+	planData := data.JSONMap{}
+	if productID != "" {
+		planData[models.PlanDataPaymentProvider] = "dodo"
+		planData[models.PlanDataProviderProductID] = productID
+	}
+	plan := &models.Plan{
+		CatalogVersionID: created.GetID(),
+		Name:             "test plan",
+		Data:             planData,
+	}
+	plan.GenID(ctx)
+	createdPlan, err := resources.CatalogBusiness.CreatePlan(ctx, plan)
+	require.NoError(t, err)
+
+	return created, createdPlan
+}
+
+// startPendingProviderSub creates a PENDING provider subscription.
+func startPendingProviderSub(
+	ctx context.Context,
+	t *testing.T,
+	resources *billingTests.ServiceResources,
+	profileID string,
+) (*models.Plan, *business.ProviderSubscriptionStart) {
+	t.Helper()
+
+	_, plan := makeProviderCatalogPlan(ctx, t, resources, "price_mirror_test")
+	in := business.StartProviderInput{
+		ProfileID:        profileID,
+		PlanID:           plan.GetID(),
+		CatalogVersionID: plan.CatalogVersionID,
+		Currency:         "KES",
+	}
+	result, err := resources.ProviderSubscriptionBusiness.StartProviderSubscription(ctx, plan, in)
+	require.NoError(t, err)
+	return plan, result
+}
+
 func (ts *ProviderSubscriptionSuite) TestMirror_ByBillingSubscriptionID() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
-		_, start := startPendingPolarSub(ctx, t, resources, profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
 
 		// Webhook metadata carries billing's subscription id: no profile or plan needed.
-		sub, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:            "polar",
-			SubscriptionID:      start.Subscription.GetID(),
-			PolarSubscriptionID: "psub_1",
-			ExternalCustomerID:  "cust_1",
-			PolarStatus:         collection.SubscriptionStatusActive,
-			CurrentPeriodEnd:    rfc3339In(30 * 24 * time.Hour),
-			OccurredAt:          rfc3339In(0),
+		sub, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider:               "dodo",
+			SubscriptionID:         start.Subscription.GetID(),
+			ProviderSubscriptionID: "psub_1",
+			ExternalCustomerID:     "cust_1",
+			ProviderStatus:         collection.SubscriptionStatusActive,
+			CurrentPeriodEnd:       rfc3339In(30 * 24 * time.Hour),
+			OccurredAt:             rfc3339In(0),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateActive, sub.State)
 		assert.Equal(t, "psub_1", sub.Data[models.SubDataExternalSubscriptionID])
-		assert.Equal(t, "psub_1", sub.Data[business.PolarDataKeySubscriptionID], "legacy key kept for older readers")
 		assert.Equal(t, "cust_1", sub.Data[models.SubDataProviderCustomerID])
-		assert.Equal(t, "polar", sub.Data[models.SubDataPaymentProvider])
+		assert.Equal(t, "dodo", sub.Data[models.SubDataPaymentProvider])
 
 		// From now on the provider id alone finds the row.
-		again, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:            "polar",
-			PolarSubscriptionID: "psub_1",
-			PolarStatus:         collection.SubscriptionStatusActive,
-			CancelAtPeriodEnd:   true,
-			CurrentPeriodEnd:    rfc3339In(30 * 24 * time.Hour),
-			OccurredAt:          rfc3339In(time.Second),
+		again, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider:               "dodo",
+			ProviderSubscriptionID: "psub_1",
+			ProviderStatus:         collection.SubscriptionStatusActive,
+			CancelAtPeriodEnd:      true,
+			CurrentPeriodEnd:       rfc3339In(30 * 24 * time.Hour),
+			OccurredAt:             rfc3339In(time.Second),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, sub.GetID(), again.GetID())
@@ -80,11 +139,11 @@ func (ts *ProviderSubscriptionSuite) TestMirror_ByBillingSubscriptionID() {
 		assert.Equal(t, true, again.Data[models.SubDataCancelAtPeriodEnd])
 
 		// The payer changes their mind: the flag clears.
-		back, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:            "polar",
-			PolarSubscriptionID: "psub_1",
-			PolarStatus:         collection.SubscriptionStatusActive,
-			OccurredAt:          rfc3339In(2 * time.Second),
+		back, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider:               "dodo",
+			ProviderSubscriptionID: "psub_1",
+			ProviderStatus:         collection.SubscriptionStatusActive,
+			OccurredAt:             rfc3339In(2 * time.Second),
 		})
 		require.NoError(t, err)
 		_, flagged := back.Data[models.SubDataCancelAtPeriodEnd]
@@ -97,18 +156,18 @@ func (ts *ProviderSubscriptionSuite) TestMirror_StaleEventsAreIgnored() {
 		ctx, _, resources := ts.CreateService(t, dep)
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
-		_, start := startPendingPolarSub(ctx, t, resources, profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
 
-		_, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			SubscriptionID: start.Subscription.GetID(), PolarSubscriptionID: "psub_2",
-			PolarStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(0),
+		_, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_2",
+			ProviderStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(0),
 		})
 		require.NoError(t, err)
 
 		// An "active" that happened before the revoke arrives late.
-		sub, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			PolarSubscriptionID: "psub_2",
-			PolarStatus:         collection.SubscriptionStatusActive, OccurredAt: rfc3339In(-time.Minute),
+		sub, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			ProviderSubscriptionID: "psub_2",
+			ProviderStatus:         collection.SubscriptionStatusActive, OccurredAt: rfc3339In(-time.Minute),
 		})
 		require.ErrorIs(t, err, business.ErrStaleProviderEvent)
 		require.NotNil(t, sub)
@@ -121,12 +180,12 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 		ctx, _, resources := ts.CreateService(t, dep)
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
-		_, start := startPendingPolarSub(ctx, t, resources, profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
 
 		periodEnd := rfc3339In(30 * 24 * time.Hour)
-		sub, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+		sub, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
 			Event: collection.SubscriptionEventBilled, SubscriptionID: start.Subscription.GetID(),
-			PolarSubscriptionID: "psub_3", ExternalOrderID: "ord_1", CurrentPeriodEnd: periodEnd,
+			ProviderSubscriptionID: "psub_3", ExternalOrderID: "ord_1", CurrentPeriodEnd: periodEnd,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateActive, sub.State, "a paid order activates a pending subscription")
@@ -135,23 +194,23 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 		assert.Equal(t, periodEnd, sub.EndAt.UTC().Format(time.RFC3339))
 
 		// The same order again changes nothing.
-		again, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Event: collection.SubscriptionEventBilled, PolarSubscriptionID: "psub_3", ExternalOrderID: "ord_1",
+		again, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Event: collection.SubscriptionEventBilled, ProviderSubscriptionID: "psub_3", ExternalOrderID: "ord_1",
 		})
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateActive, again.State)
 
 		// Past due keeps access (the provider retries), records the state.
-		pd, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			PolarSubscriptionID: "psub_3", PolarStatus: collection.SubscriptionStatusPastDue, OccurredAt: rfc3339In(0),
+		pd, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			ProviderSubscriptionID: "psub_3", ProviderStatus: collection.SubscriptionStatusPastDue, OccurredAt: rfc3339In(0),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateActive, pd.State)
 		assert.Equal(t, collection.SubscriptionStatusPastDue, pd.Data[models.SubDataProviderStatus])
 
 		// Unpaid ends it.
-		gone, err := resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			PolarSubscriptionID: "psub_3", PolarStatus: collection.SubscriptionStatusUnpaid, OccurredAt: rfc3339In(time.Second),
+		gone, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			ProviderSubscriptionID: "psub_3", ProviderStatus: collection.SubscriptionStatusUnpaid, OccurredAt: rfc3339In(time.Second),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateExpired, gone.State)
@@ -165,36 +224,33 @@ func (ts *ProviderSubscriptionSuite) TestStart_ReusesPendingAndRefusesNonProvide
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
 
-		plan, first := startPendingPolarSub(ctx, t, resources, profileID)
-		second, err := resources.PolarSubscriptionBusiness.StartPolarSubscription(ctx, plan, business.StartPolarInput{
+		plan, first := startPendingProviderSub(ctx, t, resources, profileID)
+		second, err := resources.ProviderSubscriptionBusiness.StartProviderSubscription(ctx, plan, business.StartProviderInput{
 			ProfileID: profileID, PlanID: plan.GetID(), CatalogVersionID: plan.CatalogVersionID, Currency: "KES",
 		})
 		require.NoError(t, err)
 		assert.Equal(t, first.Subscription.GetID(), second.Subscription.GetID(), "an abandoned checkout reuses its pending row")
-		assert.Equal(t, "polar", second.Provider)
+		assert.Equal(t, "dodo", second.Provider)
 
-		_, plain := makePolarPlan(ctx, t, resources, "")
-		_, err = resources.PolarSubscriptionBusiness.StartPolarSubscription(ctx, plain, business.StartPolarInput{
+		_, plain := makeProviderCatalogPlan(ctx, t, resources, "")
+		_, err = resources.ProviderSubscriptionBusiness.StartProviderSubscription(ctx, plain, business.StartProviderInput{
 			ProfileID: profileID, PlanID: plain.GetID(), CatalogVersionID: plain.CatalogVersionID, Currency: "KES",
 		})
-		require.ErrorIs(t, err, business.ErrPlanNotPolarCollected)
+		require.ErrorIs(t, err, business.ErrPlanNotProviderCollected)
 	})
 }
 
 func TestProviderProductFor(t *testing.T) {
 	t.Parallel()
-	p, id := business.ProviderProductFor(&models.Plan{Data: map[string]any{"polarProductId": "prod_1"}})
-	assert.Equal(t, "polar", p)
-	assert.Equal(t, "prod_1", id)
-	p, id = business.ProviderProductFor(&models.Plan{Data: map[string]any{
-		models.PlanDataPaymentProvider: " Polar ", models.PlanDataProviderProductID: "prod_2",
+	p, id := business.ProviderProductFor(&models.Plan{Data: map[string]any{
+		models.PlanDataPaymentProvider: "Dodo", models.PlanDataProviderProductID: "pdt_1",
 	}})
-	assert.Equal(t, "polar", p)
-	assert.Equal(t, "prod_2", id)
+	assert.Equal(t, "dodo", p)
+	assert.Equal(t, "pdt_1", id)
 	p, _ = business.ProviderProductFor(&models.Plan{})
 	assert.Empty(t, p)
-	assert.True(t, business.IsProviderManaged(&models.Subscription{Data: map[string]any{"collectionMode": "polar"}}))
 	assert.True(t, business.IsProviderManaged(&models.Subscription{Data: map[string]any{"collectionMode": "provider"}}))
+	assert.False(t, business.IsProviderManaged(&models.Subscription{Data: map[string]any{"collectionMode": "billing"}}))
 	assert.False(t, business.IsProviderManaged(&models.Subscription{}))
 }
 
@@ -210,8 +266,8 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefusesEventsNamingOtherSubscrip
 			Currency: "KES", State: models.SubscriptionStateActive,
 		})
 		require.NoError(t, err)
-		_, err = resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			SubscriptionID: own.GetID(), PolarSubscriptionID: "psub_evil", PolarStatus: collection.SubscriptionStatusRevoked,
+		_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			SubscriptionID: own.GetID(), ProviderSubscriptionID: "psub_evil", ProviderStatus: collection.SubscriptionStatusRevoked,
 		})
 		require.ErrorIs(t, err, business.ErrProviderSubscriptionMismatch)
 		fresh, err := resources.SubscriptionBusiness.GetSubscription(ctx, own.GetID())
@@ -219,22 +275,22 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefusesEventsNamingOtherSubscrip
 		assert.Equal(t, models.SubscriptionStateActive, fresh.State)
 
 		// A provider subscription already pinned to psub_a cannot be re-pointed.
-		_, start := startPendingPolarSub(ctx, t, resources, profileID)
-		_, err = resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			SubscriptionID: start.Subscription.GetID(), PolarSubscriptionID: "psub_a",
-			PolarStatus: collection.SubscriptionStatusActive, OccurredAt: rfc3339In(0),
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_a",
+			ProviderStatus: collection.SubscriptionStatusActive, OccurredAt: rfc3339In(0),
 		})
 		require.NoError(t, err)
-		_, err = resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			SubscriptionID: start.Subscription.GetID(), PolarSubscriptionID: "psub_b",
-			PolarStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
+		_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_b",
+			ProviderStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
 		})
 		require.ErrorIs(t, err, business.ErrProviderSubscriptionMismatch)
 
 		// Another product's event is refused too.
-		_, err = resources.PolarSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			PolarSubscriptionID: "psub_a", ExternalProductID: "prod_other",
-			PolarStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
+		_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			ProviderSubscriptionID: "psub_a", ExternalProductID: "prod_other",
+			ProviderStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
 		})
 		require.ErrorIs(t, err, business.ErrProviderSubscriptionMismatch)
 	})

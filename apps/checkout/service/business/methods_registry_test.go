@@ -57,7 +57,7 @@ func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
 func TestBuildMethodRegistry_OverrideMergesWithDescriptor(t *testing.T) {
 	reg, err := business.BuildMethodRegistry("fincra,mpesa",
 		`[{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true},
-		  {"key":"polar","route":"polar","redirect":true}]`)
+		  {"key":"wallet","route":"dodo","redirect":true}]`)
 	require.NoError(t, err)
 	require.Len(t, reg.Methods, 3)
 	card, ok := reg.Get("card")
@@ -65,11 +65,11 @@ func TestBuildMethodRegistry_OverrideMergesWithDescriptor(t *testing.T) {
 	assert.Equal(t, "Visa / Mastercard", card.Name)
 	assert.True(t, card.RequiresWholeAmount(), "fincra's whole-amount rule survives the override")
 	assert.Equal(t, collection.PaymentMethodTypeCard, card.ResolvedMethodType())
-	polar, ok := reg.Get("polar")
+	wallet, ok := reg.Get("wallet")
 	require.True(t, ok)
-	assert.Equal(t, "Polar", polar.Name, "name inherited from the descriptor")
-	assert.True(t, polar.RequiresProductID)
-	assert.True(t, polar.Subscriptions)
+	assert.Equal(t, "Dodo Payments", wallet.Name, "name inherited from the descriptor")
+	assert.True(t, wallet.RequiresProductID)
+	assert.True(t, wallet.Subscriptions)
 
 	_, err = business.BuildMethodRegistry("fincra", `[{"key":"x"}]`)
 	require.Error(t, err, "an override needs key and route")
@@ -88,18 +88,18 @@ func TestResolve_DisjointAllowlistsOfferNothing(t *testing.T) {
 }
 
 func TestResolve_ProductRailsNeedProductID(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,polar", "")
+	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
 	require.NoError(t, err)
 	without := reg.Resolve(business.MethodFilter{Currency: "USD"})
 	for _, m := range without.Available {
-		assert.NotEqual(t, "polar", m.Key, "polar is hidden without a product reference")
+		assert.NotEqual(t, "dodo", m.Key, "dodo is hidden without a product reference")
 	}
 	with := reg.Resolve(business.MethodFilter{Currency: "USD", HasProductID: true})
 	keys := make([]string, 0, len(with.Available))
 	for _, m := range with.Available {
 		keys = append(keys, m.Key)
 	}
-	assert.Contains(t, keys, "polar")
+	assert.Contains(t, keys, "dodo")
 }
 
 func TestMethodForPay_MatchesPageResolution(t *testing.T) {

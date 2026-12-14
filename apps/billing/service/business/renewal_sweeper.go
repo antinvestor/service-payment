@@ -162,7 +162,7 @@ func (s *renewalProcessor) ProcessSubscription(
 	ctx = inOwnerTenancy(ctx, &sub.BaseModel)
 	now := time.Now().UTC()
 
-	// A provider (Polar) charges this subscription and reports by
+	// A provider (Dodo) charges this subscription and reports by
 	// webhook: billing never raises its own renewal charge for it.
 	if IsProviderManaged(sub) {
 		_ = s.scheduler.CancelReminder(ctx, subscriptionID)

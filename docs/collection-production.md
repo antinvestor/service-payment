@@ -58,7 +58,7 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_REFUND_WATCH_INTERVAL_MINUTES` | Refund check cadence for paid subscription invoices until period end (`subscription.refunded`); minimum 60 (lower values are raised, with a startup warning) | `1440` (0 disables) |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_NAME` | Default lifecycle queue ref | `subscription.lifecycle` |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI` | Queue URI product apps subscribe to | `nats://…` / `mem://…` |
-| `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Polar) | `{"polar":"nats://…/polar.subscriptions.dequeue"}` |
+| `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Dodo) | `{"dodo":"nats://…/dodo.subscriptions.dequeue"}` |
 | `BILLING_RENEWAL_DEFAULT_ROUTE` | Route that charges a card kept on file at renewal; empty = no silent card renewals | empty (`paysafe` when enabled) |
 | `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS` | Renew a subscription last paid by mobile money (pawaPay or Fincra) with a PIN request on the payer's phone ([below](#renewal-by-mobile-money-fincra)) | `false` |
 | `BILLING_SUSPENDED_EXPIRY_DAYS` | Days a subscription stays `SUSPENDED` (period ended unpaid) before it expires ([below](#suspension-at-period-end)) | `60` |
@@ -86,7 +86,7 @@ Checkout method key `yellowcard` (route `yellowcard`). Webhooks:
 `POST /webhook/yellowcard/receives`, `POST /webhook/yellowcard/sends` with
 `?tenant_id=…&partition_id=…`. Production needs Yellow Card IP allow-listing.
 
-### Polar (`apps/integrations/polar`) — provider-managed subscriptions
+### Dodo (`apps/integrations/dodo`) — provider-managed subscriptions
 
 See [provider-subscriptions.md](./provider-subscriptions.md) for the flow,
 plan configuration, billing's `SyncProviderSubscription` RPC and the
@@ -740,7 +740,7 @@ reference, amount and currency must match).
 | mtn | `MTN_TARGET_ENVIRONMENT` | Market code sent as `X-Target-Environment` (`sandbox` outside production; required in production, e.g. `mtnuganda`) |
 | airtel | `AIRTEL_DISBURSEMENT_PIN`, `AIRTEL_PUBLIC_KEY` | Disbursements need the RSA-encrypted PIN; payouts fail with a clear reason when unset |
 | jenga | `JENGA_ENV` (`sandbox`/`production`), `JENGA_BASE_URL`, `JENGA_BASE_URL_ALLOWLIST`, `JENGA_PRIVATE_KEY_PEM`, `JENGA_CALLBACK_URL` (service base) | The private key no longer ships in the image; tenant connections must bring their own key and a known Jenga host; callbacks carry a hashed per-prompt secret; payouts are unsupported (tills-pay only) |
-| polar | `POLAR_WEBHOOK_SECRET` (required), `BILLING_SERVICE_URI`, `QUEUE_POLAR_SUBSCRIPTION_URI`, headers `X-POLAR_*` | See provider-subscriptions.md |
+| dodo | `DODO_API_KEY`, `DODO_WEBHOOK_SECRET` (required), `DODO_ENVIRONMENT` (`test_mode`/`live_mode`), `BILLING_SERVICE_URI`, `QUEUE_DODO_SUBSCRIPTION_URI`, headers `X-DODO_*` | See provider-subscriptions.md |
 
 ### Prompts no integration takes up
 
@@ -949,7 +949,7 @@ contact is first and preselected (see [pawaPay first](#pawapay-first-mobile-mone
 otherwise the last-used method, then country, then card. MoMo rails
 appear when the payer's currency and locality match; a session's or
 partition's `methods` entries match a method key or an instrument class
-(`card`, `mobile_money`); product rails (Polar)
+(`card`, `mobile_money`); product rails (Dodo)
 appear only on sessions carrying `product_id` metadata. The submitted method
 is validated with the same resolution the page used, so a crafted POST cannot
 pick an excluded rail. Product apps can ask `CheckoutService.ListPaymentMethods`
@@ -993,7 +993,7 @@ on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
 `BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Mobile money renewals on Fincra
 (`RecurringPush` in its descriptor) are a separate switch,
 `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS`. Provider-managed plans
-(Polar) never renew through billing: see
+(Dodo) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 
 ### Locality pricing: local-currency mobile money, card in USD
@@ -1196,4 +1196,4 @@ the transaction id above.
 - [ ] Keto grants for `payment_collect`  
 - [ ] Provider integrations subscribed to prompt queues  
 - [ ] `CHECKOUT_ROUTES` ⊆ keys of `INITIATE_PROMPT_ROUTE_URIS`  
-- [ ] Integration service accounts granted `provider_subscription_sync` (Polar)  
+- [ ] Integration service accounts granted `provider_subscription_sync` (Dodo)  

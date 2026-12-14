@@ -146,8 +146,8 @@ func main() {
 	// Create billing business layers
 	catalogBus := business.NewCatalogBusiness(workMan, catalogVersionRepo, planRepo, componentRepo, tierRepo)
 	subscriptionBus := business.NewSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
-	// Provider-managed subscriptions (Polar charges; billing mirrors).
-	providerSubs := business.NewPolarSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
+	// Provider-managed subscriptions (Dodo charges; billing mirrors).
+	providerSubs := business.NewProviderSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
 	providerCommandURIs, pcErr := business.ParseProviderCommandURIs(cfg.ProviderCommandURIs)
 	if pcErr != nil {
 		log.WithError(pcErr).Fatal("invalid BILLING_PROVIDER_COMMAND_URIS")

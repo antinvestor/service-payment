@@ -774,7 +774,7 @@ func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
 	account.GenID(owner)
 	s.Require().NoError(env.accounts.Create(owner, account))
 	amount := decimalx.NewFromInt64(10)
-	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "polar",
+	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "dodo",
 		AccountID: account.ID, Extra: data.JSONMap{"currency": "USD", "reference_id": "CHK-2"}}
 	prompt.GenID(owner)
 	prompt.ID = prompt.GetID()
@@ -790,11 +790,11 @@ func (s *postingSuite) TestRefundedPrompt_PostsTheReversal() {
 		st.GenID(caller)
 		s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
 	}
-	emit(data.JSONMap{"provider": "polar", "amount": "10", "currency": "USD"})
+	emit(data.JSONMap{"provider": "dodo", "amount": "10", "currency": "USD"})
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 
 	refundExtras := data.JSONMap{
-		"provider": "polar", "refund_id": "refund_full", "refund_amount": "10.00",
+		"provider": "dodo", "refund_id": "refund_full", "refund_amount": "10.00",
 		"refund_currency": "USD", "refund_reason": "refund",
 	}
 	emit(refundExtras)

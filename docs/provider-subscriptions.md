@@ -1,4 +1,4 @@
-# Provider-managed subscriptions (Polar)
+# Provider-managed subscriptions (Dodo Payments)
 
 Billing can hand recurring collection to a provider that runs its own
 subscription engine. The provider charges the payer on its schedule and
@@ -8,16 +8,16 @@ such subscriptions.
 
 ```
 Product / Admin UI
-  StartSubscription(plan)                 plan.data.paymentProvider = polar
-        │                                 plan.data.providerProductId = prod_…
+  StartSubscription(plan)                 plan.data.paymentProvider = dodo
+        │                                 plan.data.providerProductId = pdt_…
         ▼
   billing: PENDING subscription (collectionMode=provider, paymentProvider, providerProductId)
-        │  CreateCheckoutSession(methods=[polar], metadata: product_id, subscriptionId)
+        │  CreateCheckoutSession(methods=[dodo], metadata: product_id, subscriptionId)
         ▼
-  hosted checkout  https://pay.…/c/{ref}   → InitiatePrompt(route=polar, extras: product_id …)
-        │                                   → polar worker opens a Polar checkout (checkout_url)
+  hosted checkout  https://pay.…/c/{ref}   → InitiatePrompt(route=dodo, extras: product_id …)
+        │                                   → dodo worker opens a Dodo checkout
         ▼
-  payer pays on Polar's page, returns to /c/{ref}
+  payer pays on the provider's page, returns to /c/{ref}
         │  checkout.updated(succeeded) → prompt SUCCESSFUL → session COMPLETED
         │  subscription.active        → SyncProviderSubscription → billing ACTIVE
         ▼
@@ -25,7 +25,7 @@ Product / Admin UI
         │
   order.paid (subscription_cycle) → SyncProviderSubscription(billed) → subscription.billed
   subscription.canceled/revoked   → SyncProviderSubscription          → cancelled / expired
-  CancelSubscription(id)          → ProviderCommand on the polar command queue → Polar cancels
+  CancelSubscription(id)          → ProviderCommand on the provider command queue → provider cancels
 ```
 
 ## Plan configuration
@@ -34,9 +34,8 @@ Set on `Plan.data`:
 
 | Key | Value |
 |-----|-------|
-| `paymentProvider` | payment route of the provider: `polar` |
-| `providerProductId` | the provider's product (Polar product id) |
-| `polarProductId` | legacy form, still read as `paymentProvider=polar` |
+| `paymentProvider` | payment route of the provider (e.g. `dodo`) |
+| `providerProductId` | the provider's product (Dodo product id `pdt_…`) |
 
 The plan must also carry a flat-fee component: the hosted page shows that
 amount while the provider charges its product price.
@@ -45,7 +44,7 @@ amount while the provider charges its product price.
 
 | Variable | Purpose |
 |----------|---------|
-| `BILLING_PROVIDER_COMMAND_URIS` | JSON `{"polar":"nats://…/polar.subscriptions.dequeue"}`: the queue each provider worker consumes commands (cancel) from |
+| `BILLING_PROVIDER_COMMAND_URIS` | JSON `{"dodo":"nats://…/dodo.subscriptions.dequeue"}`: the queue each provider worker consumes commands (cancel) from |
 
 RPC: `collection.v1.CollectionService/SyncProviderSubscription`, permission
 `provider_subscription_sync` in namespace `service_billing`. Grant it to the
@@ -78,27 +77,57 @@ same order is never recorded twice.
 row is provider-managed, opened exactly that session, and the session was
 paid on the provider's rail.
 
-## Polar integration
+## Dodo Payments integration
+
+Dodo is a Merchant of Record with a hosted checkout. One checkout session
+serves both one-time products and subscription products; the product decides.
 
 | Variable | Purpose |
 |----------|---------|
-| `POLAR_API_KEY` | Organization access token |
-| `POLAR_WEBHOOK_SECRET` | Webhook secret from the Polar dashboard (required; the raw value is the HMAC key, `whsec_…` also accepted) |
-| `POLAR_ENVIRONMENT` | `sandbox` or `production` |
+| `DODO_API_KEY` | API key (`dodo_test_…` or `dodo_live_…`; the prefix must match `DODO_ENVIRONMENT`) |
+| `DODO_WEBHOOK_SECRET` | Signing secret from Developer > Webhooks (required; `whsec_…` base64 or a raw value) |
+| `DODO_ENVIRONMENT` | `test_mode` (default) or `live_mode`; keys, products and webhooks never cross modes |
 | `BILLING_SERVICE_URI` | Billing Connect target for `SyncProviderSubscription` (empty = subscription webhooks acknowledged, not mirrored) |
-| `QUEUE_POLAR_PROMPT_URI` | Must be the `polar` entry in the payment service's `INITIATE_PROMPT_ROUTE_URIS` |
-| `QUEUE_POLAR_SUBSCRIPTION_URI` | Must be the `polar` entry in billing's `BILLING_PROVIDER_COMMAND_URIS` |
+| `QUEUE_DODO_PROMPT_URI` | Must be the `dodo` entry in the payment service's `INITIATE_PROMPT_ROUTE_URIS` |
+| `QUEUE_DODO_SUBSCRIPTION_URI` | Must be the `dodo` entry in billing's `BILLING_PROVIDER_COMMAND_URIS` |
 
-Webhook: `POST /webhook/polar`. Subscribe to `checkout.created`,
-`checkout.updated`, `subscription.*` and `order.*`. The checkout metadata
-carries `prompt_id`, `session_ref`, `subscription_id`, `tenant_id` and
-`partition_id`; Polar copies it onto the subscription and its orders.
+Per-message overrides: headers `X-DODO_API_KEY`, `X-DODO_WEBHOOK_SECRET`,
+`X-DODO_ENVIRONMENT`, or a settings connection named in
+`X-API_CONNECTION_CREDENTIALS` (object/module `dodo`).
 
-Prompts need `product_id` (checkout forwards the session's `product_id`,
-`productId` or `polarProductId` metadata). A redelivered prompt finds the
-checkout it already opened; outcome-unknown answers from Polar are
-redelivered rather than failed. Checkout `confirmed` is still processing;
-only `succeeded` settles the prompt.
+Webhook: `POST /webhook/dodo` (Standard Webhooks signature over the raw body).
+Subscribe to `payment.*` and `subscription.*`. The checkout metadata carries
+`prompt_id`, `session_ref`, `subscription_id`, `profile_id`, `tenant_id` and
+`partition_id`; Dodo copies it onto the payment and the subscription.
+
+Event handling:
+
+| Dodo event | Effect |
+|------------|--------|
+| `payment.succeeded` (one-time, or `charge_type=new`) | prompt SUCCESSFUL with amount, customer id, subscription id |
+| `payment.processing` / `payment.failed` / `payment.cancelled` (first charge) | prompt IN_PROCESS / FAILED |
+| `payment.succeeded` with `charge_type` renewal, plan_change, on_demand | `subscription.billed` (payment id as order id) |
+| `payment.failed` on a renewal | `subscription.payment_failed` |
+| `subscription.active` | `subscription.updated` (active) and prompt SUCCESSFUL |
+| `subscription.renewed` | `subscription.updated` plus `subscription.billed` with the period dates (same payment id, billing dedups) |
+| other `subscription.*` | `subscription.updated` with the normalized status |
+
+Status mapping: `pending`→`incomplete`, `active`→`active`, `past_due` and
+`on_hold`→`past_due` (on_hold is recoverable; billing keeps the row and emits
+`subscription.past_due` once), `paused`→`paused`, `cancelled`→`canceled`
+(`cancel_at_next_billing_date` keeps it active until `next_billing_date`),
+`failed`→`incomplete_expired`, `expired`→`revoked`. The period is
+`previous_billing_date` → `next_billing_date`.
+
+Cancel commands: `at_period_end` sends `cancel_at_next_billing_date=true`,
+otherwise `status=cancelled`. Dodo has no disbursements; the payment queue
+refuses every payout.
+
+Test mode: cards `4242 4242 4242 4242` (succeeds), `4000 0000 0000 0002`
+(declined), `4000 0000 0000 0341` (succeeds, declines at renewal), any future
+expiry, CVC 123. Local webhooks: `dodo wh listen http://localhost:<port>/webhook/dodo`.
+Go-live: a `dodo_live_` key, `DODO_ENVIRONMENT=live_mode`, live product ids
+on the plans and a live webhook endpoint with its own secret.
 
 ## Adding a provider
 

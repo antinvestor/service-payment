@@ -179,7 +179,7 @@ func (s *paymentTenancySuite) TestStatusOfAPromptWithNoAmountOrCurrency() {
 		return resp.GetExtras().AsMap()
 	}
 	newPrompt := func(amount *decimalx.Decimal, extra data.JSONMap) string {
-		p := &models.Prompt{SourceID: "payer-1", RecipientID: "payer-1", Amount: amount, Route: "fincra",
+		p := &models.Prompt{SourceID: "payer-1", RecipientID: "payer-1", Amount: amount, Route: "dodo",
 			AccountID: f.prompt.AccountID, Extra: extra}
 		p.ID = util.IDString()
 		s.Require().NoError(f.pb.promptRepo.Create(owner, p))

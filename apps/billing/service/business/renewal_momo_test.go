@@ -17,7 +17,6 @@ package business_test
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,16 +29,8 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	checkoutBusiness "github.com/antinvestor/service-payments/apps/checkout/service/business"
 	checkoutModels "github.com/antinvestor/service-payments/apps/checkout/service/models"
-	fincraConfig "github.com/antinvestor/service-payments/apps/integrations/fincra/config"
-	fincraClient "github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
-	fincraCredentials "github.com/antinvestor/service-payments/apps/integrations/fincra/service/credentials"
-	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/fincratest"
-	fincraQueue "github.com/antinvestor/service-payments/apps/integrations/fincra/service/queue"
 	"github.com/antinvestor/service-payments/pkg/collection"
-	pkgEvents "github.com/antinvestor/service-payments/pkg/events"
-	frameEvents "github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/frame/v3/frametests/definition"
-	"github.com/pitabwire/frame/v3/queue"
 	"github.com/pitabwire/util"
 	"github.com/rs/xid"
 	"github.com/stretchr/testify/assert"
@@ -47,7 +38,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// A Stawi CV seeker in Kenya pays a KES plan by M-Pesa through Fincra.
+// A Stawi CV seeker in Kenya pays a KES plan by M-Pesa through the provider.
 const (
 	momoFee       = "1300"
 	momoCurrency  = "KES"
@@ -55,83 +46,46 @@ const (
 	momoNumber    = "+254712345678"
 )
 
-// fincraStatusSink is the payment service's status event bus as the Fincra
-// worker sees it: it keeps each prompt's latest reported status.
-type fincraStatusSink struct {
-	frameEvents.Manager
-
-	mu     sync.Mutex
-	latest map[string]commonv1.STATUS
-}
-
-func (s *fincraStatusSink) Emit(_ context.Context, name string, payload any) error {
-	req, ok := payload.(*commonv1.StatusUpdateRequest)
-	if name != pkgEvents.PaymentStatusUpdateEvent || !ok {
-		return fmt.Errorf("unexpected event %s", name)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.latest[req.GetId()] = req.GetStatus()
-	return nil
-}
-
-func (s *fincraStatusSink) status(id string) (commonv1.STATUS, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, ok := s.latest[id]
-	return st, ok
-}
-
-// fincraRail is the payment service with the real Fincra prompt worker
-// behind it, talking to the fake Fincra API: billing's peer boundary is the
-// payment service, the provider boundary is Fincra's HTTP API. Like the
-// payment service it reads the payer's number from their profile contact
-// as the prompt leaves, never raises a prompt id twice, and sends an
-// unanswered off-session prompt on again.
-type fincraRail struct {
+// pushRail is the payment service in front of a mobile-money push rail. It
+// keeps each prompt's state, hands off-session prompts to the payer's phone
+// and lets a test answer them the way the operator would.
+type pushRail struct {
 	paymentv1connect.PaymentServiceClient
 
-	fincra *fincratest.Server
-	sink   *fincraStatusSink
-	worker queue.SubscribeWorker
-	// numbers is the payer's profile: contact id → number.
-	numbers map[string]string
-
 	mu      sync.Mutex
+	numbers map[string]string // the payer's profile: contact id → number
 	prompts map[string]*paymentv1.InitiatePromptRequest
 	status  map[string]commonv1.STATUS
+	pushed  int
+	// lastPush is what the fake worker charged most recently.
+	lastPush *pushCharge
 	// republished counts unanswered prompts sent on again.
 	republished int
-	// dropPublish stores a new prompt (QUEUED) but fails to hand it to
-	// the worker, and answers with an error.
+	// dropPublish stores a new prompt (QUEUED) but fails to hand it to the
+	// worker, and answers with an error.
 	dropPublish bool
-	// workerDown accepts prompts (QUEUED) that no worker ever picks up:
-	// the Fincra worker is down or its queue misrouted.
+	// workerDown accepts prompts (QUEUED) that no worker ever picks up.
 	workerDown bool
 }
 
-func newFincraRail(t *testing.T) *fincraRail {
-	t.Helper()
-	srv := fincratest.New(t)
-	cfg := &fincraConfig.FincraConfig{
-		SecretKey: fincratest.SecretKey, PublicKey: fincratest.PublicKey, BusinessID: fincratest.BusinessID,
-		WebhookSecret: fincratest.WebhookSecret, Environment: "sandbox", BaseURL: srv.URL,
-		// Production default: payers on the checkout page use the hosted page.
-		CollectionMode: fincraClient.CollectionModeCheckout, FeeBearer: "business",
-		WebhookBaseURL: "https://hooks.example.com", FallbackCustomerEmail: "billing@stawi.example",
-	}
-	sink := &fincraStatusSink{latest: map[string]commonv1.STATUS{}}
-	return &fincraRail{
-		fincra:  srv,
-		sink:    sink,
-		worker:  fincraQueue.NewPromptHandler(sink, fincraClient.NewClient(), fincraCredentials.NewResolver(nil, cfg), cfg),
+// pushCharge is what the fake worker saw for one push.
+type pushCharge struct {
+	Type      string
+	Phone     string
+	Currency  string
+	Reference string
+	Amount    int64
+}
+
+func newPushRail() *pushRail {
+	return &pushRail{
 		numbers: map[string]string{momoContactID: momoNumber},
 		prompts: map[string]*paymentv1.InitiatePromptRequest{},
 		status:  map[string]commonv1.STATUS{},
 	}
 }
 
-func (r *fincraRail) InitiatePrompt(
+func (r *pushRail) InitiatePrompt(
 	ctx context.Context, req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
 	r.mu.Lock()
@@ -140,16 +94,16 @@ func (r *fincraRail) InitiatePrompt(
 	if id == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "billing names its prompts")
 	}
+	extra := req.GetExtra().AsMap()
+	offSession := extra[collection.ExtraRecurring] == "true" &&
+		extra[collection.ExtraPaymentMethodType] == collection.PaymentMethodTypeMobileMoney
 	if stored, known := r.prompts[id]; known {
-		extra := stored.GetExtra().AsMap()
-		offSession := extra[collection.ExtraRecurring] == "true" &&
-			extra[collection.ExtraPaymentMethodType] == collection.PaymentMethodTypeMobileMoney
 		if r.status[id] == commonv1.STATUS_QUEUED && offSession {
 			r.republished++
 			if r.workerDown {
 				return &paymentv1.InitiatePromptResponse{}, nil
 			}
-			return &paymentv1.InitiatePromptResponse{}, r.publish(ctx, stored)
+			return &paymentv1.InitiatePromptResponse{}, r.pushLocked(stored)
 		}
 		return &paymentv1.InitiatePromptResponse{}, nil
 	}
@@ -164,28 +118,30 @@ func (r *fincraRail) InitiatePrompt(
 	if r.workerDown {
 		return &paymentv1.InitiatePromptResponse{}, nil
 	}
-	return &paymentv1.InitiatePromptResponse{}, r.publish(ctx, req)
+	return &paymentv1.InitiatePromptResponse{}, r.pushLocked(req)
 }
 
-// publish hands the prompt to the Fincra worker with the payer's number,
-// and records the status it reports.
-func (r *fincraRail) publish(ctx context.Context, req *paymentv1.InitiatePromptRequest) error {
-	out := proto.CloneOf(req)
-	out.Source.ContactId = r.numbers[req.GetSource().GetContactId()]
-	payload, err := proto.Marshal(out)
-	if err != nil {
-		return err
+// pushLocked hands the prompt to the fake worker and records what it charged.
+func (r *pushRail) pushLocked(req *paymentv1.InitiatePromptRequest) error {
+	extra := req.GetExtra().AsMap()
+	if r.status[req.GetId()] == commonv1.STATUS_QUEUED {
+		r.status[req.GetId()] = commonv1.STATUS_IN_PROCESS
 	}
-	if err = r.worker.Handle(ctx, map[string]string{}, payload); err != nil {
-		return err
-	}
-	if st, ok := r.sink.status(req.GetId()); ok {
-		r.status[req.GetId()] = st
+	r.pushed++
+	money := req.GetAmount()
+	r.lastPush = &pushCharge{
+		Type:      fmt.Sprint(extra[collection.ExtraPaymentMethodType]),
+		Phone:     r.numbers[req.GetSource().GetContactId()],
+		Currency:  money.GetCurrencyCode(),
+		Reference: req.GetId(),
+		Amount:    money.GetUnits(),
 	}
 	return nil
 }
 
-func (r *fincraRail) Status(_ context.Context, req *commonv1.StatusRequest) (*commonv1.StatusResponse, error) {
+func (r *pushRail) Status(
+	_ context.Context, req *commonv1.StatusRequest,
+) (*commonv1.StatusResponse, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st, ok := r.status[req.GetId()]
@@ -195,53 +151,38 @@ func (r *fincraRail) Status(_ context.Context, req *commonv1.StatusRequest) (*co
 	return &commonv1.StatusResponse{Id: req.GetId(), Status: st}, nil
 }
 
-// payerAnswers ends the push at Fincra (the payer entered the PIN, or the
-// operator declined) and lets the worker report it, as Fincra's webhook
-// would.
-func (r *fincraRail) payerAnswers(t *testing.T, promptID, fincraStatus string) {
+// payerAnswers ends the push (the payer entered the PIN, or the operator
+// declined) and lets billing read the answer on its next status poll.
+func (r *pushRail) payerAnswers(t *testing.T, promptID string, answer commonv1.STATUS) {
 	t.Helper()
-	charge := r.fincra.Charge(promptID)
-	require.NotNil(t, charge, "Fincra holds a charge for prompt %s", promptID)
-	updated := *charge
-	updated.Status = fincraStatus
-	r.fincra.PutCharge(&updated)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	require.NoError(t, r.publish(context.Background(), r.prompts[promptID]))
+	_, ok := r.prompts[promptID]
+	require.True(t, ok, "the rail holds prompt %s", promptID)
+	r.status[promptID] = answer
 }
 
-// pushes counts the prompts Fincra holds a direct charge for.
-func (r *fincraRail) pushes() int {
+// pushes counts the prompts handed to the phone.
+func (r *pushRail) pushes() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := 0
-	for id := range r.prompts {
-		if r.fincra.Charge(id) != nil {
-			n++
-		}
-	}
-	return n
+	return r.pushed
 }
 
-// chargeCalls counts charge requests Fincra received (read once no
-// renewal run is in flight).
-func (r *fincraRail) chargeCalls() int {
-	n := 0
-	for _, c := range r.fincra.Calls {
-		if strings.HasPrefix(c, "POST /checkout/charges") && !strings.HasSuffix(c, "/authorize") {
-			n++
-		}
-	}
-	return n
+// chargeCalls counts the push attempts the rail received.
+func (r *pushRail) chargeCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pushed
 }
 
-func (r *fincraRail) setWorkerDown(on bool) {
+func (r *pushRail) setWorkerDown(on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.workerDown = on
 }
 
-func (r *fincraRail) raised() int {
+func (r *pushRail) raised() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.prompts)
@@ -249,7 +190,7 @@ func (r *fincraRail) raised() int {
 
 // age makes prompt id look raised two hours ago (billing reads a prompt's
 // age from its xid), returning the new id.
-func (r *fincraRail) age(id string) string {
+func (r *pushRail) age(id string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	aged := xid.NewWithTime(time.Now().Add(-2 * time.Hour)).String()
@@ -261,16 +202,16 @@ func (r *fincraRail) age(id string) string {
 	return aged
 }
 
-func (r *fincraRail) setDropPublish(on bool) {
+func (r *pushRail) setDropPublish(on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.dropPublish = on
 }
 
-// momoEnv is a KES subscription first paid by M-Pesa through Fincra.
+// momoEnv is a KES subscription first paid by mobile money.
 type momoEnv struct {
 	*selfCollectedEnv
-	rail      *fincraRail
+	rail      *pushRail
 	renewals  business.RenewalProcessor
 	sub       *models.Subscription
 	cfg       business.RenewalConfig
@@ -302,7 +243,7 @@ type momoOptions struct {
 
 func paidByMobileMoney() map[string]any {
 	return map[string]any{
-		"_method": "mobile_money", "_route": "fincra",
+		"_method": "mobile_money", "_route": "pawapay",
 		checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeMobileMoney,
 		checkoutBusiness.MetaPaidContactID:  momoContactID,
 	}
@@ -325,7 +266,7 @@ func (ts *SelfCollectedSubscriptionSuite) newMomoEnv(
 		cfg.ChargeWait = opts.wait
 	}
 	env := ts.newEnv(t, dep, cfg)
-	rail := newFincraRail(t)
+	rail := newPushRail()
 	scheduler := business.NewTrustageRenewalScheduler(env.trustage, business.TrustageSchedulerConfig{
 		BillingBaseURL: "http://billing.test", Renewal: cfg, SubBiz: env.subBiz,
 	})
@@ -380,9 +321,9 @@ func (e *momoEnv) run(t *testing.T) *business.SubscriptionRenewResult {
 	return res
 }
 
-// runWhilePayerAnswers runs the renewal and, once its push reaches Fincra,
-// answers it on the phone (fincraStatus) while the run is still waiting.
-func (e *momoEnv) runWhilePayerAnswers(t *testing.T, fincraStatus string) *business.SubscriptionRenewResult {
+// runWhilePayerAnswers runs the renewal and, once its push reaches the provider,
+// answers it on the phone (pawapayStatus) while the run is still waiting.
+func (e *momoEnv) runWhilePayerAnswers(t *testing.T, answer commonv1.STATUS) *business.SubscriptionRenewResult {
 	t.Helper()
 	before := e.rail.pushes()
 	type result struct {
@@ -394,8 +335,8 @@ func (e *momoEnv) runWhilePayerAnswers(t *testing.T, fincraStatus string) *busin
 		res, err := e.renewals.ProcessSubscription(e.ctx, e.sub.GetID())
 		done <- result{res, err}
 	}()
-	require.Eventually(t, func() bool { return e.rail.pushes() > before }, eventWait, eventPoll, "the push reaches Fincra")
-	e.rail.payerAnswers(t, e.lastPrompt(t), fincraStatus)
+	require.Eventually(t, func() bool { return e.rail.pushes() > before }, eventWait, eventPoll, "the push reaches the provider")
+	e.rail.payerAnswers(t, e.lastPrompt(t), answer)
 	select {
 	case r := <-done:
 		require.NoError(t, r.err)
@@ -459,7 +400,7 @@ func (e *momoEnv) requirePaidOnce(t *testing.T, periodStart time.Time) {
 }
 
 // TestMobileMoneyInstrument_KeptOnlyFromAMobileMoneyPayment: paying a
-// subscription invoice by mobile money on Fincra from the payer's phone
+// subscription invoice by mobile money on the provider from the payer's phone
 // contact keeps that contact (never the number), the route and the
 // currency. A card, a guest's typed number or another rail keep nothing.
 func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyInstrument_KeptOnlyFromAMobileMoneyPayment() {
@@ -469,12 +410,12 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyInstrument_KeptOnlyFrom
 			paid map[string]any
 			kept bool
 		}{
-			{"mobile money on fincra from a phone contact", paidByMobileMoney(), true},
-			{"card on fincra", map[string]any{
-				"_method": "card", "_route": "fincra", checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeCard,
+			{"mobile money on pawapay from a phone contact", paidByMobileMoney(), true},
+			{"card on dodo", map[string]any{
+				"_method": "card", "_route": "dodo", checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeCard,
 			}, false},
 			{"mobile money typed by a guest", map[string]any{
-				"_method": "mobile_money", "_route": "fincra",
+				"_method": "mobile_money", "_route": "pawapay",
 				checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeMobileMoney,
 			}, false},
 			{"m-pesa rail (no off-session push)", map[string]any{
@@ -500,7 +441,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyInstrument_KeptOnlyFrom
 				}
 				assert.Equal(t, collection.PaymentMethodTypeMobileMoney, d[models.SubDataRenewalMethodType])
 				assert.Equal(t, momoContactID, d[models.SubDataRenewalContactID])
-				assert.Equal(t, "fincra", d[models.SubDataRenewalRoute])
+				assert.Equal(t, "pawapay", d[models.SubDataRenewalRoute])
 				assert.Equal(t, momoCurrency, d[models.SubDataRenewalCurrency])
 			})
 		}
@@ -508,7 +449,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyInstrument_KeptOnlyFrom
 }
 
 // TestMobileMoneyRenewal_ApprovedPushRenewsOnce: the renewal pushes one PIN
-// request to the saved number through Fincra (a direct charge in KES, keyed
+// request to the saved number through the provider (a direct charge in KES, keyed
 // by the prompt id, in checkout mode too); the payer approves while the run
 // waits, the invoice is paid and the period advances once. Renew callbacks
 // repeated afterwards push nothing more.
@@ -517,18 +458,17 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_ApprovedPushRen
 		e := ts.newMomoEnv(t, dep, momoOptions{prompts: true, wait: 6 * time.Second})
 		periodStart := periodEndOf(t, e.current(t))
 
-		res := e.runWhilePayerAnswers(t, fincraClient.StatusSuccessful)
+		res := e.runWhilePayerAnswers(t, commonv1.STATUS_SUCCESSFUL)
 
 		assert.Equal(t, "renewed", res.Action)
 		require.Equal(t, 1, e.rail.chargeCalls(), "one push")
-		charge := e.rail.fincra.LastCharge
+		charge := e.rail.lastPush
+		require.NotNil(t, charge)
 		assert.Equal(t, "mobile_money", charge.Type)
 		assert.Equal(t, momoNumber, charge.Phone, "the number read from the payer's profile")
-		assert.Equal(t, "MPESA", charge.Operator)
 		assert.Equal(t, momoCurrency, charge.Currency)
 		assert.Equal(t, int64(1300), charge.Amount)
 		assert.Equal(t, e.lastPrompt(t), charge.Reference)
-		assert.Nil(t, e.rail.fincra.LastCheckout, "no hosted page for the renewal")
 		e.requirePaidOnce(t, periodStart)
 		assert.Empty(t, e.events.ofType(models.SubscriptionEventPaymentFailed))
 
@@ -570,7 +510,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_NotApprovedInTi
 		assert.Equal(t, 1, e.rail.chargeCalls(), "no second push while the first is open")
 		assert.Len(t, e.events.ofType(models.SubscriptionEventPaymentFailed), 1, "one reminder")
 
-		e.rail.payerAnswers(t, e.lastPrompt(t), fincraClient.StatusSuccessful)
+		e.rail.payerAnswers(t, e.lastPrompt(t), commonv1.STATUS_SUCCESSFUL)
 		e.retryDue(t)
 		late := e.run(t)
 		assert.Equal(t, "renewed", late.Action)
@@ -587,14 +527,14 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_DeclineSendsThe
 		e := ts.newMomoEnv(t, dep, momoOptions{prompts: true, wait: 6 * time.Second})
 		periodStart := periodEndOf(t, e.current(t))
 
-		declined := e.runWhilePayerAnswers(t, fincraClient.StatusFailed)
+		declined := e.runWhilePayerAnswers(t, commonv1.STATUS_FAILED)
 		assert.Equal(t, "failed", declined.Action)
 		failed := e.events.waitFor(t, models.SubscriptionEventPaymentFailed, 1)
 		assert.Equal(t, "charge_FAILED", failed[0].Data[models.SubDataLastRenewError])
 		firstPrompt := e.lastPrompt(t)
 
 		e.retryDue(t)
-		retried := e.runWhilePayerAnswers(t, fincraClient.StatusSuccessful)
+		retried := e.runWhilePayerAnswers(t, commonv1.STATUS_SUCCESSFUL)
 		assert.Equal(t, "renewed", retried.Action)
 		assert.Equal(t, 2, e.rail.chargeCalls())
 		assert.NotEqual(t, firstPrompt, e.lastPrompt(t), "the retry is its own push")
@@ -616,7 +556,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_LastAttemptNotA
 		assert.Empty(t, e.events.ofType(models.SubscriptionEventPastDue), "the push may still be approved")
 		require.NotNil(t, e.trustage.activeReminder(e.sub.GetID()), "a check is scheduled for the open push")
 
-		e.rail.payerAnswers(t, e.lastPrompt(t), fincraClient.StatusFailed)
+		e.rail.payerAnswers(t, e.lastPrompt(t), commonv1.STATUS_FAILED)
 		done := e.run(t)
 		assert.Equal(t, "past_due", done.Action)
 		e.events.waitFor(t, models.SubscriptionEventPastDue, 1)
@@ -633,7 +573,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_LastAttemptNotA
 }
 
 // TestMobileMoneyRenewal_LostPublishIsPushedOnce: the payment service
-// stored the push but could not hand it to Fincra. That is not a decline;
+// stored the push but could not hand it to the provider. That is not a decline;
 // the next run raises the same prompt, which is sent on and pushed once.
 func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_LostPublishIsPushedOnce() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
@@ -649,10 +589,10 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_LostPublishIsPu
 
 		e.rail.setDropPublish(false)
 		e.retryDue(t)
-		res := e.runWhilePayerAnswers(t, fincraClient.StatusSuccessful)
+		res := e.runWhilePayerAnswers(t, commonv1.STATUS_SUCCESSFUL)
 		assert.Equal(t, "renewed", res.Action)
 		assert.Equal(t, 1, e.rail.chargeCalls())
-		assert.Equal(t, recorded, e.rail.fincra.LastCharge.Reference, "the same prompt, pushed once")
+		assert.Equal(t, recorded, e.rail.lastPush.Reference, "the same prompt, pushed once")
 		e.requirePaidOnce(t, periodStart)
 	})
 }
@@ -701,7 +641,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_FallsBackToTheP
 func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_CardPayerKeepsThePayLink() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := ts.newMomoEnv(t, dep, momoOptions{prompts: true, paid: map[string]any{
-			"_method": "card", "_route": "fincra", checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeCard,
+			"_method": "card", "_route": "dodo", checkoutBusiness.MetaPaidMethodType: collection.PaymentMethodTypeCard,
 		}})
 
 		res := e.run(t)
@@ -760,7 +700,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewal_PayLinkAttemptsAreCountedT
 	})
 }
 
-// TestMobileMoneyRenewal_WorkerDownEndsPastDue: the Fincra worker never
+// TestMobileMoneyRenewal_WorkerDownEndsPastDue: the push worker never
 // picks the push up (down, or its queue misrouted). Raising the same
 // prompt again does not remind the payer again; once it has gone
 // unanswered for an hour each raise counts, so the attempts run out and
@@ -794,7 +734,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestMobileMoneyRenewal_WorkerDownEndsP
 		after := e.run(t)
 		assert.Equal(t, "max_attempts", after.Reason)
 		assert.Equal(t, 1, e.rail.raised(), "one prompt, only ever raised again")
-		assert.Equal(t, 0, e.rail.chargeCalls(), "Fincra never received it")
+		assert.Equal(t, 0, e.rail.chargeCalls(), "the worker never received it")
 	})
 }
 

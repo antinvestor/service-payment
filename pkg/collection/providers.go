@@ -94,15 +94,6 @@ func (p Provider) IsUniversal() bool {
 // Order is the default display order on the hosted page.
 var Providers = []Provider{
 	{
-		// Fincra's hosted page takes cards and mobile money (a
-		// CHECKOUT_METHODS entry with method_type mobile_money sends the
-		// latter here). A recurring mobile money prompt is a direct charge
-		// to the payer's phone, keyed by the prompt id.
-		Route: "fincra", Name: "Card", MethodKey: "card",
-		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		WholeAmounts: true, Collect: true, Payout: true, RecurringPush: true,
-	},
-	{
 		Route: "mpesa", Name: "M-PESA", MethodKey: "mpesa",
 		MethodType: PaymentMethodTypeMobileMoney, Flow: FlowPush,
 		Currencies: []string{"KES"}, Countries: []string{"KE"}, Prefixes: []string{"254"},
@@ -169,7 +160,9 @@ var Providers = []Provider{
 		Collect: true, SavedInstrument: true, Refunds: true,
 	},
 	{
-		Route: "dodo", Name: "Dodo Payments", MethodKey: "dodo",
+		// Card collection goes through Dodo's hosted checkout, which charges
+		// catalog products: a session needs a product_id to use this rail.
+		Route: "dodo", Name: "Dodo Payments", MethodKey: "card",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,
 	},

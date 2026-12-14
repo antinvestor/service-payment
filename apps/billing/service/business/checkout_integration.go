@@ -65,6 +65,10 @@ type CheckoutOptions struct {
 	// Alternatives are the product's other ways to take the payment, passed
 	// to checkout (card in USD for a KES invoice, for example).
 	Alternatives []CheckoutAlternative
+	// Layaway opens a plan invoice's session in plan mode: the bounded
+	// instalment amount and the plan card. Off by default, so a plan invoice
+	// can also be paid as an ordinary invoice.
+	Layaway bool
 }
 
 // CheckoutAlternative is a product page that takes a payment another way.
@@ -226,7 +230,7 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 	}
 
 	var plan *planCheckout
-	if invoice.HasPlan() {
+	if invoice.HasPlan() && opts.Layaway {
 		// A plan is paid in instalments: a variable session bounded by the
 		// next instalment and the balance.
 		if !payable(invoice.State) {

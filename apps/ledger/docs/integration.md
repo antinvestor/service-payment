@@ -241,7 +241,7 @@ counts as a conflict:
 | Source                                   | Receipt        |
 |------------------------------------------|----------------|
 | `Receive` (an integration reports money) | posted pending |
-| a successful prompt (checkout, Fincra)   | posted cleared |
+| a successful prompt (checkout, Dodo)   | posted cleared |
 
 A payment's later statuses do not settle or reverse the receipt: a
 `FAILED` payment status also means "no receive route" or "delivery

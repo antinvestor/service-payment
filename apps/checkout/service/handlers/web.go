@@ -593,14 +593,21 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 		}
 	}
 
+	// Layaway is an explicit mode: a bounded amount or plan progress alone
+	// does not show the plan card or the instalment choices.
+	layaway := business.SessionLayaway(session)
 	if data.Variable {
 		if _, _, err := business.ParseAmount(session.Amount); err == nil {
 			data.AmountValue = session.Amount
 		}
 		data.WholeAmount = collection.CurrencyExponent(session.Currency) == 0
-		data.Bounds = amountBoundsFor(session, lang)
+		if layaway {
+			data.Bounds = amountBoundsFor(session, lang)
+		}
 	}
-	data.Plan = planViewFor(session, lang, s.business.Now())
+	if layaway {
+		data.Plan = planViewFor(session, lang, s.business.Now())
+	}
 
 	// Payer block (cluePhone used internally for method preselect — never echoed to HTML)
 	cluePhone := ""
@@ -647,6 +654,30 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
 	data.PaymentPaths = s.paymentPaths(session, data.Methods, lang)
 	data.AllMethodsFailed = allMethodsFailed(session, data.Methods)
+
+	// Choice-free checkout: one rail means there is nothing to choose. A card
+	// rail also makes the contact choice irrelevant (the email identifies the
+	// payer), so only the identity line stays.
+	// Only a card rail is committed to silently: mobile money still shows the
+	// rail and the number it will charge.
+	data.SingleMethod = len(data.Methods) == 1 && data.Methods[0].Card
+	if data.SingleMethod {
+		data.SingleMethodKey = data.Methods[0].Key
+	}
+	cardOnly := data.SingleMethod
+	data.ShowContactPicker = !cardOnly
+	data.ShowPhoneField = !cardOnly
+	data.ShowSavedCard = data.HasSavedCard &&
+		(!data.SingleMethod || data.Methods[0].Embed)
+	for i := range data.Contacts {
+		if data.Contacts[i].Preferred {
+			data.SelectedContactID = data.Contacts[i].ContactID
+			break
+		}
+	}
+	if data.SelectedContactID == "" && len(data.Contacts) > 0 {
+		data.SelectedContactID = data.Contacts[0].ContactID
+	}
 
 	// Card form when selected method is embedded card and encryption is configured.
 	selectedEmbed := false

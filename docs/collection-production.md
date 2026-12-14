@@ -14,7 +14,7 @@ Product / Admin UI  (or opportunities SPA)
   One-click style:
     • Show name / email / phone already stored
     • Card first (the deployment's card provider's hosted payment page,
-      e.g. Fincra's)
+      e.g. Dodo's)
     • MoMo chips only when locality matches
         │
         ▼
@@ -38,7 +38,7 @@ Product / Admin UI  (or opportunities SPA)
 |----------|---------|---------|
 | `CHECKOUT_PUBLIC_BASE_URL` | Public origin for page URLs | `https://pay.stawi.org` |
 | `CHECKOUT_SIGNING_SECRET` | CSRF + guest cookie HMAC | strong random |
-| `CHECKOUT_ROUTES` | Payment routes offered (provider descriptors) | `fincra,mpesa,mtn,airtel` |
+| `CHECKOUT_ROUTES` | Payment routes offered (provider descriptors) | `dodo,mpesa,mtn,airtel` |
 | `CHECKOUT_METHODS` | Optional per-key override of the derived catalog | empty |
 | `PAYMENT_SERVICE_URI` | Core payment service | cluster DNS |
 | `PROFILE_SERVICE_URI` | Profile prefill/clues | cluster DNS |
@@ -60,7 +60,7 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI` | Queue URI product apps subscribe to | `nats://…` / `mem://…` |
 | `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Dodo) | `{"dodo":"nats://…/dodo.subscriptions.dequeue"}` |
 | `BILLING_RENEWAL_DEFAULT_ROUTE` | Route that charges a card kept on file at renewal; empty = no silent card renewals | empty (`paysafe` when enabled) |
-| `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS` | Renew a subscription last paid by mobile money (pawaPay or Fincra) with a PIN request on the payer's phone ([below](#renewal-by-mobile-money-fincra)) | `false` |
+| `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS` | Renew a subscription last paid by mobile money (pawaPay or another push rail) with a PIN request on the payer's phone | `false` |
 | `BILLING_SUSPENDED_EXPIRY_DAYS` | Days a subscription stays `SUSPENDED` (period ended unpaid) before it expires ([below](#suspension-at-period-end)) | `60` |
 
 ### Yellow Card (`apps/integrations/yellowcard`) — dormant
@@ -92,41 +92,6 @@ See [provider-subscriptions.md](./provider-subscriptions.md) for the flow,
 plan configuration, billing's `SyncProviderSubscription` RPC and the
 `provider_subscription_sync` grant.
 
-### Fincra (`apps/integrations/fincra`) — card and mobile money
-
-Checkout's default `card` method routes here (Fincra's hosted payment page);
-mobile money reaches it through a `CHECKOUT_METHODS` entry
-([Enabling payments](#enabling-payments-checkout-routes-and-methods)), and
-billing's mobile money renewals push a PIN request through it
-([Renewal by mobile money](#renewal-by-mobile-money-fincra)). Fincra stays
-disabled in production until `FINCRA_SECRET_KEY` (and the other account
-settings) are provided: without them prompts fail `CREDENTIALS_ERROR`.
-Run the sandbox checklist in the guide before production traffic.
-
-See [fincra-integration.md](./fincra-integration.md) for full setup.
-Docs: [docs.fincra.com](https://docs.fincra.com/docs/getting-started).
-
-| Variable | Purpose |
-|----------|---------|
-| `FINCRA_SECRET_KEY` / `FINCRA_PUBLIC_KEY` | `api-key` / `x-pub-key` headers |
-| `FINCRA_BUSINESS_ID` | `x-business-id` header and payout `business` |
-| `FINCRA_WEBHOOK_SECRET` | Webhook encryption key (`signature` HMAC-SHA512); required |
-| `FINCRA_ENVIRONMENT` | `sandbox` or `production` |
-| `FINCRA_COLLECTION_MODE` | `checkout` (hosted page, default) or `direct` (direct charge) |
-| `FINCRA_FEE_BEARER` | `business` (default) or `customer` |
-| `FINCRA_WEBHOOK_BASE_URL` | Public URL for direct-charge `webhookUrl` (required for mobile money renewals) |
-| `FINCRA_FALLBACK_CUSTOMER_EMAIL` | Customer email when the prompt has none (required for mobile money renewals: billing sends none) |
-| `FINCRA_CHARGE_OPERATORS` | Network or currency → operator code for direct mobile money charges, e.g. `{"KES":"MPESA"}` (default: detected from the number) |
-| `QUEUE_FINCRA_PROMPT_URI` | Must be the `fincra` entry in `INITIATE_PROMPT_ROUTE_URIS` |
-| `QUEUE_FINCRA_PAYMENT_URI` | Must be the `uri` of the partition's `tx` route in `PAYMENT_ROUTES` |
-
-Checkout method key `fincra` (route `fincra`, whole amounts only). Webhook:
-`POST /webhook/fincra?tenant_id=…&partition_id=…`. Production needs Fincra
-IP whitelisting.
-
-Flutter UI uses the same return path via `--dart-define=CHECKOUT_RETURN_URL=…`
-and `--dart-define=BILLING_URL=…`.
-
 ### pawaPay (`apps/integrations/pawapay`) — mobile money first
 
 pawaPay is the first option for mobile money: one integration reaches the
@@ -135,10 +100,10 @@ account (Kenya M-Pesa, Ghana MTN/Vodafone/AirtelTigo, Uganda MTN/Airtel,
 Tanzania, Rwanda, Zambia, Francophone West and Central Africa and more;
 [providers](https://docs.pawapay.io/v2/docs/providers)). Checkout sends the
 `mobile_money` method to route `pawapay` ([JSON
-below](#pawapay-first-mobile-money-card-on-fincra)); Fincra keeps card.
+below](#pawapay-first-mobile-money-card-on-dodo)).
 pawaPay stays disabled until the account's API token is provided: without
 it every prompt fails `credentials_error` and the hosted page can fall
-back to Fincra.
+back to card.
 
 **How a payment goes** ([deposits](https://docs.pawapay.io/v2/docs/deposits)):
 
@@ -215,7 +180,7 @@ type is configured ([ledger money movement §7](ledger-money-movement.md#7-fees-
 (`RecurringPush`), so with `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` a
 subscription first paid by `mobile_money` on `pawapay` from the payer's
 phone contact renews with a PIN request to that number, exactly as
-[for Fincra](#renewal-by-mobile-money-fincra) (same prompt id → one deposit;
+(same prompt id → one deposit;
 declined or ignored → reminder and pay link). The renewal's currency must be
 the number's (M-Pesa Kenya: KES).
 
@@ -292,7 +257,7 @@ refetches pawaPay's keys at most once every 5 minutes.
   Francophone West/Central Africa, DRC, Ethiopia, Malawi, Mozambique,
   Sierra Leone and Zimbabwe, but **not Kenya**: ask pawaPay to activate
   `MPESA_KEN` (KES); until then Kenyan payers pay mobile money through
-  Fincra. Prices must sit inside each operator's limits.
+  M-Pesa. Prices must sit inside each operator's limits.
 - Upload the request-signing public key; set the key id pawaPay assigns as
   `PAWAPAY_SIGNATURE_KEY_ID`.
 - Allow the production callback source IPs at the gateway if it filters
@@ -414,178 +379,26 @@ Paysafe.js itself).
 ## Enabling payments: checkout routes and methods
 
 Products open checkout with methods `["card"]` or `["card","mobile_money"]`;
-which provider takes each is deployment configuration. Nothing below is
-enabled in production yet: each option needs its provider's secrets first
-(Fincra: `FINCRA_SECRET_KEY`, `FINCRA_PUBLIC_KEY`, `FINCRA_BUSINESS_ID`,
-`FINCRA_WEBHOOK_SECRET`; Paysafe: `PAYSAFE_API_KEY`,
-`PAYSAFE_SINGLE_USE_TOKEN_KEY`, `PAYSAFE_WEBHOOK_HMAC_KEY`,
-`PAYSAFE_ACCOUNT_IDS`), the route's queue in the payment service's
+which provider takes each is deployment configuration. Each option needs its
+provider's secrets, the route's queue in the payment service's
 `INITIATE_PROMPT_ROUTE_URIS`, and the worker deployed.
 
-**Fincra for card and mobile money.** `CHECKOUT_ROUTES` includes `fincra`, and
-`CHECKOUT_METHODS` maps both keys to it, as in
-[Locality pricing](#locality-pricing-local-currency-mobile-money-card-in-usd):
+**Dodo for card.** `CHECKOUT_ROUTES` includes `dodo` and `card` points at it:
+Dodo's hosted checkout collects the card, and Dodo keeps any saved instrument
+on its side. Dodo needs `DODO_API_KEY`, `DODO_WEBHOOK_SECRET`, and a
+`product_id` on every session (from the plan, or the session metadata); see
+[provider-subscriptions.md](./provider-subscriptions.md).
 
-```json
-[
-  {"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",
-   "currencies":["KES","GHS","UGX"],"redirect":true},
-  {"key":"card","name":"Card","route":"fincra","method_type":"card",
-   "currencies":["USD","NGN","ZAR"],"redirect":true}
-]
-```
-
-- Card: Fincra's hosted checkout (USD where local cards are not taken; no
-  card is tokenized or kept, so a card payer renews through the pay link
-  every period).
-- Mobile money: the payer's local currency (M-Pesa is KES only); a payer
-  with a profile picks a phone contact on our page and, with
-  `FINCRA_COLLECTION_MODE=checkout` (default), confirms on Fincra's hosted
-  page; with `direct` the PIN request goes straight to the phone. A payer
-  known only by email enters the phone on Fincra's page and has no saved
-  number for renewals.
-- The checkout session records the paid method type and the payer's phone
-  contact id (`paid_method_type`, `paid_contact_id` on `CheckoutSession`),
-  which billing keeps for mobile money renewals.
+**pawaPay for mobile money.** `CHECKOUT_ROUTES` includes `pawapay`; the
+`mobile_money` entry follows its live capability. A payer with a profile picks
+a phone contact on our page; a payer known only by email enters the phone on
+the hosted page.
 
 **Paysafe for card (alternative).** `CHECKOUT_ROUTES` includes `paysafe` and
 the `card` entry points at it
-(`{"key":"card","name":"Card","route":"paysafe","redirect":true,"method_type":"card","currencies":["USD"]}`);
-mobile money can stay on Fincra with the `mobile_money` entry above. With
-`BILLING_RENEWAL_DEFAULT_ROUTE=paysafe`, card payers renew silently on the
-card kept on file.
-
-## Renewal by mobile money (Fincra)
-
-Fincra has no card tokenization, card on file or mandates, but its direct
-mobile money charge pushes a PIN request to a phone with no page. Billing
-uses it to renew a subscription that was paid by mobile money:
-
-1. **What is kept.** When ConfirmPayment settles a subscription invoice
-   (signup or renewal pay link) whose checkout session was paid by
-   `mobile_money` on `fincra` from the payer's profile phone contact,
-   billing keeps on the subscription `renewalMethodType=mobile_money`,
-   `renewalContactId` (the profile contact id, never the number),
-   `renewalRoute=fincra` and `renewalCurrency` (the invoice currency). A later
-   mobile money payment replaces them; a card payment, a guest's typed
-   number or another rail keeps nothing. These keys cannot be set through
-   StartSubscription metadata.
-2. **Renewal.** With `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`, the renew
-   callback issues the renewal invoice and, when there is no card on file
-   on `BILLING_RENEWAL_DEFAULT_ROUTE` and the invoice currency equals
-   `renewalCurrency`, raises a prompt on `fincra`: `recurring=true`,
-   `payment_method_type=mobile_money`, source = the payer's profile and
-   phone contact. The payment service reads the number from the profile as
-   the prompt leaves; the Fincra worker makes a direct charge (in any
-   `FINCRA_COLLECTION_MODE`) keyed by the prompt id, and the payer only
-   enters the PIN.
-3. **Outcome.** The run waits for the charge as for a saved card (attempt
-   recorded on `lastRenewPromptID` before raising):
-   - approved → the invoice is paid, the period advances once,
-     `subscription.billed`;
-   - declined or failed → `subscription.payment_failed`
-     (`lastRenewError=charge_FAILED`): the product sends the reminder and pay
-     link; the next slot of `BILLING_RENEWAL_RETRY_DELAYS_HOURS` pushes again,
-     up to `BILLING_RENEWAL_MAX_ATTEMPTS`;
-   - not approved within the charge wait → `subscription.payment_failed`
-     (`lastRenewError=charge_not_approved`) so the pay link goes out now; the
-     push stays awaited: a late approval is recorded by the next run (never
-     pushed twice), a late decline lets the next slot push again, and a last
-     attempt is checked hourly for up to 72 hours before past due.
-   - the push never reached Fincra (lost publish, Fincra worker down or
-     its queue misrouted) → not a decline; later runs raise the same prompt,
-     which the payment service sends on (Fincra charges a prompt id once),
-     without a second reminder. Once it has gone unanswered for an hour,
-     each further raise counts as an attempt (one reminder per retry slot),
-     so the attempts run out and the subscription goes past due instead of
-     looping. The same holds for a saved-card prompt.
-   - two renew runs at once on one subscription raise one prompt: the
-     attempt is recorded only if no other run recorded one meanwhile.
-4. **Falls back to the pay link** (`payment_failed`, `no_saved_instrument`, as
-   before) when the switch is off, the subscription has no mobile money
-   number, or the renewal invoice is in another currency than the number
-   (no conversion: M-Pesa takes KES only; a log line names both currencies).
-   Card payers are unchanged: reminder and pay link every period.
-
-**Enable** (after Fincra is live for collections):
-
-- Fincra grants direct charge access to the business (the API refuses
-  direct charges otherwise; each renewal then fails and falls back to the
-  pay link).
-- Fincra worker: `FINCRA_WEBHOOK_BASE_URL` (direct-charge outcomes arrive by
-  webhook only) and `FINCRA_FALLBACK_CUSTOMER_EMAIL`; optionally pin
-  `FINCRA_CHARGE_OPERATORS` (e.g. `{"KES":"MPESA"}`).
-- Checkout: the `mobile_money` → `fincra` method above, so first payments
-  record the phone contact.
-- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`.
-- Verify in sandbox: a KES subscription paid by mobile money renews with a
-  PIN request to the same number; decline and ignore it once each to see the
-  pay link fall back.
-
-Known limits: operators that ask for an OTP (Ghana) cannot be completed
-off-session and fall back at the charge wait. A payer who pays the pay link
-after `charge_not_approved` and then also approves the late push has paid
-twice: the push's payment is received by the payment service (prompt
-SUCCESSFUL, ledger receipt) but applied to no invoice, so it must be
-refunded from the Fincra dashboard. Billing's charge wait is 45 seconds;
-an M-Pesa push normally expires within about a minute.
-
-## Fincra refunds: made on the dashboard, confirmed here
-
-Fincra has no refund API for checkout, card or mobile money collections. Its
-refunds API (`POST /collections/refund`, `GET /collections/refund/{reference}`)
-only returns the variance of an under- or overpaid deposit (virtual account
-collections), takes no amount, needs Fincra's approval, and has no refund
-webhook. So Fincra is not in `REFUND_ROUTE_URIS`; it is in
-`DASHBOARD_REFUND_ROUTES=fincra`:
-
-1. `Refund` of a Fincra payment records the request `QUEUED` with
-   `refund_execution=dashboard` and a `refund_instruction` naming the amount,
-   currency, Fincra's reference of the payment and the refund id. Nothing is
-   sent to an integration; the payment service logs the instruction (warn,
-   "refund awaits a refund on the provider's dashboard"). Billing keeps the
-   refund pending.
-2. The operator refunds that amount on app.fincra.com.
-3. The operator confirms it, with the dashboard's refund reference:
-
-   ```sh
-   kubectl -n prod-payments exec deploy/service-payment-fincra -- \
-     /integration confirm-refund <refund id> <Fincra refund reference>
-   ```
-
-   The command runs as the Fincra integration (its service account) and sends
-   `StatusUpdate` of the refund, `SUCCESSFUL`, with
-   `provider_refund_reference`. The payment service reports the refund on its
-   payment, as an integration reports one it executed: the ledger reverses the
-   receipt once (keyed by the refund id), the refund reads `SUCCESSFUL`, and
-   billing issues the credit note. Confirming again changes nothing; a refund
-   an integration executes cannot be confirmed by hand, and only the
-   integration's own service account may confirm.
-
-If the refund is not made (the operator decides against it, or the dashboard
-refuses it), report it so its amount is refundable again:
-
-```sh
-kubectl -n prod-payments exec deploy/service-payment-fincra -- \
-  /integration fail-refund <refund id> <reason>
-```
-
-Notes:
-- The ledger reverses the amount the refund requested; refund exactly that
-  amount on the dashboard.
-- Confirm within 30 days: billing stops checking a pending refund after
-  `RefundPendingExpiry`, and the credit note is then not issued by itself.
-- Only the route's integration confirms: the caller's authenticated
-  service account (token `service_name`) must be `service_payment_<route>`
-  (`service_payment_fincra`); a provider named in the request is no
-  identity. A confirmation is also refused when the refund failed, or when
-  a refund or chargeback reported since has left less than its amount on
-  the payment.
-- Two confirmations racing within the status save may both write a report;
-  the ledger posts once per refund id, so the books are unaffected.
-
-A route in neither list is refused with `FailedPrecondition` ("refund it on
-the provider's dashboard").
+(`{"key":"card","name":"Card","route":"paysafe","redirect":true,"method_type":"card","currencies":["USD"]}`).
+With `BILLING_RENEWAL_DEFAULT_ROUTE=paysafe`, card payers renew silently on
+the card kept on file.
 
 ## Subscription external-entity integration
 
@@ -913,7 +726,7 @@ platform service accounts, list exact hosts (never wildcards) in
 
 Checkout derives its catalog from the deployed payment routes:
 
-- `CHECKOUT_ROUTES` (default `fincra,mpesa,mtn,airtel`) lists the routes this
+- `CHECKOUT_ROUTES` (default `dodo,mpesa,mtn,airtel`) lists the routes this
   deployment offers, in display order. Each is a provider descriptor in
   `pkg/collection/providers.go`: name, currencies, countries, phone prefixes,
   flow (push / redirect), whole-amount rule, subscription support.
@@ -945,7 +758,7 @@ Checkout derives its catalog from the deployed payment routes:
   queueing it where nobody listens.
 
 On the page: a mobile money rail that serves the payer's selected phone
-contact is first and preselected (see [pawaPay first](#pawapay-first-mobile-money-card-on-fincra));
+contact is first and preselected (see [pawaPay first](#pawapay-first-mobile-money-card-on-dodo));
 otherwise the last-used method, then country, then card. MoMo rails
 appear when the payer's currency and locality match; a session's or
 partition's `methods` entries match a method key or an instrument class
@@ -990,7 +803,7 @@ worker:
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
 each renewal sends the payer to the hosted page. A provider that keeps cards
 on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
-`BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Mobile money renewals on Fincra
+`BILLING_RENEWAL_DEFAULT_ROUTE=<provider>`. Mobile money renewals on push rails
 (`RecurringPush` in its descriptor) are a separate switch,
 `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS`. Provider-managed plans
 (Dodo) never renew through billing: see
@@ -999,90 +812,45 @@ on file (Paysafe, `SavedInstrument` in its descriptor) turns them on with
 ### Locality pricing: local-currency mobile money, card in USD
 
 Products that price in the payer's currency (Stawi CV: KES 1,300, NGN 15,000,
-GHS 150, UGX 37,000, ZAR 190 a month, USD 10 elsewhere) need two Fincra
-methods, because Fincra takes no local-currency card in Kenya, Ghana or
-Uganda. `CHECKOUT_ROUTES=fincra` alone derives only `card` (any currency),
-so a KES session would offer a KES card that fails. Keep
-`CHECKOUT_ROUTES=fincra` and set `CHECKOUT_METHODS` to (on one line):
-
-```json
-[
-  {"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",
-   "currencies":["KES","GHS","UGX"],"redirect":true},
-  {"key":"card","name":"Card","route":"fincra","method_type":"card",
-   "currencies":["USD","NGN","ZAR"],"redirect":true}
-]
-```
-
-- `mobile_money` routes to Fincra with `payment_method_type=mobile_money`.
-  `redirect: true` keeps it available to payers known only by email (they
-  enter the phone on Fincra's page).
-- The `card` entry replaces the derived one, so it repeats `redirect: true`
-  (without it a key named `card` is treated as an embedded card form and
-  Pay asks for encrypted card fields). Its currencies keep a KES/GHS/UGX
-  session from ever offering a card.
-- The product asks per session: KES/GHS/UGX sessions with methods
-  `["mobile_money"]`, a separate USD session with `["card"]` for card
-  payers there, NGN/ZAR/USD sessions with `["card"]`. A KES session asking
-  for `["card"]` offers nothing.
-- Billing: one catalog version per currency (`CatalogVersion.Currency`), and
-  `StartSubscription.currency` must be that currency (anything else is
-  `InvalidArgument`); renewals invoice in the subscription's currency.
-
-Fincra settings:
-
-| Setting | Value |
-|---------|-------|
-| `FINCRA_COLLECTION_MODE` | `checkout` (default): Fincra's hosted page narrowed to the prompt's method (`paymentMethods: ["mobile_money"]` or `["card"]`). `direct` (Fincra enables direct charge per business): mobile money pushes a prompt to the payer's phone (GHS asks for an OTP, which checkout's authorize step forwards); card and payers without a phone still use the hosted page |
-| `FINCRA_WEBHOOK_BASE_URL` | Required for `direct` (each charge's `webhookUrl`) |
-| `FINCRA_FEE_BEARER` | `business` (default), so the paid amount equals the session amount checkout verifies |
-| `FINCRA_CHARGE_OPERATORS` | `direct` only. Unset sends the network detected from the number (`MPESA`, `AIRTEL`, `MTN`, `VODAFONE`, `AIRTELTIGO`); pin codes verified in the sandbox, by network or currency, e.g. `{"MPESA":"MPESA","MTN":"MTN"}` |
-| `FINCRA_CHECKOUT_PAYMENT_METHODS` | Not needed: checkout prompts always carry the method |
-
-#### pawaPay first: mobile money, card on Fincra
-
-The production configuration makes pawaPay the mobile money rail wherever
-its account collects, keeps Fincra's hosted mobile money as the alternative
-everywhere else (Kenya until pawaPay activates M-Pesa Kenya on the
-account), and Fincra for card. `CHECKOUT_ROUTES=pawapay,fincra` and
-`CHECKOUT_METHODS` (one line; `<ns>` is the payments namespace):
+GHS 150, UGX 37,000, ZAR 190 a month, USD 10 elsewhere) configure one mobile
+money method and one card method:
 
 ```json
 [
   {"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",
    "capability_url":"http://service-payment-pawapay.<ns>.svc/capability"},
-  {"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",
-   "currencies":["KES","GHS","UGX"],"redirect":true},
-  {"key":"card","name":"Card","route":"fincra","method_type":"card",
-   "currencies":["USD","NGN","ZAR"],"redirect":true}
+  {"key":"card","name":"Card","route":"dodo","method_type":"card","redirect":true}
 ]
 ```
 
+- `mobile_money` follows pawaPay's live capability (country, prefix and
+  currencies per active deposit country). Other push rails (M-Pesa, MTN,
+  Airtel, Jenga) stay available where their descriptors match.
+- `card` is Dodo's hosted checkout. Paysafe or another card route can take the
+  same key by changing the `CHECKOUT_METHODS` entry.
+- The product asks per session: KES/GHS/UGX sessions with methods
+  `["mobile_money"]`, a separate USD session with `["card"]` for card payers,
+  NGN/ZAR/USD sessions with `["card"]`.
+- Billing: one catalog version per currency (`CatalogVersion.Currency`), and
+  `StartSubscription.currency` must be that currency (anything else is
+  `InvalidArgument`); renewals invoice in the subscription's currency.
+
+#### pawaPay first: mobile money, card on Dodo
+
+pawaPay is the mobile money rail wherever its account collects; Dodo is the
+card path. Use `CHECKOUT_ROUTES=pawapay,dodo` with the methods above.
+
 - **Where pawaPay is offered** follows the account: checkout reads the
-  worker's capability (`collection.Capability`: country, prefix and
-  currencies per active deposit country) at start and every 5 minutes. A
-  failed read keeps the last answer; before any answer (and when the
-  account collects nowhere) the method is not offered. `currencies` /
-  `countries` on the entry narrow it (e.g. to what products price in).
-  Country and currency are paired: a Ghanaian number is not offered pawaPay
-  in UGX.
-- **Order and default** come from the payer's selected profile contact.
-  A phone pawaPay serves puts `mobile_money` (pawaPay) first and
-  preselected, with that phone preselected (nothing to retype), even if the
-  payer last paid another way; among rails serving that number, the one used
-  last wins. An email, or a phone in a country pawaPay does not serve
-  (Kenya today), gets the other methods: Fincra's hosted mobile money, card.
-- **Products keep asking for instrument classes.** A session's
-  `methods: ["mobile_money"]` (and a partition allowlist) admits every
-  method of that class, so `mobile_money_fincra` is offered as the
-  alternative without products naming it.
-- `mobile_money` on `pawapay` takes the place of the method `pawapay` would
-  derive from `CHECKOUT_ROUTES`, so the rail is offered once.
-- Payment service: `INITIATE_PROMPT_ROUTE_URIS` has `pawapay` and `fincra`.
-- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` renews on the rail
-  the subscription was paid on (pawaPay or Fincra).
-- With pawaPay's sandbox account, Nigerian numbers can pay mobile money in
-  NGN; sessions get it only if the product asks for `mobile_money` in NGN.
+  worker's capability at start and every 5 minutes. A failed read keeps the
+  last answer; before any answer the method is not offered.
+- **Order and default** come from the payer's selected profile contact: a
+  phone pawaPay serves puts `mobile_money` first and preselected; an email or
+  an unserved phone gets card.
+- **Products keep asking for instrument classes**: a session's
+  `methods: ["mobile_money"]` admits every method of that class.
+- Payment service: `INITIATE_PROMPT_ROUTE_URIS` has `pawapay` and `dodo`.
+- Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` renews on the push rail
+  the subscription was paid on.
 
 #### Fallback chain: always a way to pay
 
@@ -1092,10 +860,10 @@ page offers, in order (generic: no provider is named in checkout):
 1. pawaPay mobile money when an operator the account enables serves the
    payer's number (its live capability); not offered when the capability is
    unavailable or older than an hour;
-2. another mobile money rail configured for the currency (Fincra's hosted
-   mobile money in KES, GHS, UGX);
-3. **always a card path**: a card method offered here (Fincra card in USD,
-   NGN, ZAR), else the product's card alternative, else a hand-back to the
+2. another mobile money rail configured for the currency (M-Pesa, MTN,
+   Airtel, Jenga);
+3. **always a card path**: a card method offered here (Dodo), else the
+   product's card alternative, else a hand-back to the
    product to pay by card.
 
 **Product alternatives** (`CreateCheckoutSession.alternatives`, billing's
@@ -1119,7 +887,7 @@ operator has no channel or is closed (`unsupported_network`,
 limits), the failure screen offers no resend to the same rail, lists it
 last and preselects the next method. The session remembers every rail that
 failed this way (metadata `_failed_rails`, in the order they failed): all of
-them rank below the methods not yet tried, so when pawaPay and then Fincra
+them rank below the methods not yet tried, so when pawaPay and then card
 cannot take the payment, card leads and pawaPay is not preselected again. A
 failed card rail does not count as the session's card path, so the product's
 card alternative (or the hand-back) stays on the page. Any other failure on a
@@ -1140,11 +908,6 @@ picks the one to retry, so pawaPay never comes back as the default.
 service, pawaPay worker and signed webhook against the pawaPay fake, ledger)
 for KES M-Pesa (as on an account with Kenya active) and GHS MTN, another collected amount, a declined PIN, a
 redelivered callback, a dashboard refund and a renewal PIN request.
-
-`apps/default/service/ledgerposting` `TestLocalityCheckout_*ThroughFincra*`
-run the Fincra-only configuration end to end (checkout, payment service, Fincra worker and
-webhook against the Fincra fake, ledger) for KES mobile money in both modes,
-GHS mobile money with OTP, and USD card.
 
 ## Ledger posting
 

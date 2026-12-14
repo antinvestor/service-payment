@@ -52,18 +52,18 @@ func (s *postingSuite) TestReconcile_RepairsLostFeesPayoutsAndSettlements() {
 	env := s.startPayment(l)
 	r := s.reconciler(l, env)
 
-	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(1000))
-	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, fincraSuccess(nil)))
+	prompt := s.newPrompt(env, "dodo", "KES", decimalx.NewFromInt64(1000))
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, dodoSuccess(nil)))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	// A fee reported later whose posting was lost.
 	s.saveEntityStatus(env, tenantA, partitionA, prompt.ID, collection.EntityTypeFee, data.JSONMap{
-		collection.ExtraFeeOf: "prompt", collection.ExtraProvider: "fincra",
+		collection.ExtraFeeOf: "prompt", collection.ExtraProvider: "dodo",
 		collection.ExtraFeeAmount: "12", collection.ExtraFeeCurrency: "KES",
 	})
 
 	payout := s.outboundPayment(env, tenantA, partitionA, "KES", 200)
 	s.saveEntityStatus(env, tenantA, partitionA, payout.GetID(), "payment", data.JSONMap{
-		collection.ExtraProvider: "fincra", collection.ExtraFeeAmount: "3", collection.ExtraFeeCurrency: "KES",
+		collection.ExtraProvider: "dodo", collection.ExtraFeeAmount: "3", collection.ExtraFeeCurrency: "KES",
 	})
 	inbound := decimalx.NewFromInt64(70)
 	received := &pmodels.Payment{Amount: &inbound, Currency: "KES"}
@@ -71,9 +71,9 @@ func (s *postingSuite) TestReconcile_RepairsLostFeesPayoutsAndSettlements() {
 	s.Require().NoError(env.payments.Create(partitionMember(env.ctx, tenantA, partitionA), received))
 	s.saveEntityStatus(env, tenantA, partitionA, received.GetID(), "payment", data.JSONMap{})
 
-	settlementID := "fincra:wd-" + util.RandomAlphaNumericString(6)
+	settlementID := "dodo:wd-" + util.RandomAlphaNumericString(6)
 	s.saveEntityStatus(env, tenantA, partitionA, settlementID, collection.EntityTypeSettlement,
-		settlementReport("fincra", settlementID, "500", "5", time.Time{}))
+		settlementReport("dodo", settlementID, "500", "5", time.Time{}))
 
 	report := s.run(r)
 	s.Equal(2, report.Count(reconcile.KindMissingFee), "the prompt's and the payout's: %+v", report.Discrepancies)
@@ -92,7 +92,7 @@ func (s *postingSuite) TestReconcile_RepairsLostFeesPayoutsAndSettlements() {
 		got, err := r.Run(s.T().Context())
 		return err == nil && len(got.Discrepancies) == 0
 	}, 30*time.Second, 500*time.Millisecond, "the ledger must converge")
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(1000-12-200-3-500))
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", decimalx.NewFromInt64(1000-12-200-3-500))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountBank, "KES", decimalx.NewFromInt64(495))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountFees, "KES", decimalx.NewFromInt64(12+3+5))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountUnidentifiedDeposits, "KES", decimalx.NewFromInt64(800))
@@ -107,11 +107,11 @@ func (s *postingSuite) TestReconcile_ReportsFeeAndSettlementDrift() {
 	poster := ledgerposting.NewPoster(l.client)
 	caller := serviceCaller(env.ctx, tenantA, partitionA)
 
-	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(100))
-	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, fincraSuccess(nil)))
+	prompt := s.newPrompt(env, "dodo", "KES", decimalx.NewFromInt64(100))
+	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, dodoSuccess(nil)))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	s.Require().NoError(poster.PostFee(caller, partitionA, &ledgerposting.Fee{
-		PaymentID: prompt.ID, FeeID: "collection", Provider: "fincra", Currency: "KES", Amount: decimalx.NewFromInt64(9),
+		PaymentID: prompt.ID, FeeID: "collection", Provider: "dodo", Currency: "KES", Amount: decimalx.NewFromInt64(9),
 	}))
 	s.saveEntityStatus(env, tenantA, partitionA, prompt.ID, collection.EntityTypeFee, data.JSONMap{
 		collection.ExtraFeeOf: "prompt", collection.ExtraFeeAmount: "2", collection.ExtraFeeCurrency: "KES",
@@ -121,13 +121,13 @@ func (s *postingSuite) TestReconcile_ReportsFeeAndSettlementDrift() {
 		collection.ExtraFeeCurrency: "USD",
 	})
 
-	settlementID := "fincra:wd-" + util.RandomAlphaNumericString(6)
+	settlementID := "dodo:wd-" + util.RandomAlphaNumericString(6)
 	s.Require().NoError(poster.PostSettlement(caller, partitionA, &ledgerposting.Settlement{
-		SettlementID: settlementID, Provider: "fincra", Currency: "KES",
+		SettlementID: settlementID, Provider: "dodo", Currency: "KES",
 		Amount: decimalx.NewFromInt64(400), Fee: decimalx.Zero(),
 	}))
 	s.saveEntityStatus(env, tenantA, partitionA, settlementID, collection.EntityTypeSettlement,
-		settlementReport("fincra", settlementID, "300", "", time.Time{}))
+		settlementReport("dodo", settlementID, "300", "", time.Time{}))
 
 	report := s.run(s.reconciler(l, env))
 	s.Equal(1, report.Count(reconcile.KindFeeMismatch), "%+v", report.Discrepancies)

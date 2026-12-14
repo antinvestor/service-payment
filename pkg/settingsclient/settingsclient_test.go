@@ -63,16 +63,16 @@ func (f *fakeSettings) Get(_ context.Context, req *settingsv1.GetRequest) (*sett
 }
 
 func key() *settingsv1.Setting {
-	return &settingsv1.Setting{Name: "tenant:t1", Object: "Fincra", ObjectId: "Default", Module: "Fincra"}
+	return &settingsv1.Setting{Name: "tenant:t1", Object: "Dodo", ObjectId: "Default", Module: "Dodo"}
 }
 
 func TestGet_ReadsThroughResolveSecret(t *testing.T) {
-	fake := &fakeSettings{resolveValue: `{"X-FINCRA_SECRET_KEY":"sk"}`, getValue: "must not be used"}
+	fake := &fakeSettings{resolveValue: `{"X-DODO_SECRET_KEY":"sk"}`, getValue: "must not be used"}
 	cli := settingsclient.ResolvingSecrets(fake)
 
 	resp, err := cli.Get(t.Context(), &settingsv1.GetRequest{Key: key()})
 	require.NoError(t, err)
-	require.JSONEq(t, `{"X-FINCRA_SECRET_KEY":"sk"}`, resp.GetData().GetValue())
+	require.JSONEq(t, `{"X-DODO_SECRET_KEY":"sk"}`, resp.GetData().GetValue())
 	require.Zero(t, fake.getCalls, "Get is not called when ResolveSecret answers")
 	require.Len(t, fake.resolveKeys, 1)
 	require.Equal(t, "tenant:t1", fake.resolveKeys[0].GetName(), "the key is passed through unchanged")

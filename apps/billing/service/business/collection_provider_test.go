@@ -112,7 +112,7 @@ func (ts *CollectionProviderSuite) TestStartSubscription_ProviderPlan_OpensProvi
 		assert.Equal(t, sub.GetID(), sess.Metadata["subscriptionId"])
 		assert.Equal(t, models.CollectionModeProvider, sess.Metadata[models.SubDataCollectionMode])
 		keys, _ := sess.Methods["keys"].([]any)
-		assert.Equal(t, []any{"dodo"}, keys, "only the provider's rail is offered")
+		assert.Equal(t, []any{"card"}, keys, "only the provider's rail is offered")
 
 		// Opening it again before paying reuses the pending subscription.
 		again, err := coll.StartSubscription(ctx, business.StartSubscriptionInput{

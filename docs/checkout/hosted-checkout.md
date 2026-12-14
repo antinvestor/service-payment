@@ -180,7 +180,7 @@ for provider field libraries that style the elements they inject, and
 | Provider | Hosts |
 |---|---|
 | Paysafe (Paysafe.js) | script, connect, frame, img: `https://hosted.paysafe.com`; connect: `https://api.paysafe.com`, `https://api.test.paysafe.com`; frame: `https://*.paysafe.com` |
-| Redirect providers (Fincra hosted checkout, ...) | none: the payer navigates to the provider page |
+| Redirect providers (Dodo hosted checkout, ...) | none: the payer navigates to the provider page |
 | Phone prompts (M-Pesa, MTN, Airtel, pawaPay) | none |
 
 ## Tests

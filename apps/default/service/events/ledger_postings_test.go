@@ -48,8 +48,8 @@ func TestFeeOf_ReadsTheGenericFeeExtras(t *testing.T) {
 		currency string
 	}{
 		{"prompt fee as string", status("prompt", commonv1.STATUS_SUCCESSFUL, data.JSONMap{
-			collection.ExtraFeeAmount: "12.5", collection.ExtraFeeCurrency: "kes", collection.ExtraProvider: "fincra",
-		}), "", true, "collection", "fincra", "12.5", "KES"},
+			collection.ExtraFeeAmount: "12.5", collection.ExtraFeeCurrency: "kes", collection.ExtraProvider: "dodo",
+		}), "", true, "collection", "dodo", "12.5", "KES"},
 		{"payout fee as number, route fallback", status("payment", commonv1.STATUS_SUCCESSFUL, data.JSONMap{
 			collection.ExtraFeeAmount: 3.0, collection.ExtraFeeCurrency: "KES",
 		}), "pawapay", true, "payout", "pawapay", "3", "KES"},
@@ -99,11 +99,11 @@ func TestFeeOf_ReadsTheGenericFeeExtras(t *testing.T) {
 func TestSettlementOf_ReadsTheSettlementStatus(t *testing.T) {
 	t.Parallel()
 	st := status(collection.EntityTypeSettlement, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
-		collection.ExtraProvider: "fincra", collection.ExtraSettlementAmount: "600",
+		collection.ExtraProvider: "dodo", collection.ExtraSettlementAmount: "600",
 		collection.ExtraSettlementCurrency: "kes", collection.ExtraSettlementFee: "10",
 		collection.ExtraSettledAt: "2026-11-30T08:00:00Z", collection.ExtraSettlementReference: "BANK-1",
 	})
-	st.EntityID = "fincra:wd-1"
+	st.EntityID = "dodo:wd-1"
 	s, ok := events.SettlementOf(st)
 	require.True(t, ok)
 	require.NoError(t, s.Validate())

@@ -696,7 +696,7 @@ func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 
 // keepMobileMoneyInstrument records the payer's phone on the subscription
 // when its invoice was paid by mobile money on a route that pushes a saved
-// number off-session (Fincra), so renewals can push the PIN request to that
+// number off-session (a push rail), so renewals can push the PIN request to that
 // phone (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS). What is kept is the phone
 // contact id on the payer's profile, the route and the currency paid in;
 // the payment service reads the number from the profile when it charges.

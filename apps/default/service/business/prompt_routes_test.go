@@ -39,8 +39,8 @@ func TestInitiatePrompt_RefusesRouteWithoutQueue(t *testing.T) {
 		promptRepo:      &promptsByID{byID: map[string]*models.Prompt{}},
 		obs:             metrics.NewMetrics(),
 	}
-	pb.WithPromptRoutes([]string{"Fincra", " mpesa ", ""})
-	assert.ElementsMatch(t, []string{"fincra", "mpesa"}, pb.PromptRoutes())
+	pb.WithPromptRoutes([]string{"Dodo", " mpesa ", ""})
+	assert.ElementsMatch(t, []string{"dodo", "mpesa"}, pb.PromptRoutes())
 
 	_, err := pb.InitiatePrompt(context.Background(), &paymentv1.InitiatePromptRequest{
 		Route:  "airtel",

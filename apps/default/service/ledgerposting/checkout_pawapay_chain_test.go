@@ -45,15 +45,16 @@ import (
 )
 
 // pawapayFirstMethods is the CHECKOUT_METHODS of a deployment with
-// CHECKOUT_ROUTES=pawapay,fincra: mobile money in KES, GHS and UGX through
-// pawaPay, card in USD, NGN and ZAR through Fincra's hosted page.
-// pawaPay's entry follows the worker's live capability (capability_url).
+// CHECKOUT_ROUTES=pawapay,jenga,paysafe: mobile money in KES, GHS and UGX
+// through pawaPay, a second Kenyan mobile money rail, and card in USD, NGN
+// and ZAR through Paysafe's hosted page. pawaPay's entry follows the
+// worker's live capability (capability_url).
 const pawapayFirstMethods = `[` +
 	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
 	`"capability_url":"%s"},` +
-	`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",` +
-	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
-	`{"key":"card","name":"Card","route":"fincra","method_type":"card",` +
+	`{"key":"mobile_money_jenga","name":"Other mobile money","route":"jenga","method_type":"mobile_money",` +
+	`"currencies":["KES","GHS","UGX"],"prefixes":["254"],"countries":["KE"],"redirect":true},` +
+	`{"key":"card","name":"Card","route":"paysafe","method_type":"card",` +
 	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
 
 // pawapayCallbackBase is the public URL pawaPay calls (registered on its
@@ -107,7 +108,7 @@ func (s *postingSuite) startPawapayChainWith(payerPhone string, conf *pawapayCli
 	// The worker's HTTP server (callbacks; /capability in-cluster).
 	workerSrv := httptest.NewServer(webhook)
 	s.T().Cleanup(workerSrv.Close)
-	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,fincra",
+	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,jenga,paysafe",
 		fmt.Sprintf(pawapayFirstMethods, workerSrv.URL+collection.CapabilityPath))
 	s.Require().NoError(err)
 	registry.RefreshCapabilities(s.T().Context(), checkoutBusiness.HTTPCapabilityFetcher(workerSrv.Client()))
@@ -356,7 +357,7 @@ func (s *postingSuite) TestPawapayRenewal_PushesPINToSavedNumber() {
 
 // TestPawapayCheckout_FollowsTheAccountsActiveCountries: with an account
 // that has Ghana but not Kenya (pawaPay's sandbox for Stawi), a Kenyan payer
-// is offered Fincra's mobile money and never pawaPay, while a Ghanaian
+// is offered the other mobile money rail and never pawaPay, while a Ghanaian
 // payer gets pawaPay first.
 func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
 	noKenya := pawapaytest.DefaultConfiguration()
@@ -365,7 +366,7 @@ func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
 	kenyan := s.startPawapayChainWith(chainPhone, noKenya)
 	sess := s.openSession(kenyan, "1300", "KES", []string{"mobile_money"})
 	res := kenyan.checkout.Registry().Resolve(kenyan.checkout.MethodFilterFor(s.T().Context(), sess, ""))
-	s.Equal("mobile_money_fincra", res.Selected.Key)
+	s.Equal("mobile_money_jenga", res.Selected.Key)
 	for _, m := range res.Available {
 		s.NotEqual("pawapay", m.Route, "pawaPay is not offered where the account is not active")
 	}

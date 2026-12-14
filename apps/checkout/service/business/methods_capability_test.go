@@ -44,13 +44,13 @@ func sandboxCapability() *collection.Capability {
 const capabilityMethods = `[` +
 	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
 	`"capability_url":"http://pawapay/capability"},` +
-	`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",` +
+	`{"key":"mobile_money_dodo","name":"Other mobile money","route":"dodo","method_type":"mobile_money",` +
 	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
-	`{"key":"card","name":"Card","route":"fincra","method_type":"card","currencies":["USD","NGN","ZAR"],"redirect":true}]`
+	`{"key":"card","name":"Card","route":"dodo","method_type":"card","currencies":["USD","NGN","ZAR"],"redirect":true}]`
 
 func capabilityRegistry(t *testing.T, capability *collection.Capability) *business.MethodRegistry {
 	t.Helper()
-	reg, err := business.BuildMethodRegistry("fincra", capabilityMethods)
+	reg, err := business.BuildMethodRegistry("dodo", capabilityMethods)
 	require.NoError(t, err)
 	if capability != nil {
 		reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -73,27 +73,27 @@ func TestResolve_CapabilityDecidesWhereTheRailIsFirst(t *testing.T) {
 		wantOffered  []string
 	}{
 		{name: "Ghanaian number in GHS", currency: "GHS", phone: "233241234567", session: []string{"mobile_money"},
-			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_fincra"}},
+			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_dodo"}},
 		{name: "Ugandan number in UGX", currency: "UGX", phone: "256771234567", session: []string{"mobile_money"},
-			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_fincra"}},
+			wantSelected: "mobile_money", wantOffered: []string{"mobile_money", "mobile_money_dodo"}},
 		{name: "Kenyan number: not active on the account, the alternative", currency: "KES", phone: "254712345678",
-			session: []string{"mobile_money"}, wantSelected: "mobile_money_fincra",
-			wantOffered: []string{"mobile_money_fincra"}},
+			session: []string{"mobile_money"}, wantSelected: "mobile_money_dodo",
+			wantOffered: []string{"mobile_money_dodo"}},
 		{name: "Nigerian number in NGN gets mobile money besides card", currency: "NGN", phone: "2348031234567",
 			session: []string{"card", "mobile_money"}, wantSelected: "mobile_money",
 			wantOffered: []string{"mobile_money", "card"}},
 		{name: "Ghanaian number in a currency pawaPay collects only elsewhere", currency: "UGX", phone: "233241234567",
-			session: []string{"mobile_money"}, wantSelected: "mobile_money_fincra",
-			wantOffered: []string{"mobile_money_fincra"}},
+			session: []string{"mobile_money"}, wantSelected: "mobile_money_dodo",
+			wantOffered: []string{"mobile_money_dodo"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reg := capabilityRegistry(t, sandboxCapability())
-			res := reg.Resolve(business.MethodFilter{Currency: tt.currency, Phone: tt.phone, SessionRestriction: tt.session})
+			res := reg.Resolve(business.MethodFilter{HasProductID: true, Currency: tt.currency, Phone: tt.phone, SessionRestriction: tt.session})
 			assert.Equal(t, tt.wantSelected, res.Selected.Key)
 			assert.Equal(t, tt.wantOffered, methodKeys(res.Available))
 
-			_, err := reg.MethodForPay(business.MethodFilter{
+			_, err := reg.MethodForPay(business.MethodFilter{HasProductID: true,
 				Currency: tt.currency, Phone: tt.phone, SessionRestriction: tt.session,
 			}, "mobile_money")
 			if containsKey(tt.wantOffered, "mobile_money") {
@@ -118,13 +118,13 @@ func containsKey(keys []string, key string) bool {
 // answer, or when the account collects nowhere, the capability method is
 // not offered at all (never everywhere); a failed refresh keeps the last.
 func TestResolve_CapabilityUnknownOrEmptyOffersNothingFromIt(t *testing.T) {
-	filter := business.MethodFilter{Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
+	filter := business.MethodFilter{HasProductID: true, Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
 
 	unknown := capabilityRegistry(t, nil)
-	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(unknown.Resolve(filter).Available))
+	assert.Equal(t, []string{"mobile_money_dodo"}, methodKeys(unknown.Resolve(filter).Available))
 
 	empty := capabilityRegistry(t, &collection.Capability{Route: "pawapay"})
-	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(empty.Resolve(filter).Available))
+	assert.Equal(t, []string{"mobile_money_dodo"}, methodKeys(empty.Resolve(filter).Available))
 
 	kept := capabilityRegistry(t, sandboxCapability())
 	kept.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -136,16 +136,16 @@ func TestResolve_CapabilityUnknownOrEmptyOffersNothingFromIt(t *testing.T) {
 // TestResolve_ConfiguredCurrenciesNarrowTheCapability: a deployment may
 // keep a capability method to the currencies its products price in.
 func TestResolve_ConfiguredCurrenciesNarrowTheCapability(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra", `[{"key":"mobile_money","route":"pawapay",`+
+	reg, err := business.BuildMethodRegistry("dodo", `[{"key":"mobile_money","route":"pawapay",`+
 		`"method_type":"mobile_money","capability_url":"http://pawapay/capability","currencies":["GHS","UGX"]}]`)
 	require.NoError(t, err)
 	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
 		return sandboxCapability(), nil
 	})
 
-	ng := reg.Resolve(business.MethodFilter{Currency: "NGN", Phone: "2348031234567"})
+	ng := reg.Resolve(business.MethodFilter{HasProductID: true, Currency: "NGN", Phone: "2348031234567"})
 	assert.NotContains(t, methodKeys(ng.Available), "mobile_money")
-	gh := reg.Resolve(business.MethodFilter{Currency: "GHS", Phone: "233241234567"})
+	gh := reg.Resolve(business.MethodFilter{HasProductID: true, Currency: "GHS", Phone: "233241234567"})
 	assert.Equal(t, "mobile_money", gh.Selected.Key)
 }
 
@@ -183,9 +183,9 @@ func TestResolve_TravelerFallbackKeepsCurrencyPairing(t *testing.T) {
 		return sandboxCapability(), nil
 	})
 
-	assert.Empty(t, reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "233241234567"}).Available)
+	assert.Empty(t, reg.Resolve(business.MethodFilter{HasProductID: true, Currency: "UGX", Phone: "233241234567"}).Available)
 	assert.Equal(t, "mobile_money",
-		reg.Resolve(business.MethodFilter{Currency: "UGX", Phone: "256771234567"}).Selected.Key)
+		reg.Resolve(business.MethodFilter{HasProductID: true, Currency: "UGX", Phone: "256771234567"}).Selected.Key)
 }
 
 // TestResolve_StaleCapabilityFailsClosed: once the integration has not
@@ -193,12 +193,12 @@ func TestResolve_TravelerFallbackKeepsCurrencyPairing(t *testing.T) {
 // have closed meanwhile) until it answers again.
 func TestResolve_StaleCapabilityFailsClosed(t *testing.T) {
 	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-	reg, err := business.BuildMethodRegistry("fincra", capabilityMethods)
+	reg, err := business.BuildMethodRegistry("dodo", capabilityMethods)
 	require.NoError(t, err)
 	reg.SetClock(func() time.Time { return now })
 	answer := func(context.Context, string) (*collection.Capability, error) { return sandboxCapability(), nil }
 	down := func(context.Context, string) (*collection.Capability, error) { return nil, errors.New("worker down") }
-	filter := business.MethodFilter{Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
+	filter := business.MethodFilter{HasProductID: true, Currency: "GHS", Phone: "233241234567", SessionRestriction: []string{"mobile_money"}}
 
 	reg.RefreshCapabilities(t.Context(), answer)
 	assert.Equal(t, "mobile_money", reg.Resolve(filter).Selected.Key)
@@ -209,7 +209,7 @@ func TestResolve_StaleCapabilityFailsClosed(t *testing.T) {
 
 	now = now.Add(20 * time.Minute)
 	reg.RefreshCapabilities(t.Context(), down)
-	assert.Equal(t, []string{"mobile_money_fincra"}, methodKeys(reg.Resolve(filter).Available),
+	assert.Equal(t, []string{"mobile_money_dodo"}, methodKeys(reg.Resolve(filter).Available),
 		"older than an hour: pawaPay is not offered")
 	_, err = reg.MethodForPay(filter, "mobile_money")
 	require.Error(t, err)
@@ -222,13 +222,13 @@ func TestResolve_StaleCapabilityFailsClosed(t *testing.T) {
 // countries and prefixes on a capability method never stand in for a live
 // answer.
 func TestResolve_CapabilityNeverAnsweredIgnoresStaticLocalities(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra", `[{"key":"mobile_money","route":"pawapay",`+
+	reg, err := business.BuildMethodRegistry("dodo", `[{"key":"mobile_money","route":"pawapay",`+
 		`"method_type":"mobile_money","capability_url":"http://pawapay/capability",`+
 		`"countries":["GH"],"prefixes":["233"],"currencies":["GHS"]},`+
-		`{"key":"card","route":"fincra","method_type":"card","redirect":true}]`)
+		`{"key":"card","route":"dodo","method_type":"card","redirect":true}]`)
 	require.NoError(t, err)
 
-	res := reg.Resolve(business.MethodFilter{Currency: "GHS", Phone: "233241234567"})
+	res := reg.Resolve(business.MethodFilter{HasProductID: true, Currency: "GHS", Phone: "233241234567"})
 	assert.Equal(t, []string{"card"}, methodKeys(res.Available))
 }
 
@@ -247,10 +247,10 @@ const (
 		`"capability_url":"http://pawapay/capability"}]`
 	pawapayAndCardMethods = `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
 		`"capability_url":"http://pawapay/capability"},` +
-		`{"key":"card","route":"fincra","method_type":"card","currencies":["USD","KES"],"redirect":true}]`
+		`{"key":"card","route":"dodo","method_type":"card","currencies":["USD","KES"],"redirect":true}]`
 	pawapayAndStaticMpesaMethods = `[{"key":"mobile_money","route":"pawapay","method_type":"mobile_money",` +
 		`"capability_url":"http://pawapay/capability"},` +
-		`{"key":"mpesa","route":"fincra","method_type":"mobile_money","currencies":["KES"],` +
+		`{"key":"mpesa","route":"dodo","method_type":"mobile_money","currencies":["KES"],` +
 		`"countries":["KE"],"prefixes":["254"],"redirect":true}]`
 )
 
@@ -329,7 +329,7 @@ func TestResolve_CapabilityPairsPayerCountryWithSessionCurrency(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reg := usdRegistry(t, tt.methods, tt.capability)
-			filter := business.MethodFilter{Currency: tt.currency, Phone: tt.phone, Phones: tt.phones, Country: tt.country}
+			filter := business.MethodFilter{HasProductID: true, Currency: tt.currency, Phone: tt.phone, Phones: tt.phones, Country: tt.country}
 
 			res := reg.Resolve(filter)
 
@@ -378,7 +378,7 @@ func TestResolve_PayerNumbersWidenARestrictionOnlyWithACollectibleRail(t *testin
 		t.Run(tt.name, func(t *testing.T) {
 			reg := usdRegistry(t, pawapayAndCardMethods, usdCapability())
 
-			res := reg.Resolve(business.MethodFilter{
+			res := reg.Resolve(business.MethodFilter{HasProductID: true,
 				Currency: "USD", Phones: tt.phones, SessionRestriction: []string{"card"}, PartitionAllowlist: tt.partition,
 			})
 

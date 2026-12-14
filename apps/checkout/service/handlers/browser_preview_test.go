@@ -55,7 +55,7 @@ func TestBrowserPreview(t *testing.T) {
 	payments := &scriptedPayments{flows: map[string]*scriptedFlow{}}
 	cfg := testConfig()
 	cfg.MethodsJSON = `[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-		`{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true},` +
+		`{"key":"card","name":"Visa / Mastercard","route":"dodo","redirect":true},` +
 		`{"key":"pawapay","name":"Mobile Money","route":"pawapay","prefixes":["256"],"currencies":["UGX"]}]`
 	cfg.AttemptCooldownSeconds = 0
 	reg, err := business.ParseMethodRegistry(cfg.MethodsJSON)

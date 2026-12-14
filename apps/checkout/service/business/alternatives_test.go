@@ -26,7 +26,7 @@ import (
 
 func TestPaymentPaths(t *testing.T) {
 	momo := business.Method{Key: "mobile_money", Route: "pawapay", MethodType: "mobile_money"}
-	card := business.Method{Key: "card", Route: "fincra", MethodType: "card", Redirect: true}
+	card := business.Method{Key: "card", Route: "dodo", MethodType: "card", Redirect: true}
 	usd := map[string]any{"method_type": "card", "label": "Card in USD", "url": "https://p.example/usd"}
 	momoAlt := map[string]any{"method_type": "mobile_money", "label": "M-PESA", "url": "https://p.example/kes"}
 	bad := map[string]any{"method_type": "card", "url": "javascript:alert(1)"}

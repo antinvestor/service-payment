@@ -32,10 +32,10 @@ import (
 // card rail takes USD.
 func usdPawapayRegistry(t *testing.T) *business.MethodRegistry {
 	t.Helper()
-	reg, err := business.BuildMethodRegistry("fincra", `[`+
+	reg, err := business.BuildMethodRegistry("dodo", `[`+
 		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
 		`"capability_url":"http://service-payment-pawapay/capability"},`+
-		`{"key":"card","name":"Card","route":"fincra","method_type":"card","currencies":["USD"],"redirect":true}]`)
+		`{"key":"card","name":"Card","route":"dodo","method_type":"card","currencies":["USD"],"redirect":true}]`)
 	require.NoError(t, err)
 	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
 		return &collection.Capability{Route: "pawapay", MethodType: "mobile_money", Localities: []collection.Locality{

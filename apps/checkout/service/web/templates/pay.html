@@ -66,6 +66,7 @@
           {{- else if not .Contacts}}
           <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{t .Lang "no_profile_contacts"}}</span></div></div>
           {{- end}}
+          {{- if .ShowContactPicker}}
           <fieldset class="contact-list" id="contact-list">
             <legend class="field-label">{{t .Lang "select_contact"}}</legend>
             {{- range $i, $c := .Contacts}}
@@ -87,6 +88,9 @@
             <input id="one-off-phone" name="one_off_phone" type="tel" inputmode="tel" autocomplete="tel" aria-describedby="one-off-hint">
             <p class="field-hint" id="one-off-hint">{{t .Lang "one_off_hint"}}</p>
           </div>
+          {{- else if .SelectedContactID}}
+          <input type="hidden" name="contact_id" value="{{.SelectedContactID}}">
+          {{- end}}
         </div>
         {{- else}}
         {{- if or .PayerName .MaskedPhone .MaskedEmail}}
@@ -113,6 +117,9 @@
         {{- if .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
 
         {{- if .Methods}}
+        {{- if .SingleMethod}}
+        <input type="hidden" name="method" value="{{.SingleMethodKey}}">
+        {{- else}}
         <fieldset class="methods" id="method-chips"{{if .AllMethodsFailed}} data-no-preselect="1"{{end}}>
           <legend class="field-label">{{t .Lang "choose_method"}}</legend>
           <div class="method-list">
@@ -130,11 +137,12 @@
           </div>
         </fieldset>
         {{- end}}
+        {{- end}}
 
-        {{- if not .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
+        {{- if and (not .AllMethodsFailed) (not .SingleMethod)}}{{template "payment_paths" .}}{{end}}
 
         {{- if not .RequireProfileContacts}}
-        {{- if not .PayerName}}
+        {{- if and .ShowPhoneField (not .PayerName)}}
         <div class="field phone-field" id="phone-field">
           <label for="phone">{{t .Lang "phone_label"}}</label>
           <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" aria-describedby="phone-hint">
@@ -143,7 +151,7 @@
         {{- end}}
         {{- end}}
 
-        {{- if .HasSavedCard}}
+        {{- if .ShowSavedCard}}
         <label class="check saved-card">
           <input type="checkbox" name="use_saved_card" value="1" id="use-saved" checked>
           <span>{{t .Lang "use_saved_card"}}</span>

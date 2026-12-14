@@ -163,6 +163,9 @@ type CreateSessionInput struct {
 	AmountMax string
 	// Progress is the payment plan shown above the amount (layaway).
 	Progress *InstalmentProgress
+	// Layaway activates the plan presentation for this session. Off by
+	// default: a bounded amount or progress alone does not turn it on.
+	Layaway bool
 }
 
 // CreateLinkInput carries all fields needed to create a CheckoutLink.
@@ -377,6 +380,14 @@ func (b *CheckoutBusiness) CreateSession(
 		}
 		session.Metadata = m
 	}
+	// Layaway is explicit: progress or amount bounds alone never turn on the
+	// plan presentation.
+	if in.Layaway {
+		if session.Metadata == nil {
+			session.Metadata = make(data.JSONMap)
+		}
+		session.Metadata[metaLayaway] = true
+	}
 
 	// Methods restriction
 	if len(in.Methods) > 0 {
@@ -538,7 +549,7 @@ func (b *CheckoutBusiness) MethodFilterFor(
 
 // applyPayer enriches a session with prefill data from the payer + optional profile.
 //
-// Prefill is the source of truth for checkout UI and provider prompts (Fincra, etc.):
+// Prefill is the source of truth for checkout UI and provider prompts (Dodo, etc.):
 // display name, email, MSISDN contacts, last-used method, and country — so the payer
 // does not re-type identity they already have on their profile.
 //
@@ -1329,7 +1340,7 @@ func (b *CheckoutBusiness) resolveMethod(
 // sendPrompt builds the prompt request, calls the payment service, and returns the promptID.
 //
 // Prefill identity (email, name) and return URLs are forwarded in Extra so provider
-// integrations (Fincra) can build the customer object without re-prompting.
+// integrations (Dodo) can build the customer object without re-prompting.
 // Encrypted card fields are portable keys so the payment route can switch PSPs.
 //
 //nolint:gocognit,funlen // Builds prompt extras from prefill, metadata, card, and success URL.
@@ -2124,7 +2135,7 @@ func ensureMetadata(meta data.JSONMap) data.JSONMap {
 
 // paidAmountMismatch compares the amount/currency a SUCCESSFUL prompt status
 // reports with the session. Providers record them under different keys:
-// M-Pesa "Amount" (callback) and "requested_amount", Fincra and MTN
+// M-Pesa "Amount" (callback) and "requested_amount", Dodo and MTN
 // "amount"/"currency" (confirmed by their APIs), Airtel "requested_amount"/
 // "requested_currency". Returns "" when they match or nothing is reported.
 func paidAmountMismatch(session *models.CheckoutSession, extras *structpb.Struct) string {

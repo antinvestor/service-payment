@@ -227,6 +227,19 @@ func progressColumn(p *InstalmentProgress) data.JSONMap {
 	return m
 }
 
+// metaLayaway marks a session the caller explicitly opened as a layaway
+// (plan) session. Progress or amount bounds alone do not activate the plan UI.
+const metaLayaway = "_layaway"
+
+// SessionLayaway reports whether the session explicitly activated layaway.
+func SessionLayaway(session *models.CheckoutSession) bool {
+	if session == nil || session.Metadata == nil {
+		return false
+	}
+	on, _ := session.Metadata[metaLayaway].(bool)
+	return on
+}
+
 // SessionProgress reads a session's plan progress; nil when it has none.
 func SessionProgress(session *models.CheckoutSession) *InstalmentProgress {
 	if session == nil || len(session.Progress) == 0 {

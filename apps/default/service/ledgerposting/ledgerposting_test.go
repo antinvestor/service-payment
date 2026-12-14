@@ -536,7 +536,7 @@ func (s *postingSuite) TestReceive_PostsTheDepositToTheLedger() {
 	}, 30*time.Second, 100*time.Millisecond, "the payment itself is saved with its cost")
 }
 
-// Money a prompt collects (the checkout / Fincra path, which never calls
+// Money a prompt collects (the checkout / Dodo path, which never calls
 // Receive) is posted to the ledger cleared once the prompt succeeds.
 func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 	l := s.startLedger()
@@ -547,7 +547,7 @@ func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 	account.GenID(owner)
 	s.Require().NoError(env.accounts.Create(owner, account))
 	amount := decimalx.New(4999, -2)
-	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "fincra",
+	prompt := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "dodo",
 		AccountID: account.ID, Extra: data.JSONMap{"currency": "KES", "reference_id": "CHK-1"}}
 	prompt.GenID(owner)
 	prompt.ID = prompt.GetID()
@@ -557,7 +557,7 @@ func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 	st := &pmodels.Status{
 		EntityID: prompt.ID, EntityType: "prompt",
 		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
-		Extra: data.JSONMap{"provider": "fincra"},
+		Extra: data.JSONMap{"provider": "dodo"},
 	}
 	st.GenID(caller)
 	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))

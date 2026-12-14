@@ -36,7 +36,7 @@ type RenewalConfig struct {
 	// means no silent renewals (the payer pays on the hosted page).
 	DefaultRoute string
 	// MobileMoneyPrompts renews a subscription last paid by mobile money
-	// on a route that pushes a saved number (Fincra) with a PIN request to
+	// on a route that pushes a saved number (pawaPay) with a PIN request to
 	// that phone, when the invoice is in the number's currency. Off: those
 	// renewals go to the pay link like any other.
 	MobileMoneyPrompts bool

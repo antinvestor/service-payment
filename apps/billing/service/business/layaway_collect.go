@@ -86,6 +86,7 @@ func (b *collectionBusiness) collectPlanPayment(
 			Source:       CollectionSourceInvoice,
 			Methods:      in.Methods,
 			Alternatives: in.Alternatives,
+			Layaway:      true,
 		})
 		if err != nil {
 			return nil, err

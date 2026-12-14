@@ -45,9 +45,7 @@ type Method struct {
 	Currencies []string `json:"currencies"`
 	Countries  []string `json:"countries"`
 	// Redirect marks a provider-hosted page that collects the instrument
-	// itself (Fincra with FINCRA_COLLECTION_MODE=checkout; in direct mode
-	// the Fincra worker still sends a payer without a phone to its hosted
-	// page). Only such methods are offered to payers known by email alone.
+	// itself. Only such methods are offered to payers known by email alone.
 	Redirect bool `json:"redirect"`
 	Embed    bool `json:"embed"` // card form on pay.stawi.org
 	// WholeAmounts marks rails that can only charge whole currency units.
@@ -56,8 +54,8 @@ type Method struct {
 	// MethodType is the portable instrument class (card, mobile_money, …).
 	// Empty means "derive from the provider descriptor or the key".
 	MethodType string `json:"method_type,omitempty"`
-	// RequiresProductID marks providers that charge a catalog product
-	// (Dodo) so a session must carry product_id metadata to offer them.
+	// RequiresProductID marks providers that charge a catalog product, so a
+	// session must carry product_id metadata to offer them.
 	RequiresProductID bool `json:"requires_product_id,omitempty"`
 	// Subscriptions marks providers that manage recurring billing themselves.
 	Subscriptions bool `json:"subscriptions,omitempty"`
@@ -306,7 +304,7 @@ func BuildMethodRegistry(routesCSV, methodsJSON string) (*MethodRegistry, error)
 			}
 			if p, ok := collection.ProviderByRoute(o.Route); ok {
 				// Inherit what the override leaves unset. The descriptor's
-				// name labels its own instrument class ("Card" for fincra),
+				// name labels its own instrument class ("Card" for a card route),
 				// so a method of another class on that route does not take it.
 				if o.MethodType == "" {
 					o.MethodType = p.MethodType

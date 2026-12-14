@@ -609,6 +609,7 @@
   var cardFields = $('card-fields');
   var phoneField = $('phone-field');
   var useSaved = $('use-saved');
+  var savedRow = doc.querySelector('.saved-card');
 
   function selectedContactKind() {
     for (var i = 0; i < contactRadios.length; i++) {
@@ -658,6 +659,11 @@
     var embed = chip && chip.getAttribute('data-embed') === '1';
     Array.prototype.forEach.call(chips, function (c) { c.classList.toggle('chip-selected', c === chip); });
     if (cardFields) show(cardFields, !!embed && !(useSaved && useSaved.checked) && !!(form && form.getAttribute('data-crypto')));
+    if (savedRow && chip) {
+      show(savedRow, isCardChip(chip));
+      // Never submit a stored-card token with a mobile money prompt.
+      if (useSaved && !isCardChip(chip)) useSaved.checked = false;
+    }
     if (phoneField && chip) show(phoneField, !isCardChip(chip));
     var phone = $('phone');
     if (phone) phone.required = !!chip && !isCardChip(chip);

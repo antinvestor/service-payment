@@ -371,6 +371,7 @@ func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.Check
 // session currency is the amount's, else the bounds'; every bound and
 // progress amount must be in it.
 func applyPlan(in *business.CreateSessionInput, msg *checkoutv1.CreateCheckoutSessionRequest) error {
+	in.Layaway = msg.GetLayaway()
 	if in.Currency == "" {
 		for _, m := range []*commonv1.Money{msg.GetAmountMin(), msg.GetAmountMax()} {
 			if m != nil {

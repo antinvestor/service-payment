@@ -111,7 +111,7 @@ type BillingConfig struct {
 	// renewal asks the payer to pay on the hosted payment page.
 	RenewalDefaultRoute string `env:"BILLING_RENEWAL_DEFAULT_ROUTE"`
 	// RenewalMobileMoneyPrompts renews a subscription last paid by mobile
-	// money through Fincra by pushing a PIN request to the payer's phone
+	// money through a push rail by sending a PIN request to the payer's phone
 	// (a direct charge on the saved number, in the number's currency only).
 	// Declined, failed or not approved within the charge wait, the renewal
 	// falls back to subscription.payment_failed and the pay link. Off (the

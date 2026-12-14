@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
-	fincraClient "github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/stretchr/testify/assert"
@@ -273,7 +273,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewal_PushInFlightHoldsThePayLin
 		_, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: invoiceID})
 		require.ErrorIs(t, err, apperrors.ErrInvoicePaymentInFlight, "no pay link while the push may be approved")
 
-		e.rail.payerAnswers(t, e.lastPrompt(t), fincraClient.StatusSuccessful)
+		e.rail.payerAnswers(t, e.lastPrompt(t), commonv1.STATUS_SUCCESSFUL)
 		res, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: invoiceID})
 		require.NoError(t, err)
 		assert.True(t, res.AlreadyComplete, "the approved push paid the invoice")
@@ -297,7 +297,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestRenewal_DeclinedPushOpensThePayLin
 		e := ts.newMomoEnv(t, dep, momoOptions{prompts: true})
 		coll := e.momoCollection()
 
-		res := e.runWhilePayerAnswers(t, fincraClient.StatusFailed)
+		res := e.runWhilePayerAnswers(t, commonv1.STATUS_FAILED)
 		require.Equal(t, "failed", res.Action)
 		link, err := coll.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: e.renewalInvoice(t).GetID()})
 		require.NoError(t, err)
@@ -362,7 +362,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestSuspended_ApprovedPushReactivates(
 		assert.Equal(t, models.SubscriptionStateSuspended, e.current(t).State)
 		e.events.waitFor(t, models.SubscriptionEventPastDue, 1)
 
-		e.rail.payerAnswers(t, e.lastPrompt(t), fincraClient.StatusSuccessful)
+		e.rail.payerAnswers(t, e.lastPrompt(t), commonv1.STATUS_SUCCESSFUL)
 		e.retryDue(t)
 		renewed := e.run(t)
 		assert.Equal(t, "renewed", renewed.Action)

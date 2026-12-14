@@ -112,7 +112,7 @@ func (e methodsEnv) save(t *testing.T, pm *business.PartitionMethods, partition 
 func (s *PartitionMethodsSuite) TestResolutionPrecedence() {
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := s.env(t, dep)
-		allKeys := []string{"mobile_money", "mobile_money_fincra", "card"}
+		allKeys := []string{"mobile_money", "mobile_money_dodo", "card"}
 
 		tests := []struct {
 			name          string
@@ -133,9 +133,9 @@ func (s *PartitionMethodsSuite) TestResolutionPrecedence() {
 			},
 			{
 				name:          "env entry for the partition",
-				env:           business.PartitionAllowlists{"PART": {"mobile_money_fincra", "card"}, "*": {"none"}},
-				wantAllowlist: []string{"mobile_money_fincra", "card"},
-				wantEnabled:   []string{"mobile_money_fincra", "card"},
+				env:           business.PartitionAllowlists{"PART": {"mobile_money_dodo", "card"}, "*": {"none"}},
+				wantAllowlist: []string{"mobile_money_dodo", "card"},
+				wantEnabled:   []string{"mobile_money_dodo", "card"},
 				wantSource:    business.MethodsSourceEnv,
 			},
 			{
@@ -194,7 +194,7 @@ func (s *PartitionMethodsSuite) TestUpdateValidation() {
 			{name: "blank keys only", keys: []string{" ", ""}, wantErr: "at least one payment method is required"},
 			{name: "unknown key", keys: []string{"card", "bitcoin"}, wantErr: "unknown payment method: bitcoin"},
 			{
-				name: "no card path", keys: []string{"mobile_money", "mobile_money_fincra"},
+				name: "no card path", keys: []string{"mobile_money", "mobile_money_dodo"},
 				wantErr: "a card method is required so every payer can pay",
 			},
 			{name: "card only", keys: []string{"card"}, want: []string{"card"}},
@@ -257,7 +257,7 @@ func (s *PartitionMethodsSuite) TestUpdateVersioning() {
 		assert.Greater(t, second.Version, first.Version)
 		assert.Equal(t, []string{"mobile_money", "card"}, second.Enabled)
 
-		_, err = update(first.Version, "mobile_money_fincra", "card")
+		_, err = update(first.Version, "mobile_money_dodo", "card")
 		require.ErrorIs(t, err, business.ErrPartitionMethodsVersion)
 
 		stored, err := e.repo.GetByPartition(e.ctx, partition)
@@ -276,7 +276,7 @@ func (s *PartitionMethodsSuite) TestConcurrentFirstSave() {
 		pm := e.methods(nil)
 		partition := util.IDString()
 
-		sets := [][]string{{"card"}, {"mobile_money", "card"}, {"mobile_money_fincra", "card"}, {"card", "mobile_money_fincra", "mobile_money"}}
+		sets := [][]string{{"card"}, {"mobile_money", "card"}, {"mobile_money_dodo", "card"}, {"card", "mobile_money_dodo", "mobile_money"}}
 		errs := make([]error, len(sets))
 		var wg sync.WaitGroup
 		start := make(chan struct{})
@@ -337,7 +337,8 @@ func (s *PartitionMethodsSuite) TestPayPageUsesSavedSet() {
 		partition := util.IDString()
 		biz := newBusiness(defaultConfig(), e.reg, newFakeSessionRepo(), newFakeLinkRepo(),
 			&fakePaymentClient{}, &fakeProfileClient{}).WithPartitionMethods(pm)
-		session := &models.CheckoutSession{Currency: "GHS", Amount: "150", ExpiresAt: time.Now().Add(time.Hour)}
+		session := &models.CheckoutSession{Currency: "GHS", Amount: "150", ExpiresAt: time.Now().Add(time.Hour),
+			Metadata: map[string]any{"product_id": "pdt_test"}}
 		session.PartitionID = partition
 
 		keys := func() []string {
@@ -350,8 +351,8 @@ func (s *PartitionMethodsSuite) TestPayPageUsesSavedSet() {
 		}
 		assert.Empty(t, keys(), "the env default still applies before a set is saved")
 
-		e.save(t, pm, partition, "mobile_money_fincra", "card")
-		assert.Equal(t, []string{"mobile_money_fincra", "card"}, keys())
+		e.save(t, pm, partition, "mobile_money_dodo", "card")
+		assert.Equal(t, []string{"mobile_money_dodo", "card"}, keys())
 	})
 }
 

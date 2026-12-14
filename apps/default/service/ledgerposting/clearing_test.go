@@ -29,7 +29,7 @@ func TestClearingCode_NamesTheProvidersAccount(t *testing.T) {
 		provider string
 		want     string
 	}{
-		{"fincra", "clr_fincra"},
+		{"dodo", "clr_dodo"},
 		{" PawaPay ", "clr_pawapay"},
 		{"jenga-api", "clr_jenga_api"},
 		{"yellowcard", "clr_yellowcard"},
@@ -50,7 +50,7 @@ func TestSettlementValidate_RefusesWhatCannotPost(t *testing.T) {
 	t.Parallel()
 	valid := func() *ledgerposting.Settlement {
 		return &ledgerposting.Settlement{
-			SettlementID: "fincra:wd-1", Provider: "fincra", Currency: "KES",
+			SettlementID: "dodo:wd-1", Provider: "dodo", Currency: "KES",
 			Amount: decimalx.NewFromInt64(100), Fee: decimalx.NewFromInt64(1),
 		}
 	}
@@ -59,7 +59,7 @@ func TestSettlementValidate_RefusesWhatCannotPost(t *testing.T) {
 		"no id":                 func(s *ledgerposting.Settlement) { s.SettlementID = "" },
 		"id without provider":   func(s *ledgerposting.Settlement) { s.SettlementID = "wd-1" },
 		"id of another":         func(s *ledgerposting.Settlement) { s.SettlementID = "pawapay:wd-1" },
-		"bare prefix":           func(s *ledgerposting.Settlement) { s.SettlementID = "fincra:" },
+		"bare prefix":           func(s *ledgerposting.Settlement) { s.SettlementID = "dodo:" },
 		"no provider":           func(s *ledgerposting.Settlement) { s.Provider = "" },
 		"no currency":           func(s *ledgerposting.Settlement) { s.Currency = "" },
 		"zero amount":           func(s *ledgerposting.Settlement) { s.Amount = decimalx.Zero() },

@@ -120,10 +120,10 @@ func (s *PartitionMethodsRPCSuite) TestOwnPartition() {
 				card = m
 			}
 		}
-		assert.Equal(t, []string{"card", "mobile_money", "mobile_money_fincra"}, keys)
+		assert.Equal(t, []string{"card", "mobile_money", "mobile_money_dodo"}, keys)
 		require.NotNil(t, card)
 		assert.Equal(t, "card", card.GetKind())
-		assert.Equal(t, "fincra", card.GetProvider())
+		assert.Equal(t, "dodo", card.GetProvider())
 		assert.Equal(t, "Card", card.GetLabel())
 		assert.Equal(t, []string{"USD", "NGN", "ZAR"}, card.GetCurrencies())
 

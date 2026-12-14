@@ -40,6 +40,8 @@ func (h *testHarness) addPlanSession(ref string, overdue bool) *models.CheckoutS
 		AmountOption: models.AmountOptionVariable,
 		Status:       models.SessionStatusPending,
 		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		// Layaway is an explicit session mode (business.SessionLayaway).
+		Metadata: map[string]any{"_layaway": true},
 	}
 	layawayPlan(s, overdue)
 	h.sessionRepo.sessions[ref] = s
@@ -202,6 +204,7 @@ func TestPayPage_UGXBounds_WholeNumbersOnly(t *testing.T) {
 		Ref: "sess-ugx", Name: "Shop", Currency: "UGX", Amount: "50000", AmountMin: "50000", AmountMax: "150000",
 		AmountOption: models.AmountOptionVariable, Status: models.SessionStatusPending,
 		ExpiresAt: fixedNow().Add(30 * time.Minute),
+		Metadata:  map[string]any{"_layaway": true},
 	}
 
 	_, body := h.get(t, "/c/sess-ugx")
@@ -253,4 +256,17 @@ func TestHandlePay_Bounds(t *testing.T) {
 			assert.Equal(t, tt.wantAmount, h.sessionRepo.sessions["sess-bounds"].Amount)
 		})
 	}
+}
+
+// A bounded session with progress but without the layaway parameter is a
+// plain variable checkout: no plan card and no instalment choices.
+func TestPayPage_PlanNeedsTheLayawayParameter(t *testing.T) {
+	h := newHarness(t)
+	s := h.addPlanSession("sess-plan-off", false)
+	delete(s.Metadata, "_layaway")
+
+	_, body := h.get(t, "/c/sess-plan-off")
+
+	assert.NotContains(t, body, `id="plan-title"`, "no plan card without the parameter")
+	assert.NotContains(t, body, `id="amount-choices"`, "no instalment choices without the parameter")
 }

@@ -64,9 +64,14 @@ type dodoClient struct {
 }
 
 // NewClient creates a Dodo client on a frame HTTP client with a fixed
-// outbound timeout (set once here, never per call).
+// outbound timeout (set once here, never per call). WithHTTPNoAuth keeps the
+// service's OAuth bearer off these requests: Dodo authenticates with its own
+// API key in Authorization, which the bearer would otherwise clobber.
 func NewClient(ctx context.Context) DodoClient {
-	return NewClientWithHTTP(frameclient.NewHTTPClient(ctx, frameclient.WithHTTPTimeout(httpClientTimeout)))
+	return NewClientWithHTTP(frameclient.NewHTTPClient(ctx,
+		frameclient.WithHTTPTimeout(httpClientTimeout),
+		frameclient.WithHTTPNoAuth(),
+	))
 }
 
 // NewClientWithHTTP wraps a caller-supplied HTTP client (tests).

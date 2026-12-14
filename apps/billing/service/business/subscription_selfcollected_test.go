@@ -234,8 +234,8 @@ func (ts *SelfCollectedSubscriptionSuite) newEnv(
 		SubBiz:         subBiz,
 	})
 
-	// Card (Fincra) takes USD on the hosted page; M-PESA stays KES-only.
-	ch := newCheckoutTestHarnessWithRoutes(t, "fincra,mpesa", "")
+	// Card (Dodo) takes USD on the hosted page; M-PESA stays KES-only.
+	ch := newCheckoutTestHarnessWithRoutes(t, "dodo,mpesa", "")
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
 	coll := business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, subBiz,

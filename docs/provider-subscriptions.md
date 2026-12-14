@@ -12,7 +12,7 @@ Product / Admin UI
         │                                 plan.data.providerProductId = pdt_…
         ▼
   billing: PENDING subscription (collectionMode=provider, paymentProvider, providerProductId)
-        │  CreateCheckoutSession(methods=[dodo], metadata: product_id, subscriptionId)
+        │  CreateCheckoutSession(methods=[card], metadata: product_id, subscriptionId)
         ▼
   hosted checkout  https://pay.…/c/{ref}   → InitiatePrompt(route=dodo, extras: product_id …)
         │                                   → dodo worker opens a Dodo checkout
@@ -94,6 +94,15 @@ serves both one-time products and subscription products; the product decides.
 Per-message overrides: headers `X-DODO_API_KEY`, `X-DODO_WEBHOOK_SECRET`,
 `X-DODO_ENVIRONMENT`, or a settings connection named in
 `X-API_CONNECTION_CREDENTIALS` (object/module `dodo`).
+
+Product reference: the prompt must carry a `product_id` extra (checkout
+forwards the session's `product_id`, `productId` or `dodoProductId` metadata;
+billing sets it from the plan). Dodo charges catalog products only.
+
+Customer autofill: the checkout session carries the profile's email and name, so
+Dodo's hosted page is prefilled. Dodo matches an existing customer by email; a
+stored Dodo customer id is attached only when no email is known (token-only
+renewals).
 
 Webhook: `POST /webhook/dodo` (Standard Webhooks signature over the raw body).
 Subscribe to `payment.*` and `subscription.*`. The checkout metadata carries

@@ -54,12 +54,12 @@ type CheckoutConfig struct {
 	// prompt queue on the payment service (INITIATE_PROMPT_ROUTE_URIS).
 	// The hosted page derives its method catalog from these descriptors:
 	// names, currencies, countries, phone prefixes and flow (push, redirect).
-	Routes string `env:"CHECKOUT_ROUTES" envDefault:"fincra,mpesa,mtn,airtel"`
+	Routes string `env:"CHECKOUT_ROUTES" envDefault:"dodo,mpesa,mtn,airtel"`
 
 	// MethodsJSON optionally overrides or extends the derived catalog. Each
 	// entry replaces the generated method with the same key (or adds one);
 	// unset fields inherit from the route's provider descriptor.
-	// Example: [{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true}]
+	// Example: [{"key":"card","name":"Visa / Mastercard","route":"dodo","redirect":true}]
 	MethodsJSON string `env:"CHECKOUT_METHODS"`
 
 	// PartitionMethodsJSON optionally restricts methods per partition.

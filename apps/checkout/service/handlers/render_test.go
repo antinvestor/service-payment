@@ -252,6 +252,8 @@ func testPayGuestPayer(t *testing.T, r *handlers.Renderer) {
 	data := samplePageData("en", "pay")
 	data.PayerName = ""
 	data.MaskedPhone = ""
+	// The handler derives this from the resolved rail.
+	data.ShowPhoneField = true
 	var buf bytes.Buffer
 	if err := r.Render(&buf, "pay", data); err != nil {
 		t.Fatalf("Render: %v", err)
@@ -303,4 +305,63 @@ func TestPayTemplateStates(t *testing.T) {
 	t.Run("guest_shows_phone_input", func(t *testing.T) { testPayGuestPayer(t, r) })
 	t.Run("failure_reason_renders_banner", func(t *testing.T) { testPayFailureBanner(t, r) })
 	t.Run("csrf_hidden_input_present", func(t *testing.T) { testPayCSRF(t, r) })
+}
+
+// A single usable rail is committed to: no method or contact choices.
+func TestPayTemplate_SingleMethodIsChoiceFree(t *testing.T) {
+	r := newTestRenderer(t)
+
+	t.Run("profile card payer", func(t *testing.T) {
+		data := samplePageData("en", "pay")
+		data.RequireProfileContacts = true
+		data.Methods = []handlers.MethodChoice{{Key: "card", Name: "Card", Selected: true, Card: true, Redirect: true}}
+		data.SingleMethod = true
+		data.SingleMethodKey = "card"
+		data.ShowContactPicker = false
+		data.ShowPhoneField = false
+		data.SelectedContactID = "c1"
+		var buf bytes.Buffer
+		if err := r.Render(&buf, "pay", data); err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		out := buf.String()
+		for _, want := range []string{
+			`name="method" value="card"`,
+			`name="contact_id" value="c1"`,
+			`id="pay-form"`,
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("expected %q in output", want)
+			}
+		}
+		for _, notWant := range []string{`id="method-chips"`, `id="contact-list"`, `name="phone"`} {
+			if strings.Contains(out, notWant) {
+				t.Errorf("did not expect %q in output", notWant)
+			}
+		}
+	})
+
+	t.Run("guest card payer", func(t *testing.T) {
+		data := samplePageData("en", "pay")
+		data.RequireProfileContacts = false
+		data.PayerName = ""
+		data.MaskedPhone = ""
+		data.NeedEmail = true
+		data.Methods = []handlers.MethodChoice{{Key: "card", Name: "Card", Selected: true, Card: true, Redirect: true}}
+		data.SingleMethod = true
+		data.SingleMethodKey = "card"
+		data.ShowContactPicker = false
+		data.ShowPhoneField = false
+		var buf bytes.Buffer
+		if err := r.Render(&buf, "pay", data); err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		out := buf.String()
+		if !strings.Contains(out, `name="email"`) {
+			t.Error("expected the email field for a guest card payer")
+		}
+		if strings.Contains(out, `name="phone"`) {
+			t.Error("a card rail does not ask for a phone")
+		}
+	})
 }

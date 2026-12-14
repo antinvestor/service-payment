@@ -35,16 +35,16 @@ import (
 )
 
 // localCardRegistry is pawapayFirstRegistry whose card rail also takes
-// GHS, listed in the chain's order: pawaPay mobile money, Fincra mobile
+// GHS, listed in the chain's order: pawaPay mobile money, Dodo mobile
 // money, local card (redirect rails rank in the order they are listed).
 func localCardRegistry(t *testing.T) *business.MethodRegistry {
 	t.Helper()
 	reg, err := business.BuildMethodRegistry("", `[`+
 		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
 		`"capability_url":"http://service-payment-pawapay/capability"},`+
-		`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",`+
+		`{"key":"mobile_money_dodo","name":"Other mobile money","route":"dodo","method_type":"mobile_money",`+
 		`"currencies":["KES","GHS","UGX"],"redirect":true},`+
-		`{"key":"card","name":"Card","route":"fincra","method_type":"card",`+
+		`{"key":"card","name":"Card","route":"dodo","method_type":"card",`+
 		`"currencies":["USD","GHS"],"redirect":true}]`)
 	require.NoError(t, err)
 	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -94,27 +94,27 @@ func attemptFails(t *testing.T, h *testHarness, s *models.CheckoutSession, metho
 }
 
 // TestPayPage_EveryFailedRailStaysDemoted: pawaPay cannot take the
-// payment, then Fincra cannot either; the page leads with card, and
+// payment, then Dodo cannot either; the page leads with card, and
 // pawaPay does not come back to the top.
 func TestPayPage_EveryFailedRailStaysDemoted(t *testing.T) {
 	h := newHarnessWith(t, localCardRegistry(t))
 	s := ghanaSession(h, "sess-chain-demoted")
 
 	keys, checked := renderedMethods(h.page(t, s.Ref))
-	require.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys, "the chain before any attempt")
+	require.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys, "the chain before any attempt")
 	require.Equal(t, "mobile_money", checked)
 
 	keys, checked = renderedMethods(attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK"))
-	assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-	assert.Equal(t, "mobile_money_fincra", checked, "the next method leads after pawaPay")
+	assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+	assert.Equal(t, "mobile_money_dodo", checked, "the next method leads after pawaPay")
 
-	body := attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+	body := attemptFails(t, h, s, "mobile_money_dodo", "CHANNEL_UNAVAILABLE")
 	keys, checked = renderedMethods(body)
-	assert.Equal(t, []string{"card", "mobile_money", "mobile_money_fincra"}, keys,
+	assert.Equal(t, []string{"card", "mobile_money", "mobile_money_dodo"}, keys,
 		"card leads; both failed rails stay below it")
 	assert.Equal(t, "card", checked, "pawaPay is not preselected again")
 	assert.NotContains(t, body, "None of these methods", "card is still untried")
-	assert.Equal(t, []any{"mobile_money", "mobile_money_fincra"},
+	assert.Equal(t, []any{"mobile_money", "mobile_money_dodo"},
 		[]any(h.sessionRepo.sessions[s.Ref].Metadata[business.MetaFailedRails].([]any)),
 		"every rail that could not take the payment is kept on the session")
 }
@@ -136,11 +136,11 @@ func TestPayPage_TransientFailureKeepsTheRail(t *testing.T) {
 			s := ghanaSession(h, "sess-transient-"+strings.ToLower(tt.code))
 
 			attemptFails(t, h, s, "mobile_money", "NETWORK_CLOSED")
-			body := attemptFails(t, h, s, "mobile_money_fincra", tt.code)
+			body := attemptFails(t, h, s, "mobile_money_dodo", tt.code)
 
 			keys, checked := renderedMethods(body)
-			assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-			assert.Equal(t, "mobile_money_fincra", checked, "the same rail is offered again")
+			assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+			assert.Equal(t, "mobile_money_dodo", checked, "the same rail is offered again")
 			assert.Equal(t, []string{"mobile_money"}, business.FailedRails(h.sessionRepo.sessions[s.Ref]))
 		})
 	}
@@ -157,7 +157,7 @@ func TestPayPage_RailThatRecoversLeavesTheFailedRails(t *testing.T) {
 	body := attemptFails(t, h, s, "mobile_money", "PAYMENT_NOT_APPROVED")
 
 	keys, checked := renderedMethods(body)
-	assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys)
+	assert.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys)
 	assert.Equal(t, "mobile_money", checked)
 	assert.Empty(t, business.FailedRails(h.sessionRepo.sessions[s.Ref]))
 }
@@ -175,12 +175,12 @@ func TestPayPage_AllRailsFailed(t *testing.T) {
 	}{
 		{
 			name: "no local card: the product takes the payer back to pay by card", registry: pawapayFirstRegistry,
-			fails:    []string{"mobile_money", "mobile_money_fincra"},
+			fails:    []string{"mobile_money", "mobile_money_dodo"},
 			wantPath: "https://merchant.example.com/return?checkout_alternative=card",
 		},
 		{
 			name: "the local card rail failed too: the product's USD card", registry: localCardRegistry, usdCard: true,
-			fails:    []string{"mobile_money", "mobile_money_fincra", "card"},
+			fails:    []string{"mobile_money", "mobile_money_dodo", "card"},
 			wantPath: "https://jobs.example.com/billing/pay?currency=USD",
 		},
 	}
@@ -221,11 +221,11 @@ func TestPayPage_AllRailsFailed_NothingPreselected(t *testing.T) {
 	s := ghanaSession(h, "sess-all-failed-none-chosen")
 
 	attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK")
-	attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+	attemptFails(t, h, s, "mobile_money_dodo", "CHANNEL_UNAVAILABLE")
 	body := attemptFails(t, h, s, "card", business.FailureCodeProviderUnavailable)
 
 	keys, checked := renderedMethods(body)
-	assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys, "every method stays to try again")
+	assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys, "every method stays to try again")
 	assert.Empty(t, checked, "no failed method is preselected, pawaPay included")
 	assert.Contains(t, body, `id="method-chips" data-no-preselect="1"`, "the page script chooses none either")
 }
@@ -249,8 +249,8 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		body := rec.Body.String()
 		assert.Contains(t, body, "This payment method is unavailable right now")
 		keys, checked := renderedMethods(body)
-		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-		assert.Equal(t, "mobile_money_fincra", checked, "pawaPay is not preselected again")
+		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_dodo", checked, "pawaPay is not preselected again")
 		stored := h.sessionRepo.sessions[s.Ref]
 		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
 		assert.Zero(t, stored.Attempts, "nothing was sent: the attempt is not counted")
@@ -258,7 +258,7 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 
 		// The next method is tried at once and its prompt is sent.
 		h.payCli.promptErr = nil
-		rec = h.postPay(t, s.Ref, url.Values{"method": {"mobile_money_fincra"}, "contact_id": {"c-gh"}})
+		rec = h.postPay(t, s.Ref, url.Values{"method": {"mobile_money_dodo"}, "contact_id": {"c-gh"}})
 		assert.Equal(t, http.StatusSeeOther, rec.Code, "no cooldown after a refusal: %s", rec.Body.String())
 		assert.Equal(t, 1, h.sessionRepo.sessions[s.Ref].Attempts)
 	})
@@ -267,10 +267,10 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		h := newHarnessWith(t, localCardRegistry(t))
 		s := ghanaSession(h, "sess-refused-last")
 		attemptFails(t, h, s, "mobile_money", "UNSUPPORTED_NETWORK")
-		attemptFails(t, h, s, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+		attemptFails(t, h, s, "mobile_money_dodo", "CHANNEL_UNAVAILABLE")
 		s.LastAttemptAt = nil // past the cooldown
 		s.Attempts = 2        // one attempt left: a refusal does not use it
-		h.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition, "no payment integration serves this route: fincra")
+		h.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition, "no payment integration serves this route: dodo")
 
 		rec := h.postPay(t, s.Ref, url.Values{"method": {"card"}, "contact_id": {"c-gh"}})
 
@@ -279,7 +279,7 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		assert.Contains(t, body, "None of these methods could take this payment")
 		_, checked := renderedMethods(body)
 		assert.Empty(t, checked)
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"},
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"},
 			business.FailedRails(h.sessionRepo.sessions[s.Ref]))
 		assert.Equal(t, 2, h.sessionRepo.sessions[s.Ref].Attempts, "the last attempt is still there to retry")
 	})

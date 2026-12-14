@@ -92,7 +92,7 @@ func TestPromptView_StagesFollowTheHandsetWindow(t *testing.T) {
 func TestPromptView_OnlyPhonePrompts(t *testing.T) {
 	cardReg, err := business.ParseMethodRegistry(`[` +
 		`{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-		`{"key":"card","name":"Card","route":"fincra","redirect":true}]`)
+		`{"key":"card","name":"Card","route":"dodo","redirect":true}]`)
 	require.NoError(t, err)
 	tests := []struct {
 		name string

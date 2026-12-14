@@ -39,15 +39,15 @@ import (
 const ghanaNumber = "233241234567"
 
 // chainRegistry is the fallback chain for a GHS payer, in its order:
-// pawaPay mobile money, Fincra mobile money, local card.
+// pawaPay mobile money, Dodo mobile money, local card.
 func chainRegistry(t *testing.T) *business.MethodRegistry {
 	t.Helper()
 	reg, err := business.BuildMethodRegistry("", `[`+
 		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
 		`"capability_url":"http://service-payment-pawapay/capability"},`+
-		`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",`+
+		`{"key":"mobile_money_dodo","name":"Other mobile money","route":"dodo","method_type":"mobile_money",`+
 		`"currencies":["KES","GHS","UGX"],"redirect":true},`+
-		`{"key":"card","name":"Card","route":"fincra","method_type":"card",`+
+		`{"key":"card","name":"Card","route":"dodo","method_type":"card",`+
 		`"currencies":["USD","GHS"],"redirect":true}]`)
 	require.NoError(t, err)
 	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -97,7 +97,7 @@ func (e railsEnv) attemptFails(t *testing.T, ref, method, code string) *models.C
 	session.Status = models.SessionStatusProcessing
 	sent := fixedNow().Add(-5 * time.Minute)
 	session.LastAttemptAt = &sent
-	meta := map[string]any{"_method": method}
+	meta := map[string]any{"_method": method, "product_id": "pdt_test"}
 	if failed, ok := session.Metadata[business.MetaFailedRails]; ok {
 		meta[business.MetaFailedRails] = failed
 	}
@@ -140,28 +140,29 @@ func (e railsEnv) newSession(t *testing.T) string {
 		AmountOption: models.AmountOptionFixed,
 		Status:       models.SessionStatusPending,
 		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		Metadata:     map[string]any{"product_id": "pdt_test"},
 	}
 	require.NoError(t, e.repo.Create(e.ctx, session))
 	return session.Ref
 }
 
-// TestPawapayThenFincraFail_CardLeads: pawaPay then Fincra cannot take
+// TestPawapayThenDodoFail_CardLeads: pawaPay then Dodo cannot take
 // the payment; both are kept on the stored session, card leads and
 // pawaPay is not preselected again.
-func (s *FailedRailsSuite) TestPawapayThenFincraFail_CardLeads() {
+func (s *FailedRailsSuite) TestPawapayThenDodoFail_CardLeads() {
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := s.env(t, dep)
 		ref := e.newSession(t)
 
 		stored := e.attemptFails(t, ref, "mobile_money", "UNSUPPORTED_NETWORK")
 		keys, selected := e.resolve(stored)
-		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-		assert.Equal(t, "mobile_money_fincra", selected)
+		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_dodo", selected)
 
-		stored = e.attemptFails(t, ref, "mobile_money_fincra", "NETWORK_CLOSED")
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra"}, business.FailedRails(stored))
+		stored = e.attemptFails(t, ref, "mobile_money_dodo", "NETWORK_CLOSED")
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo"}, business.FailedRails(stored))
 		keys, selected = e.resolve(stored)
-		assert.Equal(t, []string{"card", "mobile_money", "mobile_money_fincra"}, keys)
+		assert.Equal(t, []string{"card", "mobile_money", "mobile_money_dodo"}, keys)
 		assert.Equal(t, "card", selected, "pawaPay is not preselected again")
 	})
 }
@@ -175,12 +176,12 @@ func (s *FailedRailsSuite) TestTransientFailure_KeepsTheRail() {
 		ref := e.newSession(t)
 
 		e.attemptFails(t, ref, "mobile_money", "CHANNEL_UNAVAILABLE")
-		stored := e.attemptFails(t, ref, "mobile_money_fincra", "PAYMENT_NOT_APPROVED")
+		stored := e.attemptFails(t, ref, "mobile_money_dodo", "PAYMENT_NOT_APPROVED")
 
 		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
 		keys, selected := e.resolve(stored)
-		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-		assert.Equal(t, "mobile_money_fincra", selected, "the payer may try the same rail again")
+		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_dodo", selected, "the payer may try the same rail again")
 	})
 }
 
@@ -192,12 +193,12 @@ func (s *FailedRailsSuite) TestAllRailsFail_EveryRailKept() {
 		ref := e.newSession(t)
 
 		e.attemptFails(t, ref, "mobile_money", "UNSUPPORTED_NETWORK")
-		e.attemptFails(t, ref, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
+		e.attemptFails(t, ref, "mobile_money_dodo", "CHANNEL_UNAVAILABLE")
 		stored := e.attemptFails(t, ref, "card", business.FailureCodeProviderUnavailable)
 
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, business.FailedRails(stored))
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, business.FailedRails(stored))
 		keys, _ := e.resolve(stored)
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys, "every method stays to try again")
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys, "every method stays to try again")
 	})
 }
 
@@ -249,7 +250,7 @@ func TestFailedRails(t *testing.T) {
 		{
 			name: "a transient last failure adds nothing",
 			session: &models.CheckoutSession{Status: models.SessionStatusFailed, Metadata: map[string]any{
-				"_method": "mobile_money_fincra", business.MetaFailureCode: "PAYMENT_NOT_APPROVED",
+				"_method": "mobile_money_dodo", business.MetaFailureCode: "PAYMENT_NOT_APPROVED",
 				business.MetaFailedRails: []any{"mobile_money"},
 			}},
 			want: []string{"mobile_money"},
@@ -265,7 +266,7 @@ func TestFailedRails(t *testing.T) {
 // TestRailRefusedAtSend_JoinsFailedRails: the payment service will not
 // send a prompt on pawaPay (no integration serves the route). The attempt
 // counts, pawaPay is kept on the stored session's failed rails and the
-// next method leads; when card is refused too after Fincra failed, every
+// next method leads; when card is refused too after Dodo failed, every
 // method has failed and none is preselected.
 func (s *FailedRailsSuite) TestRailRefusedAtSend_JoinsFailedRails() {
 	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
@@ -284,27 +285,27 @@ func (s *FailedRailsSuite) TestRailRefusedAtSend_JoinsFailedRails() {
 		assert.Equal(t, models.SessionStatusPending, stored.Status, "no prompt was sent")
 		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
 		keys, selected := e.resolve(stored)
-		assert.Equal(t, []string{"mobile_money_fincra", "card", "mobile_money"}, keys)
-		assert.Equal(t, "mobile_money_fincra", selected, "the next method leads")
+		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+		assert.Equal(t, "mobile_money_dodo", selected, "the next method leads")
 
 		e.payCli.promptErr = nil
-		stored = e.attemptFails(t, ref, "mobile_money_fincra", "CHANNEL_UNAVAILABLE")
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra"}, business.FailedRails(stored),
+		stored = e.attemptFails(t, ref, "mobile_money_dodo", "CHANNEL_UNAVAILABLE")
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo"}, business.FailedRails(stored),
 			"a rail refused at send stays failed after the next one fails")
 
 		stored.LastAttemptAt = nil // past the cooldown
 		_, err = e.repo.Update(e.ctx, stored)
 		require.NoError(t, err)
 		e.payCli.promptErr = connect.NewError(connect.CodeFailedPrecondition,
-			"no payment integration serves this route: fincra")
+			"no payment integration serves this route: dodo")
 		_, err = e.biz.Pay(e.ctx, ref, business.PayInput{MethodKey: "card", PhoneNumber: ghanaNumber})
 		require.ErrorIs(t, err, business.ErrRailUnavailable)
 
 		stored, err = e.repo.GetByRef(e.ctx, ref)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"mobile_money", "mobile_money_fincra", "card"}, business.FailedRails(stored))
+		assert.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, business.FailedRails(stored))
 		keys, selected = e.resolve(stored)
-		assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_fincra", "card"}, keys)
+		assert.ElementsMatch(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys)
 		assert.Empty(t, selected, "pawaPay is not preselected once every method failed")
 	})
 }

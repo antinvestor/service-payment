@@ -187,6 +187,7 @@ func (pc *planCheckout) applyTo(req *checkoutv1.CreateCheckoutSessionRequest) {
 	req.AmountMin = utilmoney.ToMoney(pc.currency, pc.min)
 	req.AmountMax = utilmoney.ToMoney(pc.currency, pc.max)
 	req.Progress = pc.progress
+	req.Layaway = true
 }
 
 // instalmentProgress is the plan card checkout shows above the amount.

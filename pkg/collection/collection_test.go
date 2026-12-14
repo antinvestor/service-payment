@@ -111,15 +111,14 @@ func TestProviderRegistry(t *testing.T) {
 	require.Equal(t, collection.FlowPush, p.Flow)
 	_, ok = collection.ProviderByRoute("nope")
 	require.False(t, ok)
-	card, ok := collection.ProviderByMethodKey("card")
+	dodo, ok := collection.ProviderByMethodKey("card")
 	require.True(t, ok)
-	require.Equal(t, "fincra", card.Route)
-	require.True(t, collection.RouteRequiresWholeAmount("fincra"))
+	require.Equal(t, "dodo", dodo.Route)
+	require.True(t, collection.RouteRequiresWholeAmount("mpesa"))
 	require.False(t, collection.RouteRequiresWholeAmount("pawapay"))
-	// Fincra and pawaPay push a saved mobile money number off-session.
-	require.True(t, collection.RouteChargesRecurringPush("FINCRA"))
+	// pawaPay pushes a saved mobile money number off-session.
 	require.True(t, collection.RouteChargesRecurringPush("pawapay"))
-	for _, route := range []string{"mpesa", "mtn", "paysafe", "nope", ""} {
+	for _, route := range []string{"mpesa", "mtn", "paysafe", "dodo", "nope", ""} {
 		require.False(t, collection.RouteChargesRecurringPush(route), route)
 	}
 	// Retired rails are unknown: they cannot be configured or selected, while

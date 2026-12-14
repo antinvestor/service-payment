@@ -176,7 +176,7 @@ func TestResolve_CachedMethodAmongRailsServingTheNumber(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(`[` +
 		`{"key":"mobile_money","route":"pawapay","method_type":"mobile_money","prefixes":["254"],"currencies":["KES"]},` +
 		`{"key":"mpesa","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-		`{"key":"card","route":"fincra","method_type":"card","redirect":true}]`)
+		`{"key":"card","route":"dodo","method_type":"card","redirect":true}]`)
 	require.NoError(t, err)
 
 	first := reg.Resolve(business.MethodFilter{Currency: "KES", Phone: "254712345678"})
@@ -363,15 +363,15 @@ func TestFilterMethodsForContactKind(t *testing.T) {
 func TestHostedPageMethodsServeEmailContacts(t *testing.T) {
 	// A provider-hosted page asks for the phone or bank details itself, so
 	// a payer known by email may still pick its mobile money or bank method.
-	reg, err := business.BuildMethodRegistry("fincra",
-		`[{"key":"fincra_momo","name":"Mobile money","route":"fincra","redirect":true,"method_type":"mobile_money"},`+
+	reg, err := business.BuildMethodRegistry("dodo",
+		`[{"key":"dodo_momo","name":"Mobile money","route":"dodo","redirect":true,"method_type":"mobile_money"},`+
 			`{"key":"mpesa_push","name":"M-PESA","route":"mpesa","method_type":"mobile_money"}]`)
 	require.NoError(t, err)
 	email := business.ContactKindFromString("email")
 
 	keys := methodKeys(business.FilterMethodsForContactKind(reg.Methods, email))
 
-	assert.ElementsMatch(t, []string{"card", "fincra_momo"}, keys, "a phone push rail still needs a phone")
-	momo, _ := reg.Get("fincra_momo")
+	assert.ElementsMatch(t, []string{"card", "dodo_momo"}, keys, "a phone push rail still needs a phone")
+	momo, _ := reg.Get("dodo_momo")
 	assert.True(t, business.MethodAllowedForContact(momo, email))
 }

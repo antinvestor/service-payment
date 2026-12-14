@@ -172,7 +172,7 @@ func (s *postingSuite) TestLateSuccessAfterFailure_PostsTheReceipt() {
 func (s *postingSuite) TestSuccessfulPrompt_IsDatedWhenTheSuccessWasRecorded() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	prompt := s.newPrompt(env, "fincra", "NGN", decimalx.NewFromInt64(9000))
+	prompt := s.newPrompt(env, "dodo", "NGN", decimalx.NewFromInt64(9000))
 
 	recorded := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
 	caller := serviceCaller(env.ctx, tenantA, partitionA)

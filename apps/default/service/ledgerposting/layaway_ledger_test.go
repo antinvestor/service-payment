@@ -49,9 +49,9 @@ func (s *postingSuite) newLayawayLedger() *layawayLedger {
 }
 
 func (w *layawayLedger) instalment(units int64) {
-	prompt := w.s.newPrompt(w.env, "fincra", "KES", decimalx.NewFromInt64(units))
+	prompt := w.s.newPrompt(w.env, "dodo", "KES", decimalx.NewFromInt64(units))
 	w.s.Require().NoError(w.s.statusUpdate(w.env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(nil)))
+		dodoSuccess(nil)))
 	w.s.requireStatus(w.l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 }
 
@@ -73,7 +73,7 @@ func (w *layawayLedger) paidMessage(invoiceID, sourceType, outcome string, units
 func (w *layawayLedger) refundPaidOut(units int64) {
 	payout := w.s.outboundPayment(w.env, tenantA, partitionA, "KES", units)
 	w.s.Require().NoError(w.s.statusUpdate(w.env, tenantA, partitionA, payout.GetID(), commonv1.STATUS_SUCCESSFUL,
-		data.JSONMap{"entity_type": "payment", collection.ExtraProvider: "fincra"}))
+		data.JSONMap{"entity_type": "payment", collection.ExtraProvider: "dodo"}))
 	w.s.requireTransaction(w.l, tenantA, partitionA, payout.GetID()+"/payout")
 }
 

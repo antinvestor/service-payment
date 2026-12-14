@@ -460,7 +460,7 @@ func canonical(d decimalx.Decimal) string {
 
 // routeServiceAccount is the service account (token service_name) of the
 // integration serving route: service_payment_<route>, the platform's
-// naming of its integration accounts (service_payment_fincra,
+// naming of its integration accounts (service_payment_dodo,
 // service_payment_pawapay, service_payment_paysafe). Only refund routes
 // (REFUND_ROUTE_URIS, DASHBOARD_REFUND_ROUTES) are ever looked up.
 func routeServiceAccount(route string) string {

@@ -51,6 +51,10 @@ func hasCardPath(body string) bool {
 	if strings.Contains(body, `data-card="1"`) {
 		return true
 	}
+	// A card-only page commits to the card rail with a hidden input.
+	if strings.Contains(body, `<input type="hidden" name="method" value="card">`) {
+		return true
+	}
 	return strings.Contains(body, "checkout_alternative=card") || strings.Contains(body, "currency=USD")
 }
 
@@ -86,25 +90,25 @@ func TestPayPage_FallbackChain(t *testing.T) {
 		{
 			name: "pawaPay serves the number; the product's USD card is linked", currency: "GHS",
 			contacts: []any{ghana}, clueContact: "c-gh", alternatives: []business.Alternative{usdCard}, capability: true,
-			wantMethods: []string{"mobile_money", "mobile_money_fincra"}, wantChecked: "mobile_money",
+			wantMethods: []string{"mobile_money", "mobile_money_dodo"}, wantChecked: "mobile_money",
 			wantPaths: []string{usdCard.URL},
 		},
 		{
-			name: "no pawaPay channel for the country: Fincra mobile money, then card", currency: "KES",
+			name: "no pawaPay channel for the country: Dodo mobile money, then card", currency: "KES",
 			contacts: []any{kenya}, clueContact: "c-ke", alternatives: []business.Alternative{usdCard}, capability: true,
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantPaths: []string{usdCard.URL},
 		},
 		{
 			name: "no card alternative given: the product takes the payer back to pay by card", currency: "KES",
 			contacts: []any{kenya}, clueContact: "c-ke", capability: true,
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantPaths: []string{handBack},
 		},
 		{
 			name: "pawaPay capability unavailable: the other methods", currency: "GHS",
 			contacts: []any{ghana}, clueContact: "c-gh", capability: false,
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantPaths: []string{handBack},
 		},
 		{
@@ -160,7 +164,7 @@ func TestPayPage_FallbackChain(t *testing.T) {
 func capabilityDownRegistry(t *testing.T) *business.MethodRegistry {
 	t.Helper()
 	reg := pawapayFirstRegistry(t)
-	fresh, err := business.BuildMethodRegistry("fincra", "[]")
+	fresh, err := business.BuildMethodRegistry("dodo", "[]")
 	require.NoError(t, err)
 	fresh.Methods = reg.Methods
 	fresh.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -180,11 +184,11 @@ func TestPayPage_UnavailableRailLeadsToTheNextMethod(t *testing.T) {
 		wantChecked string
 		wantResend  bool
 	}{
-		{code: "unsupported_network", wantMethods: []string{"mobile_money_fincra", "mobile_money"},
-			wantChecked: "mobile_money_fincra"},
-		{code: "network_closed", wantMethods: []string{"mobile_money_fincra", "mobile_money"},
-			wantChecked: "mobile_money_fincra"},
-		{code: "PAYMENT_NOT_APPROVED", wantMethods: []string{"mobile_money", "mobile_money_fincra"},
+		{code: "unsupported_network", wantMethods: []string{"mobile_money_dodo", "mobile_money"},
+			wantChecked: "mobile_money_dodo"},
+		{code: "network_closed", wantMethods: []string{"mobile_money_dodo", "mobile_money"},
+			wantChecked: "mobile_money_dodo"},
+		{code: "PAYMENT_NOT_APPROVED", wantMethods: []string{"mobile_money", "mobile_money_dodo"},
 			wantChecked: "mobile_money", wantResend: true},
 	}
 	for _, tt := range tests {
@@ -202,7 +206,7 @@ func TestPayPage_UnavailableRailLeadsToTheNextMethod(t *testing.T) {
 			sent := fixedNow().Add(-10 * time.Minute)
 			s.LastAttemptAt = &sent
 			s.Metadata = data.JSONMap{"_method": "mobile_money", business.MetaFailureCode: tt.code,
-				"_contact_id": "c-gh", "_phone_contact_id": "c-gh"}
+				"_contact_id": "c-gh", "_phone_contact_id": "c-gh", "product_id": "pdt_test"}
 
 			body := h.page(t, s.Ref)
 

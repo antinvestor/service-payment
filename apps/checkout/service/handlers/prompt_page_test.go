@@ -281,7 +281,7 @@ func TestFailedPage_CardKeepsItsCopy(t *testing.T) {
 
 func TestPayAnother(t *testing.T) {
 	cardMethods := `[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-		`{"key":"card","name":"Card","route":"fincra","redirect":true}]`
+		`{"key":"card","name":"Card","route":"dodo","redirect":true}]`
 	tests := []struct {
 		name     string
 		sentAgo  time.Duration

@@ -38,6 +38,9 @@ type internalCreateSessionRequest struct {
 	ReturnURL   string   `json:"return_url"`
 	CancelURL   string   `json:"cancel_url"`
 	Methods     []string `json:"methods"`
+	// Layaway activates the payment-plan presentation (plan card and
+	// bounded instalment amount).
+	Layaway bool `json:"layaway"`
 	// Alternatives are the product's other ways to take the payment
 	// ([{method_type, label, url}]), e.g. card in USD for a KES session.
 	Alternatives []business.Alternative `json:"alternatives"`
@@ -125,6 +128,7 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		Payer:        payer,
 		Methods:      in.Methods,
 		Alternatives: in.Alternatives,
+		Layaway:      in.Layaway,
 	})
 	if err != nil {
 		util.Log(r.Context()).WithError(err).Warn("internal create session failed")

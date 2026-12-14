@@ -32,7 +32,7 @@ func internalCaller(ctx context.Context) context.Context {
 		TenantID: "c2f4j7au6s7f91uqnojg", PartitionID: "c2f4j7au6s7f91uqnokg",
 		Roles: []string{security.ConstantSystemInternalRole},
 	}
-	claims.Subject = "service_payment_fincra"
+	claims.Subject = "service_payment_dodo"
 	return claims.ClaimsToContext(ctx)
 }
 

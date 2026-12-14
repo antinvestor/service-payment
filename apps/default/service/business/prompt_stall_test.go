@@ -77,6 +77,8 @@ func TestStatus_FailsAPayersPromptNoIntegrationTookUp(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newContinuationFixture(tt.status, map[string]any{"entity_type": "prompt"})
+			// pawaPay is the surviving off-session push rail.
+			f.prompt.Route = "pawapay"
 			if tt.extra != nil {
 				f.prompt.Extra = tt.extra
 			}
@@ -98,7 +100,7 @@ func TestStatus_FailsAPayersPromptNoIntegrationTookUp(t *testing.T) {
 			extras := resp.GetExtras().AsMap()
 			require.Equal(t, FailureCodePromptStalled, extras["failure_code"])
 			require.Contains(t, extras["failure_message"], "No payment provider took up this request within 2m0s")
-			require.Equal(t, "fincra", extras["route"])
+			require.Equal(t, "pawapay", extras["route"])
 
 			saved := f.statuses.byEntity["prompt-1"]
 			require.Equal(t, int32(commonv1.STATUS_FAILED), saved.Status, "the failure is recorded")

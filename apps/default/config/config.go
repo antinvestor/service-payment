@@ -33,7 +33,7 @@ type PaymentConfig struct {
 	// InitiatePromptRouteURIs is optional JSON map of route key → NATS/mem URI.
 	// When set, InitiatePrompt publishes to the matching route publisher instead of
 	// (or in addition to configuring) the single default INITIATE_PROMPT_TOPIC_URI.
-	// Example: {"mpesa":"nats://…mpesa.prompts","fincra":"nats://…fincra.prompts"}
+	// Example: {"mpesa":"nats://…mpesa.prompts","dodo":"nats://…dodo.prompts"}
 	// Publisher reference becomes "prompt.<route>". Unlisted routes fall back to default.
 	InitiatePromptRouteURIs string `env:"INITIATE_PROMPT_ROUTE_URIS"`
 	// PromptStallTimeoutSeconds is how long a payer's prompt may stay
@@ -48,7 +48,7 @@ type PaymentConfig struct {
 	// Example: {"pawapay":"nats://…pawapay.refunds"}
 	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
 	// DashboardRefundRoutes lists (comma separated) the routes whose
-	// provider has no refund API for their collections (Fincra): a refund
+	// provider has no refund API for their collections: a refund
 	// of such a payment is recorded as awaiting a refund made on the
 	// provider's dashboard, and is reported refunded once that is
 	// confirmed (StatusUpdate of the refund, SUCCESSFUL). A route in

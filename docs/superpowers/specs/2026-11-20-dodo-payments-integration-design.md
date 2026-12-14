@@ -37,7 +37,7 @@ worker contract every other provider under `apps/integrations` follows.
 
 ## Decisions
 
-- Route key `dodo`, method key `dodo`, card, redirect flow, `Subscriptions`,
+- Route key `dodo`, method key `card`, card, redirect flow, `Subscriptions`,
   `RequiresProductID` (Dodo charges catalog products).
 - Environment values are Dodo's own: `test_mode` (default) and `live_mode`.
   Base URLs `https://test.dodopayments.com` / `https://live.dodopayments.com`.

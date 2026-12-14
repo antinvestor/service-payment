@@ -25,7 +25,7 @@ import (
 )
 
 // runStatementPull ticks every interval and submits a wallet statement pull
-// to the frame worker pool, as the Fincra integration does; it exits when
+// to the frame worker pool, as other integration workers do; it exits when
 // ctx is cancelled. Every pod pulls: reports are idempotent.
 func runStatementPull(
 	ctx context.Context, interval time.Duration, reporter *statement.Reporter, workMan workerpool.Manager,

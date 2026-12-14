@@ -22,8 +22,8 @@ const knownPaymentMethods = <String, String>{
   'mtn_momo': 'MTN MoMo',
   'airtel_money': 'Airtel Money',
   'pawapay': 'Mobile Money (pawaPay)',
-  'fincra': 'Card / Bank / Mobile Money (Fincra)',
-  'card': 'Card (Fincra)',
+  'dodo': 'Card (Dodo Payments)',
+  'card': 'Card',
 };
 
 final collectionClientProvider = Provider<CollectionClient>((ref) {

@@ -177,6 +177,10 @@ message CreateCheckoutSessionRequest {
   }];
   // Payment plan progress to show the payer (layaway).
   InstalmentProgress progress = 14;
+  // Layaway activates the payment-plan presentation: the plan card and the
+  // bounded instalment amount. Off by default, like a subscription that only
+  // starts when the caller asks for one.
+  bool layaway = 15;
 }
 
 // InstalmentProgress is a payment plan's progress, shown on the page so

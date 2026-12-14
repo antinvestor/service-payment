@@ -31,19 +31,18 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// localityCheckoutMethods is the CHECKOUT_METHODS added to
-// CHECKOUT_ROUTES=fincra for locality pricing (the same JSON the payment
-// service's checkout → Fincra → ledger chain test runs).
+// localityCheckoutMethods is the CHECKOUT_METHODS for locality pricing:
+// mobile money through pawaPay, card through Paysafe's hosted page.
 const localityCheckoutMethods = `[` +
-	`{"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",` +
+	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
 	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
-	`{"key":"card","name":"Card","route":"fincra","method_type":"card",` +
+	`{"key":"card","name":"Card","route":"paysafe","method_type":"card",` +
 	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
 
 // TestStartSubscription_LocalCurrencyThroughCheckout starts a subscription
 // on a per-currency plan, pays its signup invoice through the real checkout
 // service on the method the product asks for, and confirms it. The payment
-// service's answer is the SUCCESSFUL status Fincra's webhook produces
+// service's answer is the SUCCESSFUL status Dodo's webhook produces
 // (asserted hop by hop in apps/default/service/ledgerposting
 // TestLocalityCheckout_*).
 func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() {
@@ -55,17 +54,18 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 		methodType string
 		contactID  string
 		wantUnits  int64
+		wantRoute  string
 	}{
 		{name: "KES mobile money", fee: "1300", currency: "KES", method: "mobile_money",
-			methodType: "mobile_money", contactID: "c-phone", wantUnits: 1300},
+			methodType: "mobile_money", contactID: "c-phone", wantUnits: 1300, wantRoute: "pawapay"},
 		{name: "USD card", fee: "10.00", currency: "USD", method: "card",
-			methodType: "card", contactID: "c-email", wantUnits: 10},
+			methodType: "card", contactID: "c-email", wantUnits: 10, wantRoute: "paysafe"},
 	}
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				ch := newCheckoutTestHarnessWithRoutes(t, "fincra", localityCheckoutMethods)
+				ch := newCheckoutTestHarnessWithRoutes(t, "pawapay,paysafe", localityCheckoutMethods)
 				ch.profiles.profile = &profilev1.ProfileObject{Contacts: []*profilev1.ContactObject{
 					{Id: "c-phone", Type: profilev1.ContactType_MSISDN, Detail: "254712345678"},
 					{Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com"},
@@ -88,7 +88,7 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 				assert.Equal(t, tc.currency, sess.Currency)
 				assert.Equal(t, []any{tc.method}, sess.Methods["keys"])
 				offered := ch.biz.Registry().Resolve(ch.biz.MethodFilterFor(t.Context(), sess, ""))
-				require.Len(t, offered.Available, 1, "only the asked-for Fincra method is offered")
+				require.Len(t, offered.Available, 1, "only the asked-for Dodo method is offered")
 				assert.Equal(t, tc.method, offered.Selected.Key)
 
 				// The payer pays on the hosted page.
@@ -98,7 +98,7 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 				require.NoError(t, err)
 				prompt := ch.payments.lastPrompt
 				require.NotNil(t, prompt, "checkout raises a prompt with the payment service")
-				assert.Equal(t, "fincra", prompt.GetRoute())
+				assert.Equal(t, tc.wantRoute, prompt.GetRoute())
 				assert.Equal(t, tc.currency, prompt.GetAmount().GetCurrencyCode())
 				assert.Equal(t, tc.wantUnits, prompt.GetAmount().GetUnits())
 				assert.Zero(t, prompt.GetAmount().GetNanos())
@@ -108,9 +108,9 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 				assert.Equal(t, started.InvoiceID, pex["invoice_id"])
 				assert.Equal(t, started.SubscriptionID, pex["subscription_id"])
 
-				// The payment service answers with Fincra's verified success.
+				// The payment service answers with Dodo's verified success.
 				extras, err := structpb.NewStruct(map[string]any{
-					"entity_type": "prompt", "provider": "fincra",
+					"entity_type": "prompt", "provider": tc.wantRoute,
 					"amount": decimalx.NewFromInt64(tc.wantUnits).String(), "currency": tc.currency,
 				})
 				require.NoError(t, err)

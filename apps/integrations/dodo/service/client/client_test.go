@@ -78,14 +78,23 @@ func TestCreateCheckoutSession_PayloadAndErrors(t *testing.T) {
 	assert.Equal(t, "https://pay/c/s", got["return_url"])
 	assert.Equal(t, "p1", got["metadata"].(map[string]any)["prompt_id"])
 
-	// An existing Dodo customer wins over email.
+	// The profile email and name win over a stored customer id, so the hosted
+	// page autofills; Dodo matches the customer by email.
 	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{
-		ProductID: "pdt_1", CustomerID: "cus_9", CustomerEmail: "a@b.c",
+		ProductID: "pdt_1", CustomerID: "cus_9", CustomerEmail: "a@b.c", CustomerName: "Alice",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "a@b.c", got["customer"].(map[string]any)["email"])
+	assert.Equal(t, "Alice", got["customer"].(map[string]any)["name"])
+	_, attachedID := got["customer"].(map[string]any)["customer_id"]
+	assert.False(t, attachedID, "email identifies the customer")
+
+	// With no email, the existing customer is attached.
+	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{
+		ProductID: "pdt_1", CustomerID: "cus_9",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "cus_9", got["customer"].(map[string]any)["customer_id"])
-	_, hasEmail := got["customer"].(map[string]any)["email"]
-	assert.False(t, hasEmail)
 
 	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{})
 	require.Error(t, err, "a product id is required")

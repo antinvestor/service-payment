@@ -95,7 +95,7 @@ func newContinuationFixture(status commonv1.STATUS, reported map[string]any) *co
 		SourceContactID: "+254700000000",
 		RecipientID:     "payer-1",
 		Amount:          &amount,
-		Route:           "fincra",
+		Route:           "dodo",
 		State:           int32(commonv1.STATE_CREATED.Number()),
 		Status:          int32(commonv1.STATUS_QUEUED.Number()),
 		Extra:           data.JSONMap{"currency": "KES", "customer_email": "payer@example.com"},
@@ -141,7 +141,7 @@ func authorizeRequest(t *testing.T, id string, extras map[string]any) *paymentv1
 	require.NoError(t, err)
 	return &paymentv1.InitiatePromptRequest{
 		Id:     id,
-		Route:  "fincra",
+		Route:  "dodo",
 		Source: &commonv1.ContactLink{ProfileId: "payer-1"},
 		Amount: &commonv1.Money{CurrencyCode: "KES", Units: 1500},
 		Extra:  extra,
@@ -167,7 +167,7 @@ func TestAuthorizeStepReachesTheProvider(t *testing.T) {
 	sent := f.queue.last(t)
 	extras := sent.GetExtra().AsMap()
 	require.Equal(t, "prompt-1", sent.GetId())
-	require.Equal(t, "fincra", sent.GetRoute())
+	require.Equal(t, "dodo", sent.GetRoute())
 	require.Equal(t, "authorize", extras["action"])
 	require.Equal(t, "pin", extras["authorization_type"])
 	require.Equal(t, "chg_123", extras["charge_id"])
@@ -318,7 +318,7 @@ func TestAskingAgainAnswersTheLatestStatus(t *testing.T) {
 	f := newContinuationFixture(commonv1.STATUS_SUCCESSFUL, nil)
 	again := &paymentv1.InitiatePromptRequest{
 		Id:     "prompt-1",
-		Route:  "fincra",
+		Route:  "dodo",
 		Source: &commonv1.ContactLink{ProfileId: "payer-1"},
 		Amount: &commonv1.Money{CurrencyCode: "KES", Units: 1500},
 	}
@@ -446,12 +446,12 @@ func TestRaisingAgain_RepublishesOnlyAnUnansweredOffSessionCharge(t *testing.T) 
 		{"saved-card charge queued", "paysafe", savedCard, commonv1.STATUS_QUEUED, true},
 		{"saved-card charge in process", "paysafe", savedCard, commonv1.STATUS_IN_PROCESS, false},
 		{"saved-card charge paid", "paysafe", savedCard, commonv1.STATUS_SUCCESSFUL, false},
-		{"saved number on fincra queued", "fincra", savedNumber, commonv1.STATUS_QUEUED, true},
-		{"saved number on fincra in process", "fincra", savedNumber, commonv1.STATUS_IN_PROCESS, false},
+		{"saved number on pawapay queued", "pawapay", savedNumber, commonv1.STATUS_QUEUED, true},
+		{"saved number on pawapay in process", "pawapay", savedNumber, commonv1.STATUS_IN_PROCESS, false},
 		// A route whose provider does not key a push by the prompt id
 		// could push the phone twice.
 		{"saved number on mpesa queued", "mpesa", savedNumber, commonv1.STATUS_QUEUED, false},
-		{"a payer's mobile money prompt queued", "fincra", payerPush, commonv1.STATUS_QUEUED, false},
+		{"a payer's mobile money prompt queued", "pawapay", payerPush, commonv1.STATUS_QUEUED, false},
 		{"a payer prompt never answered", "paysafe", data.JSONMap{"currency": "KES"}, commonv1.STATUS_UNKNOWN, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

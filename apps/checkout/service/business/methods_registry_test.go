@@ -24,10 +24,10 @@ import (
 )
 
 func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra, mpesa,mtn,airtel", "")
+	reg, err := business.BuildMethodRegistry("dodo, mpesa,mtn,airtel", "")
 	require.NoError(t, err)
 	require.Len(t, reg.Methods, 4)
-	assert.Equal(t, "card", reg.Methods[0].Key, "fincra's default method key is card")
+	assert.Equal(t, "card", reg.Methods[0].Key, "dodo's default method key is card")
 	assert.True(t, reg.Methods[0].Redirect)
 	assert.True(t, reg.Methods[0].IsCard())
 	assert.Equal(t, collection.PaymentMethodTypeCard, reg.Methods[0].ResolvedMethodType())
@@ -38,14 +38,14 @@ func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
 	assert.True(t, mpesa.RequiresWholeAmount())
 	assert.False(t, mpesa.IsCard())
 
-	_, err = business.BuildMethodRegistry("fincra,unknownpsp", "")
+	_, err = business.BuildMethodRegistry("dodo,unknownpsp", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknownpsp")
 
 	// CHECKOUT_ROUTES refuses retired rails (a CHECKOUT_METHODS override is not
 	// validated against the provider registry).
 	for _, retired := range []string{"stripe", "flutterwave"} {
-		_, err = business.BuildMethodRegistry("fincra,"+retired, "")
+		_, err = business.BuildMethodRegistry("dodo,"+retired, "")
 		require.Error(t, err, retired)
 		assert.Contains(t, err.Error(), retired)
 	}
@@ -55,30 +55,28 @@ func TestBuildMethodRegistry_FromRoutes(t *testing.T) {
 }
 
 func TestBuildMethodRegistry_OverrideMergesWithDescriptor(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,mpesa",
-		`[{"key":"card","name":"Visa / Mastercard","route":"fincra","redirect":true},
+	reg, err := business.BuildMethodRegistry("paysafe,mpesa",
+		`[{"key":"card","name":"Visa / Mastercard","route":"paysafe","redirect":true},
 		  {"key":"wallet","route":"dodo","redirect":true}]`)
 	require.NoError(t, err)
 	require.Len(t, reg.Methods, 3)
 	card, ok := reg.Get("card")
 	require.True(t, ok)
 	assert.Equal(t, "Visa / Mastercard", card.Name)
-	assert.True(t, card.RequiresWholeAmount(), "fincra's whole-amount rule survives the override")
 	assert.Equal(t, collection.PaymentMethodTypeCard, card.ResolvedMethodType())
 	wallet, ok := reg.Get("wallet")
 	require.True(t, ok)
 	assert.Equal(t, "Dodo Payments", wallet.Name, "name inherited from the descriptor")
-	assert.True(t, wallet.RequiresProductID)
 	assert.True(t, wallet.Subscriptions)
 
-	_, err = business.BuildMethodRegistry("fincra", `[{"key":"x"}]`)
+	_, err = business.BuildMethodRegistry("paysafe", `[{"key":"x"}]`)
 	require.Error(t, err, "an override needs key and route")
 }
 
 func TestResolve_DisjointAllowlistsOfferNothing(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(testMethodsJSON)
 	require.NoError(t, err)
-	res := reg.Resolve(business.MethodFilter{
+	res := reg.Resolve(business.MethodFilter{HasProductID: true,
 		Currency:           "KES",
 		SessionRestriction: []string{"card"},
 		PartitionAllowlist: []string{"mpesa"},
@@ -88,18 +86,14 @@ func TestResolve_DisjointAllowlistsOfferNothing(t *testing.T) {
 }
 
 func TestResolve_ProductRailsNeedProductID(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
+	reg, err := business.ParseMethodRegistry(
+		`[{"key":"product_rail","name":"Product","route":"dodo","requires_product_id":true,"currencies":["USD"]}]`)
 	require.NoError(t, err)
 	without := reg.Resolve(business.MethodFilter{Currency: "USD"})
-	for _, m := range without.Available {
-		assert.NotEqual(t, "dodo", m.Key, "dodo is hidden without a product reference")
-	}
+	assert.Empty(t, without.Available, "a product rail is hidden without a product reference")
 	with := reg.Resolve(business.MethodFilter{Currency: "USD", HasProductID: true})
-	keys := make([]string, 0, len(with.Available))
-	for _, m := range with.Available {
-		keys = append(keys, m.Key)
-	}
-	assert.Contains(t, keys, "dodo")
+	require.Len(t, with.Available, 1)
+	assert.Equal(t, "product_rail", with.Available[0].Key)
 }
 
 func TestMethodForPay_MatchesPageResolution(t *testing.T) {
@@ -107,14 +101,14 @@ func TestMethodForPay_MatchesPageResolution(t *testing.T) {
 	require.NoError(t, err)
 
 	// Partition excludes mpesa: Pay must refuse it even though the key exists.
-	_, err = reg.MethodForPay(business.MethodFilter{
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true,
 		Currency:           "KES",
 		PartitionAllowlist: []string{"card"},
 	}, "mpesa")
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 
 	// A typed guest phone ranks but does not widen a merchant restriction.
-	_, err = reg.MethodForPay(business.MethodFilter{
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true,
 		Currency:           "KES",
 		Phone:              "254700000001",
 		SessionRestriction: []string{"card"},
@@ -122,7 +116,7 @@ func TestMethodForPay_MatchesPageResolution(t *testing.T) {
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 
 	// A profile contact does widen it (the page shows the local rail too).
-	m, err := reg.MethodForPay(business.MethodFilter{
+	m, err := reg.MethodForPay(business.MethodFilter{HasProductID: true,
 		Currency:           "KES",
 		Phones:             []string{"254700000001"},
 		SessionRestriction: []string{"card"},
@@ -130,38 +124,38 @@ func TestMethodForPay_MatchesPageResolution(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "mpesa", m.Key)
 
-	_, err = reg.MethodForPay(business.MethodFilter{Currency: "USD"}, "mpesa")
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true, Currency: "USD"}, "mpesa")
 	require.ErrorIs(t, err, business.ErrMethodCurrencyUnsupported)
-	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES", Amount: "10.50"}, "mpesa")
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true, Currency: "KES", Amount: "10.50"}, "mpesa")
 	require.ErrorIs(t, err, business.ErrMethodAmountUnsupported)
-	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES"}, "nope")
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true, Currency: "KES"}, "nope")
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 }
 
-// localityMethods is CHECKOUT_ROUTES=fincra plus the locality-pricing
-// CHECKOUT_METHODS: Fincra mobile money in KES/GHS/UGX, Fincra card where
-// Fincra takes a card in that currency (KE/GH/UG card payers pay in USD).
+// localityMethods is CHECKOUT_ROUTES=dodo plus the locality-pricing
+// CHECKOUT_METHODS: Dodo mobile money in KES/GHS/UGX, Dodo card where
+// Dodo takes a card in that currency (KE/GH/UG card payers pay in USD).
 const localityMethods = `[` +
-	`{"key":"mobile_money","name":"Mobile Money","route":"fincra","method_type":"mobile_money",` +
+	`{"key":"mobile_money","name":"Mobile Money","route":"dodo","method_type":"mobile_money",` +
 	`"currencies":["KES","GHS","UGX"],"redirect":true},` +
-	`{"key":"card","name":"Card","route":"fincra","method_type":"card",` +
+	`{"key":"card","name":"Card","route":"dodo","method_type":"card",` +
 	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
 
 func TestResolve_LocalityPricingMethods(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra", localityMethods)
+	reg, err := business.BuildMethodRegistry("dodo", localityMethods)
 	require.NoError(t, err)
 	require.Len(t, reg.Methods, 2)
 	momo, ok := reg.Get("mobile_money")
 	require.True(t, ok)
-	assert.Equal(t, "fincra", momo.Route)
+	assert.Equal(t, "dodo", momo.Route)
 	assert.Equal(t, collection.PaymentMethodTypeMobileMoney, momo.ResolvedMethodType())
 	assert.False(t, momo.IsCard())
-	assert.True(t, momo.Redirect, "email-only payers can still reach Fincra's hosted page")
-	assert.True(t, momo.RequiresWholeAmount(), "fincra's whole-amount rule applies")
+	assert.True(t, momo.Redirect, "email-only payers can still reach Dodo's hosted page")
+	assert.False(t, momo.RequiresWholeAmount(), "Dodo accepts fractional amounts")
 	card, ok := reg.Get("card")
 	require.True(t, ok)
 	assert.True(t, card.IsCard())
-	assert.False(t, card.IsEmbedded(), "Fincra card stays on Fincra's hosted page")
+	assert.False(t, card.IsEmbedded(), "Dodo card stays on Dodo's hosted page")
 
 	cases := []struct {
 		currency string
@@ -174,14 +168,14 @@ func TestResolve_LocalityPricingMethods(t *testing.T) {
 		{currency: "USD", methods: []string{"card"}, want: []string{"card"}},
 		{currency: "NGN", methods: []string{"card"}, want: []string{"card"}},
 		{currency: "ZAR", methods: []string{"card"}, want: []string{"card"}},
-		// No local-currency card where Fincra has none, even unrestricted.
+		// No local-currency card where Dodo has none, even unrestricted.
 		{currency: "KES", methods: []string{"card"}, want: nil},
 		{currency: "KES", want: []string{"mobile_money"}},
 		{currency: "USD", methods: []string{"mobile_money"}, want: nil},
 		{currency: "USD", want: []string{"card"}},
 	}
 	for _, tc := range cases {
-		res := reg.Resolve(business.MethodFilter{Currency: tc.currency, Amount: "1300", SessionRestriction: tc.methods})
+		res := reg.Resolve(business.MethodFilter{HasProductID: true, Currency: tc.currency, Amount: "1300", SessionRestriction: tc.methods})
 		var got []string
 		for _, m := range res.Available {
 			got = append(got, m.Key)
@@ -190,28 +184,28 @@ func TestResolve_LocalityPricingMethods(t *testing.T) {
 	}
 
 	// A payer's Kenyan phone does not widen a USD card session to mobile money.
-	res := reg.Resolve(business.MethodFilter{
+	res := reg.Resolve(business.MethodFilter{HasProductID: true,
 		Currency: "USD", Amount: "10", SessionRestriction: []string{"card"}, Phones: []string{"254712345678"},
 	})
 	require.Len(t, res.Available, 1)
 	assert.Equal(t, "card", res.Available[0].Key)
 
-	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES", Amount: "1300"}, "card")
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true, Currency: "KES", Amount: "1300"}, "card")
 	require.ErrorIs(t, err, business.ErrMethodCurrencyUnsupported, "a KES card is refused at pay")
-	_, err = reg.MethodForPay(business.MethodFilter{Currency: "KES", Amount: "1300.50"}, "mobile_money")
-	require.ErrorIs(t, err, business.ErrMethodAmountUnsupported, "Fincra charges whole KES")
+	_, err = reg.MethodForPay(business.MethodFilter{HasProductID: true, Currency: "KES", Amount: "1300.50"}, "mobile_money")
+	require.NoError(t, err, "Dodo accepts fractional KES")
 }
 
 func TestBuildMethodRegistry_OverrideOfAnotherClassKeepsItsOwnName(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra",
-		`[{"key":"mobile_money","route":"fincra","method_type":"mobile_money"}]`)
+	reg, err := business.BuildMethodRegistry("dodo",
+		`[{"key":"mobile_money","route":"dodo","method_type":"mobile_money"}]`)
 	require.NoError(t, err)
 	momo, ok := reg.Get("mobile_money")
 	require.True(t, ok)
-	assert.Equal(t, "Mobile Money", momo.Name, "fincra's descriptor name (Card) labels only its card method")
+	assert.Equal(t, "Mobile Money", momo.Name, "the override keeps its own name")
 	card, ok := reg.Get("card")
 	require.True(t, ok)
-	assert.Equal(t, "Card", card.Name)
+	assert.Equal(t, "Dodo Payments", card.Name, "Dodo's descriptor name labels its card method")
 }
 
 // TestBuildMethodRegistry_OverrideTakesTheRoutesDerivedPlace: a
@@ -219,11 +213,11 @@ func TestBuildMethodRegistry_OverrideOfAnotherClassKeepsItsOwnName(t *testing.T)
 // from CHECKOUT_ROUTES (key "pawapay"), in its position, so the page never
 // offers the same rail twice. Another class on a route keeps both.
 func TestBuildMethodRegistry_OverrideTakesTheRoutesDerivedPlace(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("pawapay,fincra", `[`+
+	reg, err := business.BuildMethodRegistry("pawapay,dodo", `[`+
 		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
 		`"currencies":["KES","GHS","UGX"],"countries":["KE","GH","UG"],"prefixes":["254","233","256"]},`+
-		`{"key":"card","name":"Card","route":"fincra","method_type":"card","currencies":["USD"],"redirect":true},`+
-		`{"key":"mobile_money_fincra","name":"Mobile Money","route":"fincra","method_type":"mobile_money",`+
+		`{"key":"card","name":"Card","route":"dodo","method_type":"card","currencies":["USD"],"redirect":true},`+
+		`{"key":"mobile_money_dodo","name":"Mobile Money","route":"dodo","method_type":"mobile_money",`+
 		`"currencies":["KES"],"redirect":true}]`)
 	require.NoError(t, err)
 
@@ -231,7 +225,7 @@ func TestBuildMethodRegistry_OverrideTakesTheRoutesDerivedPlace(t *testing.T) {
 	for _, m := range reg.Methods {
 		keys = append(keys, m.Key)
 	}
-	assert.Equal(t, []string{"mobile_money", "card", "mobile_money_fincra"}, keys)
+	assert.Equal(t, []string{"mobile_money", "card", "mobile_money_dodo"}, keys)
 	_, derived := reg.Get("pawapay")
 	assert.False(t, derived, "the derived pawapay method is replaced")
 }

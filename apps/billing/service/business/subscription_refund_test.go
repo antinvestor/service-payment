@@ -202,7 +202,7 @@ func (ts *SubscriptionRefundSuite) newEnvWith(
 		InvoiceRepo:    resources.InvoiceRepo,
 	})
 
-	ch := newCheckoutTestHarnessWithRoutes(t, "fincra,mpesa", "")
+	ch := newCheckoutTestHarnessWithRoutes(t, "dodo,mpesa", "")
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
 	watcher := business.NewSubscriptionRefundWatcher(
 		resources.InvoiceRepo, subBiz, integ, business.NewPaymentRefundSource(paymentCli), resources.InvoiceEngine)
@@ -470,7 +470,7 @@ func (ts *SubscriptionRefundSuite) TestSavedCardRenewal_FullRefundSendsRefunded(
 		require.NoError(t, err)
 		env.setPeriodEnd(t, sub.GetID(), time.Now().Add(time.Hour))
 
-		renewalCfg := business.NewRenewalConfigFromEnv(24, 4, "0,0,0,0", "fincra")
+		renewalCfg := business.NewRenewalConfigFromEnv(24, 4, "0,0,0,0", "dodo")
 		renewalCfg.ChargeWait = time.Second
 		renewals := business.NewRenewalSweeper(
 			env.subBiz, env.resources.PlanRepo, env.resources.ComponentRepo, env.resources.BillingRunRepo,

@@ -189,7 +189,7 @@ func promptTransactionID(prompt *models.Prompt, status *models.Status) string {
 	return prompt.Extra.GetString("transaction_ref")
 }
 
-// Status extras carrying what the provider reports it collected (Fincra and
+// Status extras carrying what the provider reports it collected (providers that report it,
 // MTN "amount"/"currency", confirmed by their APIs).
 const (
 	extraReportedAmount   = "amount"

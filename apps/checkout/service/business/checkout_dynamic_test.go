@@ -56,7 +56,7 @@ func TestPay_PartitionAllowlistEnforced(t *testing.T) {
 // The prompt carries provider-portable extras: product reference, cancel
 // URL, stable payer id and the instrument class.
 func TestPay_PromptCarriesPortableExtras(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
+	reg, err := business.BuildMethodRegistry("dodo", "")
 	require.NoError(t, err)
 	sessionRepo := newFakeSessionRepo()
 	payCli := &fakePaymentClient{}
@@ -76,7 +76,7 @@ func TestPay_PromptCarriesPortableExtras(t *testing.T) {
 	}
 	sessionRepo.sessions[sess.Ref] = sess
 
-	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "dodo", ContactID: "", Email: "payer@example.com"})
+	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "card", ContactID: "", Email: "payer@example.com"})
 	require.NoError(t, err)
 	require.NotNil(t, payCli.lastPrompt)
 	fields := payCli.lastPrompt.GetExtra().GetFields()
@@ -93,11 +93,12 @@ func TestPay_PromptCarriesPortableExtras(t *testing.T) {
 
 // A session restricted to a product rail must carry the product reference.
 func TestCreateSession_ProductRailNeedsProductID(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
+	reg, err := business.ParseMethodRegistry(
+		`[{"key":"product_rail","name":"Product","route":"dodo","requires_product_id":true,"currencies":["USD"]}]`)
 	require.NoError(t, err)
 	b := newBusiness(defaultConfig(), reg, newFakeSessionRepo(), newFakeLinkRepo(), &fakePaymentClient{}, &fakeProfileClient{})
 
-	in := business.CreateSessionInput{Name: "Plan", Amount: "10.00", Currency: "USD", Methods: []string{"dodo"}}
+	in := business.CreateSessionInput{Name: "Plan", Amount: "10.00", Currency: "USD", Methods: []string{"product_rail"}}
 	_, err = b.CreateSession(context.Background(), in)
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 

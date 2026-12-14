@@ -141,11 +141,14 @@ func (c *dodoClient) CreateCheckoutSession(
 		Metadata:    req.Metadata,
 		ReturnURL:   req.ReturnURL,
 	}
+	// The profile email and name are what make the hosted page autofill, and
+	// Dodo matches an existing customer by email. Attach a bare customer id
+	// only when no email identifies the payer (e.g. a token-only renewal).
 	switch {
-	case req.CustomerID != "":
-		payload.Customer = &checkoutCustomer{CustomerID: req.CustomerID}
 	case req.CustomerEmail != "":
 		payload.Customer = &checkoutCustomer{Email: req.CustomerEmail, Name: req.CustomerName}
+	case req.CustomerID != "":
+		payload.Customer = &checkoutCustomer{CustomerID: req.CustomerID}
 	}
 	var out CheckoutResponse
 	if err := c.do(ctx, creds, http.MethodPost, "/checkouts", payload, &out); err != nil {

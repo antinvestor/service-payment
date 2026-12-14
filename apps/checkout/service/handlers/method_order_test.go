@@ -28,16 +28,16 @@ import (
 
 // pawapayFirstRegistry is the production catalog: mobile money on pawaPay
 // wherever its account collects (its live capability: here the sandbox
-// account, Ghana, Uganda and Nigeria but not Kenya), Fincra's hosted mobile
-// money as the alternative for everyone else, card on Fincra.
+// account, Ghana, Uganda and Nigeria but not Kenya), Dodo's hosted mobile
+// money as the alternative for everyone else, card on Dodo.
 func pawapayFirstRegistry(t *testing.T) *business.MethodRegistry {
 	t.Helper()
-	reg, err := business.BuildMethodRegistry("fincra", `[`+
+	reg, err := business.BuildMethodRegistry("dodo", `[`+
 		`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",`+
 		`"capability_url":"http://service-payment-pawapay/capability"},`+
-		`{"key":"mobile_money_fincra","name":"Other mobile money","route":"fincra","method_type":"mobile_money",`+
+		`{"key":"mobile_money_dodo","name":"Other mobile money","route":"dodo","method_type":"mobile_money",`+
 		`"currencies":["KES","GHS","UGX"],"redirect":true},`+
-		`{"key":"card","name":"Card","route":"fincra","method_type":"card",`+
+		`{"key":"card","name":"Card","route":"dodo","method_type":"card",`+
 		`"currencies":["USD","NGN","ZAR"],"redirect":true}]`)
 	require.NoError(t, err)
 	reg.RefreshCapabilities(t.Context(), func(context.Context, string) (*collection.Capability, error) {
@@ -52,6 +52,7 @@ func pawapayFirstRegistry(t *testing.T) *business.MethodRegistry {
 
 var (
 	methodChip   = regexp.MustCompile(`<input type="radio" name="method" value="([a-z_]+)" required( checked)?>`)
+	methodHidden = regexp.MustCompile(`<input type="hidden" name="method" value="([a-z_]+)">`)
 	checkedPayer = regexp.MustCompile(`name="contact_id" value="([^"]+)"[^>]*checked`)
 )
 
@@ -62,6 +63,13 @@ func renderedMethods(body string) ([]string, string) {
 	for _, m := range methodChip.FindAllStringSubmatch(body, -1) {
 		keys = append(keys, m[1])
 		if m[2] != "" {
+			checked = m[1]
+		}
+	}
+	// A single usable rail is committed to with a hidden input instead of chips.
+	if len(keys) == 0 {
+		if m := methodHidden.FindStringSubmatch(body); m != nil {
+			keys = append(keys, m[1])
 			checked = m[1]
 		}
 	}
@@ -94,31 +102,31 @@ func TestPayPage_PayerContactDecidesTheDefaultMethod(t *testing.T) {
 		{
 			name: "Ghanaian phone in GHS: pawaPay first and preselected with that phone", currency: "GHS",
 			contacts: []any{ghanaPhone, email}, clueContact: "c-gh",
-			wantMethods: []string{"mobile_money", "mobile_money_fincra"}, wantChecked: "mobile_money",
+			wantMethods: []string{"mobile_money", "mobile_money_dodo"}, wantChecked: "mobile_money",
 			wantContact: "c-gh",
 		},
 		{
-			name: "Ghanaian phone that last paid on Fincra: pawaPay is still the default", currency: "GHS",
-			contacts: []any{ghanaPhone}, clueContact: "c-gh", clueProvider: "mobile_money_fincra",
-			wantMethods: []string{"mobile_money", "mobile_money_fincra"}, wantChecked: "mobile_money",
+			name: "Ghanaian phone that last paid on Dodo: pawaPay is still the default", currency: "GHS",
+			contacts: []any{ghanaPhone}, clueContact: "c-gh", clueProvider: "mobile_money_dodo",
+			wantMethods: []string{"mobile_money", "mobile_money_dodo"}, wantChecked: "mobile_money",
 			wantContact: "c-gh",
 		},
 		{
 			name: "Kenyan phone while the account has no Kenya: the alternative", currency: "KES",
 			contacts: []any{kenyanPhone}, clueContact: "c-phone",
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantContact: "c-phone",
 		},
 		{
 			name: "email selected: pawaPay is not offered, the hosted alternative is", currency: "GHS",
 			contacts: []any{email, ghanaPhone}, clueContact: "c-email",
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantContact: "c-email",
 		},
 		{
 			name: "phone in a country pawaPay does not serve: the alternative", currency: "GHS",
 			contacts: []any{usPhone}, clueContact: "c-us",
-			wantMethods: []string{"mobile_money_fincra"}, wantChecked: "mobile_money_fincra",
+			wantMethods: []string{"mobile_money_dodo"}, wantChecked: "mobile_money_dodo",
 			wantContact: "c-us",
 		},
 	}

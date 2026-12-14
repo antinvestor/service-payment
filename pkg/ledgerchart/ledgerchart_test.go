@@ -149,7 +149,7 @@ func TestReservedPartition(t *testing.T) {
 		{partition + "-pay_assets", partition, true},
 		{partition + "-operator-kes", partition, true},
 		{partition + "-anything-usdc", partition, true},
-		{partition + "-clr_fincra-kes", partition, true},
+		{partition + "-clr_dodo-kes", partition, true},
 		{partition + "-pay_expenses", partition, true},
 		{partition + "-clr_abcdefghijk-usdc", "", false},
 		{"acme-cash-usd", "", false},

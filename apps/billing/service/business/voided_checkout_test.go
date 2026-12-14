@@ -88,7 +88,7 @@ func (ts *SelfCollectedSubscriptionSuite) TestExpiry_ClosesThePayPageBeforeVoidi
 		require.NoError(t, err)
 		assert.Equal(t, models.InvoiceStateVoided, voided.State)
 
-		_, err = env.checkout.biz.Pay(env.ctx, link.SessionRef, checkoutBusiness.PayInput{MethodKey: "fincra"})
+		_, err = env.checkout.biz.Pay(env.ctx, link.SessionRef, checkoutBusiness.PayInput{MethodKey: "dodo"})
 		require.ErrorIs(t, err, checkoutBusiness.ErrSessionGone, "the closed page takes no payment")
 	})
 }

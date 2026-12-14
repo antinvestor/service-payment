@@ -1362,7 +1362,7 @@ func TestPay_MethodCurrency(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(`[
 		{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},
 		{"key":"mtn_momo","name":"MTN MoMo","route":"mtn","prefixes":["256"],"currencies":["UGX"]},
-		{"key":"card","name":"Card","route":"fincra","redirect":true}
+		{"key":"card","name":"Card","route":"dodo","redirect":true}
 	]`)
 	require.NoError(t, err)
 
@@ -1417,15 +1417,15 @@ func TestPay_MethodCurrency(t *testing.T) {
 	}
 }
 
-// Whole-units rails (M-Pesa, MTN, Airtel, Yellow Card, Fincra) round to integers in their
+// Whole-units rails (M-Pesa, MTN, Airtel, Yellow Card, Dodo) round to integers in their
 // integrations, so Pay and the page must refuse fractional amounts for them.
 func TestPay_MethodAmount(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(`[
 		{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},
-		{"key":"card","name":"Card","route":"fincra","redirect":true},
+		{"key":"card","name":"Card","route":"dodo","redirect":true},
 		{"key":"custom_whole","name":"Whole","route":"other","whole_amounts":true},
 		{"key":"yellowcard","name":"Yellow Card","route":"yellowcard"},
-		{"key":"fincra","name":"Fincra","route":"fincra"}
+		{"key":"dodo","name":"Dodo","route":"dodo"}
 	]`)
 	require.NoError(t, err)
 
@@ -1439,12 +1439,12 @@ func TestPay_MethodAmount(t *testing.T) {
 		{name: "fixed whole amount via mpesa", option: models.AmountOptionFixed, amount: "100.00", method: "mpesa"},
 		{name: "fixed fractional amount via mpesa", option: models.AmountOptionFixed, amount: "100.40", method: "mpesa", wantErr: business.ErrMethodAmountUnsupported},
 		{name: "variable fractional amount via mpesa", option: models.AmountOptionVariable, amount: "75.50", method: "mpesa", wantErr: business.ErrMethodAmountUnsupported},
-		{name: "fractional amount via card on fincra", option: models.AmountOptionFixed, amount: "100.40", method: "card", wantErr: business.ErrMethodAmountUnsupported},
-		{name: "whole amount via card on fincra", option: models.AmountOptionFixed, amount: "100.00", method: "card"},
+		{name: "fractional amount via card on dodo", option: models.AmountOptionFixed, amount: "100.40", method: "card"},
+		{name: "whole amount via card on dodo", option: models.AmountOptionFixed, amount: "100.00", method: "card"},
 		{name: "configured whole_amounts flag", option: models.AmountOptionFixed, amount: "1.5", method: "custom_whole", wantErr: business.ErrMethodAmountUnsupported},
 		{name: "fractional amount via yellowcard", option: models.AmountOptionFixed, amount: "9758.50", method: "yellowcard", wantErr: business.ErrMethodAmountUnsupported},
-		{name: "fractional amount via fincra", option: models.AmountOptionFixed, amount: "350.25", method: "fincra", wantErr: business.ErrMethodAmountUnsupported},
-		{name: "whole amount via fincra", option: models.AmountOptionFixed, amount: "350.00", method: "fincra"},
+		{name: "fractional amount via dodo", option: models.AmountOptionFixed, amount: "350.25", method: "dodo"},
+		{name: "whole amount via dodo", option: models.AmountOptionFixed, amount: "350.00", method: "dodo"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2479,8 +2479,8 @@ func storedClues(t *testing.T, props map[string]any) map[string]any {
 // mobile money. A card attempt clears an earlier attempt's phone contact.
 func TestPay_RecordsInstrumentClassAndPhoneContact(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(`[` +
-		`{"key":"card","name":"Card","route":"fincra","redirect":true,"method_type":"card"},` +
-		`{"key":"mobile_money","name":"Mobile money","route":"fincra","redirect":true,` +
+		`{"key":"card","name":"Card","route":"dodo","redirect":true,"method_type":"card"},` +
+		`{"key":"mobile_money","name":"Mobile money","route":"dodo","redirect":true,` +
 		`"method_type":"mobile_money","prefixes":["254"],"currencies":["KES"]}]`)
 	require.NoError(t, err)
 	for _, tt := range []struct {
@@ -2525,7 +2525,7 @@ func TestPay_RecordsInstrumentClassAndPhoneContact(t *testing.T) {
 
 			require.NoError(t, err)
 			require.NotNil(t, payCli.lastPrompt)
-			assert.Equal(t, "fincra", payCli.lastPrompt.GetRoute())
+			assert.Equal(t, "dodo", payCli.lastPrompt.GetRoute())
 			meta := sessionRepo.sessions["sess-1"].Metadata
 			assert.Equal(t, tt.wantType, meta[business.MetaPaidMethodType])
 			if tt.wantContact == "" {
@@ -2544,4 +2544,21 @@ func (f *fakeSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed,
 	}
 	s.Attempts, s.LastAttemptAt = prev, prevAt
 	return true, nil
+}
+
+// Layaway presentation is an explicit session parameter, off by default.
+func TestCreateSession_LayawayIsExplicit(t *testing.T) {
+	repo := newFakeSessionRepo()
+	b := newBusiness(defaultConfig(), defaultRegistry(), repo, newFakeLinkRepo(),
+		&fakePaymentClient{}, &fakeProfileClient{})
+	in := business.CreateSessionInput{Name: "Plan", Amount: "10.00", Currency: "KES"}
+
+	sess, err := b.CreateSession(context.Background(), in)
+	require.NoError(t, err)
+	assert.False(t, business.SessionLayaway(sess), "off by default")
+
+	in.Layaway = true
+	sess, err = b.CreateSession(context.Background(), in)
+	require.NoError(t, err)
+	assert.True(t, business.SessionLayaway(sess))
 }

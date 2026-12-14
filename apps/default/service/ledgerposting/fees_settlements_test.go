@@ -111,8 +111,8 @@ func (s *postingSuite) statusUpdate(
 	return err
 }
 
-func fincraSuccess(extra data.JSONMap) data.JSONMap {
-	out := data.JSONMap{"entity_type": "prompt", collection.ExtraProvider: "fincra"}
+func dodoSuccess(extra data.JSONMap) data.JSONMap {
+	out := data.JSONMap{"entity_type": "prompt", collection.ExtraProvider: "dodo"}
 	for k, v := range extra {
 		out[k] = v
 	}
@@ -125,8 +125,8 @@ func (s *postingSuite) TestFee_PostedOnceAndClearingHoldsTheNet() {
 	l := s.startLedger()
 	env := s.startPayment(l)
 	gross := decimalx.NewFromInt64(1000)
-	prompt := s.newPrompt(env, "fincra", "KES", gross)
-	success := fincraSuccess(data.JSONMap{
+	prompt := s.newPrompt(env, "dodo", "KES", gross)
+	success := dodoSuccess(data.JSONMap{
 		collection.ExtraFeeAmount: "15.50", collection.ExtraFeeCurrency: "KES",
 	})
 
@@ -146,7 +146,7 @@ func (s *postingSuite) TestFee_PostedOnceAndClearingHoldsTheNet() {
 	s.Require().NoError(env.evtsMan.Emit(serviceCaller(env.ctx, tenantA, partitionA), events.EventNameStatusSave, &replay))
 
 	net := decimalx.New(98450, -2)
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", net)
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", net)
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountFees, "KES", decimalx.New(1550, -2))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountUnidentifiedDeposits, "KES", gross)
 	s.holds(func() bool {
@@ -166,16 +166,16 @@ func (s *postingSuite) TestFee_ReportedLaterIsPostedWithoutReplacingTheSuccess()
 	l := s.startLedger()
 	env := s.startPayment(l)
 	gross := decimalx.NewFromInt64(500)
-	prompt := s.newPrompt(env, "fincra", "KES", gross)
+	prompt := s.newPrompt(env, "dodo", "KES", gross)
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(data.JSONMap{"pay_code": "fcr-p-1"})))
+		dodoSuccess(data.JSONMap{"pay_code": "fcr-p-1"})))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "KES", gross)
 
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(data.JSONMap{collection.ExtraFeeAmount: "7", collection.ExtraFeeCurrency: "KES"})))
+		dodoSuccess(data.JSONMap{collection.ExtraFeeAmount: "7", collection.ExtraFeeCurrency: "KES"})))
 	s.requireTransaction(l, tenantA, partitionA, prompt.ID+"/fee/"+ledgerposting.FeeIDCollection)
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(493))
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", decimalx.NewFromInt64(493))
 
 	owner := partitionMember(env.ctx, tenantA, partitionA)
 	latest, err := env.statuses.GetByEntity(owner, prompt.ID, "prompt")
@@ -204,18 +204,18 @@ func (s *postingSuite) TestRefundOfALegacyReceipt_StaysInOperator() {
 	s.Require().NoError(poster.PostDeposit(ctx, partitionA, legacy))
 
 	r := refund(legacy.PaymentID, "rf-1", "KES", 30)
-	r.Provider = "fincra"
+	r.Provider = "dodo"
 	s.Require().NoError(poster.PostRefund(ctx, partitionA, r))
 	s.Require().NoError(poster.PostFee(ctx, partitionA, &ledgerposting.Fee{
-		PaymentID: legacy.PaymentID, FeeID: "collection", Provider: "fincra", Currency: "KES",
+		PaymentID: legacy.PaymentID, FeeID: "collection", Provider: "dodo", Currency: "KES",
 		Amount: decimalx.NewFromInt64(2),
 	}))
 	// A redelivered receipt that now names a provider keeps its account.
-	legacy.Provider = "fincra"
+	legacy.Provider = "dodo"
 	s.Require().NoError(poster.PostDeposit(ctx, partitionA, legacy))
 
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountMobileOperator, "KES", decimalx.NewFromInt64(68))
-	s.True(s.balance(l, tenantA, partitionA, "clr_fincra", "KES", time.Time{}).IsZero())
+	s.True(s.balance(l, tenantA, partitionA, "clr_dodo", "KES", time.Time{}).IsZero())
 }
 
 // outboundPayment stores a Send payment in a partition.
@@ -234,15 +234,15 @@ func (s *postingSuite) outboundPayment(env *paymentEnv, tenantID, partitionID, c
 func (s *postingSuite) TestPayout_PostedOnceWithItsFee() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(1000))
+	prompt := s.newPrompt(env, "dodo", "KES", decimalx.NewFromInt64(1000))
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(nil)))
+		dodoSuccess(nil)))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "KES", decimalx.NewFromInt64(1000))
 
 	payout := s.outboundPayment(env, tenantA, partitionA, "KES", 300)
 	paid := data.JSONMap{
-		"entity_type": "payment", collection.ExtraProvider: "fincra",
+		"entity_type": "payment", collection.ExtraProvider: "dodo",
 		collection.ExtraFeeAmount: "5", collection.ExtraFeeCurrency: "KES",
 	}
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, payout.GetID(), commonv1.STATUS_SUCCESSFUL, paid))
@@ -253,13 +253,13 @@ func (s *postingSuite) TestPayout_PostedOnceWithItsFee() {
 	s.Require().NoError(err)
 	s.Equal(wantID, txn.GetId(), "the published payout id")
 	s.requireTransaction(l, tenantA, partitionA, payout.GetID()+"/fee/"+ledgerposting.FeeIDPayout)
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(695))
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", decimalx.NewFromInt64(695))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountUnidentifiedDeposits, "KES", decimalx.NewFromInt64(700))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountFees, "KES", decimalx.NewFromInt64(5))
 
 	failed := s.outboundPayment(env, tenantA, partitionA, "KES", 50)
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, failed.GetID(), commonv1.STATUS_FAILED,
-		data.JSONMap{"entity_type": "payment", collection.ExtraProvider: "fincra"}))
+		data.JSONMap{"entity_type": "payment", collection.ExtraProvider: "dodo"}))
 	s.requireNoTransaction(l, tenantA, partitionA, failed.GetID()+"/payout")
 }
 
@@ -286,15 +286,15 @@ func settlementReport(provider, id, amount, fee string, at time.Time) data.JSONM
 func (s *postingSuite) TestSettlement_MovesClearingToBankOnce() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	prompt := s.newPrompt(env, "fincra", "KES", decimalx.NewFromInt64(1000))
+	prompt := s.newPrompt(env, "dodo", "KES", decimalx.NewFromInt64(1000))
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(nil)))
+		dodoSuccess(nil)))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(l, tenantA, partitionA, prompt.ID, "KES", decimalx.NewFromInt64(1000))
 
 	settledAt := time.Now().Add(time.Hour).Truncate(time.Second)
-	id := "fincra:wd-" + util.RandomAlphaNumericString(6)
-	report := settlementReport("fincra", id, "600", "10", settledAt)
+	id := "dodo:wd-" + util.RandomAlphaNumericString(6)
+	report := settlementReport("dodo", id, "600", "10", settledAt)
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, id, commonv1.STATUS_SUCCESSFUL, report))
 	txn := s.requireTransaction(l, tenantA, partitionA, "settlement/"+id)
 	s.Len(txn.GetEntries(), 3)
@@ -303,21 +303,21 @@ func (s *postingSuite) TestSettlement_MovesClearingToBankOnce() {
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, id, commonv1.STATUS_SUCCESSFUL, report))
 	s.Require().NoError(ledgerposting.NewPoster(l.client).PostSettlement(serviceCaller(env.ctx, tenantA, partitionA),
 		partitionA, &ledgerposting.Settlement{
-			SettlementID: id, Provider: "fincra", Currency: "KES", Amount: decimalx.NewFromInt64(600),
+			SettlementID: id, Provider: "dodo", Currency: "KES", Amount: decimalx.NewFromInt64(600),
 			Fee: decimalx.NewFromInt64(10), Reference: "BANK-" + id, TransactedAt: settledAt,
 		}))
 
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(400))
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", decimalx.NewFromInt64(400))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountBank, "KES", decimalx.NewFromInt64(590))
 	s.requireBalance(l, tenantA, partitionA, ledgerposting.AccountFees, "KES", decimalx.NewFromInt64(10))
 
 	before := settledAt.Add(-30 * time.Minute)
-	s.True(s.balance(l, tenantA, partitionA, "clr_fincra", "KES", before).Equal(decimalx.NewFromInt64(1000)),
+	s.True(s.balance(l, tenantA, partitionA, "clr_dodo", "KES", before).Equal(decimalx.NewFromInt64(1000)),
 		"before the settlement the provider held everything")
 	s.True(s.balance(l, tenantA, partitionA, ledgerposting.AccountBank, "KES", before).IsZero())
 	after := settledAt.Add(time.Minute)
 	s.True(s.balance(l, tenantA, partitionA, ledgerposting.AccountBank, "KES", after).Equal(decimalx.NewFromInt64(590)))
-	s.True(s.balance(l, tenantA, partitionA, "clr_fincra", "KES", after).Equal(decimalx.NewFromInt64(400)))
+	s.True(s.balance(l, tenantA, partitionA, "clr_dodo", "KES", after).Equal(decimalx.NewFromInt64(400)))
 
 	// Partition B's ledger never sees A's settlement.
 	s.True(s.balance(l, tenantB, partitionB, ledgerposting.AccountBank, "KES", time.Time{}).IsZero())
@@ -329,8 +329,8 @@ func (s *postingSuite) TestSettlement_MovesClearingToBankOnce() {
 func (s *postingSuite) TestSettlement_RefusesCallersAndReportsThatCannotPost() {
 	l := s.startLedger()
 	env := s.startPayment(l)
-	id := "fincra:wd-" + util.RandomAlphaNumericString(6)
-	report := settlementReport("fincra", id, "100", "", time.Time{})
+	id := "dodo:wd-" + util.RandomAlphaNumericString(6)
+	report := settlementReport("dodo", id, "100", "", time.Time{})
 
 	_, err := env.pb.StatusUpdate(partitionMember(env.ctx, tenantA, partitionA), &commonv1.StatusUpdateRequest{
 		Id: id, Status: commonv1.STATUS_SUCCESSFUL, Extras: report.ToProtoStruct(),
@@ -340,7 +340,7 @@ func (s *postingSuite) TestSettlement_RefusesCallersAndReportsThatCannotPost() {
 	noTenancy := &security.AuthenticationClaims{
 		TenantID: rootTenant, PartitionID: rootPartition, Roles: []string{security.ConstantSystemInternalRole},
 	}
-	noTenancy.Subject = "service-fincra"
+	noTenancy.Subject = "service-dodo"
 	_, err = env.pb.StatusUpdate(noTenancy.ClaimsToContext(context.Background()), &commonv1.StatusUpdateRequest{
 		Id: id, Status: commonv1.STATUS_SUCCESSFUL, Extras: report.ToProtoStruct(),
 	})
@@ -349,17 +349,17 @@ func (s *postingSuite) TestSettlement_RefusesCallersAndReportsThatCannotPost() {
 	// Reports that could never post are refused when made, so a corrected
 	// resend under the same id is not ignored as already settled.
 	bare := "wd-" + util.RandomAlphaNumericString(6)
-	allFee := "fincra:wd-" + util.RandomAlphaNumericString(6)
+	allFee := "dodo:wd-" + util.RandomAlphaNumericString(6)
 	for id, bad := range map[string]data.JSONMap{
-		bare:   settlementReport("fincra", bare, "100", "", time.Time{}),
-		allFee: settlementReport("fincra", allFee, "100", "100", time.Time{}),
-		id:     settlementReport("Fincra", id, "100", "", time.Time{}),
+		bare:   settlementReport("dodo", bare, "100", "", time.Time{}),
+		allFee: settlementReport("dodo", allFee, "100", "100", time.Time{}),
+		id:     settlementReport("Dodo", id, "100", "", time.Time{}),
 	} {
 		err = s.statusUpdate(env, tenantA, partitionA, id, commonv1.STATUS_SUCCESSFUL, bad)
 		s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err), "%s: %v", id, err)
 	}
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, allFee, commonv1.STATUS_SUCCESSFUL,
-		settlementReport("fincra", allFee, "100", "1", time.Time{})))
+		settlementReport("dodo", allFee, "100", "1", time.Time{})))
 	s.requireTransaction(l, tenantA, partitionA, "settlement/"+allFee)
 	s.requireNoTransaction(l, tenantA, partitionA, "settlement/"+bare)
 }
@@ -372,7 +372,7 @@ func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 	l := s.startLedger()
 	env := s.startPayment(l)
 	prompt := s.newPrompt(env, "card_route", "KES", decimalx.NewFromInt64(100))
-	success := s.saveStatusOnly(env, tenantA, partitionA, prompt.ID, data.JSONMap{collection.ExtraProvider: "fincra"})
+	success := s.saveStatusOnly(env, tenantA, partitionA, prompt.ID, data.JSONMap{collection.ExtraProvider: "dodo"})
 	caller := serviceCaller(env.ctx, tenantA, partitionA)
 	early := &pmodels.Status{
 		EntityID: prompt.ID, EntityType: collection.EntityTypeFee,
@@ -391,16 +391,16 @@ func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, &replay))
 	s.requireStatus(l, prompt.ID, ledgerv1.TransactionStatus_POSTED)
 	clearing := s.receiptClearing(l, partitionA, prompt.ID, "KES")
-	s.Equal(s.accountID(partitionA, "clr_fincra", "KES"), clearing)
+	s.Equal(s.accountID(partitionA, "clr_dodo", "KES"), clearing)
 	accounts := map[string]bool{}
 	for _, e := range fee.GetEntries() {
 		accounts[e.GetAccountId()] = e.GetCredit()
 	}
 	s.True(accounts[clearing], "the fee credits the receipt's clearing account: %v", accounts)
-	s.requireBalance(l, tenantA, partitionA, "clr_fincra", "KES", decimalx.NewFromInt64(96))
+	s.requireBalance(l, tenantA, partitionA, "clr_dodo", "KES", decimalx.NewFromInt64(96))
 
 	// The same fee reported again adds no fee row.
-	report := fincraSuccess(data.JSONMap{collection.ExtraFeeAmount: "4", collection.ExtraFeeCurrency: "KES"})
+	report := dodoSuccess(data.JSONMap{collection.ExtraFeeAmount: "4", collection.ExtraFeeCurrency: "KES"})
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, report))
 	s.Require().NoError(s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL, report))
 	s.holds(func() bool {
@@ -411,7 +411,7 @@ func (s *postingSuite) TestFee_BeforeItsReceiptUsesTheReceiptsClearing() {
 
 	// A fee report the ledger could never post is refused when made.
 	err := s.statusUpdate(env, tenantA, partitionA, prompt.ID, commonv1.STATUS_SUCCESSFUL,
-		fincraSuccess(data.JSONMap{collection.ExtraFeeAmount: "lots", collection.ExtraFeeCurrency: "KES"}))
+		dodoSuccess(data.JSONMap{collection.ExtraFeeAmount: "lots", collection.ExtraFeeCurrency: "KES"}))
 	s.Equal(connect.CodeInvalidArgument, connect.CodeOf(err))
 }
 

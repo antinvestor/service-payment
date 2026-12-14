@@ -135,7 +135,7 @@ const (
 
 // DefaultCardRoute is the payment service route name for card collection.
 // Override per tenant/partition via checkout method registry Route field.
-const DefaultCardRoute = "fincra"
+const DefaultCardRoute = "dodo"
 
 // Product and provider-session extras.
 const (

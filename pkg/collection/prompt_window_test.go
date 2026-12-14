@@ -29,7 +29,6 @@ func TestPromptWindow(t *testing.T) {
 		"airtel":     90 * time.Second,
 		"mtn":        120 * time.Second,
 		"pawapay":    120 * time.Second,
-		"fincra":     120 * time.Second,
 		"unknown":    collection.DefaultPromptWindow,
 		"":           collection.DefaultPromptWindow,
 		"yellowcard": collection.DefaultPromptWindow,

@@ -62,7 +62,7 @@ type PathChoice struct {
 }
 
 // BankTransferDetails are the account details shown on the confirm page for
-// push-payment rails (Yellow Card bank receives, Fincra bank transfer).
+// push-payment rails (Yellow Card bank receives, provider bank transfers).
 type BankTransferDetails struct {
 	BankName      string
 	AccountNumber string
@@ -123,6 +123,19 @@ type PageData struct {
 	AuthorizeURL string
 	Contacts     []ContactChoice
 	Methods      []MethodChoice
+	// SingleMethod: exactly one rail can take this session, so the page
+	// commits to it instead of asking the payer to choose.
+	SingleMethod    bool
+	SingleMethodKey string
+	// ShowContactPicker is false when the single rail is card: the contact
+	// identifies the payer, it does not choose the instrument.
+	ShowContactPicker bool
+	// ShowPhoneField: the free-text phone input applies to this payment.
+	ShowPhoneField bool
+	// ShowSavedCard: the stored-instrument toggle applies to this method.
+	ShowSavedCard bool
+	// SelectedContactID is submitted even when the contact picker is hidden.
+	SelectedContactID string
 	// PaymentPaths leave the page to pay another way: the product's
 	// alternatives (card in USD) and, without any card here, a hand-back
 	// to the product to pay by card.

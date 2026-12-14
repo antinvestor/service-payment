@@ -129,7 +129,7 @@ func (s *paymentTenancySuite) fixture() *tenancyFixture {
 	account := &models.Account{BaseModel: data.BaseModel{ID: util.IDString()}, AccountNumber: "stawi-cv", Name: "Stawi CV"}
 	s.Require().NoError(repository.NewAccountRepository(ctx, dbPool, workMan).Create(ownerA, account))
 	amount := utilmoney.FromMoney(&commonv1.Money{CurrencyCode: "USD", Units: 10})
-	prompt := &models.Prompt{SourceID: "payer-1", RecipientID: "payer-1", Amount: &amount, Route: "fincra",
+	prompt := &models.Prompt{SourceID: "payer-1", RecipientID: "payer-1", Amount: &amount, Route: "dodo",
 		AccountID: account.ID, Extra: data.JSONMap{"currency": "USD"}}
 	prompt.ID = util.IDString()
 	s.Require().NoError(pb.promptRepo.Create(ownerA, prompt))
@@ -166,7 +166,7 @@ func (s *paymentTenancySuite) TestPaymentTablesAreUnderRLS() {
 func (s *paymentTenancySuite) TestStatusUpdateAndStatusOnlyInTheCallersTenancy() {
 	f := s.fixture()
 	update := func(ctx context.Context, id, entityType string) error {
-		extras, err := structpb.NewStruct(map[string]any{"entity_type": entityType, "provider": "fincra"})
+		extras, err := structpb.NewStruct(map[string]any{"entity_type": entityType, "provider": "dodo"})
 		s.Require().NoError(err)
 		_, err = f.pb.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
 			Id: id, State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL, Extras: extras,
@@ -192,7 +192,7 @@ func (s *paymentTenancySuite) TestStatusUpdateAndStatusOnlyInTheCallersTenancy()
 		// An internal caller that names no complete tenancy acts as a trusted
 		// platform worker: Frame skips tenancy binding for the internal role,
 		// and so does callerOwns. Callers relaying a tenant's request must
-		// name both ids (the fincra webhook refuses an incomplete tenancy).
+		// name both ids (the dodo webhook refuses an incomplete tenancy).
 		{name: "an internal caller naming only a tenant (Frame drops it)", ctx: internalCallerFor(f.ctx, tenantA, ""), ok: true},
 		{name: "an internal caller naming no tenancy", ctx: internalCaller(f.ctx), ok: true},
 		{name: "no claims", ctx: f.ctx},

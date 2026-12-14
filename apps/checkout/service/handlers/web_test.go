@@ -348,6 +348,7 @@ func (h *testHarness) addPendingSession(ref string) *models.CheckoutSession {
 		AmountOption: models.AmountOptionFixed,
 		Status:       models.SessionStatusPending,
 		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		Metadata:     map[string]any{"product_id": "pdt_test"},
 		Prefill: map[string]any{
 			"displayName":   "Alice Wanjiru",
 			"language":      "en",
@@ -376,6 +377,7 @@ func (h *testHarness) addGuestPendingSession(ref string) {
 		AmountOption: models.AmountOptionFixed,
 		Status:       models.SessionStatusPending,
 		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		Metadata:     map[string]any{"product_id": "pdt_test"},
 		// No PayerProfileID, no Prefill — guest
 	}
 	h.sessionRepo.sessions[ref] = s

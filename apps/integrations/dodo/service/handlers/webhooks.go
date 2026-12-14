@@ -155,7 +155,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	customer := getCustomer(event.Data)
 	amount, currency, hasAmount := paymentAmount(event.Data)
 
-	status := commonv1.STATUS_IN_PROCESS
+	var status commonv1.STATUS
 	switch event.Type {
 	case "payment.succeeded":
 		status = commonv1.STATUS_SUCCESSFUL

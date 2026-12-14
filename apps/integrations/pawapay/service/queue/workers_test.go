@@ -114,9 +114,27 @@ func (f *fakeClient) GetPayout(
 	return f.payoutGet, f.payoutGetE
 }
 
+func (f *fakeClient) PredictProvider(
+	_ context.Context, _ *client.Credentials, phone string,
+) (*client.ProviderPrediction, error) {
+	return &client.ProviderPrediction{Country: "ZMB", Provider: "MTN_MOMO_ZMB", PhoneNumber: phone}, nil
+}
+
+func (f *fakeClient) ActiveConfiguration(
+	_ context.Context, _ *client.Credentials, _, _ string,
+) (*client.ActiveConfiguration, error) {
+	op := client.OperationConfig{MinAmount: "1", MaxAmount: "10000", DecimalsInAmount: "TWO_PLACES", Status: "OPERATIONAL"}
+	return &client.ActiveConfiguration{Countries: []client.CountryConfig{{Country: "ZMB", Providers: []client.ProviderConfig{{
+		Provider: "MTN_MOMO_ZMB",
+		Currencies: []client.CurrencyConfig{{
+			Currency: "ZMW", OperationTypes: map[string]client.OperationConfig{"DEPOSIT": op, "PAYOUT": op},
+		}},
+	}}}}}, nil
+}
+
 func testResolver(token string) *credentials.Resolver {
 	return credentials.NewResolver(nil, &config.PawapayConfig{
-		APIToken: token, Environment: "sandbox", Provider: "MTN_MOMO_ZMB",
+		APIToken: token, Environment: "sandbox",
 	})
 }
 

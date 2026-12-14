@@ -3482,6 +3482,54 @@ class FeatureSet_VisibilityFeature extends $pb.GeneratedMessage {
   static FeatureSet_VisibilityFeature? _defaultInstance;
 }
 
+class FeatureSet_ProtoLimitsFeature extends $pb.GeneratedMessage {
+  factory FeatureSet_ProtoLimitsFeature() => FeatureSet_ProtoLimitsFeature._();
+
+  FeatureSet_ProtoLimitsFeature._();
+
+  factory FeatureSet_ProtoLimitsFeature.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      FeatureSet_ProtoLimitsFeature()..mergeFromBuffer(data, registry);
+  factory FeatureSet_ProtoLimitsFeature.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      FeatureSet_ProtoLimitsFeature()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'FeatureSet.ProtoLimitsFeature',
+      package:
+          const $pb.PackageName(_omitMessageNames ? '' : 'google.protobuf'),
+      createEmptyInstance: FeatureSet_ProtoLimitsFeature.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  FeatureSet_ProtoLimitsFeature clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  FeatureSet_ProtoLimitsFeature copyWith(
+          void Function(FeatureSet_ProtoLimitsFeature) updates) =>
+      super.copyWith(
+              (message) => updates(message as FeatureSet_ProtoLimitsFeature))
+          as FeatureSet_ProtoLimitsFeature;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use FeatureSet_ProtoLimitsFeature() / FeatureSet_ProtoLimitsFeature.new instead')
+  static FeatureSet_ProtoLimitsFeature create() =>
+      FeatureSet_ProtoLimitsFeature._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      FeatureSet_ProtoLimitsFeature._();
+  @$core.override
+  FeatureSet_ProtoLimitsFeature createEmptyInstance() =>
+      FeatureSet_ProtoLimitsFeature._();
+  @$core.pragma('dart2js:noInline')
+  static FeatureSet_ProtoLimitsFeature getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<FeatureSet_ProtoLimitsFeature>(
+          FeatureSet_ProtoLimitsFeature.$_createMessage);
+  static FeatureSet_ProtoLimitsFeature? _defaultInstance;
+}
+
 /// TODO Enums in C++ gencode (and potentially other languages) are
 /// not well scoped.  This means that each of the feature enums below can clash
 /// with each other.  The short names we've chosen maximize call-site
@@ -3499,6 +3547,7 @@ class FeatureSet extends $pb.GeneratedMessage {
     FeatureSet_EnforceNamingStyle? enforceNamingStyle,
     FeatureSet_VisibilityFeature_DefaultSymbolVisibility?
         defaultSymbolVisibility,
+    FeatureSet_ProtoLimitsFeature_EnforceProtoLimits? enforceProtoLimits,
   }) {
     final result = FeatureSet._();
     if (fieldPresence != null) result.fieldPresence = fieldPresence;
@@ -3512,6 +3561,8 @@ class FeatureSet extends $pb.GeneratedMessage {
       result.enforceNamingStyle = enforceNamingStyle;
     if (defaultSymbolVisibility != null)
       result.defaultSymbolVisibility = defaultSymbolVisibility;
+    if (enforceProtoLimits != null)
+      result.enforceProtoLimits = enforceProtoLimits;
     return result;
   }
 
@@ -3549,6 +3600,9 @@ class FeatureSet extends $pb.GeneratedMessage {
     ..aE<FeatureSet_VisibilityFeature_DefaultSymbolVisibility>(
         8, _omitFieldNames ? '' : 'defaultSymbolVisibility',
         enumValues: FeatureSet_VisibilityFeature_DefaultSymbolVisibility.values)
+    ..aE<FeatureSet_ProtoLimitsFeature_EnforceProtoLimits>(
+        9, _omitFieldNames ? '' : 'enforceProtoLimits',
+        enumValues: FeatureSet_ProtoLimitsFeature_EnforceProtoLimits.values)
     ..hasExtensions = true;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -3647,6 +3701,18 @@ class FeatureSet extends $pb.GeneratedMessage {
   $core.bool hasDefaultSymbolVisibility() => $_has(7);
   @$pb.TagNumber(8)
   void clearDefaultSymbolVisibility() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  FeatureSet_ProtoLimitsFeature_EnforceProtoLimits get enforceProtoLimits =>
+      $_getN(8);
+  @$pb.TagNumber(9)
+  set enforceProtoLimits(
+          FeatureSet_ProtoLimitsFeature_EnforceProtoLimits value) =>
+      $_setField(9, value);
+  @$pb.TagNumber(9)
+  $core.bool hasEnforceProtoLimits() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearEnforceProtoLimits() => $_clearField(9);
 }
 
 /// A map from every known edition with a unique set of defaults to its
@@ -3930,6 +3996,23 @@ class SourceCodeInfo_Location extends $pb.GeneratedMessage {
   ///   [ 4, 3, 2, 7 ]
   /// this path refers to the whole field declaration (from the beginning
   /// of the label to the terminating semicolon).
+  ///
+  /// For options, the path refers to the interpreted option in the descriptor.
+  /// E.g., for a custom option `(my_opt) = "foo"` on a message using extension
+  /// number 10101, the path is:
+  ///   [ 4, 3, 7, 10101 ]
+  /// refers to:
+  ///   file.message_type(3)     // 4, 3
+  ///       .options()           // 7
+  ///       .my_opt()            // 10101
+  ///
+  /// Sub-locations corresponding to the interpreted option's corresponding
+  /// `UninterpretedOption` are also appended to the interpreted option, which
+  /// deviates from the actual FileDescriptorProto path. E.g.:
+  ///   [ 4, 3, 7, 10101, 2 ]
+  /// refers to the option name `(my_opt)`, and:
+  ///   [ 4, 3, 7, 10101, 7 ]
+  /// refers to the "foo" string value of the option.
   @$pb.TagNumber(1)
   $pb.PbList<$core.int> get path => $_getList(0);
 

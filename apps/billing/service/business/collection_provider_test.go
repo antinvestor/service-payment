@@ -57,8 +57,8 @@ func newProviderCollectionBiz(
 	integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
 	return business.NewCollectionBusiness(
 		integ, resources.InvoiceEngine, resources.InvoiceRepo, resources.SubscriptionBusiness,
-		resources.PlanRepo, resources.ComponentRepo, resources.BillingRunRepo, resources.PricingEngine,
-		nil, business.CollectionLedgerAccounts{},
+		resources.PlanRepo, resources.CatalogVersionRepo, resources.ComponentRepo, resources.BillingRunRepo,
+		resources.PricingEngine,
 		business.CollectionOptions{
 			ProviderSubscriptions: resources.ProviderSubscriptionBusiness,
 			ProviderCommands:      commands,
@@ -66,13 +66,13 @@ func newProviderCollectionBiz(
 	)
 }
 
-// makeProviderPlan is seedFlatPlan plus the Stripe product on the plan.
+// makeProviderPlan is seedFlatPlan plus the Dodo product on the plan.
 func makeProviderPlan(t *testing.T, ctx context.Context, resources *billingTests.ServiceResources) (string, string) {
 	t.Helper()
 	cvID, planID := seedFlatPlan(t, ctx, resources, "15.00")
 	plan, err := resources.PlanRepo.GetByID(ctx, planID)
 	require.NoError(t, err)
-	plan.Data = map[string]any{models.PlanDataPaymentProvider: "stripe", models.PlanDataProviderProductID: "prod_pro"}
+	plan.Data = map[string]any{models.PlanDataPaymentProvider: "dodo", models.PlanDataProviderProductID: "prod_pro"}
 	_, err = resources.PlanRepo.Update(ctx, plan)
 	require.NoError(t, err)
 	return cvID, planID
@@ -101,7 +101,7 @@ func (ts *CollectionProviderSuite) TestStartSubscription_ProviderPlan_OpensProvi
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStatePending, sub.State)
 		assert.Equal(t, models.CollectionModeProvider, sub.Data[models.SubDataCollectionMode])
-		assert.Equal(t, "stripe", sub.Data[models.SubDataPaymentProvider])
+		assert.Equal(t, "dodo", sub.Data[models.SubDataPaymentProvider])
 		assert.Equal(t, "prod_pro", sub.Data[models.SubDataExternalProductID])
 		assert.Equal(t, "ws-1", sub.Data[models.SubDataExternalEntityID])
 		assert.Equal(t, result.SessionRef, sub.Data[models.SubDataCheckoutSessionRef])
@@ -112,7 +112,7 @@ func (ts *CollectionProviderSuite) TestStartSubscription_ProviderPlan_OpensProvi
 		assert.Equal(t, sub.GetID(), sess.Metadata["subscriptionId"])
 		assert.Equal(t, models.CollectionModeProvider, sess.Metadata[models.SubDataCollectionMode])
 		keys, _ := sess.Methods["keys"].([]any)
-		assert.Equal(t, []any{"stripe"}, keys, "only the provider's rail is offered")
+		assert.Equal(t, []any{"dodo"}, keys, "only the provider's rail is offered")
 
 		// Opening it again before paying reuses the pending subscription.
 		again, err := coll.StartSubscription(ctx, business.StartSubscriptionInput{
@@ -199,7 +199,7 @@ func (ts *CollectionProviderSuite) TestConfirmPayment_RefusesUnboundOrForeignSes
 		_, err = coll.ConfirmPayment(ctx, result.SessionRef)
 		require.ErrorIs(t, err, business.ErrCheckoutSessionNotBound)
 
-		// A caller cannot widen the rail onto M-PESA for a Stripe plan.
+		// A caller cannot widen the rail onto M-PESA for a Dodo plan.
 		_, err = coll.StartSubscription(ctx, business.StartSubscriptionInput{
 			ProfileID: util.IDString(), PlanID: planID, CatalogVersionID: cvID, Currency: "KES", Methods: []string{"mpesa"},
 		})

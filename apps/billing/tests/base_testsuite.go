@@ -16,15 +16,14 @@ package tests
 
 import (
 	"context"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	aconfig "github.com/antinvestor/service-payments/apps/billing/config"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
 
-	// Ledger integration.
-	ledgerBusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
-	ledgerRepo "github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
 
 	// Register PostgreSQL driver for database connections.
@@ -56,13 +55,14 @@ type ServiceResources struct {
 	CreditEngine                 business.CreditEngine
 	InvoiceEngine                business.InvoiceEngine
 	BillingWorkflow              business.BillingWorkflow
-	LedgerIntegration            business.LedgerIntegration
 
 	// Repositories for direct access in tests
-	ComponentRepo  repository.ComponentRepository
-	PlanRepo       repository.PlanRepository
-	BillingRunRepo repository.BillingRunRepository
-	InvoiceRepo    repository.InvoiceRepository
+	CatalogVersionRepo repository.CatalogVersionRepository
+	ComponentRepo      repository.ComponentRepository
+	PlanRepo           repository.PlanRepository
+	BillingRunRepo     repository.BillingRunRepository
+	InvoiceRepo        repository.InvoiceRepository
+	SubscriptionRepo   repository.SubscriptionRepository
 }
 
 type BaseTestSuite struct {
@@ -153,12 +153,6 @@ func (bs *BaseTestSuite) CreateService(
 	invoiceLineRepo := repository.NewInvoiceLineRepository(ctx, dbPool, workMan)
 	billingRunRepo := repository.NewBillingRunRepository(ctx, dbPool, workMan)
 
-	// Ledger repos for integration
-	_ = ledgerRepo.NewLedgerRepository(ctx, dbPool, workMan)
-	lAccountRepo := ledgerRepo.NewAccountRepository(ctx, dbPool, workMan)
-	lTransactionRepo := ledgerRepo.NewTransactionRepository(ctx, dbPool, workMan, lAccountRepo)
-	ledgerTxnBusiness := ledgerBusiness.NewTransactionBusiness(workMan, lAccountRepo, lTransactionRepo)
-
 	// Business layers
 	catalogBus := business.NewCatalogBusiness(workMan, catalogVersionRepo, planRepo, componentRepo, tierRepo)
 	subscriptionBus := business.NewSubscriptionBusiness(workMan, subscriptionRepo)
@@ -169,10 +163,9 @@ func (bs *BaseTestSuite) CreateService(
 	discountEng := business.NewDiscountEngine(workMan, discountRepo, discountedLineRepo)
 	creditEng := business.NewCreditEngine(workMan, dbPool, creditGrantRepo, creditEntryRepo)
 	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo)
-	ledgerInteg := business.NewLedgerIntegration(ledgerTxnBusiness)
 	billingWorkflow := business.NewBillingWorkflow(
 		workMan, billingRunRepo, ratedLineRepo, subscriptionBus, catalogBus, componentRepo,
-		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, ledgerInteg, nil)
+		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, nil)
 
 	resources := &ServiceResources{
 		CatalogBusiness:              catalogBus,
@@ -185,18 +178,15 @@ func (bs *BaseTestSuite) CreateService(
 		CreditEngine:                 creditEng,
 		InvoiceEngine:                invoiceEng,
 		BillingWorkflow:              billingWorkflow,
-		LedgerIntegration:            ledgerInteg,
 		ComponentRepo:                componentRepo,
+		CatalogVersionRepo:           catalogVersionRepo,
 		PlanRepo:                     planRepo,
 		BillingRunRepo:               billingRunRepo,
 		InvoiceRepo:                  invoiceRepo,
+		SubscriptionRepo:             subscriptionRepo,
 	}
 
-	// Run both ledger and billing migrations
-	err = ledgerRepo.Migrate(ctx, dbManager, "../../ledger/migrations/0001")
-	require.NoError(t, err)
-
-	err = repository.Migrate(ctx, dbManager, "../../billing/migrations/0001")
+	err = repository.Migrate(ctx, dbManager, BillingMigrationsPath())
 	require.NoError(t, err)
 
 	require.NoError(t, rlstest.GrantAll(ctx, testDS.String()))
@@ -207,6 +197,15 @@ func (bs *BaseTestSuite) CreateService(
 	require.NoError(t, err)
 
 	return ctx, svc, resources
+}
+
+// BillingMigrationsPath is apps/billing/migrations/0001, found from this
+// file's location so it does not depend on the test package's directory
+// (a relative path silently matched no files, and the SQL migrations did
+// not run in tests).
+func BillingMigrationsPath() string {
+	_, self, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(self), "..", "migrations", "0001")
 }
 
 func (bs *BaseTestSuite) TearDownSuite() {

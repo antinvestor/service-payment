@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/pitabwire/frame/v3/datastore/pool"
+	"github.com/pitabwire/frame/v3/tenancy"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 )
@@ -92,9 +93,16 @@ func (r RouteConfig) validate() error {
 
 // SyncRoutes writes the declared routes, creating or updating each by id.
 // Routes not declared are left as they are.
+//
+// Each route is written in its own tenancy (a SystemPrincipal scoped to the
+// route's tenant and partition), so Frame's fail-closed RLS admits the row.
 func SyncRoutes(ctx context.Context, dbPool pool.Pool, routes []RouteConfig) error {
-	db := dbPool.DB(ctx, false)
 	for _, r := range routes {
+		routeCtx := tenancy.WithSystemPrincipal(ctx, tenancy.SystemPrincipal{
+			ServiceName: "service_payment", Reason: "setup routes",
+			TenantID: r.TenantID, PartitionIDs: []string{r.PartitionID},
+		})
+		db := dbPool.DB(routeCtx, false)
 		if err := db.Exec(`
 INSERT INTO routes (id, tenant_id, partition_id, name, description, route_type, mode, uri, version)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)

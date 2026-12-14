@@ -16,6 +16,7 @@ package client_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,4 +160,20 @@ func TestIsRejected(t *testing.T) {
 		assert.False(t, client.IsRejected(&client.APIError{HTTPStatus: code}), "%d leaves the outcome unknown", code)
 	}
 	assert.False(t, client.IsRejected(context.DeadlineExceeded), "a transport error leaves the outcome unknown")
+}
+
+// TestWebhookSignatureMatchesFincraDocs checks a signature computed exactly
+// as Fincra's Node sample does (createHmac("SHA512", key)
+// .update(JSON.stringify(payload)).digest("hex"), header "signature") over a
+// body delivered pretty-printed, so the raw bytes differ from what was signed.
+func TestWebhookSignatureMatchesFincraDocs(t *testing.T) {
+	body := []byte("{\n  \"event\": \"charge.successful\",\n  \"data\": {\"id\": 601227, \"amount\": 100, \"currency\": \"NGN\", " +
+		"\"status\": \"success\", \"reference\": \"fcr-p-fc99410576\", \"metadata\": {\"prompt_id\": \"prompt-1\"}}\n}")
+	const nodeSignature = "7fdca7e5f2277428cdcb09504e64b22eeecd30bfba64c457e1cb8e2e59712b8c" +
+		"70d8d72806f7231ce1f22a9d995c9618acbded07e1ff60815961182a73fe61e4"
+
+	assert.Equal(t, "signature", client.HeaderWebhookSignature)
+	assert.True(t, client.VerifyWebhookSignature(body, nodeSignature, "docs-webhook-key"))
+	assert.True(t, client.VerifyWebhookSignature(body, strings.ToUpper(nodeSignature), "docs-webhook-key"))
+	assert.False(t, client.VerifyWebhookSignature(body, nodeSignature, "another-key"))
 }

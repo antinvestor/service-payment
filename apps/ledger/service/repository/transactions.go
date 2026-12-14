@@ -266,7 +266,7 @@ func (t *transactionRepository) SearchAsESQ(
 ) (workerpool.JobResultPipe[[]*models.Transaction], error) {
 	job := workerpool.NewJob(
 		func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Transaction]) error {
-			rawQuery, err := NewSearchRawQuery(ctx, queryStr)
+			rawQuery, err := NewSearchRawQuery(ctx, queryStr, transactionSearchColumns)
 			if err != nil {
 				return jobResult.WriteError(ctx, err)
 			}
@@ -280,7 +280,7 @@ func (t *transactionRepository) SearchAsESQ(
 
 				transactionList, dbErr := t.searchTransactions(ctx, sqlQuery)
 				if dbErr != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(dbErr))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 				}
 				dbErr = jobResult.WriteResult(ctx, transactionList)
 				if dbErr != nil {
@@ -369,7 +369,7 @@ func (t *transactionRepository) SearchEntries(
 ) (workerpool.JobResultPipe[[]*models.TransactionEntry], error) {
 	job := workerpool.NewJob(
 		func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.TransactionEntry]) error {
-			rawQuery, err := NewSearchRawQuery(ctx, query)
+			rawQuery, err := NewSearchRawQuery(ctx, query, transactionEntrySearchColumns)
 			if err != nil {
 				return jobResult.WriteError(ctx, err)
 			}
@@ -389,7 +389,7 @@ func (t *transactionRepository) SearchEntries(
 
 				err1 := result.Error
 				if err1 != nil {
-					return jobResult.WriteError(ctx, apperrors.ErrSystemFailure.Override(err1))
+					return jobResult.WriteError(ctx, searchQueryError(ctx, err1))
 				}
 
 				err1 = jobResult.WriteResult(ctx, transactionEntriesList)

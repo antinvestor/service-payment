@@ -106,6 +106,10 @@ enum SubscriptionState {
   SUBSCRIPTION_CANCELLED = 1; // Cancelled by customer or system
   SUBSCRIPTION_EXPIRED = 2; // Expired past end date
   SUBSCRIPTION_PENDING = 3; // Awaiting activation
+  // The paid period ended without a paid renewal: no service until the
+  // renewal is paid, which reactivates it for a full period from the
+  // payment. Expires (SUBSCRIPTION_EXPIRED) when left unpaid.
+  SUBSCRIPTION_SUSPENDED = 4;
 }
 
 // InvoiceState defines the lifecycle state of an invoice.
@@ -117,6 +121,24 @@ enum InvoiceState {
   INVOICE_PAID = 2; // Payment received
   INVOICE_VOIDED = 3; // Voided/cancelled
   INVOICE_OVERDUE = 4; // Past due date, unpaid
+  INVOICE_PARTIALLY_PAID = 5; // Part of the total received (issuer allows part payments)
+  INVOICE_CREDITED = 6; // Credit notes cover the whole total
+}
+
+// ReceiptKind says how the money on a receipt was received.
+enum ReceiptKind {
+  RECEIPT_KIND_UNSPECIFIED = 0;
+  RECEIPT_KIND_PAYMENT = 1; // Collected through the platform (checkout, saved card); has a ledger transaction
+  RECEIPT_KIND_RECORDED = 2; // Recorded by staff, received off-platform (cash, bank transfer)
+}
+
+// CreditNoteReason says why a credit note was issued.
+enum CreditNoteReason {
+  CREDIT_NOTE_REASON_UNSPECIFIED = 0;
+  CREDIT_NOTE_REASON_REFUND = 1; // Money returned to the customer
+  CREDIT_NOTE_REASON_CHARGEBACK = 2; // Payment reversed by the customer's bank or provider
+  CREDIT_NOTE_REASON_ADJUSTMENT = 3; // Correction of an issued invoice, no money moved
+  CREDIT_NOTE_REASON_CANCELLATION = 4; // Sale cancelled after the invoice was issued
 }
 
 // BillingRunState defines the state machine for billing run execution.
@@ -160,6 +182,45 @@ enum InvoiceLineType {
   LINE_FLAT = 1; // Flat fee charge
   LINE_DISCOUNT = 2; // Discount line
   LINE_CREDIT = 3; // Credit application line
+}
+
+// LayawayFrequency is how often a layaway plan's instalments fall due.
+enum LayawayFrequency {
+  LAYAWAY_FREQUENCY_UNSPECIFIED = 0;
+  LAYAWAY_FREQUENCY_WEEKLY = 1; // Every 7 days
+  LAYAWAY_FREQUENCY_FORTNIGHTLY = 2; // Every 14 days
+  LAYAWAY_FREQUENCY_MONTHLY = 3; // Same day each month (clamped to the month's last day)
+}
+
+// LayawayStatus is where a layaway plan is in its life. The invoice state
+// says the same thing more coarsely.
+enum LayawayStatus {
+  LAYAWAY_STATUS_UNSPECIFIED = 0;
+  LAYAWAY_STATUS_AWAITING_DEPOSIT = 1; // Issued; the deposit is not paid yet
+  LAYAWAY_STATUS_ACTIVE = 2; // Deposit paid, instalments on schedule
+  LAYAWAY_STATUS_OVERDUE = 3; // An instalment is past due, within grace
+  LAYAWAY_STATUS_COMPLETED = 4; // Paid in full; release the goods / grant the service
+  LAYAWAY_STATUS_LAPSED = 5; // The deposit was never paid; the invoice is void
+  LAYAWAY_STATUS_CANCELLED = 6; // Cancelled by the customer or the merchant
+  LAYAWAY_STATUS_FORFEITED = 7; // Grace ended with an instalment unpaid
+}
+
+// LayawayEntryStatus is the state of one scheduled payment of a plan.
+enum LayawayEntryStatus {
+  LAYAWAY_ENTRY_STATUS_UNSPECIFIED = 0;
+  LAYAWAY_ENTRY_STATUS_UPCOMING = 1; // Not due yet
+  LAYAWAY_ENTRY_STATUS_DUE = 2; // Past its due date, within grace
+  LAYAWAY_ENTRY_STATUS_PART_PAID = 3; // Paid in part
+  LAYAWAY_ENTRY_STATUS_PAID = 4; // Covered by payments to date
+  LAYAWAY_ENTRY_STATUS_MISSED = 5; // Grace ended unpaid
+}
+
+// LayawayCancelInitiator says who cancelled a layaway plan.
+enum LayawayCancelInitiator {
+  LAYAWAY_CANCEL_INITIATOR_UNSPECIFIED = 0;
+  LAYAWAY_CANCEL_INITIATOR_CUSTOMER = 1; // The customer, through the selling product
+  LAYAWAY_CANCEL_INITIATOR_MERCHANT = 2; // The seller's staff
+  LAYAWAY_CANCEL_INITIATOR_SYSTEM = 3; // The plan's schedule (forfeit after grace); never accepted from callers
 }
 
 // -----------------------------------------------------
@@ -277,6 +338,20 @@ message Invoice {
   string ledger_txn_id = 17; // Associated ledger transaction
   google.protobuf.Struct data = 18; // Additional metadata
   repeated InvoiceLine lines = 19; // Invoice line items
+  string contact_id = 20; // Customer contact (profile service) documents are delivered to
+  string source_type = 21; // Calling product's kind of reference, e.g. "commerce.order"
+  string source_ref = 22; // Calling product's reference (order id, purchase id)
+  common.v1.Money tax_amount = 23; // Sum of tax lines
+  common.v1.Money amount_paid = 24; // Received so far (sum of receipts)
+  common.v1.Money amount_credited = 25; // Credited so far (sum of credit notes)
+  int32 payment_terms_days = 26; // Days from issue to due date
+  string hosted_url = 27; // Customer-facing document page (capability link)
+  repeated Receipt receipts = 28; // Receipts for payments against this invoice
+  repeated CreditNote credit_notes = 29; // Credit notes against this invoice
+  string fiscal_status = 30; // Fiscalisation (e.g. KRA eTIMS): "", pending, signed, failed, not_required
+  string fiscal_ref = 31; // Fiscal authority's reference for the signed invoice
+  bool overpaid = 32; // More was received than the total (to be refunded by the issuer)
+  LayawayPlan layaway = 33; // The payment plan when the invoice is sold on layaway
 }
 
 // InvoiceLine represents a line item on an invoice.
@@ -294,6 +369,51 @@ message InvoiceLine {
   string currency = 11; // Line currency
   InvoiceLineType line_type = 12; // Type of line item
   google.protobuf.Struct data = 13; // Additional metadata
+  string item_type = 14; // Product's catalog item kind, e.g. "sku", "cv_report", "job_post"
+  string item_ref = 15; // Product's catalog item id
+  string tax_code = 16; // Tax code, e.g. "VAT"
+  string tax_rate = 17; // Tax rate in percent as a decimal string, e.g. "16"
+  common.v1.Money tax_amount = 18; // Tax on this line
+}
+
+// Receipt is proof that money was received against an invoice.
+message Receipt {
+  string id = 1;
+  string receipt_number = 2; // Per-issuer sequence, e.g. RCT-2026-000045
+  string invoice_id = 3;
+  string invoice_number = 4;
+  ReceiptKind kind = 5;
+  common.v1.Money amount = 6; // Amount this payment paid
+  google.protobuf.Timestamp paid_at = 7; // When the money moved
+  string prompt_id = 8; // Payment (prompt) that paid it; empty for recorded receipts
+  string checkout_session_ref = 9;
+  string reference = 10; // Caller's reference for a recorded payment
+  string payment_method = 11; // e.g. "mpesa", "card"
+  string payment_route = 12;
+  string ledger_transaction_id = 13; // Payment core's ledger transaction for this money
+  string profile_id = 14;
+  string contact_id = 15;
+  string hosted_url = 16;
+  google.protobuf.Timestamp created_at = 17;
+}
+
+// CreditNote reduces what an invoice charged: a refund, chargeback,
+// adjustment or cancellation.
+message CreditNote {
+  string id = 1;
+  string credit_note_number = 2; // Per-issuer sequence, e.g. CRN-2026-000007
+  string invoice_id = 3;
+  string invoice_number = 4;
+  string receipt_id = 5; // Receipt whose money was returned, when there is one
+  CreditNoteReason reason = 6;
+  common.v1.Money amount = 7; // Amount credited, tax included
+  common.v1.Money tax_amount = 8; // Tax part of the amount
+  string description = 9;
+  string prompt_id = 10; // Payment that was refunded
+  string refund_id = 11; // Refund reported by the payment service
+  string ledger_transaction_id = 12; // Payment core's reversal transaction
+  string hosted_url = 13;
+  google.protobuf.Timestamp issued_at = 14;
 }
 
 // CreditGrant represents a prepaid credit grant to a customer.
@@ -621,8 +741,218 @@ message VoidInvoiceResponse {
   Invoice data = 1;
 }
 
-// RecordPaymentRequest records payment on an invoice.
+// RecordPaymentRequest records payment on an invoice and issues its
+// receipt. With checkout_session_ref or prompt_id the payment is verified
+// with the payment service before the receipt is written (idempotent per
+// payment). kind RECEIPT_KIND_RECORDED records money received off-platform,
+// keyed by reference. With kind unspecified and no payment fields, the old
+// behaviour is kept: the full outstanding amount, recorded.
 message RecordPaymentRequest {
+  option (buf.validate.message).cel = {
+    id: "record_payment.kind_fields"
+    message: "a platform payment names exactly one of checkout_session_ref or prompt_id and no reference; a recorded payment needs a reference and no platform refs; an unspecified kind takes no payment fields"
+    expression: "this.kind == 1 ? ((this.checkout_session_ref != '') != (this.prompt_id != '') && this.reference == '') : this.kind == 2 ? (this.reference != '' && this.checkout_session_ref == '' && this.prompt_id == '') : (this.checkout_session_ref == '' && this.prompt_id == '' && this.reference == '' && !has(this.amount))"
+  };
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  ReceiptKind kind = 2 [(buf.validate.field).enum.defined_only = true];
+  // Amount received; defaults to the outstanding amount.
+  common.v1.Money amount = 3 [(buf.validate.field).cel = {
+    id: "record_payment.amount_positive"
+    message: "amount must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  string checkout_session_ref = 4 [(buf.validate.field).string.max_len = 100];
+  string prompt_id = 5 [(buf.validate.field).string.max_len = 100];
+  string reference = 6 [(buf.validate.field).string.max_len = 100]; // Recorded payment's reference (idempotency key)
+  google.protobuf.Timestamp paid_at = 7; // Recorded payment's date; defaults to now
+  string payment_method = 8 [(buf.validate.field).string.max_len = 50]; // Recorded payment's method, e.g. "cash"
+}
+
+// RecordPaymentResponse returns the invoice and the receipt issued.
+message RecordPaymentResponse {
+  Invoice data = 1;
+  Receipt receipt = 2;
+}
+
+// CreateInvoiceLine is one line of a product invoice.
+message CreateInvoiceLine {
+  string description = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 500
+  ];
+  // Decimal string, e.g. "2" or "1.5"; must be above zero. (InvoiceLine
+  // reports it as a double, as it always has.)
+  string quantity = 2 [
+    (buf.validate.field).string.pattern = "^[0-9]{1,15}(\\.[0-9]{1,9})?$",
+    (buf.validate.field).cel = {
+      id: "invoice_line.quantity_positive"
+      message: "quantity must be above zero"
+      expression: "!this.matches('^0+(\\\\.0+)?$')"
+    }
+  ];
+  common.v1.Money unit_price = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "invoice_line.unit_price_non_negative"
+      message: "unit_price must not be negative"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+    }
+  ];
+  common.v1.Money discount_amount = 4 [(buf.validate.field).cel = {
+    id: "invoice_line.discount_non_negative"
+    message: "discount_amount must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+  }];
+  string item_type = 5 [(buf.validate.field).string.max_len = 50];
+  string item_ref = 6 [(buf.validate.field).string.max_len = 100];
+  string tax_code = 7 [(buf.validate.field).string.max_len = 30];
+  string tax_rate = 8 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.pattern = "^(100(\\.0{1,4})?|[0-9]{1,2}(\\.[0-9]{1,4})?)$"
+  ]; // Percent, 0 to 100, e.g. "16"
+  bool tax_inclusive = 9; // unit_price already includes the tax
+  google.protobuf.Struct data = 10;
+}
+
+// CreateInvoiceRequest creates an invoice for a product's sale.
+message CreateInvoiceRequest {
+  string source_type = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 50
+  ];
+  string source_ref = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ];
+  string profile_id = 3 [(buf.validate.field).string.max_len = 100];
+  string contact_id = 4 [(buf.validate.field).string.max_len = 100];
+  string currency = 5 [(buf.validate.field).string.len = 3];
+  repeated CreateInvoiceLine lines = 6 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 500
+  ];
+  int32 payment_terms_days = 7 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 365
+  }];
+  bool issue = 8; // Issue at once (number, snapshot, delivery)
+  bool deliver = 9; // Send the issued invoice to the customer
+  bool allow_part_payment = 10; // Only honoured when the issuer opts in to part payments
+  google.protobuf.Struct data = 11;
+  // Sell on layaway: issue with this payment plan. Needs issue = true and
+  // the partition's layaway policy enabled.
+  LayawayTerms layaway = 12;
+}
+
+// CreateInvoiceResponse returns the invoice (the existing one on a retry
+// with the same source_type and source_ref).
+message CreateInvoiceResponse {
+  Invoice data = 1;
+  bool created = 2; // false when an invoice for this source already existed
+}
+
+// IssueCreditNoteRequest credits part or all of an issued invoice. A refund
+// or chargeback names the payment it returns (prompt_id or receipt_id).
+message IssueCreditNoteRequest {
+  option (buf.validate.message).cel = {
+    id: "credit_note.refund_payment"
+    message: "a refund or chargeback credit note needs prompt_id or receipt_id"
+    expression: "(this.reason == 1 || this.reason == 2) ? (this.prompt_id != '' || this.receipt_id != '') : true"
+  };
+  string invoice_id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  CreditNoteReason reason = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Amount credited, tax included.
+  common.v1.Money amount = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "credit_note.amount_positive"
+      message: "amount must be positive"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    }
+  ];
+  string description = 4 [(buf.validate.field).string.max_len = 500];
+  string receipt_id = 5 [(buf.validate.field).string.max_len = 40];
+  string reference = 6 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ]; // Idempotency key
+  bool deliver = 7;
+  string prompt_id = 8 [(buf.validate.field).string.max_len = 100]; // Refunded payment (refund and chargeback)
+  string refund_id = 9 [(buf.validate.field).string.max_len = 100]; // Payment service's refund id, when known
+}
+
+// IssueCreditNoteResponse returns the credit note and the updated invoice.
+message IssueCreditNoteResponse {
+  CreditNote data = 1;
+  Invoice invoice = 2;
+}
+
+// RefundInvoicePaymentRequest asks to return money paid on an invoice to
+// the payer, through the provider that collected it. The refund credit
+// note is issued once the provider confirms the refund.
+message RefundInvoicePaymentRequest {
+  string invoice_id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  // Amount to return, in the invoice currency (another currency is refused
+  // with INVALID_ARGUMENT). Omitted, everything still refundable on the
+  // payment is returned. More than is still refundable is refused
+  // (FAILED_PRECONDITION); an invoice that is not paid too.
+  common.v1.Money amount = 2 [(buf.validate.field).cel = {
+    id: "refund.amount_positive"
+    message: "amount must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  // Idempotency key: a retry with the same reference returns the same
+  // refund; the same reference with another amount is refused
+  // (ALREADY_EXISTS).
+  string reference = 3 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 100
+  ];
+  // Why the money is returned (kept on the refund).
+  string description = 4 [(buf.validate.field).string.max_len = 500];
+  // Payment to refund; omitted, the payment that paid the invoice.
+  string prompt_id = 5 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+}
+
+// RefundInvoicePaymentResponse is the refund and the invoice. refund is
+// the payment service's refund status: QUEUED until the provider settles
+// it, then SUCCESSFUL or FAILED. The refund credit note is added to the
+// invoice once the provider confirms the refund; GetInvoice reads it.
+message RefundInvoicePaymentResponse {
+  common.v1.StatusResponse refund = 1;
+  Invoice invoice = 2;
+  // The payment service's refund id (refund.id).
+  string refund_id = 3;
+  // Payment refunded.
+  string prompt_id = 4;
+  // Amount being returned.
+  common.v1.Money amount = 5;
+  // What is still refundable on the payment beyond every refund requested.
+  common.v1.Money refundable = 6;
+}
+
+// GetReceiptRequest retrieves a receipt by ID.
+message GetReceiptRequest {
   string id = 1 [
     (buf.validate.field).string.min_len = 3,
     (buf.validate.field).string.max_len = 40,
@@ -630,9 +960,33 @@ message RecordPaymentRequest {
   ];
 }
 
-// RecordPaymentResponse returns the paid invoice.
-message RecordPaymentResponse {
-  Invoice data = 1;
+// GetReceiptResponse returns the receipt.
+message GetReceiptResponse {
+  Receipt data = 1;
+}
+
+// SearchReceiptsResponse returns receipts matching search criteria.
+message SearchReceiptsResponse {
+  repeated Receipt data = 1;
+}
+
+// GetCreditNoteRequest retrieves a credit note by ID.
+message GetCreditNoteRequest {
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+}
+
+// GetCreditNoteResponse returns the credit note.
+message GetCreditNoteResponse {
+  CreditNote data = 1;
+}
+
+// SearchCreditNotesResponse returns credit notes matching search criteria.
+message SearchCreditNotesResponse {
+  repeated CreditNote data = 1;
 }
 
 // SearchInvoicesResponse returns invoices matching search criteria.
@@ -706,6 +1060,190 @@ message SearchDiscountsResponse {
   repeated Discount data = 1;
 }
 
+// LayawayTerms are what a product asks for when it sells on layaway. They
+// must fit the issuing partition's LayawayPolicy.
+message LayawayTerms {
+  LayawayFrequency frequency = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Scheduled payments, the deposit included.
+  int32 instalments = 2 [(buf.validate.field).int32 = {
+    gte: 2
+    lte: 24
+  }];
+  // Deposit asked for; raised to the policy minimum when lower. Defaults
+  // to the policy minimum. The server checks its currency is the sale's
+  // and that it is below the total.
+  common.v1.Money deposit = 3 [(buf.validate.field).cel = {
+    id: "layaway_terms.deposit_non_negative"
+    message: "deposit must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+  }];
+  // Any amount at or above the minimum payment, as long as each scheduled
+  // cumulative target is reached by its due date.
+  bool flexible = 4;
+  // Hours to pay the deposit before the plan lapses; 0 uses the policy's.
+  // Up to 30 days so a product can pass its own order payment window (the
+  // policy's own default is bounded to 1-168 hours).
+  int32 deposit_window_hours = 5 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 720
+  }];
+  // Flexible plans: smallest single payment asked for; raised to the
+  // policy minimum when lower.
+  common.v1.Money min_payment = 6 [(buf.validate.field).cel = {
+    id: "layaway_terms.min_payment_non_negative"
+    message: "min_payment must not be negative"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos >= 0)"
+  }];
+}
+
+// LayawayEntry is one scheduled payment of a plan. Payments count towards
+// the cumulative amount, so paying ahead covers later entries.
+message LayawayEntry {
+  int32 number = 1; // 1 is the deposit
+  google.protobuf.Timestamp due_at = 2;
+  common.v1.Money amount = 3;
+  common.v1.Money cumulative = 4; // Paid to date needed to cover this entry
+  LayawayEntryStatus status = 5;
+}
+
+// LayawayPlan is an invoice's layaway schedule and progress.
+message LayawayPlan {
+  LayawayTerms terms = 1;
+  repeated LayawayEntry schedule = 2;
+  LayawayStatus status = 3;
+  int32 entries_paid = 4;
+  int32 entries = 5;
+  google.protobuf.Timestamp next_due_at = 6; // Unset once nothing is due
+  common.v1.Money next_minimum = 7; // Smallest payment accepted now
+  common.v1.Money balance = 8; // Left to pay
+  common.v1.Money paid = 9; // Paid to date
+  google.protobuf.Timestamp grace_ends_at = 10; // Set while overdue
+  int32 grace_days = 11;
+  common.v1.Money fee = 12; // Cancellation fee kept
+  common.v1.Money refund_due = 13; // To be paid back after cancellation
+  common.v1.Money refunded = 14; // Paid back so far
+  google.protobuf.Timestamp started_at = 15;
+  google.protobuf.Timestamp ended_at = 16; // Completed, lapsed, cancelled or forfeited
+  string end_reason = 17; // Free text given on cancellation
+  LayawayCancelInitiator ended_by = 19; // Who cancelled (SYSTEM for a forfeit)
+  common.v1.Money min_payment = 18; // Flexible plans: smallest single payment
+}
+
+// LayawayPolicy is a partition's layaway offer, stored as tenancy partition
+// properties (billing_layaway_*). GetLayawayPolicy returns every field,
+// with platform defaults for what the partition has not set.
+// UpdateLayawayPolicy changes only the fields present in the request
+// (explicit presence); empty repeated fields are left unchanged.
+message LayawayPolicy {
+  optional bool enabled = 1;
+  optional int32 min_deposit_percent = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 90
+  }];
+  optional int32 max_term_days = 3 [(buf.validate.field).int32 = {
+    gte: 7
+    lte: 365
+  }];
+  repeated LayawayFrequency frequencies = 4 [
+    (buf.validate.field).repeated.max_items = 3,
+    (buf.validate.field).repeated.unique = true,
+    (buf.validate.field).repeated.items.enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  optional int32 max_instalments = 5 [(buf.validate.field).int32 = {
+    gte: 2
+    lte: 24
+  }];
+  optional int32 deposit_window_hours = 6 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 168
+  }];
+  optional bool flexible = 7;
+  optional int32 min_payment_percent = 8 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 100
+  }];
+  optional int32 grace_days = 9 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 30
+  }];
+  // Reminder days relative to each due date (-3 = three days before). A
+  // final notice before grace ends is always sent as well.
+  repeated int32 reminder_days = 10 [
+    (buf.validate.field).repeated.max_items = 5,
+    (buf.validate.field).repeated.unique = true,
+    (buf.validate.field).repeated.items.int32 = {
+      gte: -14
+      lte: 14
+    }
+  ];
+  // Share of the amount paid kept when a plan is cancelled or forfeited.
+  optional int32 cancellation_fee_percent = 11 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 50
+  }];
+  optional bool customer_cancel = 12; // Customers may cancel at any time
+  // 13 is kept for the missed-plan outcome (store credit, phase 2).
+  reserved 13;
+}
+
+message QuoteLayawayRequest {
+  // Price of the sale; its currency is the plan's.
+  common.v1.Money total = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "quote_layaway.total_positive"
+      message: "total must be positive"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    }
+  ];
+  LayawayTerms terms = 2 [(buf.validate.field).required = true];
+}
+
+// QuoteLayawayResponse is the schedule CreateInvoice would issue now.
+message QuoteLayawayResponse {
+  LayawayPlan data = 1;
+  LayawayPolicy policy = 2;
+}
+
+message CancelLayawayRequest {
+  string id = 1 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
+  ];
+  LayawayCancelInitiator initiator = 2 [(buf.validate.field).enum = {
+    in: [
+      1,
+      2
+    ]
+  }];
+  string reason = 3 [(buf.validate.field).string.max_len = 500];
+}
+
+message CancelLayawayResponse {
+  Invoice data = 1;
+}
+
+message GetLayawayPolicyRequest {}
+
+message GetLayawayPolicyResponse {
+  LayawayPolicy data = 1;
+}
+
+message UpdateLayawayPolicyRequest {
+  LayawayPolicy data = 1 [(buf.validate.field).required = true];
+}
+
+message UpdateLayawayPolicyResponse {
+  LayawayPolicy data = 1;
+}
+
 // -----------------------------------------------------
 // Billing Service
 // -----------------------------------------------------
@@ -730,12 +1268,15 @@ service BillingService {
       "invoice_view",
       "invoice_manage",
       "payment_record",
+      "credit_note_issue",
+      "invoice_refund",
       "credit_view",
       "credit_manage",
       "discount_view",
       "discount_manage",
       "payment_collect",
-      "provider_subscription_sync"
+      "provider_subscription_sync",
+      "layaway_policy_manage"
     ]
     role_bindings: [
       {
@@ -755,10 +1296,13 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       },
       {
@@ -778,10 +1322,13 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       },
       {
@@ -834,10 +1381,13 @@ service BillingService {
           "invoice_view",
           "invoice_manage",
           "payment_record",
+          "credit_note_issue",
+          "invoice_refund",
           "credit_view",
           "credit_manage",
           "discount_view",
-          "discount_manage"
+          "discount_manage",
+          "layaway_policy_manage"
         ]
       }
     ]
@@ -1102,7 +1652,7 @@ service BillingService {
     option (gnostic.openapi.v3.operation) = {
       operation_id: "recordPayment"
       summary: "Record invoice payment"
-      description: "Records payment against an issued invoice. Updates the invoice state to paid and posts to the ledger."
+      description: "Records a payment against an issued invoice and issues its receipt. Platform payments are verified with the payment service; the ledger posting is the payment core's."
       tags: "Invoices"
     };
   }
@@ -1116,7 +1666,106 @@ service BillingService {
     option (gnostic.openapi.v3.operation) = {
       operation_id: "searchInvoices"
       summary: "Search invoices"
-      description: "Searches for invoices matching specified criteria. Supports filtering by customer, subscription, state, date range, and amount."
+      description: "Searches for invoices matching specified criteria. Supports filtering by customer (profile_id, contact_id), subscription, product source (source_type, source_ref), state, date range, and amount."
+      tags: "Invoices"
+    };
+  }
+
+  // CreateInvoice creates an invoice for a product's sale (an order, a
+  // one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  rpc CreateInvoice(CreateInvoiceRequest) returns (CreateInvoiceResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "createInvoice"
+      summary: "Create an invoice"
+      description: "Creates an invoice for a product's sale with its lines and tax, optionally issuing and delivering it. A retry with the same source returns the existing invoice."
+      tags: "Invoices"
+    };
+  }
+
+  // IssueCreditNote credits part or all of an issued invoice.
+  rpc IssueCreditNote(IssueCreditNoteRequest) returns (IssueCreditNoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["credit_note_issue"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "issueCreditNote"
+      summary: "Issue a credit note"
+      description: "Issues a numbered credit note against an issued invoice for a refund, chargeback, adjustment or cancellation. Refunds reported by the payment service produce credit notes automatically."
+      tags: "Invoices"
+    };
+  }
+
+  // RefundInvoicePayment returns money paid on an invoice to the payer.
+  rpc RefundInvoicePayment(RefundInvoicePaymentRequest) returns (RefundInvoicePaymentResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_refund"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "refundInvoicePayment"
+      summary: "Refund an invoice's payment"
+      description: "Returns part or all of the money paid on an invoice to the payer through the provider that collected it. Idempotent on reference. The refund credit note is issued automatically once the provider confirms the refund."
+      tags: "Invoices"
+    };
+  }
+
+  // GetReceipt retrieves a receipt by ID.
+  rpc GetReceipt(GetReceiptRequest) returns (GetReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getReceipt"
+      summary: "Get a receipt"
+      description: "Retrieves a receipt: the payment it records, its invoice and its ledger transaction."
+      tags: "Invoices"
+    };
+  }
+
+  // SearchReceipts searches for receipts.
+  rpc SearchReceipts(common.v1.SearchRequest) returns (stream SearchReceiptsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "searchReceipts"
+      summary: "Search receipts"
+      description: "Searches for receipts. Filters (SearchRequest properties): invoice_id, profile_id, contact_id, kind; the date range applies to paid_at."
+      tags: "Invoices"
+    };
+  }
+
+  // GetCreditNote retrieves a credit note by ID.
+  rpc GetCreditNote(GetCreditNoteRequest) returns (GetCreditNoteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getCreditNote"
+      summary: "Get a credit note"
+      description: "Retrieves a credit note with the invoice it credits."
+      tags: "Invoices"
+    };
+  }
+
+  // SearchCreditNotes searches for credit notes.
+  rpc SearchCreditNotes(common.v1.SearchRequest) returns (stream SearchCreditNotesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "searchCreditNotes"
+      summary: "Search credit notes"
+      description: "Searches for credit notes. Filters (SearchRequest properties): invoice_id, profile_id, contact_id, reason; the date range applies to issued_at."
       tags: "Invoices"
     };
   }
@@ -1176,6 +1825,64 @@ service BillingService {
       summary: "Search discounts"
       description: "Searches for discount rules matching specified criteria."
       tags: "Discounts"
+    };
+  }
+
+  // -- Layaway --
+
+  // QuoteLayaway returns the schedule a layaway sale would get now.
+  rpc QuoteLayaway(QuoteLayawayRequest) returns (QuoteLayawayResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "quoteLayaway"
+      summary: "Quote a layaway plan"
+      description: "Builds the payment schedule a layaway sale of this total would get under the partition's layaway policy, without creating anything."
+      tags: "Layaway"
+    };
+  }
+
+  // CancelLayaway ends a layaway plan before it is paid in full.
+  rpc CancelLayaway(CancelLayawayRequest) returns (CancelLayawayResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["credit_note_issue"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "cancelLayaway"
+      summary: "Cancel a layaway plan"
+      description: "Cancels a layaway plan: credits the unpaid part and flags what was paid, less any cancellation fee, for refund."
+      tags: "Layaway"
+    };
+  }
+
+  // GetLayawayPolicy reads the partition's layaway policy.
+  rpc GetLayawayPolicy(GetLayawayPolicyRequest) returns (GetLayawayPolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["invoice_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "getLayawayPolicy"
+      summary: "Get the layaway policy"
+      description: "Returns the calling partition's layaway policy, with platform defaults for unset values."
+      tags: "Layaway"
+    };
+  }
+
+  // UpdateLayawayPolicy sets the partition's layaway policy.
+  rpc UpdateLayawayPolicy(UpdateLayawayPolicyRequest) returns (UpdateLayawayPolicyResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["layaway_policy_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "updateLayawayPolicy"
+      summary: "Update the layaway policy"
+      description: "Turns layaway on or off for the calling partition and sets its limits. Running plans keep the terms they were issued with."
+      tags: "Layaway"
     };
   }
 }

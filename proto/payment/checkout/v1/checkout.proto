@@ -65,7 +65,7 @@ message PaymentMethod {
   repeated string countries = 7;
   // Only whole currency units can be charged.
   bool whole_amounts = 8;
-  // The provider manages recurring billing itself (Stripe, Dodo).
+  // The provider manages recurring billing itself (Dodo).
   bool subscriptions = 9;
   // A provider product reference (product_id metadata) is required.
   bool requires_product_id = 10;
@@ -93,6 +93,26 @@ message CheckoutSession {
   // was paid on the rail they expected.
   string paid_method = 16;
   string paid_route = 17;
+  // Portable instrument class of the latest payment attempt (card,
+  // mobile_money, bank_transfer; empty before the payer pays).
+  string paid_method_type = 18;
+  // The payer's profile contact (a phone contact id, never the number)
+  // the latest attempt was paid from; empty for card / guest payments.
+  // Billing keeps it to renew a subscription by mobile money.
+  string paid_contact_id = 19;
+  // Bounds a variable session's amount must fall within (layaway
+  // instalments). Unset means unbounded.
+  common.v1.Money amount_min = 20;
+  common.v1.Money amount_max = 21;
+  // Payment plan progress shown above the amount (layaway).
+  InstalmentProgress progress = 22;
+  // The contact the latest attempt was paid from when it is not one of the
+  // payer's profile contacts (a one-off number the payer typed, or any
+  // number when they have no profile contacts): a contact id, never the
+  // number. Billing sends the receipt to it when the payer has no
+  // profile. Empty for card payments and for numbers on the profile
+  // (paid_contact_id).
+  string payer_contact_id = 23;
 }
 
 message CheckoutLink {
@@ -111,6 +131,16 @@ message CheckoutLink {
 }
 
 message CreateCheckoutSessionRequest {
+  option (buf.validate.message).cel = {
+    id: "checkout.amount_bounds_variable"
+    message: "amount_min and amount_max are for variable-amount sessions"
+    expression: "(has(this.amount_min) || has(this.amount_max)) ? this.amount_option == 1 : true"
+  };
+  option (buf.validate.message).cel = {
+    id: "checkout.amount_bounds_order"
+    message: "amount_min must not exceed amount_max, in the same currency"
+    expression: "has(this.amount_min) && has(this.amount_max) ? (this.amount_min.currency_code == this.amount_max.currency_code && (this.amount_min.units < this.amount_max.units || (this.amount_min.units == this.amount_max.units && this.amount_min.nanos <= this.amount_max.nanos))) : true"
+  };
   string name = 1 [
     (buf.validate.field).string.min_len = 3,
     (buf.validate.field).string.max_len = 100
@@ -128,6 +158,83 @@ message CreateCheckoutSessionRequest {
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).string.uri = true
   ];
+  // Other ways the product can take this payment when the session's own
+  // methods cannot (e.g. card in USD for a KES session): the page offers
+  // each one whose instrument class the session cannot take as a link.
+  repeated PaymentAlternative alternatives = 11 [(buf.validate.field).repeated.max_items = 5];
+  // Variable sessions only: the smallest and largest amount the payer may
+  // enter (e.g. the next layaway instalment and the balance). Checked on
+  // pay; amount, when set, is the suggested amount.
+  common.v1.Money amount_min = 12 [(buf.validate.field).cel = {
+    id: "checkout.amount_min_positive"
+    message: "amount_min must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  common.v1.Money amount_max = 13 [(buf.validate.field).cel = {
+    id: "checkout.amount_max_positive"
+    message: "amount_max must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  // Payment plan progress to show the payer (layaway).
+  InstalmentProgress progress = 14;
+}
+
+// InstalmentProgress is a payment plan's progress, shown on the page so
+// the payer sees which instalment they are paying and what is left.
+message InstalmentProgress {
+  option (buf.validate.message).cel = {
+    id: "instalment_progress.entry_within_entries"
+    message: "entry must not exceed entries"
+    expression: "this.entry <= this.entries"
+  };
+  // Short label, e.g. "Layaway".
+  string label = 1 [(buf.validate.field).string.max_len = 40];
+  // The scheduled payment this one covers and how many there are.
+  int32 entry = 2 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 52
+  }];
+  int32 entries = 3 [(buf.validate.field).int32 = {
+    gte: 1
+    lte: 52
+  }];
+  common.v1.Money paid = 4 [(buf.validate.field).required = true];
+  common.v1.Money total = 5 [(buf.validate.field).required = true];
+  // RFC3339; the next due date (empty when nothing more is scheduled).
+  string next_due_at = 6 [(buf.validate.field).string.max_len = 40];
+  // RFC3339; set while an instalment is overdue: pay by then to keep the plan.
+  string grace_ends_at = 7 [(buf.validate.field).string.max_len = 40];
+  repeated InstalmentProgressEntry schedule = 8 [(buf.validate.field).repeated.max_items = 52];
+}
+
+// InstalmentProgressEntry is one scheduled payment in InstalmentProgress.
+message InstalmentProgressEntry {
+  int32 number = 1;
+  string due_at = 2 [(buf.validate.field).string.max_len = 40]; // RFC3339
+  common.v1.Money amount = 3;
+  // paid | part_paid | due | missed | upcoming
+  string status = 4 [(buf.validate.field).string = {
+    in: [
+      "paid",
+      "part_paid",
+      "due",
+      "missed",
+      "upcoming"
+    ]
+  }];
+}
+
+// PaymentAlternative is a product page that takes the payment another way.
+message PaymentAlternative {
+  // Instrument class offered there (card, mobile_money, ...).
+  string method_type = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 32
+  ];
+  // Payer-facing label, e.g. "Pay by card in USD (US$10)".
+  string label = 2 [(buf.validate.field).string.max_len = 80];
+  // Absolute http(s) URL of the product page that opens that payment.
+  string url = 3 [(buf.validate.field).string.uri = true];
 }
 
 message CreateCheckoutSessionResponse {
@@ -142,6 +249,17 @@ message GetCheckoutSessionRequest {
 }
 
 message GetCheckoutSessionResponse {
+  CheckoutSession data = 1;
+}
+
+message CancelCheckoutSessionRequest {
+  string ref = 1 [
+    (buf.validate.field).string.min_len = 8,
+    (buf.validate.field).string.max_len = 64
+  ];
+}
+
+message CancelCheckoutSessionResponse {
   CheckoutSession data = 1;
 }
 
@@ -191,13 +309,87 @@ message CreateCheckoutLinkResponse {
   CheckoutLink data = 1;
 }
 
+// MethodOption is one method in the deployed catalog (CHECKOUT_METHODS) a
+// partition may enable.
+message MethodOption {
+  // Registry key.
+  string key = 1;
+  // Display name.
+  string label = 2;
+  // card | mobile_money | bank_transfer.
+  string kind = 3;
+  // ISO 4217 currencies accepted (empty = any).
+  repeated string currencies = 4;
+  // ISO 3166-1 alpha-2 countries served (empty = any).
+  repeated string countries = 5;
+  // Payment service route (integration) that collects on this method.
+  string provider = 6;
+}
+
+// GetPartitionMethodsRequest names the partition whose payment methods are
+// read. Empty means the caller's partition; only platform operators may
+// name another one.
+message GetPartitionMethodsRequest {
+  string partition_id = 1 [(buf.validate.field).string.max_len = 50];
+}
+
+// GetPartitionMethodsResponse is a partition's enabled payment methods.
+// The order methods are offered in is the platform fallback chain and is
+// not configurable.
+message GetPartitionMethodsResponse {
+  // Every method in the deployed catalog.
+  repeated MethodOption catalog = 1;
+  // The effective enabled set, in catalog order.
+  repeated string enabled = 2;
+  // Where enabled comes from: "admin" (saved with UpdatePartitionMethods),
+  // "env" (CHECKOUT_PARTITION_METHODS, retiring) or "default" (the whole
+  // catalog).
+  string source = 3;
+  // Version of the saved set; 0 when none is saved. Pass it to
+  // UpdatePartitionMethods.
+  int64 version = 4;
+}
+
+// UpdatePartitionMethodsRequest saves a partition's enabled payment
+// methods. Every key must be in the catalog and at least one must be a card
+// method, so every payer can pay.
+message UpdatePartitionMethodsRequest {
+  // Empty means the caller's partition; only platform operators may name
+  // another one.
+  string partition_id = 1 [(buf.validate.field).string.max_len = 50];
+  repeated string enabled = 2 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 50
+    items: {
+      string: {
+        min_len: 1
+        max_len: 64
+      }
+    }
+  }];
+  // The version read with GetPartitionMethods (0 when none was saved).
+  // A different saved version answers Aborted.
+  int64 version = 3 [(buf.validate.field).int64.gte = 0];
+}
+
+// UpdatePartitionMethodsResponse is the partition's methods after the save.
+message UpdatePartitionMethodsResponse {
+  repeated MethodOption catalog = 1;
+  repeated string enabled = 2;
+  string source = 3;
+  int64 version = 4;
+}
+
 service CheckoutService {
   option (common.v1.service_permissions) = {
     namespace: "service_checkout"
     permissions: [
       "checkout_session_create",
       "checkout_session_view",
-      "checkout_link_create"
+      "checkout_link_create",
+      "checkout_session_cancel",
+      "checkout_methods_view",
+      "checkout_methods_manage"
     ]
     role_bindings: [
       {
@@ -205,7 +397,50 @@ service CheckoutService {
         permissions: [
           "checkout_session_create",
           "checkout_session_view",
-          "checkout_link_create"
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
+        ]
+      },
+      {
+        role: ROLE_ADMIN
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
+        ]
+      },
+      {
+        role: ROLE_OPERATOR
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view"
+        ]
+      },
+      {
+        role: ROLE_VIEWER
+        permissions: ["checkout_session_view"]
+      },
+      {
+        role: ROLE_MEMBER
+        permissions: ["checkout_session_view"]
+      },
+      {
+        role: ROLE_SERVICE
+        permissions: [
+          "checkout_session_create",
+          "checkout_session_view",
+          "checkout_link_create",
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
         ]
       }
     ]
@@ -228,6 +463,19 @@ service CheckoutService {
     };
   }
 
+  // CancelCheckoutSession closes an unpaid session so it takes no payment
+  // (the merchant voided what it was for). A session whose payment may
+  // still succeed is never closed under it: its prompt is settled first,
+  // and a prompt still awaiting the payer is answered FailedPrecondition
+  // (retry later). Completed and expired sessions are returned as they
+  // are. The response carries the session's final state.
+  rpc CancelCheckoutSession(CancelCheckoutSessionRequest) returns (CancelCheckoutSessionResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_session_cancel"]
+    };
+  }
+
   // ListPaymentMethods returns the rails available for the caller's
   // partition and the given currency / amount / locality.
   rpc ListPaymentMethods(ListPaymentMethodsRequest) returns (ListPaymentMethodsResponse) {
@@ -241,6 +489,23 @@ service CheckoutService {
   rpc CreateCheckoutLink(CreateCheckoutLinkRequest) returns (CreateCheckoutLinkResponse) {
     option (common.v1.method_permissions) = {
       permissions: ["checkout_link_create"]
+    };
+  }
+
+  // GetPartitionMethods returns the payment-method catalog and the methods a
+  // partition has enabled.
+  rpc GetPartitionMethods(GetPartitionMethodsRequest) returns (GetPartitionMethodsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_methods_view"]
+    };
+  }
+
+  // UpdatePartitionMethods saves the methods a partition offers. The set
+  // must include a card method; saving the set already saved is a no-op.
+  rpc UpdatePartitionMethods(UpdatePartitionMethodsRequest) returns (UpdatePartitionMethodsResponse) {
+    option (common.v1.method_permissions) = {
+      permissions: ["checkout_methods_manage"]
     };
   }
 }

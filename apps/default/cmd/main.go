@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
@@ -38,6 +39,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/business"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
 	"github.com/antinvestor/service-payments/apps/default/service/handlers"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
+	"github.com/antinvestor/service-payments/apps/default/service/metrics"
+	"github.com/antinvestor/service-payments/apps/default/service/reconcile"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3"
@@ -47,6 +51,7 @@ import (
 	"github.com/pitabwire/frame/v3/security/authorizer"
 	connectInterceptors "github.com/pitabwire/frame/v3/security/interceptors/connect"
 	"github.com/pitabwire/frame/v3/setup"
+	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
 
@@ -74,6 +79,9 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	ctx, svc := frame.NewServiceWithContext(
 		ctx,
 		frame.WithConfig(&cfg),
+		// The ledger reconciliation job reads successful prompts across
+		// partitions as this service's SystemPrincipal.
+		frame.WithSystemPrincipalAllowGlobal(cfg.Name()),
 		frame.WithDatastore(),
 	)
 
@@ -143,6 +151,14 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	if routes := promptRouteKeys(ctx, cfg); len(routes) > 0 {
 		paymentBusiness = paymentBusiness.WithPromptRoutes(routes)
 	}
+	paymentBusiness = paymentBusiness.WithPromptStallTimeout(time.Duration(cfg.PromptStallTimeoutSeconds) * time.Second)
+	refundURIs := refundRouteURIs(ctx, cfg)
+	refundRoutes := make([]string, 0, len(refundURIs))
+	for route := range refundURIs {
+		refundRoutes = append(refundRoutes, route)
+	}
+	paymentBusiness = paymentBusiness.WithRefundRoutes(refundRoutes).
+		WithDashboardRefundRoutes(strings.Split(cfg.DashboardRefundRoutes, ","))
 
 	// Setup Connect server
 	connectHandler := setupConnectServer(
@@ -171,6 +187,11 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	)
 	serviceOptions = append(serviceOptions, promptPublisher, paymentLinkPublisher)
 	serviceOptions = append(serviceOptions, registerPromptRoutePublishers(ctx, cfg)...)
+	serviceOptions = append(serviceOptions, registerRefundRoutePublishers(ctx, refundURIs)...)
+
+	// Ledger postings run from these durable events (see ledgerposting).
+	ledgerPoster := ledgerposting.NewPoster(ledgerCli)
+	ledgerMetrics := metrics.NewMetrics()
 
 	// Register event handlers with proper constructors
 	serviceOptions = append(serviceOptions,
@@ -184,11 +205,28 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 			events.NewPaymentLinkSave(paymentLinkRepo),
 			events.NewAccountSave(accountRepo),
 			events.NewCostSave(costRepo),
-			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan),
+			events.NewStatusSave(statusRepo, paymentRepo, promptRepo, evtsMan).WithLedgerPosting(),
+			events.NewLedgerDeposit(ledgerPoster, ledgerMetrics),
+			events.NewLedgerRefund(ledgerPoster, ledgerMetrics),
+			events.NewLedgerFee(ledgerPoster, ledgerMetrics),
+			events.NewLedgerPayout(ledgerPoster, ledgerMetrics),
+			events.NewLedgerSettlement(ledgerPoster, ledgerMetrics),
 		))
+	if cfg.InvoicePaidQueueURI != "" {
+		serviceOptions = append(serviceOptions, frame.WithRegisterSubscriber(
+			events.InvoiceRevenueSubscriberName, cfg.InvoicePaidQueueURI,
+			events.NewInvoiceRevenue(ledgerPoster, ledgerMetrics)))
+	}
 
 	// Initialize the service with all options
 	svc.Init(ctx, serviceOptions...)
+
+	reconciler := reconcile.New(reconcile.Config{
+		ServiceName: cfg.Name(),
+		Lookback:    time.Duration(cfg.LedgerReconcileLookbackHours) * time.Hour,
+		Grace:       time.Duration(cfg.LedgerReconcileGraceMinutes) * time.Minute,
+	}, statusRepo, paymentRepo, promptRepo, ledgerPoster, evtsMan, ledgerMetrics)
+	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler, workMan)
 
 	// Start the service
 	err = svc.Run(ctx, "")
@@ -197,15 +235,61 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	}
 }
 
+// runLedgerReconcile ticks every interval and submits a reconciliation run
+// to the frame worker pool; it exits when ctx is cancelled. Frame has no
+// periodic-job primitive, so the ticker loop is the scheduler (as in
+// checkout's sweeper); the work itself runs on the managed pool, and a tick
+// is skipped while the previous run is still going. Each pod runs it: a run
+// only reads and re-posts idempotent ledger postings.
+func runLedgerReconcile(
+	ctx context.Context,
+	interval time.Duration,
+	reconciler *reconcile.Reconciler,
+	workMan workerpool.Manager,
+) {
+	if interval <= 0 {
+		util.Log(ctx).Info("ledger reconciliation is turned off")
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+				if _, err := reconciler.Run(jobCtx); err != nil {
+					util.Log(jobCtx).WithError(err).Warn("ledger reconciliation run failed")
+				}
+				return nil
+			})
+			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+				util.Log(ctx).WithError(err).Warn("could not submit ledger reconciliation run")
+			}
+		}
+	}
+}
+
 // promptRouteURIs parses INITIATE_PROMPT_ROUTE_URIS: route key → queue URI.
 func promptRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]string {
-	raw := strings.TrimSpace(cfg.InitiatePromptRouteURIs)
+	return routeURIs(ctx, "INITIATE_PROMPT_ROUTE_URIS", cfg.InitiatePromptRouteURIs)
+}
+
+// refundRouteURIs parses REFUND_ROUTE_URIS: route key → refund queue URI.
+func refundRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]string {
+	return routeURIs(ctx, "REFUND_ROUTE_URIS", cfg.RefundRouteURIs)
+}
+
+// routeURIs parses a JSON map of route key → queue URI from env.
+func routeURIs(ctx context.Context, env, raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	var routes map[string]string
 	if err := json.Unmarshal([]byte(raw), &routes); err != nil {
-		util.Log(ctx).WithError(err).Fatal("INITIATE_PROMPT_ROUTE_URIS is not valid JSON")
+		util.Log(ctx).WithError(err).Fatal(env + " is not valid JSON")
 		return nil
 	}
 	out := make(map[string]string, len(routes))
@@ -216,11 +300,23 @@ func promptRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]
 			continue
 		}
 		if _, known := collection.ProviderByRoute(route); !known {
-			util.Log(ctx).WithField("route", route).Warn("INITIATE_PROMPT_ROUTE_URIS names a route with no provider descriptor in pkg/collection")
+			util.Log(ctx).WithField("route", route).Warn(env + " names a route with no provider descriptor in pkg/collection")
 		}
 		out[route] = uri
 	}
 	return out
+}
+
+// registerRefundRoutePublishers registers one publisher per route as
+// collection.RefundPublisherRef(route) so Refund reaches the integration.
+func registerRefundRoutePublishers(ctx context.Context, uris map[string]string) []frame.Option {
+	opts := make([]frame.Option, 0, len(uris))
+	for route, uri := range uris {
+		ref := collection.RefundPublisherRef(route)
+		util.Log(ctx).WithField("route", route).WithField("publisher", ref).Info("registering refund route publisher")
+		opts = append(opts, frame.WithRegisterPublisher(ref, uri))
+	}
+	return opts
 }
 
 // promptRouteKeys lists the routes with a dedicated prompt queue.

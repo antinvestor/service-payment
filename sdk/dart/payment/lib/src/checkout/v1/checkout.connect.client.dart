@@ -46,6 +46,29 @@ extension type CheckoutServiceClient (connect.Transport _transport) {
     );
   }
 
+  /// CancelCheckoutSession closes an unpaid session so it takes no payment
+  /// (the merchant voided what it was for). A session whose payment may
+  /// still succeed is never closed under it: its prompt is settled first,
+  /// and a prompt still awaiting the payer is answered FailedPrecondition
+  /// (retry later). Completed and expired sessions are returned as they
+  /// are. The response carries the session's final state.
+  Future<checkoutv1checkout.CancelCheckoutSessionResponse> cancelCheckoutSession(
+    checkoutv1checkout.CancelCheckoutSessionRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.CheckoutService.cancelCheckoutSession,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
   /// ListPaymentMethods returns the rails available for the caller's
   /// partition and the given currency / amount / locality.
   Future<checkoutv1checkout.ListPaymentMethodsResponse> listPaymentMethods(

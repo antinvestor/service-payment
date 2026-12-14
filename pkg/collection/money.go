@@ -27,6 +27,9 @@ import (
 // an amount with a fractional part.
 var ErrFractionalAmount = errors.New("amount has a fractional part the rail cannot charge")
 
+// ErrAmountTooLarge is returned when an amount does not fit in minor units.
+var ErrAmountTooLarge = errors.New("amount is too large")
+
 // ErrNonPositiveAmount is returned for zero or negative amounts.
 var ErrNonPositiveAmount = errors.New("amount must be positive")
 
@@ -74,7 +77,11 @@ func MinorUnits(m *commonv1.Money) (int64, error) {
 	if nanos%nanosPerMinor != 0 {
 		return 0, fmt.Errorf("%w: %s allows %d decimals", ErrFractionalAmount, m.GetCurrencyCode(), exp)
 	}
-	return units*scale + nanos/nanosPerMinor, nil
+	minor := nanos / nanosPerMinor
+	if units > (math.MaxInt64-minor)/scale {
+		return 0, ErrAmountTooLarge
+	}
+	return units*scale + minor, nil
 }
 
 // WholeUnits returns the amount in whole currency units, refusing fractions.

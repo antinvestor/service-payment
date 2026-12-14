@@ -16,9 +16,14 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
+
+	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
+	"github.com/antinvestor/common/notification"
+	"github.com/antinvestor/service-payments/apps/billing/service/documents"
+	"github.com/antinvestor/service-payments/pkg/presentation"
 
 	//nolint:gosec // G108: Profiling endpoint deliberately exposed for monitoring and debugging purposes
 	_ "net/http/pprof"
@@ -42,10 +47,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
 	"github.com/antinvestor/service-payments/pkg/collection"
 
-	// Ledger integration dependencies.
 	"buf.build/gen/go/antinvestor/workflow/connectrpc/go/v2/v1/workflowv1connect"
-	ledgerBusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
-	ledgerRepo "github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/frame/v3/datastore"
@@ -87,6 +89,16 @@ func main() {
 		return repository.Migrate(ctx, dbManager, cfg.GetDatabaseMigrationPath())
 	})
 
+	// Setup Job also saves billing's document notification templates.
+	notificationTarget := notification.Target{
+		Endpoint:              cfg.NotificationServiceURI,
+		WorkloadAPITargetPath: cfg.NotificationServiceWorkloadAPITargetPath,
+	}
+	notification.RegisterTemplateSync(service, &cfg, notificationTarget, documents.RegistryFor(documents.WhatsAppTemplates{
+		Receipt:    cfg.WhatsAppTemplateReceipt,
+		CreditNote: cfg.WhatsAppTemplateCreditNote,
+	}))
+
 	// Setup Job: migrate + publish service_billing permission manifest only.
 	billingSD := billingpb.File_v1_billing_proto.Services().ByName("BillingService")
 	if frame.ShouldRunSetup(&cfg) {
@@ -118,16 +130,6 @@ func main() {
 	invoiceLineRepo := repository.NewInvoiceLineRepository(ctx, dbPool, workMan)
 	billingRunRepo := repository.NewBillingRunRepository(ctx, dbPool, workMan)
 
-	// Create ledger repositories for integration
-	lLedgerRepo := ledgerRepo.NewLedgerRepository(ctx, dbPool, workMan)
-	lAccountRepo := ledgerRepo.NewAccountRepository(ctx, dbPool, workMan)
-	lTransactionRepo := ledgerRepo.NewTransactionRepository(ctx, dbPool, workMan, lAccountRepo)
-
-	// Create ledger business layers for integration
-	_ = ledgerBusiness.NewLedgerBusiness(workMan, lLedgerRepo, lAccountRepo)
-	_ = ledgerBusiness.NewAccountBusiness(workMan, lLedgerRepo, lAccountRepo)
-	ledgerTxnBusiness := ledgerBusiness.NewTransactionBusiness(workMan, lAccountRepo, lTransactionRepo)
-
 	// Subscription lifecycle fan-out to external entity integrators
 	// (product apps / entitlements) — payment Send/Receive style.
 	integrationRouteRepo := repository.NewIntegrationRouteRepository(ctx, dbPool, workMan)
@@ -144,7 +146,7 @@ func main() {
 	// Create billing business layers
 	catalogBus := business.NewCatalogBusiness(workMan, catalogVersionRepo, planRepo, componentRepo, tierRepo)
 	subscriptionBus := business.NewSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
-	// Provider-managed subscriptions (Stripe, Dodo charge; billing mirrors).
+	// Provider-managed subscriptions (Dodo charges; billing mirrors).
 	providerSubs := business.NewProviderSubscriptionBusiness(workMan, subscriptionRepo, lifecycleNotifier)
 	providerCommandURIs, pcErr := business.ParseProviderCommandURIs(cfg.ProviderCommandURIs)
 	if pcErr != nil {
@@ -156,25 +158,70 @@ func main() {
 	pricingEng := business.NewPricingEngine()
 	discountEng := business.NewDiscountEngine(workMan, discountRepo, discountedLineRepo)
 	creditEng := business.NewCreditEngine(workMan, dbPool, creditGrantRepo, creditEntryRepo)
-	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo)
-	ledgerInteg := business.NewLedgerIntegration(ledgerTxnBusiness)
+	// Invoices, receipts and credit notes: issuer details from tenancy,
+	// hosted links, delivery through service-notification.
+	issuers, layawayPolicies := setupIssuerSource(ctx, cfg)
+	documentLinks, linkErr := business.NewDocumentLinks(cfg.DocumentLinkKey, cfg.DocumentBaseURL)
+	if linkErr != nil {
+		log.WithError(linkErr).Fatal("invalid BILLING_DOCUMENT_LINK_KEY")
+	}
+	// Per-entity Trustage one-shots (renew per subscription, settle and
+	// layaway plan per invoice).
+	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
+	trustageReady := trustageErr == nil && trustageCli != nil && strings.TrimSpace(cfg.BillingInternalBaseURL) != ""
+	var planScheduler business.PlanScheduler = business.NoopPlanScheduler{}
+	if trustageReady {
+		planScheduler = business.NewTrustagePlanScheduler(trustageCli, cfg.BillingInternalBaseURL)
+	}
+	var documentSender notification.Sender
+	engineOpts := []business.InvoiceEngineOption{
+		business.WithIssuerSource(issuers), business.WithLayawayPolicies(layawayPolicies),
+		business.WithPlanScheduler(planScheduler),
+	}
+	if notificationTarget.Enabled() {
+		notifyCli, notifyErr := notification.NewClient(ctx, &cfg, notificationTarget)
+		if notifyErr != nil {
+			log.WithError(notifyErr).Fatal("could not set up the notification client")
+		}
+		documentSender = notification.NewSender(notifyCli)
+		engineOpts = append(engineOpts, business.WithDocumentEvents(service.EventsManager()))
+	} else {
+		log.Info("NOTIFICATION_SERVICE_URI unset — invoices and receipts are not delivered")
+	}
+	if cfg.InvoicePaidQueueURI != "" {
+		engineOpts = append(engineOpts, business.WithPaidEvents(service.EventsManager()))
+	} else {
+		log.Info("INVOICE_PAID_QUEUE_URI unset — paid invoices are not published for revenue recognition")
+	}
+	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo, engineOpts...)
+	// Profile client: document recipients (a profile id that names no
+	// profile is addressed by the payer's contact) and off-session renewal
+	// instruments.
+	profileCli, profileErr := setupProfileClient(ctx, cfg)
+	if profileErr != nil {
+		log.WithError(profileErr).Warn("profile client unavailable — documents trust the invoice profile id; instrument pin falls back to subscription data only")
+	}
+	documentSvc := business.NewDocumentService(invoiceEng, issuers, documentLinks, documentSender,
+		business.WithDocumentProfiles(profileCli))
 
 	checkoutCli, checkoutErr := setupCheckoutClient(ctx, cfg)
 	if checkoutErr != nil {
 		log.WithError(checkoutErr).Error("could not setup checkout client")
 		return
 	}
-	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL)
-
-	// Payment + profile clients for silent COF renewals (token charges on BILLING_RENEWAL_DEFAULT_ROUTE).
+	// Payment + profile clients for off-session renewals (card on file on
+	// BILLING_RENEWAL_DEFAULT_ROUTE; mobile money pushes when enabled).
 	paymentCli, paymentErr := setupPaymentClient(ctx, cfg)
-	if paymentErr != nil {
-		log.WithError(paymentErr).Warn("payment client unavailable — COF renewals disabled until configured")
+	if paymentErr != nil || paymentCli == nil {
+		// A variable session (a layaway instalment) is receipted at what its
+		// payment took, read from the payment service's prompt Status, and
+		// never at the session's amount: without that client no plan
+		// payment could be settled.
+		log.WithError(paymentErr).
+			Fatal("PAYMENT_SERVICE_URI is required: plan and variable-session payments are read from the payment service")
 	}
-	profileCli, profileErr := setupProfileClient(ctx, cfg)
-	if profileErr != nil {
-		log.WithError(profileErr).Warn("profile client unavailable — instrument pin falls back to subscription data only")
-	}
+	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL,
+		business.WithPromptAmounts(business.NewPromptAmountReader(paymentCli)))
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)
 	renewalCfg := business.NewRenewalConfigFromEnv(
@@ -183,70 +230,99 @@ func main() {
 		cfg.RenewalRetryDelaysCSV,
 		cfg.RenewalDefaultRoute,
 	)
+	renewalCfg.MobileMoneyPrompts = cfg.RenewalMobileMoneyPrompts
+	renewalCfg.SuspendedExpiry = time.Duration(cfg.SuspendedExpiryDays) * 24 * time.Hour
+	if renewalCfg.MobileMoneyPrompts {
+		log.Info("renewals push a PIN request to the payer's saved mobile money number (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS)")
+	}
 
-	// Per-entity Trustage one-shots (renew per subscription, settle per invoice).
 	var renewalScheduler business.RenewalScheduler = business.NoopRenewalScheduler{}
 	var settlementScheduler business.SettlementScheduler = business.NoopSettlementScheduler{}
 	settlementCfg := business.NewSettlementConfigFromEnv(
 		cfg.SettlementMaxAttempts,
 		cfg.SettlementRetryDelaysMinutesCSV,
 	)
-	trustageCli, trustageErr := setupTrustageClient(ctx, cfg)
+	// Full refunds of paid subscription invoices → subscription.refunded,
+	// checked on the invoice's settle one-shot (no payment client → off).
+	refundWatcher := business.NewSubscriptionRefundWatcher(
+		invoiceRepo, subscriptionBus, checkoutInteg, business.NewPaymentRefundSource(paymentCli), invoiceEng,
+	)
+	settlementCfg.RefundWatchInterval = 0
+	if refundWatcher != nil {
+		interval, raised := business.ClampRefundWatchInterval(
+			time.Duration(cfg.RefundWatchIntervalMinutes) * time.Minute)
+		if raised {
+			log.WithField("configured_minutes", cfg.RefundWatchIntervalMinutes).
+				WithField("minimum", business.MinRefundWatchInterval.String()).
+				Warn("BILLING_REFUND_WATCH_INTERVAL_MINUTES below the minimum; raised")
+		}
+		settlementCfg.RefundWatchInterval = interval
+	}
 	if trustageErr != nil {
 		log.WithError(trustageErr).Warn("trustage client unavailable — per-entity schedules disabled")
-	} else if trustageCli != nil && strings.TrimSpace(cfg.BillingInternalBaseURL) != "" {
+	} else if trustageReady {
 		renewalScheduler = business.NewTrustageRenewalScheduler(trustageCli, business.TrustageSchedulerConfig{
-			BillingBaseURL:        cfg.BillingInternalBaseURL,
-			AdminTokenPlaceholder: "${BILLING_INTERNAL_ADMIN_TOKEN}",
-			Renewal:               renewalCfg,
-			SubBiz:                subscriptionBus,
+			BillingBaseURL: cfg.BillingInternalBaseURL,
+			Renewal:        renewalCfg,
+			SubBiz:         subscriptionBus,
 		})
 		settlementScheduler = business.NewTrustageSettlementScheduler(trustageCli, business.SettlementSchedulerConfig{
-			BillingBaseURL:        cfg.BillingInternalBaseURL,
-			AdminTokenPlaceholder: "${BILLING_INTERNAL_ADMIN_TOKEN}",
-			Settlement:            settlementCfg,
-			InvoiceRepo:           invoiceRepo,
+			BillingBaseURL: cfg.BillingInternalBaseURL,
+			Settlement:     settlementCfg,
+			InvoiceRepo:    invoiceRepo,
 		})
 		log.WithField("billing_base", cfg.BillingInternalBaseURL).
-			Info("trustage: per-subscription renew + per-invoice settle schedulers enabled")
+			Info("trustage: per-subscription renew + per-invoice settle and layaway plan schedulers enabled")
 	} else {
 		log.Info("trustage: URL or BILLING_INTERNAL_BASE_URL unset — using noop schedulers")
 	}
 
 	billingWorkflow := business.NewBillingWorkflow(
 		workMan, billingRunRepo, ratedLineRepo, subscriptionBus, catalogBus, componentRepo,
-		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, ledgerInteg, checkoutInteg)
+		meteringEng, pricingEng, discountEng, creditEng, invoiceEng, checkoutInteg)
 
-	ledgerAccounts := business.CollectionLedgerAccounts{
-		CashAccountID: cfg.LedgerCashAccountID,
-		ARAccountID:   cfg.LedgerARAccountID,
-	}
 	collectionBiz := business.NewCollectionBusiness(
 		checkoutInteg, invoiceEng, invoiceRepo, subscriptionBus,
-		planRepo, componentRepo, billingRunRepo, pricingEng,
-		ledgerInteg, ledgerAccounts,
+		planRepo, catalogVersionRepo, componentRepo, billingRunRepo, pricingEng,
 		business.CollectionOptions{
 			Instruments:           instrumentSrc,
 			Scheduler:             renewalScheduler,
 			SettlementScheduler:   settlementScheduler,
 			ProviderSubscriptions: providerSubs,
 			ProviderCommands:      providerCommands,
+			RefundWatchInterval:   settlementCfg.RefundWatchInterval,
+			Collector:             paymentCollector,
 		},
 	)
 	settlementProcessor := business.NewSettlementProcessor(
-		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler,
+		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler, refundWatcher,
 	)
+	// Layaway plans: CancelLayaway and the plan workflow's fires.
+	planLifecycle := business.NewPlanLifecycle(invoiceEng, invoiceRepo, checkoutInteg, collectionBiz, layawayPolicies,
+		business.WithPlanRefundWatcher(refundWatcher), business.WithPlanLifecycleScheduler(planScheduler))
 	renewalSweeper := business.NewRenewalSweeper(
 		subscriptionBus, planRepo, componentRepo,
 		billingRunRepo, invoiceRepo, invoiceEng,
 		instrumentSrc, paymentCollector, renewalCfg, renewalScheduler,
+		business.RenewalRefundWatch{Scheduler: settlementScheduler, Interval: settlementCfg.RefundWatchInterval},
+		business.CheckoutSessionReader(checkoutInteg),
 	)
 
 	// Create handlers with injected business layer
 	billingServer := handlers.NewBillingServer(
 		catalogBus, subscriptionBus, usageIngestionBus, meteringEng, pricingEng,
-		discountEng, creditEng, invoiceEng, billingWorkflow, ledgerInteg,
-		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo)
+		discountEng, creditEng, invoiceEng, billingWorkflow,
+		catalogVersionRepo, usageEventRepo, invoiceRepo, discountRepo, subscriptionRepo,
+		handlers.WithDocuments(checkoutInteg,
+			repository.NewReceiptRepository(ctx, dbPool, workMan),
+			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
+		handlers.WithDocumentService(documentSvc),
+		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
+		handlers.WithLayaway(business.NewLayawayService(layawayPolicies, nil)),
+		handlers.WithLayawayLifecycle(planLifecycle),
+		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(
+			service.SecurityManager().GetAuthorizer(ctx),
+			permissions.ForService(billingpb.File_v1_billing_proto.Services().ByName("BillingService")).Namespace)))
 	collectionServer := handlers.NewCollectionServer(collectionBiz, providerSubs)
 
 	// Handle database migration if requested
@@ -255,11 +331,30 @@ func main() {
 	// Trustage / ops internal HTTP (renew + settle) mounted alongside Connect.
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", connectHandler)
-	mountInternalBillingRoutes(rootMux, &cfg, settlementProcessor, renewalSweeper)
+	// Customers' hosted invoices, receipts and credit notes (signed links).
+	handlers.MountDocumentRoutes(rootMux, documentSvc)
+	internalAuth := handlers.InternalAuthConfig{
+		AdminToken:      cfg.InternalAdminToken,
+		Authenticator:   service.SecurityManager().GetAuthenticator(ctx),
+		ServiceCallers:  handlers.ParseServiceCallers(cfg.InternalServiceCallers),
+		ServiceAudience: cfg.GetResourceAudience(),
+	}
+	handlers.MountInternalBillingRoutes(rootMux, internalAuth, settlementProcessor, renewalSweeper)
+	handlers.MountInternalPlanRoute(rootMux, internalAuth, planLifecycle)
 
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(rootMux),
+	}
+	if documentSender != nil {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterEvents(business.NewDeliverDocumentEvent(documentSvc),
+				business.NewLayawayNotifyEvent(business.NewLayawayNotifier(documentSvc, checkoutInteg))))
+	}
+	if cfg.InvoicePaidQueueURI != "" {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterPublisher(business.InvoicePaidPublisherRef, cfg.InvoicePaidQueueURI),
+			frame.WithRegisterEvents(business.NewPublishInvoicePaidEvent(qMan)))
 	}
 	// Global default lifecycle queue (product services subscribe here).
 	// Partition IntegrationRoute rows register additional publishers on demand.
@@ -392,83 +487,26 @@ func setupConnectServer(
 	return mux
 }
 
-// mountInternalBillingRoutes exposes Trustage-triggerable per-entity endpoints.
-// Renew:  POST /_internal/billing/subscriptions/{id}/renew
-// Settle: POST /_internal/billing/invoices/{id}/settle
-// Auth: X-Admin-Token or Authorization: Bearer <BILLING_INTERNAL_ADMIN_TOKEN>.
-func mountInternalBillingRoutes(
-	mux *http.ServeMux,
-	cfg *aconfig.BillingConfig,
-	settlement business.SettlementProcessor,
-	renewal business.RenewalProcessor,
-) {
-	token := strings.TrimSpace(cfg.InternalAdminToken)
-	auth := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if token == "" {
-				http.Error(w, `{"error":"internal_routes_disabled"}`, http.StatusServiceUnavailable)
-				return
-			}
-			got := strings.TrimSpace(r.Header.Get("X-Admin-Token"))
-			if got == "" {
-				if authz := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(authz), "bearer ") {
-					got = strings.TrimSpace(authz[7:])
-				}
-			}
-			if got == "" || got != token {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-				return
-			}
-			next(w, r)
-		}
+// setupIssuerSource reads issuer details and layaway policies from tenancy
+// when it is configured; otherwise documents carry plain default issuer
+// details and no partition offers layaway.
+func setupIssuerSource(
+	ctx context.Context, cfg aconfig.BillingConfig,
+) (business.IssuerSource, business.LayawayPolicySource) {
+	noLayaway := business.StaticLayawayPolicySource{Policy: business.DefaultLayawayPolicy()}
+	if strings.TrimSpace(cfg.TenancyServiceURI) == "" {
+		return business.StaticIssuerSource{}, noLayaway
 	}
-	writeJSON := func(w http.ResponseWriter, status int, v any) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(v)
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.TenancyServiceURI,
+		WorkloadAPITargetPath: cfg.TenancyServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceTenancy,
+	}, tenancyv1connect.NewTenancyServiceClient)
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("tenancy client unavailable — documents carry default issuer details")
+		return business.StaticIssuerSource{}, noLayaway
 	}
-
-	// Per-subscription Trustage callback — one subscription only.
-	mux.HandleFunc("POST /_internal/billing/subscriptions/{id}/renew", auth(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "subscription id required"})
-			return
-		}
-		result, err := renewal.ProcessSubscription(r.Context(), id)
-		if err != nil {
-			if result != nil && result.Action != "" && result.Action != "error" {
-				writeJSON(w, http.StatusOK, result)
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":  err.Error(),
-				"result": result,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	}))
-
-	// Per-invoice Trustage callback — one invoice only (no bulk scan).
-	mux.HandleFunc("POST /_internal/billing/invoices/{id}/settle", auth(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invoice id required"})
-			return
-		}
-		result, err := settlement.ProcessInvoice(r.Context(), id)
-		if err != nil {
-			if result != nil && result.Action != "" && result.Action != "error" {
-				writeJSON(w, http.StatusOK, result)
-				return
-			}
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":  err.Error(),
-				"result": result,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	}))
+	partitions := presentation.TenancyPartitions{Client: cli}
+	return business.TenancyIssuerSource{Getter: partitions},
+		business.TenancyLayawayPolicySource{Getter: partitions, Updater: business.TenancyPartitionUpdater{Client: cli}}
 }

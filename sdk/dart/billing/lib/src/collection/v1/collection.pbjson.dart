@@ -43,6 +43,15 @@ const CollectPaymentRequest$json = {
     {'1': 'invoice_id', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'invoiceId'},
     {'1': 'return_url', '3': 2, '4': 1, '5': 9, '8': {}, '10': 'returnUrl'},
     {'1': 'methods', '3': 3, '4': 3, '5': 9, '10': 'methods'},
+    {
+      '1': 'checkout_alternatives',
+      '3': 4,
+      '4': 3,
+      '5': 11,
+      '6': '.collection.v1.CheckoutAlternative',
+      '8': {},
+      '10': 'checkoutAlternatives'
+    },
   ],
 };
 
@@ -50,7 +59,25 @@ const CollectPaymentRequest$json = {
 final $typed_data.Uint8List collectPaymentRequestDescriptor = $convert.base64Decode(
     'ChVDb2xsZWN0UGF5bWVudFJlcXVlc3QSKAoKaW52b2ljZV9pZBgBIAEoCUIJukgGcgQQAxgoUg'
     'lpbnZvaWNlSWQSKgoKcmV0dXJuX3VybBgCIAEoCUILukgI2AEBcgOIAQFSCXJldHVyblVybBIY'
-    'CgdtZXRob2RzGAMgAygJUgdtZXRob2Rz');
+    'CgdtZXRob2RzGAMgAygJUgdtZXRob2RzEmEKFWNoZWNrb3V0X2FsdGVybmF0aXZlcxgEIAMoCz'
+    'IiLmNvbGxlY3Rpb24udjEuQ2hlY2tvdXRBbHRlcm5hdGl2ZUIIukgFkgECEAVSFGNoZWNrb3V0'
+    'QWx0ZXJuYXRpdmVz');
+
+@$core.Deprecated('Use checkoutAlternativeDescriptor instead')
+const CheckoutAlternative$json = {
+  '1': 'CheckoutAlternative',
+  '2': [
+    {'1': 'method_type', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'methodType'},
+    {'1': 'label', '3': 2, '4': 1, '5': 9, '8': {}, '10': 'label'},
+    {'1': 'url', '3': 3, '4': 1, '5': 9, '8': {}, '10': 'url'},
+  ],
+};
+
+/// Descriptor for `CheckoutAlternative`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List checkoutAlternativeDescriptor = $convert.base64Decode(
+    'ChNDaGVja291dEFsdGVybmF0aXZlEioKC21ldGhvZF90eXBlGAEgASgJQgm6SAZyBBABGCBSCm'
+    '1ldGhvZFR5cGUSHQoFbGFiZWwYAiABKAlCB7pIBHICGFBSBWxhYmVsEhoKA3VybBgDIAEoCUII'
+    'ukgFcgOIAQFSA3VybA==');
 
 @$core.Deprecated('Use collectPaymentResponseDescriptor instead')
 const CollectPaymentResponse$json = {
@@ -130,6 +157,15 @@ const StartSubscriptionRequest$json = {
       '6': '.collection.v1.StartSubscriptionRequest.MetadataEntry',
       '10': 'metadata'
     },
+    {
+      '1': 'checkout_alternatives',
+      '3': 12,
+      '4': 3,
+      '5': 11,
+      '6': '.collection.v1.CheckoutAlternative',
+      '8': {},
+      '10': 'checkoutAlternatives'
+    },
   ],
   '3': [StartSubscriptionRequest_MetadataEntry$json],
 };
@@ -156,8 +192,10 @@ final $typed_data.Uint8List startSubscriptionRequestDescriptor = $convert.base64
     'RpdHlfdHlwZRgJIAEoCUIHukgEcgIYQFISZXh0ZXJuYWxFbnRpdHlUeXBlEjkKFGludGVncmF0'
     'aW9uX3JvdXRlX2lkGAogASgJQge6SARyAhgyUhJpbnRlZ3JhdGlvblJvdXRlSWQSUQoIbWV0YW'
     'RhdGEYCyADKAsyNS5jb2xsZWN0aW9uLnYxLlN0YXJ0U3Vic2NyaXB0aW9uUmVxdWVzdC5NZXRh'
-    'ZGF0YUVudHJ5UghtZXRhZGF0YRo7Cg1NZXRhZGF0YUVudHJ5EhAKA2tleRgBIAEoCVIDa2V5Eh'
-    'QKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE=');
+    'ZGF0YUVudHJ5UghtZXRhZGF0YRJhChVjaGVja291dF9hbHRlcm5hdGl2ZXMYDCADKAsyIi5jb2'
+    'xsZWN0aW9uLnYxLkNoZWNrb3V0QWx0ZXJuYXRpdmVCCLpIBZIBAhAFUhRjaGVja291dEFsdGVy'
+    'bmF0aXZlcxo7Cg1NZXRhZGF0YUVudHJ5EhAKA2tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgAS'
+    'gJUgV2YWx1ZToCOAE=');
 
 @$core.Deprecated('Use startSubscriptionResponseDescriptor instead')
 const StartSubscriptionResponse$json = {
@@ -434,6 +472,7 @@ const $core.Map<$core.String, $core.dynamic> CollectionServiceBase$json = {
 const $core.Map<$core.String, $core.Map<$core.String, $core.dynamic>>
     CollectionServiceBase$messageJson = {
   '.collection.v1.CollectPaymentRequest': CollectPaymentRequest$json,
+  '.collection.v1.CheckoutAlternative': CheckoutAlternative$json,
   '.collection.v1.CollectPaymentResponse': CollectPaymentResponse$json,
   '.collection.v1.CollectionResult': CollectionResult$json,
   '.collection.v1.StartSubscriptionRequest': StartSubscriptionRequest$json,

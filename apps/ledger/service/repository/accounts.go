@@ -246,10 +246,7 @@ func (a *accountRepository) paginateAccountSearch(
 			if data.ErrorIsNoRows(dbErr) {
 				return jobResult.WriteError(ctx, apperrors.ErrAccountsNotFound)
 			}
-			return jobResult.WriteError(
-				ctx,
-				apperrors.ErrSystemFailure.Override(dbErr).Extend("Query execution error"),
-			)
+			return jobResult.WriteError(ctx, searchQueryError(ctx, dbErr))
 		}
 
 		dbErr = jobResult.WriteResult(ctx, accountList)
@@ -323,7 +320,7 @@ func (a *accountRepository) SearchAsESQ(
 	query string,
 ) (workerpool.JobResultPipe[[]*models.Account], error) {
 	job := workerpool.NewJob(func(ctx context.Context, jobResult workerpool.JobResultPipe[[]*models.Account]) error {
-		rawQuery, aerr := NewSearchRawQuery(ctx, query)
+		rawQuery, aerr := NewSearchRawQuery(ctx, query, accountSearchColumns)
 		if aerr != nil {
 			return jobResult.WriteError(ctx, aerr)
 		}

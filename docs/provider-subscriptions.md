@@ -1,4 +1,4 @@
-# Provider-managed subscriptions (Stripe, Dodo Payments)
+# Provider-managed subscriptions (Dodo Payments)
 
 Billing can hand recurring collection to a provider that runs its own
 subscription engine. The provider charges the payer on its schedule and
@@ -8,14 +8,14 @@ such subscriptions.
 
 ```
 Product / Admin UI
-  StartSubscription(plan)                 plan.data.paymentProvider = stripe
-        │                                 plan.data.providerProductId = price_…
+  StartSubscription(plan)                 plan.data.paymentProvider = dodo
+        │                                 plan.data.providerProductId = pdt_…
         ▼
   billing: PENDING subscription (collectionMode=provider, paymentProvider, providerProductId)
-        │  CreateCheckoutSession(methods=[stripe], metadata: product_id, subscriptionId)
+        │  CreateCheckoutSession(methods=[dodo], metadata: product_id, subscriptionId)
         ▼
-  hosted checkout  https://pay.…/c/{ref}   → InitiatePrompt(route=stripe, extras: product_id …)
-        │                                   → provider worker opens the provider checkout
+  hosted checkout  https://pay.…/c/{ref}   → InitiatePrompt(route=dodo, extras: product_id …)
+        │                                   → dodo worker opens a Dodo checkout
         ▼
   payer pays on the provider's page, returns to /c/{ref}
         │  checkout.updated(succeeded) → prompt SUCCESSFUL → session COMPLETED
@@ -34,8 +34,8 @@ Set on `Plan.data`:
 
 | Key | Value |
 |-----|-------|
-| `paymentProvider` | payment route of the provider: `stripe` or `dodo` |
-| `providerProductId` | the provider's product (Stripe price id, Dodo product id `pdt_…`) |
+| `paymentProvider` | payment route of the provider (e.g. `dodo`) |
+| `providerProductId` | the provider's product (Dodo product id `pdt_…`) |
 
 The plan must also carry a flat-fee component: the hosted page shows that
 amount while the provider charges its product price.
@@ -44,7 +44,7 @@ amount while the provider charges its product price.
 
 | Variable | Purpose |
 |----------|---------|
-| `BILLING_PROVIDER_COMMAND_URIS` | JSON `{"stripe":"nats://…/stripe.subscriptions.dequeue","dodo":"…"}`: the queue each provider worker consumes commands (cancel) from |
+| `BILLING_PROVIDER_COMMAND_URIS` | JSON `{"dodo":"nats://…/dodo.subscriptions.dequeue"}`: the queue each provider worker consumes commands (cancel) from |
 
 RPC: `collection.v1.CollectionService/SyncProviderSubscription`, permission
 `provider_subscription_sync` in namespace `service_billing`. Grant it to the
@@ -76,12 +76,6 @@ same order is never recorded twice.
 `ConfirmPayment` on a provider session only activates when the subscription
 row is provider-managed, opened exactly that session, and the session was
 paid on the provider's rail.
-
-## Stripe integration
-
-See `apps/integrations/stripe` (hosted Checkout Sessions, `customer.subscription.*`
-and `invoice.*` webhooks mirrored the same way). `providerProductId` is the
-Stripe Price id.
 
 ## Dodo Payments integration
 

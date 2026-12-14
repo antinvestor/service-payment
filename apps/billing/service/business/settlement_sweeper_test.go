@@ -22,7 +22,6 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	checkoutModels "github.com/antinvestor/service-payments/apps/checkout/service/models"
-	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -129,13 +128,4 @@ func TestSettlementConfig_RescheduleSpread(t *testing.T) {
 func TestTrustageSettleWorkflowName(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "billing.invoice.settle.inv_9", business.TrustageSettleWorkflowName("inv_9"))
-}
-
-func TestPostCashIdempotencyMarker(t *testing.T) {
-	// Smoke: invoice Data can hold ledgerPaymentTxnId without panicking.
-	inv := &models.Invoice{
-		Data: data.JSONMap{"ledgerPaymentTxnId": "billing_pay_x"},
-	}
-	_, ok := inv.Data["ledgerPaymentTxnId"].(string)
-	assert.True(t, ok)
 }

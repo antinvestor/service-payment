@@ -38,6 +38,7 @@ const (
 	ErrorCodeAccountsNotFound           = 22
 	ErrorCodeAccountsCurrencyUnknown    = 23
 	ErrorCodeAccountWithReferenceExists = 24
+	ErrorCodeReservedIDHeldElsewhere    = 25
 
 	// Transaction error codes (31-60).
 	ErrorCodeTransactionNotFound               = 31
@@ -82,6 +83,9 @@ const (
 	ErrorCodeInvoiceNotIssuable   = 123
 	ErrorCodeInvoiceNotVoidable   = 124
 	ErrorCodeInvoiceNotPayable    = 125
+	// ErrorCodeInvoicePaymentInFlight: a charge of the invoice is still
+	// awaiting the payer (a PIN request on their phone).
+	ErrorCodeInvoicePaymentInFlight = 126
 
 	// Billing credit error codes (131-140).
 	ErrorCodeCreditGrantNotFound     = 131
@@ -179,6 +183,10 @@ var (
 		ErrorCodeAccountWithReferenceExists,
 		"An account with the given reference exists",
 	)
+	ErrReservedIDHeldElsewhere = NewApplicationError(
+		ErrorCodeReservedIDHeldElsewhere,
+		"A reserved ledger or account id is held by another partition",
+	)
 
 	ErrTransactionNotFound = NewApplicationError(
 		ErrorCodeTransactionNotFound,
@@ -271,6 +279,13 @@ var (
 	// ErrInvoiceNotPayable indicates the invoice must be issued before payment can be recorded.
 	ErrInvoiceNotPayable = NewApplicationError(
 		ErrorCodeInvoiceNotPayable, "Invoice must be in issued state to record payment")
+	// ErrInvoicePaymentInFlight indicates a charge of the invoice is still
+	// awaiting the payer (a PIN request on their phone, or a provider's
+	// payment page open), so a second way to pay it is not opened and the
+	// invoice is not voided under it.
+	ErrInvoicePaymentInFlight = NewApplicationError(ErrorCodeInvoicePaymentInFlight,
+		"A payment of this invoice is in progress and may still complete; "+
+			"finish or abandon it, or try again in a few minutes")
 	// ErrCreditGrantNotFound indicates the requested credit grant does not exist.
 	ErrCreditGrantNotFound = NewApplicationError(ErrorCodeCreditGrantNotFound, "Credit grant not found")
 	// ErrCreditInsufficientFunds indicates insufficient credit balance.

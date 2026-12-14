@@ -39,6 +39,11 @@ const (
 	// SubscriptionEventBilled is emitted when an invoice linked to a
 	// subscription is paid (signup or recurring).
 	SubscriptionEventBilled = "subscription.billed"
+	// SubscriptionEventRefunded is emitted once when the payment of a paid
+	// subscription invoice is fully refunded (or charged back). Billing does
+	// not cancel the subscription: the product decides, typically by ending
+	// the refunded period's access and calling CancelSubscription.
+	SubscriptionEventRefunded = "subscription.refunded"
 )
 
 // Well-known Subscription.Data keys for external-entity integration.
@@ -55,6 +60,15 @@ const (
 	SubDataPaymentMethodID    = "paymentMethodId"
 	SubDataProviderCustomerID = "providerCustomerId"
 	SubDataPaymentProvider    = "paymentProvider"
+	// Mobile money renewal instrument, kept from the last payment of a
+	// subscription invoice by mobile money on a route that pushes a saved
+	// number off-session (Fincra): the payer's phone contact id on their
+	// profile (never the number), the route, and the currency it was paid
+	// in. Renewals push the PIN request to that phone when enabled.
+	SubDataRenewalMethodType = "renewalMethodType"
+	SubDataRenewalRoute      = "renewalRoute"
+	SubDataRenewalContactID  = "renewalContactId"
+	SubDataRenewalCurrency   = "renewalCurrency"
 	// CancelAtPeriodEnd mirrors product soft-cancel: skip rebill, expire after EndAt.
 	SubDataCancelAtPeriodEnd = "cancelAtPeriodEnd"
 	// Renewal bookkeeping (JSON-friendly strings / numbers).
@@ -63,6 +77,20 @@ const (
 	SubDataRenewAttemptCount  = "renewAttemptCount"  // int
 	SubDataLastRenewInvoiceID = "lastRenewInvoiceID"
 	SubDataRenewPeriodKey     = "renewPeriodKey" // idempotency: subscription:periodStart
+	SubDataLastRenewError     = "lastRenewError" // reason of the last failed renewal attempt
+	// SubDataLastRenewPromptID is the payment prompt of the last saved-card
+	// attempt on SubDataLastRenewInvoiceID: the next attempt on that
+	// invoice first finds out how it ended.
+	SubDataLastRenewPromptID = "lastRenewPromptID"
+	// SubDataSuspendedAt is when the subscription was suspended at the end
+	// of its unpaid period (RFC3339; "" once reactivated).
+	SubDataSuspendedAt = "suspendedAt"
+	// SubDataReactivatedAt is when a payment last reactivated a suspended
+	// (or lapsed) subscription (RFC3339): its new period starts then.
+	SubDataReactivatedAt = "reactivatedAt"
+	// SubDataRenewHeldUntil holds the renewal charge back until the
+	// renewal invoice's open checkout session closes (RFC3339).
+	SubDataRenewHeldUntil = "renewHeldUntil"
 	// Next Trustage reminder fire time (RFC3339). Derived from period + dunning.
 	SubDataNextRenewAt = "nextRenewAt"
 	// Trustage workflow name for this subscription's renew reminder.
@@ -71,7 +99,7 @@ const (
 	SubscriptionEventPaymentFailed = "subscription.payment_failed"
 	SubscriptionEventPastDue       = "subscription.past_due"
 
-	// Provider-managed subscriptions (Stripe, Dodo charge the payer).
+	// Provider-managed subscriptions (Dodo charges the payer).
 	// SubDataCollectionMode is CollectionModeProvider for those rows.
 	SubDataCollectionMode  = "collectionMode"
 	CollectionModeProvider = "provider"
@@ -94,7 +122,7 @@ const (
 // Plan.Data keys that hand collection to a provider.
 const (
 	// PlanDataPaymentProvider is the payment route that charges the plan
-	// (stripe, dodo). Empty = billing collects the plan itself.
+	// (dodo). Empty = billing collects the plan itself.
 	PlanDataPaymentProvider = "paymentProvider"
 	// PlanDataProviderProductID is the provider's product / price id.
 	PlanDataProviderProductID = "providerProductId"

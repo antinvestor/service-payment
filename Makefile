@@ -1,6 +1,6 @@
 # Service-specific configuration
 SERVICE_NAME := payment
-APP_DIRS     := apps/default apps/billing apps/checkout apps/ledger apps/integrations/airtel apps/integrations/jenga-api apps/integrations/mpesa apps/integrations/mtn apps/integrations/pawapay apps/integrations/stripe apps/integrations/dodo apps/integrations/fincra
+APP_DIRS     := apps/default apps/billing apps/checkout apps/ledger apps/integrations/airtel apps/integrations/jenga-api apps/integrations/mpesa apps/integrations/mtn apps/integrations/pawapay apps/integrations/dodo apps/integrations/fincra apps/integrations/paysafe
 
 # Bootstrap: download shared Makefile.common if missing
 ifeq (,$(wildcard .tmp/Makefile.common))
@@ -43,3 +43,7 @@ proto-generate: proto-generate-dart proto-generate-checkout proto-generate-billi
 
 format: ## Format Go files (used by pre-commit hook)
 	gofmt -w .
+
+.PHONY: checkout-browser-test
+checkout-browser-test: ## Browser tests + screenshots of the hosted checkout (needs Node + Playwright)
+	node apps/checkout/tests/browser/checkout.browser.mjs

@@ -41,6 +41,8 @@ func TestMinorUnits(t *testing.T) {
 		{"nil", nil, 0, collection.ErrNonPositiveAmount},
 		{"zero", &commonv1.Money{CurrencyCode: "USD"}, 0, collection.ErrNonPositiveAmount},
 		{"negative", &commonv1.Money{CurrencyCode: "USD", Units: -1}, 0, collection.ErrNonPositiveAmount},
+		{"overflow refused, not wrapped", &commonv1.Money{CurrencyCode: "KES", Units: 4611686018427390904}, 0, collection.ErrAmountTooLarge},
+		{"largest that fits", &commonv1.Money{CurrencyCode: "KES", Units: 92233720368547758, Nanos: 70_000_000}, 9223372036854775807, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,7 +115,22 @@ func TestProviderRegistry(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "fincra", card.Route)
 	require.True(t, collection.RouteRequiresWholeAmount("fincra"))
-	require.False(t, collection.RouteRequiresWholeAmount("stripe"))
+	require.False(t, collection.RouteRequiresWholeAmount("pawapay"))
+	// Fincra and pawaPay push a saved mobile money number off-session.
+	require.True(t, collection.RouteChargesRecurringPush("FINCRA"))
+	require.True(t, collection.RouteChargesRecurringPush("pawapay"))
+	for _, route := range []string{"mpesa", "mtn", "paysafe", "nope", ""} {
+		require.False(t, collection.RouteChargesRecurringPush(route), route)
+	}
+	// Retired rails are unknown: they cannot be configured or selected, while
+	// stored rows keep their route string.
+	for _, retired := range []string{"stripe", "flutterwave"} {
+		_, ok = collection.ProviderByRoute(retired)
+		require.False(t, ok, retired)
+		_, ok = collection.ProviderByMethodKey(retired)
+		require.False(t, ok, retired)
+		require.False(t, collection.RouteRequiresWholeAmount(retired), retired)
+	}
 	subs := collection.SubscriptionProviders()
 	require.NotEmpty(t, subs)
 	for _, s := range subs {

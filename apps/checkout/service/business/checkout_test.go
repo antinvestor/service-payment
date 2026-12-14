@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -41,6 +43,9 @@ import (
 // ---------------------------------------------------------------------------
 
 type fakeSessionRepo struct {
+	// beforeClaim, when set, runs just before ClaimAttempt compares (a
+	// concurrent request).
+	beforeClaim func(*models.CheckoutSession)
 	repository.SessionRepository
 	sessions    map[string]*models.CheckoutSession
 	byStatus    map[string][]*models.CheckoutSession
@@ -49,6 +54,8 @@ type fakeSessionRepo struct {
 	getRefErr   error
 	lastUpdate  *models.CheckoutSession
 	updateCount int
+	// lastFields are the columns the last Update named (none = all).
+	lastFields []string
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
@@ -69,15 +76,40 @@ func (f *fakeSessionRepo) Create(_ context.Context, s *models.CheckoutSession) e
 func (f *fakeSessionRepo) Update(
 	_ context.Context,
 	s *models.CheckoutSession,
-	_ ...string,
+	fields ...string,
 ) (int64, error) {
 	if f.updateErr != nil {
 		return 0, f.updateErr
 	}
+	f.lastFields = fields
 	f.sessions[s.Ref] = s
 	f.lastUpdate = s
 	f.updateCount++
 	return 1, nil
+}
+
+// ExpireUnattempted is the compare-and-set close against ClaimAttempt.
+func (f *fakeSessionRepo) ExpireUnattempted(_ context.Context, ref string, readAttempts int) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != readAttempts || s.IsTerminal() {
+		return false, nil
+	}
+	s.Status = models.SessionStatusExpired
+	return true, nil
+}
+
+// ClaimAttempt is the compare-and-set on the stored attempt count.
+func (f *fakeSessionRepo) ClaimAttempt(_ context.Context, ref string, readAttempts int, at time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if ok && f.beforeClaim != nil {
+		f.beforeClaim(s)
+	}
+	if !ok || s.Attempts != readAttempts || s.IsTerminal() {
+		return false, nil
+	}
+	s.Attempts = readAttempts + 1
+	s.LastAttemptAt = &at
+	return true, nil
 }
 
 func (f *fakeSessionRepo) GetByRef(_ context.Context, ref string) (*models.CheckoutSession, error) {
@@ -194,16 +226,21 @@ type fakePaymentClient struct {
 	statusResp *commonv1.StatusResponse
 	statusErr  error
 	lastPrompt *paymentv1.InitiatePromptRequest
+	// promptTenancy and statusTenancy are the tenancy named on the calls
+	// (sent as X-Tenant-Id / X-Partition-Id).
+	promptTenancy util.TenancyInfo
+	statusTenancy util.TenancyInfo
 	// statusByID, when set, answers Status per prompt id (IN_PROCESS if absent).
 	statusByID map[string]*commonv1.StatusResponse
 	polled     []string
 }
 
 func (f *fakePaymentClient) InitiatePrompt(
-	_ context.Context,
+	ctx context.Context,
 	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
 	f.lastPrompt = req
+	f.promptTenancy = util.GetTenancy(ctx)
 	if f.promptErr != nil {
 		return nil, f.promptErr
 	}
@@ -216,10 +253,11 @@ func (f *fakePaymentClient) InitiatePrompt(
 }
 
 func (f *fakePaymentClient) Status(
-	_ context.Context,
+	ctx context.Context,
 	req *commonv1.StatusRequest,
 ) (*commonv1.StatusResponse, error) {
 	f.polled = append(f.polled, req.GetId())
+	f.statusTenancy = util.GetTenancy(ctx)
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -243,6 +281,23 @@ type fakeProfileClient struct {
 	getErr    error
 	updateReq *profilev1.UpdateRequest
 	updateErr error
+	// updates records every Update, in order.
+	updates []*profilev1.UpdateRequest
+	// createdContacts records CreateContact details; createContactID is
+	// the id returned (empty → error).
+	createdContacts []string
+	createContactID string
+}
+
+func (f *fakeProfileClient) CreateContact(
+	_ context.Context,
+	req *profilev1.CreateContactRequest,
+) (*profilev1.CreateContactResponse, error) {
+	f.createdContacts = append(f.createdContacts, req.GetContact())
+	if f.createContactID == "" {
+		return nil, errors.New("contact_manage not granted")
+	}
+	return &profilev1.CreateContactResponse{Data: &profilev1.ContactObject{Id: f.createContactID}}, nil
 }
 
 //nolint:revive,staticcheck // Method name matches the generated proto interface (buf.build protobuf naming).
@@ -260,6 +315,7 @@ func (f *fakeProfileClient) Update(
 	_ context.Context,
 	req *profilev1.UpdateRequest,
 ) (*profilev1.UpdateResponse, error) {
+	f.updates = append(f.updates, req)
 	f.updateReq = req
 	if f.updateErr != nil {
 		return nil, f.updateErr
@@ -1062,6 +1118,8 @@ func TestPay_HappyPath(t *testing.T) {
 		Currency:     "KES",
 		AmountOption: models.AmountOptionFixed,
 		OrderRef:     "ORD-42",
+		Name:         "Stawi CV Starter",
+		Description:  "One month of job matches",
 		Metadata:     map[string]any{"invoice": "INV-99"},
 	}
 	sessionRepo.sessions["sess-pay"] = s
@@ -1093,6 +1151,34 @@ func TestPay_HappyPath(t *testing.T) {
 	assert.Equal(t, "ORD-42", extraMap["order_ref"])
 	assert.Equal(t, "mpesa", extraMap["provider"])
 	assert.Equal(t, "INV-99", extraMap["meta_invoice"])
+	assert.Equal(t, "Stawi CV Starter", extraMap["item_name"], "hosted pages show what is bought")
+	assert.Equal(t, "One month of job matches", extraMap["item_description"])
+}
+
+// The prompt is raised, and polled, in the session's tenancy: the hosted
+// page's requests carry no claims, and the payment routes by partition.
+func TestPay_PromptCarriesTheSessionTenancy(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	payCli := &fakePaymentClient{}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+
+	s := &models.CheckoutSession{
+		Ref: "sess-tenancy", Status: models.SessionStatusPending, ExpiresAt: fixedNow().Add(20 * time.Minute),
+		Amount: "150.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+	}
+	s.TenantID, s.PartitionID = "d7gi6lkpf2t67dlsqre0", "d7gi6lkpf2t67dlsqreg"
+	sessionRepo.sessions["sess-tenancy"] = s
+
+	updated, err := b.Pay(context.Background(), "sess-tenancy", business.PayInput{MethodKey: "mpesa", PhoneNumber: "254712345678"})
+	require.NoError(t, err)
+	require.NotNil(t, payCli.promptTenancy, "the prompt names the session's tenancy")
+	assert.Equal(t, "d7gi6lkpf2t67dlsqre0", payCli.promptTenancy.GetTenantID())
+	assert.Equal(t, "d7gi6lkpf2t67dlsqreg", payCli.promptTenancy.GetPartitionID())
+
+	_, err = b.RefreshStatus(context.Background(), updated)
+	require.NoError(t, err)
+	require.NotNil(t, payCli.statusTenancy, "the status poll names it too")
+	assert.Equal(t, "d7gi6lkpf2t67dlsqreg", payCli.statusTenancy.GetPartitionID())
 }
 
 // 6b. Pay with recognized payer (ProfileID + ContactID).
@@ -1474,8 +1560,7 @@ func TestRefreshStatus_Successful_WithClue(t *testing.T) {
 	require.NotNil(t, profCli.updateReq)
 	assert.Equal(t, "profile-001", profCli.updateReq.GetId())
 	props := profCli.updateReq.GetProperties().AsMap()
-	checkout, ok := props["checkout"].(map[string]any)
-	require.True(t, ok)
+	checkout := storedClues(t, props)
 	assert.Equal(t, "mpesa", checkout["lastProvider"])
 	assert.Equal(t, "contact-xyz", checkout["lastContactId"])
 	assert.Equal(t, "KES", checkout["lastCurrency"])
@@ -1510,8 +1595,7 @@ func TestRefreshStatus_Successful_NoContactId_WritesMethodClue(t *testing.T) {
 	assert.Equal(t, models.SessionStatusCompleted, updated.Status)
 	require.NotNil(t, profCli.updateReq, "profile Update must store last method without contact")
 	props := profCli.updateReq.GetProperties().AsMap()
-	checkout, ok := props["checkout"].(map[string]any)
-	require.True(t, ok)
+	checkout := storedClues(t, props)
 	assert.Equal(t, "mpesa", checkout["lastProvider"])
 	assert.Equal(t, "mobile_money", checkout["lastMethod"])
 	assert.Equal(t, "KES", checkout["lastCurrency"])
@@ -1546,6 +1630,31 @@ func TestRefreshStatus_Failed(t *testing.T) {
 	updated, err := b.RefreshStatus(ctx, s)
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+}
+
+// RefreshStatus records the failure code of a prompt the provider could not
+// take (provider not configured), and a new attempt clears it.
+func TestRefreshStatus_FailedProviderUnavailable(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	extras, err := structpb.NewStruct(map[string]any{
+		"failure_code":    "CREDENTIALS_ERROR",
+		"failure_message": "The payment provider is not configured",
+	})
+	require.NoError(t, err)
+	payCli := &fakePaymentClient{statusResp: &commonv1.StatusResponse{Status: commonv1.STATUS_FAILED, Extras: extras}}
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+
+	s := &models.CheckoutSession{Ref: "sess-unconfigured", Status: models.SessionStatusProcessing, PromptID: "p-9"}
+	sessionRepo.sessions["sess-unconfigured"] = s
+
+	updated, err := b.RefreshStatus(context.Background(), s)
+	require.NoError(t, err)
+	assert.Equal(t, models.SessionStatusFailed, updated.Status)
+	assert.True(t, business.ProviderUnavailable(updated))
+
+	other := &models.CheckoutSession{Metadata: map[string]any{business.MetaFailureCode: "INSUFFICIENT_FUNDS"}}
+	assert.False(t, business.ProviderUnavailable(other), "a payer-side failure is an ordinary failure")
+	assert.False(t, business.ProviderUnavailable(nil))
 }
 
 // 8d. RefreshStatus transport error → still processing, nil error.
@@ -2095,7 +2204,7 @@ func TestRefreshStatus_NilWorkMan_AsyncFallback_NoPanic(t *testing.T) {
 func redirectRegistry() *business.MethodRegistry {
 	reg, err := business.ParseMethodRegistry(
 		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-			`{"key":"card","name":"Card","route":"stripe","prefixes":[],"currencies":[],"redirect":true}]`,
+			`{"key":"card","name":"Card","route":"dodo","prefixes":[],"currencies":[],"redirect":true}]`,
 	)
 	if err != nil {
 		panic(err)
@@ -2138,7 +2247,7 @@ func TestPay_RedirectMethod_NoPhoneRequired(t *testing.T) {
 	assert.Equal(t, 1, updated.Attempts)
 
 	require.NotNil(t, payCli.lastPrompt)
-	assert.Equal(t, "stripe", payCli.lastPrompt.GetRoute())
+	assert.Equal(t, "dodo", payCli.lastPrompt.GetRoute())
 	assert.Empty(t, payCli.lastPrompt.GetSource().GetContactId())
 }
 
@@ -2351,4 +2460,88 @@ func TestRefreshStatus_CheckoutURL_Unsafe_Ignored(t *testing.T) {
 	if updated.Metadata != nil {
 		assert.Empty(t, updated.Metadata["_redirect_url"])
 	}
+}
+
+// storedClues decodes the clues as service-profile stores them: a JSON
+// string value (its property ledger keeps strings only).
+func storedClues(t *testing.T, props map[string]any) map[string]any {
+	t.Helper()
+	raw, ok := props["checkout"].(string)
+	require.True(t, ok, "checkout clues are a JSON string")
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &out))
+	return out
+}
+
+// TestPay_RecordsInstrumentClassAndPhoneContact: an attempt records its
+// instrument class and, for a phone contact, the contact id it pays from
+// (never the number), which billing keeps to renew a subscription by
+// mobile money. A card attempt clears an earlier attempt's phone contact.
+func TestPay_RecordsInstrumentClassAndPhoneContact(t *testing.T) {
+	reg, err := business.ParseMethodRegistry(`[` +
+		`{"key":"card","name":"Card","route":"fincra","redirect":true,"method_type":"card"},` +
+		`{"key":"mobile_money","name":"Mobile money","route":"fincra","redirect":true,` +
+		`"method_type":"mobile_money","prefixes":["254"],"currencies":["KES"]}]`)
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name        string
+		method      string
+		contactID   string
+		staleMeta   map[string]any
+		wantType    string
+		wantContact string
+	}{
+		{"mobile money from a phone contact", "mobile_money", "ph1", nil, "mobile_money", "ph1"},
+		{"card from an email contact", "card", "em1", nil, "card", ""},
+		{
+			"card after a mobile money attempt", "card", "em1",
+			map[string]any{business.MetaPaidContactID: "ph1", business.MetaPaidMethodType: "mobile_money"},
+			"card", "",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sessionRepo := newFakeSessionRepo()
+			payCli := &fakePaymentClient{}
+			b := newBusiness(defaultConfig(), reg, sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
+			sessionRepo.sessions["sess-1"] = &models.CheckoutSession{
+				Ref:            "sess-1",
+				Status:         models.SessionStatusPending,
+				ExpiresAt:      fixedNow().Add(20 * time.Minute),
+				Amount:         "1300",
+				Currency:       "KES",
+				AmountOption:   models.AmountOptionFixed,
+				PayerProfileID: "profile-xyz",
+				Metadata:       tt.staleMeta,
+				Prefill: map[string]any{
+					"requireProfileContacts": true,
+					"contacts": []any{
+						map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email"},
+						map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone"},
+					},
+				},
+			}
+
+			_, err := b.Pay(context.Background(), "sess-1", business.PayInput{MethodKey: tt.method, ContactID: tt.contactID})
+
+			require.NoError(t, err)
+			require.NotNil(t, payCli.lastPrompt)
+			assert.Equal(t, "fincra", payCli.lastPrompt.GetRoute())
+			meta := sessionRepo.sessions["sess-1"].Metadata
+			assert.Equal(t, tt.wantType, meta[business.MetaPaidMethodType])
+			if tt.wantContact == "" {
+				assert.NotContains(t, meta, business.MetaPaidContactID)
+				return
+			}
+			assert.Equal(t, tt.wantContact, meta[business.MetaPaidContactID])
+		})
+	}
+}
+
+func (f *fakeSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != claimed {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = prev, prevAt
+	return true, nil
 }

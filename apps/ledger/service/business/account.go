@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -25,8 +26,11 @@ import (
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
 	"github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
+	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/frame/v3/workerpool"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 )
 
@@ -97,8 +101,12 @@ func (b *accountBusiness) CreateAccount(
 		return nil, err
 	}
 
+	if err = checkReservedID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+
 	var ledger *models.Ledger
-	ledger, err = b.ledgerRepo.GetByID(ctx, req.GetLedgerId())
+	ledger, err = b.resolveLedger(ctx, req.GetLedgerId())
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +136,11 @@ func (b *accountBusiness) CreateAccount(
 
 	// Create the account through repository
 	err = b.accountRepo.Create(ctx, accountModel)
+	if data.ErrorIsDuplicateKey(err) {
+		err = apperrors.ErrAccountWithReferenceExists.Extend(
+			fmt.Sprintf("account %s already exists", accountModel.ID))
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +149,68 @@ func (b *accountBusiness) CreateAccount(
 
 	// Convert back to API type
 	return accountModel.ToAPI(), nil
+}
+
+// checkReservedID refuses a ledger or account id that ledgerchart reserves
+// for a partition other than the caller's, so no partition can take the id
+// another partition's postings need.
+func checkReservedID(ctx context.Context, id string) error {
+	owner, reserved := ledgerchart.ReservedPartition(id)
+	if !reserved || owner == security.ClaimsFromContext(ctx).GetPartitionID() {
+		return nil
+	}
+	return apperrors.ErrBadDataSupplied.Extend(
+		fmt.Sprintf("id %s is reserved for partition %s", id, owner))
+}
+
+// resolveLedger loads the ledger an account opens in. A system ledger of
+// the caller's own partition (ledgerchart) is created first when it does
+// not exist yet, so services that hold account_manage can open accounts in
+// it without ledger_manage. The insert ignores an existing row, which keeps
+// concurrent first postings from aborting the request transaction.
+func (b *accountBusiness) resolveLedger(ctx context.Context, ledgerID string) (*models.Ledger, error) {
+	partitionID, code, isSystem := ledgerchart.ParseLedgerID(ledgerID)
+	if !isSystem || partitionID != security.ClaimsFromContext(ctx).GetPartitionID() {
+		return b.ledgerRepo.GetByID(ctx, ledgerID)
+	}
+
+	ledgerType, _ := ledgerchart.SystemLedgerType(code)
+	system := &models.Ledger{
+		Type: models.FromLedgerType(ledgerType),
+		Data: data.JSONMap{"system_ledger": code},
+	}
+	system.GenID(ctx)
+	system.ID = ledgerID
+	if err := b.ledgerRepo.BulkCreate(ctx, []*models.Ledger{system}); err != nil {
+		return nil, fmt.Errorf("create system ledger %s: %w", ledgerID, err)
+	}
+
+	ledger, err := b.ledgerRepo.GetByID(ctx, ledgerID)
+	if data.ErrorIsNoRows(err) {
+		// The insert found the id taken, yet the caller's partition cannot
+		// see the row: another partition holds it. FailedPrecondition, not
+		// a missing ledger: retrying cannot fix it, an operator must.
+		util.Log(ctx).WithField("ledger_id", ledgerID).
+			Error("system ledger id is held by another partition (row not visible)")
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
+			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ledger.PartitionID != partitionID {
+		// Seen only by callers that bypass RLS: the row is another
+		// partition's, taken before the id was reserved.
+		util.Log(ctx).WithField("ledger_id", ledgerID).WithField("holder_partition", ledger.PartitionID).
+			Error("system ledger id is held by another partition")
+		return nil, apperrors.ErrReservedIDHeldElsewhere.Extend(
+			fmt.Sprintf("system ledger %s is held by another partition", ledgerID))
+	}
+	if ledger.Type != system.Type {
+		return nil, apperrors.ErrBadDataSupplied.Extend(
+			fmt.Sprintf("system ledger %s has type %s, want %s", ledgerID, ledger.Type, system.Type))
+	}
+	return ledger, nil
 }
 
 // SearchAccounts searches for accounts based on query.

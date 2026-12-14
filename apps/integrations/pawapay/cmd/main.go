@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -27,7 +28,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
 	"github.com/pitabwire/util"
@@ -62,21 +65,34 @@ func main() {
 		logger.WithError(err).Warn("could not setup settings client — per-tenant credentials disabled")
 	}
 
+	if _, err = client.ParseMarkets(cfg.AllowedMarkets); err != nil {
+		logger.WithError(err).Fatal("invalid PAWAPAY_ALLOWED_MARKETS")
+	}
+	if _, err = statement.ParseWallets(cfg.StatementWallets); err != nil {
+		logger.WithError(err).Fatal("invalid PAWAPAY_STATEMENT_WALLETS")
+	}
+
 	pawapayCli := client.NewClient()
 	credsResolver := credentials.NewResolver(settingsCli, &cfg)
 
-	webhookServer := handlers.NewPawapayWebhookServer(paymentCli, pawapayCli, credsResolver)
+	webhookServer := handlers.NewPawapayWebhookServer(paymentCli, pawapayCli, credsResolver,
+		handlers.WithCallbackSignatures(cfg.CallbackBaseURL, cfg.RequireSignedCallbacks))
 	paymentWorker := queue.NewPaymentHandler(eventsMan, pawapayCli, credsResolver)
 	promptWorker := queue.NewPromptHandler(eventsMan, pawapayCli, credsResolver)
+	refundWorker := queue.NewRefundHandler(eventsMan, pawapayCli, credsResolver)
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
 		frame.WithRegisterEvents(events.NewPaymentStatusUpdate(ctx, paymentCli)),
 		frame.WithRegisterSubscriber(cfg.QueuePaymentName, cfg.QueuePaymentURI, paymentWorker),
 		frame.WithRegisterSubscriber(cfg.QueuePromptName, cfg.QueuePromptURI, promptWorker),
+		frame.WithRegisterSubscriber(cfg.QueueRefundName, cfg.QueueRefundURI, refundWorker),
 	}
 
 	svc.Init(ctx, serviceOptions...)
+
+	reporter := statement.NewReporter(pawapayCli, credsResolver, paymentCli, &cfg, nil)
+	go runStatementPull(ctx, time.Duration(cfg.StatementIntervalSeconds)*time.Second, reporter, svc.WorkManager())
 
 	logger.Info("Initiating pawaPay integration server operations")
 	err = svc.Run(ctx, "")
@@ -100,9 +116,14 @@ func setupSettingsClient(
 	ctx context.Context,
 	cfg aconfig.PawapayConfig,
 ) (settingsv1connect.SettingsServiceClient, error) {
-	return connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.SettingsServiceURI,
 		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceSettings,
 	}, settingsv1connect.NewSettingsServiceClient)
+	if err != nil {
+		return nil, err
+	}
+	// Credentials are secret settings: read them through ResolveSecret.
+	return settingsclient.ResolvingSecrets(cli), nil
 }

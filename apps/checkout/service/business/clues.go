@@ -26,7 +26,7 @@ import (
 )
 
 // Clues are the quick-repeat hints stored under the "checkout" key of a
-// profile's properties payload (Stripe Link-style memory).
+// profile's properties payload (one-click memory).
 //
 // Profiles typically have multiple contacts (email + phones). After a successful
 // payment we record which contact(s) were preferred so the next checkout can
@@ -51,7 +51,7 @@ func CluesFromProperties(props *structpb.Struct) Clues {
 	if props == nil {
 		return Clues{}
 	}
-	checkout := props.GetFields()["checkout"].GetStructValue()
+	checkout := cluesStruct(props.GetFields()["checkout"])
 	if checkout == nil {
 		return Clues{}
 	}
@@ -104,8 +104,32 @@ func (c Clues) ToProperties() *structpb.Struct {
 	if c.ProviderCustomerID != "" {
 		checkout["providerCustomerId"] = c.ProviderCustomerID
 	}
-	props, _ := structpb.NewStruct(map[string]any{"checkout": checkout})
+	// service-profile stores every property value as a string (its ledger
+	// formats values with %v), so a nested object would come back as
+	// "map[...]" and never parse: the clues travel as a JSON string.
+	encoded, err := json.Marshal(checkout)
+	if err != nil {
+		return nil
+	}
+	props, _ := structpb.NewStruct(map[string]any{"checkout": string(encoded)})
 	return props
+}
+
+// cluesStruct reads the stored clues: a JSON string (current) or an
+// object (older writers and tests).
+func cluesStruct(v *structpb.Value) *structpb.Struct {
+	if st := v.GetStructValue(); st != nil {
+		return st
+	}
+	raw := strings.TrimSpace(v.GetStringValue())
+	if !strings.HasPrefix(raw, "{") {
+		return nil
+	}
+	st := &structpb.Struct{}
+	if err := st.UnmarshalJSON([]byte(raw)); err != nil {
+		return nil
+	}
+	return st
 }
 
 // GuestHints are device-local hints for unauthenticated payers (Link device memory).

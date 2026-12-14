@@ -16,6 +16,7 @@ package business
 
 import (
 	"context"
+	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
@@ -32,9 +33,21 @@ type PaymentBusiness interface {
 	InitiatePrompt(ctx context.Context, req *paymentv1.InitiatePromptRequest) (*commonv1.StatusResponse, error)
 	CreatePaymentLink(ctx context.Context, req *paymentv1.CreatePaymentLinkRequest) (*commonv1.StatusResponse, error)
 	Reconcile(ctx context.Context, msg *paymentv1.ReconcileRequest) (*paymentv1.ReconcileResponse, error)
+	// Refund asks the integration that collected a settled prompt to return
+	// part or all of it (see collection.RefundRequest).
+	Refund(ctx context.Context, req *paymentv1.RefundRequest) (*paymentv1.RefundResponse, error)
 	// WithPromptRoutes declares the routes with a dedicated prompt queue;
 	// prompts on other routes are refused. Empty = any route (default topic).
 	WithPromptRoutes(routes []string) PaymentBusiness
 	// PromptRoutes lists the declared prompt routes (nil = unrestricted).
 	PromptRoutes() []string
+	// WithPromptStallTimeout sets how long a payer's prompt may stay QUEUED
+	// before it is failed as stalled (0: never).
+	WithPromptStallTimeout(timeout time.Duration) PaymentBusiness
+	// WithRefundRoutes declares the routes whose integration executes
+	// refunds (REFUND_ROUTE_URIS); other routes' payments cannot be refunded.
+	WithRefundRoutes(routes []string) PaymentBusiness
+	// WithDashboardRefundRoutes declares the routes whose refunds are made
+	// on the provider's dashboard and confirmed here (no refund API).
+	WithDashboardRefundRoutes(routes []string) PaymentBusiness
 }

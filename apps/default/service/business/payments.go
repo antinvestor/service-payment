@@ -21,22 +21,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2/v1/ledgerv1connect"
-	ledgerv1 "buf.build/gen/go/antinvestor/ledger/protocolbuffers/go/v1"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/default/service/contacts"
 	"github.com/antinvestor/service-payments/apps/default/service/events"
+	"github.com/antinvestor/service-payments/apps/default/service/ledgerposting"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/data"
 	fevents "github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/frame/v3/queue"
@@ -48,6 +48,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+	"gorm.io/gorm"
 )
 
 func NewPaymentBusiness(
@@ -84,6 +86,7 @@ func NewPaymentBusiness(
 		workMan:              workMan,
 		paymentMetrics:       metrics.NewPaymentMetrics(),
 		obs:                  metrics.NewMetrics(),
+		promptStallTimeout:   DefaultPromptStallTimeout,
 	}, nil
 }
 
@@ -109,6 +112,14 @@ type paymentBusiness struct {
 	// is refused instead of being published to the default topic nobody
 	// may consume.
 	promptRoutes map[string]bool
+	// refundRoutes are the routes with a refund queue (REFUND_ROUTE_URIS).
+	refundRoutes map[string]bool
+	// dashboardRefundRoutes are the routes whose refunds are made on the
+	// provider's dashboard (DASHBOARD_REFUND_ROUTES).
+	dashboardRefundRoutes map[string]bool
+	// promptStallTimeout is how long a payer's prompt may stay QUEUED (no
+	// integration took it up) before it is failed; 0 never fails one.
+	promptStallTimeout time.Duration
 }
 
 // ErrPromptRouteUnavailable is returned for a prompt on a route that has no
@@ -123,6 +134,13 @@ func (pb *paymentBusiness) WithPromptRoutes(routes []string) PaymentBusiness {
 			pb.promptRoutes[r] = true
 		}
 	}
+	return pb
+}
+
+// WithPromptStallTimeout sets how long a payer's prompt may stay QUEUED
+// before it is failed as stalled (0: never).
+func (pb *paymentBusiness) WithPromptStallTimeout(timeout time.Duration) PaymentBusiness {
+	pb.promptStallTimeout = max(timeout, 0)
 	return pb
 }
 
@@ -230,38 +248,6 @@ func (pb *paymentBusiness) Send(
 	if err = pb.eventMan.Emit(ctx, events.EventNamePaymentSave, p); err != nil {
 		util.Log(ctx).WithError(err).Warn("could not emit payment event")
 		return nil, err
-	}
-
-	senderTel := ""
-	if message.GetSource() != nil {
-		senderTel = message.GetSource().GetDetail()
-	}
-
-	// try member name from source profile name or extras
-	memberName := ""
-	if message.GetSource() != nil {
-		memberName = message.GetSource().GetProfileName()
-		if memberName == "" {
-			var sourceExtras data.JSONMap
-			sourceExtras = sourceExtras.FromProtoStruct(message.GetSource().GetExtras())
-			memberName = sourceExtras.GetString("member_name")
-		}
-	}
-
-	// try group name from payment-level extras first, then source extras
-	groupName := ""
-	if message.GetSource() != nil {
-		var sourceExtras data.JSONMap
-		sourceExtras = sourceExtras.FromProtoStruct(message.GetSource().GetExtras())
-		groupName = sourceExtras.GetString("group_name")
-	}
-
-	// Create ledger transaction for outbound payment
-	if pb.ledgerCli != nil && p.Amount != nil {
-		if ledgerErr := pb.createDepositStep1(ctx, p, senderTel, groupName, memberName); ledgerErr != nil {
-			util.Log(ctx).WithError(ledgerErr).Warn("could not create ledger transaction for send")
-			// Don't fail the payment if ledger fails, just log the error
-		}
 	}
 
 	if referenceID == "" {
@@ -457,17 +443,6 @@ func (pb *paymentBusiness) Receive(
 		groupName = sourceExtras.GetString("group_name")
 	}
 
-	// Create ledger transaction for inbound payment
-	if pb.ledgerCli != nil && p.Amount != nil {
-		if ledgerErr := pb.createDepositStep1(ctx, p, senderTel, groupName, memberName); ledgerErr != nil {
-			util.Log(ctx).
-				WithError(ledgerErr).
-				Warn("could not create ledger transaction for receive")
-
-			// Don't fail the payment if ledger fails, just log the error
-		}
-	}
-
 	// Unified status
 	status := &models.Status{
 		EntityID:   p.GetID(),
@@ -482,6 +457,11 @@ func (pb *paymentBusiness) Receive(
 		util.Log(ctx).WithError(err).Warn("could not emit status event")
 		return nil, err
 	}
+
+	// Queued last: a Receive that fails is retried by its caller, and
+	// without a caller-chosen id the retry is a new payment, so a posting
+	// queued before the failure would be booked twice.
+	pb.queueDepositPosting(ctx, p, senderTel, groupName, memberName)
 
 	pb.paymentMetrics.RecordInitiated(ctx, p)
 
@@ -498,12 +478,160 @@ func (pb *paymentBusiness) Status(
 	var extras data.JSONMap
 	extras = extras.FromProtoStruct(statusReq.GetExtras())
 	entityType := extras.GetString("entity_type")
+	entity, err := pb.requireStatusEntity(ctx, statusReq.GetId(), entityType)
+	if err != nil {
+		return nil, err
+	}
 
 	status, err := pb.statusRepo.GetByEntity(ctx, statusReq.GetId(), entityType)
 	if err != nil {
 		return nil, err
 	}
-	return status.ToAPI(), nil
+	if entityType == collection.EntityTypeRefund {
+		return pb.refundStatus(ctx, status)
+	}
+	if entityType == entityTypePrompt {
+		if stalled := pb.failStalledPrompt(ctx, status); stalled != nil {
+			status = stalled
+		}
+	}
+	resp := status.ToAPI()
+	if entityType == entityTypePrompt {
+		if err = addPromptAmount(entity.prompt, resp); err != nil {
+			return nil, err
+		}
+		if err = pb.addRefundSummary(ctx, statusReq.GetId(), entity.prompt, resp); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// addPromptAmount adds the prompt's amount and currency to its status
+// (collection.ExtraPromptAmount / ExtraPromptCurrency): what the payment
+// asked the payer for, which a variable checkout session's settlement
+// receipts. prompt is the one the status call already loaded; a prompt
+// with no amount adds nothing, and one with no currency adds only the
+// amount (keys are only ever added, never changed).
+func addPromptAmount(prompt *models.Prompt, resp *commonv1.StatusResponse) error {
+	if prompt == nil || prompt.Amount == nil {
+		return nil
+	}
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	fields[collection.ExtraPromptAmount] = prompt.Amount.String()
+	if currency := strings.TrimSpace(prompt.Extra.GetString("currency")); currency != "" {
+		fields[collection.ExtraPromptCurrency] = currency
+	}
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("amount of prompt %s: %w", prompt.GetID(), err)
+	}
+	resp.Extras = extras
+	return nil
+}
+
+// addRefundSummary adds the prompt's refund total and state to its status
+// (collection.ExtraRefundState / ExtraRefundedAmount) when any refund was
+// reported for it. A prompt nothing was refunded on is left unchanged.
+func (pb *paymentBusiness) addRefundSummary(
+	ctx context.Context, promptID string, prompt *models.Prompt, resp *commonv1.StatusResponse,
+) error {
+	refunds, err := pb.statusRepo.ListRefunds(ctx, promptID, entityTypePrompt)
+	if err != nil {
+		return fmt.Errorf("refunds of prompt %s: %w", promptID, err)
+	}
+	if len(refunds) == 0 {
+		return nil
+	}
+	var paid *decimalx.Decimal
+	if prompt != nil {
+		paid = prompt.Amount
+	}
+	summary := SummarizeRefunds(refunds, paid)
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	fields[collection.ExtraRefundState] = summary.State
+	fields[collection.ExtraRefundedAmount] = summary.Refunded.String()
+	if summary.Currency != "" {
+		fields[collection.ExtraRefundCurrency] = summary.Currency
+	}
+	list := make([]any, 0, len(summary.Refunds))
+	for _, r := range summary.Refunds {
+		list = append(list, map[string]any{
+			collection.ExtraRefundID:       r.ID,
+			collection.ExtraRefundAmount:   r.Amount.String(),
+			collection.ExtraRefundCurrency: r.Currency,
+			collection.ExtraRefundReason:   r.Reason,
+		})
+	}
+	fields[collection.ExtraRefunds] = list
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("refund summary of prompt %s: %w", promptID, err)
+	}
+	resp.Extras = extras
+	return nil
+}
+
+// RefundSummary is the running total of a payment's refunds.
+type RefundSummary struct {
+	// State is collection.RefundStatePartial or RefundStateFull.
+	State    string
+	Refunded decimalx.Decimal
+	Currency string
+	// Refunds are the refunds counted, once per refund id, in report order.
+	Refunds []RefundEntry
+}
+
+// RefundEntry is one refund reported for a payment.
+type RefundEntry struct {
+	ID       string
+	Amount   decimalx.Decimal
+	Currency string
+	// Reason is collection.RefundReasonRefund, RefundReasonChargeback or
+	// RefundReasonReversal.
+	Reason string
+}
+
+// SummarizeRefunds totals refund reports, once per refund id (a provider
+// may report one refund several times). The refund is full when the total
+// reaches the amount paid, or when any report is a chargeback (the whole
+// payment is disputed); otherwise partial. Without a known paid amount any
+// refund counts as full only if it is a chargeback.
+func SummarizeRefunds(refunds []*models.Status, paid *decimalx.Decimal) RefundSummary {
+	summary := RefundSummary{State: collection.RefundStatePartial, Refunded: decimalx.Zero()}
+	seen := map[string]bool{}
+	chargeback := false
+	for _, r := range refunds {
+		id := strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		reason := strings.ToLower(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundReason)))
+		if reason == collection.RefundReasonChargeback {
+			chargeback = true
+		}
+		currency := strings.ToUpper(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundCurrency)))
+		if currency != "" {
+			summary.Currency = currency
+		}
+		amount, err := decimalx.NewFromString(strings.TrimSpace(r.Extra.GetString(collection.ExtraRefundAmount)))
+		if err != nil || !amount.IsPositive() {
+			continue
+		}
+		summary.Refunded = summary.Refunded.Add(amount)
+		summary.Refunds = append(summary.Refunds, RefundEntry{ID: id, Amount: amount, Currency: currency, Reason: reason})
+	}
+	if chargeback || (paid != nil && paid.IsPositive() && summary.Refunded.GreaterThanOrEqual(*paid)) {
+		summary.State = collection.RefundStateFull
+	}
+	return summary
 }
 
 //nolint:nonamedreturns // named err captured by deferred span-end closure
@@ -524,18 +652,67 @@ func (pb *paymentBusiness) StatusUpdate(
 	if entityType == "" {
 		return nil, errors.New("entity_type must be provided in extras for status update")
 	}
+	if entityType == collection.EntityTypeRefund && req.GetStatus() == commonv1.STATUS_SUCCESSFUL {
+		// A refund made on the provider's dashboard, confirmed.
+		return pb.confirmDashboardRefund(ctx, req, extras)
+	}
+	if err = checkLedgerOnlyEntity(ctx, req, entityType, extras); err != nil {
+		logger.WithError(err).WithField("entity_type", entityType).Warn("status update refused")
+		return nil, err
+	}
+	entity, err := pb.requireStatusEntity(ctx, req.GetId(), entityType)
+	if err != nil {
+		logger.WithError(err).WithField("entity_type", entityType).Warn("status update for no record in the caller's tenancy")
+		return nil, err
+	}
+	owner := entity.owner
+	if entityType == collection.EntityTypeRefund {
+		// Only the refund's route reports it failed, and never once it was
+		// reported refunded. The failure is found with its request by the
+		// request's prompt, whatever the integration sent.
+		promptID, refusal := pb.checkRefundFailure(ctx, req.GetId())
+		if refusal != nil {
+			logger.WithError(refusal).Warn("refund failure refused")
+			return nil, refusal
+		}
+		extras[collection.ExtraRefundPromptID] = promptID
+	}
 
 	// A settled outcome is final: a late, replayed or out-of-order update
 	// (a redelivered worker message, a webhook arriving after the worker's
 	// answer) must not turn a success into a failure or back to pending.
+	// The same settled outcome reported again (a webhook after the worker's
+	// answer, a redelivery) is a no-op too: a second row would replace the
+	// first one's extras, such as the card kept on file. Only a refund
+	// report adds to a settled receipt.
+	//
+	// One exception: a prompt that failed and is then reported successful
+	// (the provider completed it after a timeout, an expiry or a lost
+	// answer). The money moved, so the success is recorded and the money
+	// received; it is never the other way round.
 	if latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType); getErr == nil && latest != nil &&
-		isTerminal(commonv1.STATUS(latest.Status)) && latest.Status != int32(req.GetStatus()) {
-		logger.WithFields(map[string]any{
-			"entity_type": entityType,
-			"settled":     commonv1.STATUS(latest.Status).String(),
-			"update":      req.GetStatus().String(),
-		}).Warn("status update after settlement ignored")
-		return latest.ToAPI(), nil
+		isTerminal(commonv1.STATUS(latest.Status)) {
+		switch {
+		case feeReport(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
+			// A fee reported after the success (a provider statement, or the
+			// webhook after the worker's answer). It is saved as a fee status
+			// so the success's own row and extras stay as they are.
+			if err = checkFeeReport(req, entityType, extras); err != nil {
+				return nil, err
+			}
+			return latest.ToAPI(), pb.recordFeeReport(ctx, req, entityType, owner, latest, extras)
+		case lateSuccess(entityType, commonv1.STATUS(latest.Status), req.GetStatus(), extras):
+			logger.WithField("entity_type", entityType).
+				Warn("prompt reported successful after it failed; recording the late success")
+			pb.obs.RecordLateSuccess(ctx)
+		case latest.Status != int32(req.GetStatus()) || extras.GetString(collection.ExtraRefundID) == "":
+			logger.WithFields(map[string]any{
+				"entity_type": entityType,
+				"settled":     commonv1.STATUS(latest.Status).String(),
+				"update":      req.GetStatus().String(),
+			}).Debug("status update after settlement ignored")
+			return latest.ToAPI(), nil
+		}
 	}
 
 	status := &models.Status{
@@ -546,6 +723,11 @@ func (pb *paymentBusiness) StatusUpdate(
 		Extra:      extras,
 	}
 	status.GenID(ctx)
+	if owner != nil {
+		// A status belongs to its prompt's or payment's tenancy, whoever
+		// relays it (an integration worker's token is the root partition's).
+		status.TenantID, status.PartitionID, status.AccessID = owner.TenantID, owner.PartitionID, owner.AccessID
+	}
 
 	if err = pb.eventMan.Emit(ctx, events.EventNameStatusSave, status); err != nil {
 		logger.WithError(err).Warn("could not emit status save")
@@ -553,6 +735,264 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// feeReport reports a fee carried by a success reported again on a settled
+// successful prompt or payment.
+func feeReport(entityType string, settled, update commonv1.STATUS, extras data.JSONMap) bool {
+	return (entityType == entityTypePrompt || entityType == entityTypePayment) &&
+		settled == commonv1.STATUS_SUCCESSFUL && update == commonv1.STATUS_SUCCESSFUL &&
+		extras.GetString(collection.ExtraRefundID) == "" && hasExtra(extras, collection.ExtraFeeAmount)
+}
+
+// hasExtra reports an extra that is set and, when a string, not blank.
+func hasExtra(extras data.JSONMap, key string) bool {
+	switch v := extras[key].(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	default:
+		return true
+	}
+}
+
+// recordFeeReport saves a later fee report as a status of entity type fee
+// (collection.EntityTypeFee) in the record owner's tenancy; saving it
+// posts the fee.
+func (pb *paymentBusiness) recordFeeReport(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
+	owner *data.BaseModel, latest *models.Status, extras data.JSONMap,
+) error {
+	known, err := pb.feeAlreadyRecorded(ctx, req, entityType, latest, extras)
+	if err != nil {
+		return err
+	}
+	if known {
+		// A statement pulled again, a webhook after the worker: one row per fee.
+		return nil
+	}
+	fee := data.JSONMap{}
+	for k, v := range extras {
+		fee[k] = v
+	}
+	fee["entity_type"] = collection.EntityTypeFee
+	fee[collection.ExtraFeeOf] = entityType
+	status := &models.Status{
+		EntityID:   req.GetId(),
+		EntityType: collection.EntityTypeFee,
+		State:      int32(req.GetState()),
+		Status:     int32(req.GetStatus()),
+		Extra:      fee,
+	}
+	status.GenID(ctx)
+	if owner != nil {
+		status.TenantID, status.PartitionID, status.AccessID = owner.TenantID, owner.PartitionID, owner.AccessID
+	}
+	if err := pb.eventMan.Emit(ctx, events.EventNameStatusSave, status); err != nil {
+		return fmt.Errorf("record fee report of %s %s: %w", entityType, req.GetId(), err)
+	}
+	util.Log(ctx).WithField("entity_id", req.GetId()).WithField("entity_type", entityType).
+		Info("fee reported after settlement; recorded for the ledger")
+	return nil
+}
+
+// feeAlreadyRecorded reports whether the success itself or an earlier fee
+// report already holds this fee (same fee id and amount). Fee rows are saved
+// through an event, so two reports racing within that latency can both add
+// a row; the ledger posting is keyed per fee, so the books are unaffected.
+func (pb *paymentBusiness) feeAlreadyRecorded(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string,
+	latest *models.Status, extras data.JSONMap,
+) (bool, error) {
+	incoming, ok := events.FeeOf(&models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}, "")
+	if !ok {
+		return false, nil
+	}
+	same := func(st *models.Status) bool {
+		held, found := events.FeeOf(st, "")
+		return found && held.FeeID == incoming.FeeID && held.Amount.Equal(incoming.Amount) &&
+			strings.EqualFold(held.Currency, incoming.Currency)
+	}
+	if latest != nil && same(latest) {
+		return true, nil
+	}
+	reports, err := pb.statusRepo.ListByEntity(ctx, req.GetId(), collection.EntityTypeFee)
+	if err != nil {
+		return false, fmt.Errorf("fee reports of %s %s: %w", entityType, req.GetId(), err)
+	}
+	for _, st := range reports {
+		if st.Extra.GetString(collection.ExtraFeeOf) == entityType && same(st) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkLedgerOnlyEntity refuses status updates the core keeps for itself or
+// for integrations: a fee status is only ever written by the core, and a
+// settlement moves money into the bank account of the partition it names,
+// so only an internal service account naming that partition may report one.
+func checkLedgerOnlyEntity(
+	ctx context.Context, req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap,
+) error {
+	switch entityType {
+	case collection.EntityTypeFee:
+		return connect.NewError(connect.CodeInvalidArgument, "fee statuses are recorded by the payment service only")
+	case collection.EntityTypeRefund:
+		// Only the integration executing a refund reports on it, and only
+		// its failure: a refund's success is reported on its prompt (the
+		// refund extras), which is what the ledger reverses.
+		claims := security.ClaimsFromContext(ctx)
+		if claims == nil || !claims.IsInternalSystem() {
+			return connect.NewError(connect.CodePermissionDenied, "only an integration service account may report on a refund")
+		}
+		if req.GetStatus() != commonv1.STATUS_FAILED {
+			return connect.NewError(connect.CodeInvalidArgument,
+				"a refund is reported FAILED here; its success is reported on its prompt with the refund extras "+
+					"(or, made on the provider's dashboard, confirmed SUCCESSFUL here)")
+		}
+	case collection.EntityTypeSettlement:
+		claims := security.ClaimsFromContext(ctx)
+		if claims == nil || !claims.IsInternalSystem() {
+			return connect.NewError(connect.CodePermissionDenied, "only an integration service account may report a settlement")
+		}
+		if util.GetTenancy(ctx) == nil || claims.GetPartitionID() == "" {
+			return connect.NewError(connect.CodeInvalidArgument, "a settlement must name the partition it settles")
+		}
+		// Refused now, not dropped later: once recorded as settled, a
+		// corrected resend under the same id would be ignored.
+		report := &models.Status{
+			EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+		}
+		if settlement, ok := events.SettlementOf(report); ok {
+			if err := settlement.Validate(); err != nil {
+				return connect.NewError(connect.CodeInvalidArgument, err.Error())
+			}
+		}
+	}
+	return nil
+}
+
+// checkFeeReport refuses a later fee report the ledger could never post.
+func checkFeeReport(req *commonv1.StatusUpdateRequest, entityType string, extras data.JSONMap) error {
+	report := &models.Status{
+		EntityID: req.GetId(), EntityType: entityType, Status: int32(req.GetStatus()), Extra: extras,
+	}
+	fee, ok := events.FeeOf(report, "")
+	if !ok {
+		return connect.NewError(connect.CodeInvalidArgument, "a fee report needs fee_amount and no refund_id without fee_id")
+	}
+	if err := fee.Validate(); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	return nil
+}
+
+// lateSuccess reports a prompt reported successful after it had failed:
+// the one settled outcome a later report may change, because money moved.
+// A refund report is not one: it returns money, it never collects it.
+func lateSuccess(entityType string, settled, update commonv1.STATUS, extras data.JSONMap) bool {
+	return entityType == entityTypePrompt &&
+		settled == commonv1.STATUS_FAILED && update == commonv1.STATUS_SUCCESSFUL &&
+		extras.GetString(collection.ExtraRefundID) == ""
+}
+
+// Status entity types whose record a status update must find.
+const (
+	entityTypePrompt  = "prompt"
+	entityTypePayment = "payment"
+)
+
+// statusEntity is the prompt or payment a status call is about, as
+// requireStatusEntity loaded it (nil fields: not checked).
+type statusEntity struct {
+	owner  *data.BaseModel
+	prompt *models.Prompt
+}
+
+// requireStatusEntity checks that the prompt or payment a status call is
+// about exists and belongs to the caller (callerOwns). A record in another
+// tenancy, or no record, is not found: a status is never read or written
+// across tenants. Other entity types are not checked.
+func (pb *paymentBusiness) requireStatusEntity(ctx context.Context, id, entityType string) (statusEntity, error) {
+	var out statusEntity
+	switch entityType {
+	case entityTypePrompt:
+		if pb.promptRepo == nil {
+			return out, nil
+		}
+		p, err := pb.promptRepo.GetByID(ctx, id)
+		if err != nil {
+			return out, fmt.Errorf("status of prompt %s: %w", id, err)
+		}
+		out.owner, out.prompt = &p.BaseModel, p
+	case entityTypePayment:
+		if pb.paymentRepo == nil {
+			return out, nil
+		}
+		p, err := pb.paymentRepo.GetByID(ctx, id)
+		if err != nil {
+			return out, fmt.Errorf("status of payment %s: %w", id, err)
+		}
+		out.owner = &p.BaseModel
+	case collection.EntityTypeRefund:
+		st, err := pb.statusRepo.GetByEntity(ctx, id, entityType)
+		if err != nil {
+			return out, fmt.Errorf("status of refund %s: %w", id, err)
+		}
+		out.owner = &st.BaseModel
+	default:
+		return out, nil
+	}
+	if !callerOwns(ctx, out.owner) {
+		return statusEntity{}, fmt.Errorf("%s %s is not in the caller's tenancy: %w", entityType, id, gorm.ErrRecordNotFound)
+	}
+	return out, nil
+}
+
+// scopeToCaller adds the caller's tenancy to a search. An internal caller
+// that names no tenancy is left to RLS (its token's tenancy binds it).
+func scopeToCaller(ctx context.Context, filters map[string]any) (map[string]any, error) {
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil {
+		return nil, connect.NewError(connect.CodeUnauthenticated, "no caller")
+	}
+	if claims.IsInternalSystem() && util.GetTenancy(ctx) == nil {
+		return filters, nil
+	}
+	if claims.GetTenantID() == "" || claims.GetPartitionID() == "" {
+		return nil, connect.NewError(connect.CodePermissionDenied, "the caller has no tenancy")
+	}
+	if filters == nil {
+		filters = map[string]any{}
+	}
+	filters["tenant_id = ?"] = claims.GetTenantID()
+	filters["partition_id = ?"] = claims.GetPartitionID()
+	return filters, nil
+}
+
+// callerOwns reports whether the record belongs to the caller's tenancy:
+// the tenancy an internal caller names (X-Tenant-Id / X-Partition-Id, which
+// Frame applies only when both are set), otherwise the token's own. An
+// internal caller that names no tenancy (an integration worker relaying a
+// provider outcome) is trusted; Frame's RLS still scopes its reads. A caller
+// with an incomplete tenancy owns nothing.
+func callerOwns(ctx context.Context, owner *data.BaseModel) bool {
+	claims := security.ClaimsFromContext(ctx)
+	if claims == nil {
+		return false
+	}
+	if claims.IsInternalSystem() && util.GetTenancy(ctx) == nil {
+		return true
+	}
+	tenantID, partitionID := claims.GetTenantID(), claims.GetPartitionID()
+	if tenantID == "" || partitionID == "" {
+		return false
+	}
+	return owner.TenantID == tenantID && owner.PartitionID == partitionID
 }
 
 func (pb *paymentBusiness) convertPaymentsToAPI(
@@ -596,43 +1036,40 @@ func (pb *paymentBusiness) Search(
 		data.WithSearchLimit(int(cursor.GetLimit())),
 	}
 
-	if searchQuery.GetIdQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersAndByValue(map[string]any{"id": searchQuery.GetIdQuery()}),
-		)
+	andFilters, orFilters, err := paymentSearchFilters(searchQuery)
+	if err != nil {
+		return nil, err
 	}
-
-	if searchQuery.GetQuery() != "" {
-		searchOpts = append(
-			searchOpts,
-			data.WithSearchFiltersOrByValue(
-				map[string]any{
-					"searchable @@ websearch_to_tsquery( 'english', ?) ": searchQuery.GetQuery(),
-				},
-			),
-		)
-
-		for _, filter := range searchQuery.GetProperties() {
-			searchOpts = append(
-				searchOpts,
-				data.WithSearchFiltersOrByValue(
-					map[string]any{fmt.Sprintf(" %s = ?", filter): searchQuery.GetQuery()},
-				),
-			)
-		}
+	// The caller's tenancy bounds every search (defence in depth beside RLS).
+	if andFilters, err = scopeToCaller(ctx, andFilters); err != nil {
+		return nil, err
+	}
+	if len(andFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersAndByValue(andFilters))
+	}
+	if len(orFilters) > 0 {
+		searchOpts = append(searchOpts, data.WithSearchFiltersOrByValue(orFilters))
 	}
 
 	query := data.NewSearchQuery(searchOpts...)
 	results, err := pb.paymentRepo.Search(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, paymentSearchError(ctx, err)
 	}
 
+	// The job writes any failure to the pipe and returns nil, so the pool
+	// closes the pipe and never retries a half-streamed search; a panic is
+	// recovered the same way instead of leaving the caller's stream open.
 	processRes := workerpool.NewJob[[]*paymentv1.Payment](
-		func(ctx context.Context, pipe workerpool.JobResultPipe[[]*paymentv1.Payment]) error {
+		func(ctx context.Context, pipe workerpool.JobResultPipe[[]*paymentv1.Payment]) (jobErr error) {
 			cancelCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					util.Log(ctx).WithField("panic", r).Error("payment search worker panicked")
+					jobErr = pipe.WriteError(ctx, errPaymentSearchFailed)
+				}
+			}()
 
 			for {
 				res, ok := results.ReadResult(cancelCtx)
@@ -641,22 +1078,24 @@ func (pb *paymentBusiness) Search(
 				}
 
 				if res.IsError() {
-					return res.Error()
+					return pipe.WriteError(cancelCtx, paymentSearchError(cancelCtx, res.Error()))
 				}
 
 				finalRes, convErr := pb.convertPaymentsToAPI(cancelCtx, res.Item())
 				if convErr != nil {
-					return convErr
+					return pipe.WriteError(cancelCtx, paymentSearchError(cancelCtx, convErr))
 				}
 
-				writeErr := pipe.WriteResult(cancelCtx, finalRes)
-				if writeErr != nil {
-					return writeErr
+				if writeErr := pipe.WriteResult(cancelCtx, finalRes); writeErr != nil {
+					return nil
 				}
 			}
 		},
 	)
 
+	if err = workerpool.SubmitJob(ctx, pb.workMan, processRes); err != nil {
+		return nil, err
+	}
 	return processRes, nil
 }
 
@@ -678,6 +1117,10 @@ func (pb *paymentBusiness) Release(
 	if err != nil {
 		logger.WithError(err).Warn("could not fetch payment by id")
 		return nil, err
+	}
+	if !callerOwns(ctx, &p.BaseModel) {
+		logger.Warn("release of a payment outside the caller's tenancy refused")
+		return nil, fmt.Errorf("payment %s is not in the caller's tenancy: %w", p.GetID(), gorm.ErrRecordNotFound)
 	}
 
 	if !p.IsReleased() {
@@ -747,8 +1190,12 @@ func (pb *paymentBusiness) InitiatePrompt(
 			if isContinuation(req) {
 				return pb.continuePrompt(ctx, existing, req)
 			}
+			current := pb.promptStatus(ctx, existing)
+			if current.GetStatus() == commonv1.STATUS_QUEUED && isOffSessionCharge(existing) {
+				return pb.republishPrompt(ctx, existing, current)
+			}
 			logger.WithField("prompt_id", req.GetId()).Debug("prompt already raised; not sent again")
-			return pb.promptStatus(ctx, existing), nil
+			return current, nil
 		}
 		if getErr != nil && !data.ErrorIsNoRows(getErr) {
 			// Unsure whether it was raised: refuse rather than push twice.
@@ -1109,153 +1556,31 @@ func generateTransactionRef() string {
 	return fmt.Sprintf("%c%05d", rune(asciiChar), timeComponent%hundredKMod)
 }
 
-// createDepositStep1 creates the initial receipt transaction:
-// DR – Mobile Operator
-// CR - Unidentified Deposits.
-func (pb *paymentBusiness) createDepositStep1(
+// queueDepositPosting queues the ledger posting of a received payment.
+// Posting runs from the durable events queue (events.LedgerDeposit) so a
+// ledger outage or rejection never fails the payment; a failure to queue
+// is counted and logged, not returned.
+func (pb *paymentBusiness) queueDepositPosting(
 	ctx context.Context,
 	payment *models.Payment,
 	senderTel, groupName, memberName string,
-) error {
+) {
 	if pb.ledgerCli == nil {
-		return nil
+		return
 	}
-	logger := util.Log(ctx).WithField("payment_id", payment.ID)
-
-	// prepare account refs (pick consistent canonical refs)
-	mobileOpRef := "mobile_operator"
-	unidentifiedRef := "unidentified_deposits"
-
-	// ensure accounts exist
-	ledgerRef := "main_ledger" // adjust if you have ledger identifiers
-	if err := pb.ensureLedgerAccount(ctx, mobileOpRef, ledgerRef, "mobile_operator"); err != nil {
-		return err
+	deposit := ledgerposting.DepositOf(payment)
+	if deposit == nil {
+		return
 	}
-	if err := pb.ensureLedgerAccount(ctx, unidentifiedRef, ledgerRef, "suspense"); err != nil {
-		return err
+	deposit.TransactedAt = time.Now().UTC()
+	deposit.SenderTel = senderTel
+	deposit.MemberName = memberName
+	deposit.GroupName = groupName
+	if err := pb.eventMan.Emit(ctx, events.EventNameLedgerDeposit, deposit); err != nil {
+		pb.obs.RecordLedgerPosting(ctx, metrics.LedgerPostingNotQueued, "")
+		util.Log(ctx).WithError(err).WithField("payment_id", payment.GetID()).
+			Error("could not queue ledger posting for received payment")
 	}
-
-	// amount as Money (reuse money utility)
-	amount := utilmoney.ToMoney(payment.Currency, decimalx.DerefOr(payment.Amount, decimalx.Zero()))
-
-	// transaction reference (idempotency key)
-	txRef := fmt.Sprintf("%s-deposit-step1", payment.ID)
-
-	// OPTIONAL: idempotency check - depends on ledger API support
-	// TODO: implement SearchTransactions or get by reference if ledger API has it.
-	// if exists { log and return nil }
-
-	// Build entries: DR MobileOperator, CR UnidentifiedDeposits
-	entries := []*ledgerv1.TransactionEntry{
-		{
-			AccountId:     mobileOpRef,
-			TransactionId: txRef,
-			TransactedAt:  time.Now().Format(time.RFC3339),
-			Amount:        amount,
-			Credit:        false, // debit
-		},
-		{
-			AccountId:     unidentifiedRef,
-			TransactionId: txRef,
-			TransactedAt:  time.Now().Format(time.RFC3339),
-			Amount:        amount,
-			Credit:        true, // credit
-		},
-	}
-
-	extra := &data.JSONMap{
-		"payment_id":   payment.ID,
-		"payment_type": "DEPOSIT_STEP1",
-		"narrative":    fmt.Sprintf("Funds deposited: %s", senderTel),
-		"comments":     fmt.Sprintf("Funds deposited from %s", senderTel),
-		"sender_tel":   senderTel,
-		"member_name":  memberName,
-		"group_name":   groupName,
-		"original_ref": payment.ReferenceID,
-	}
-
-	// Create transaction
-	transaction := &ledgerv1.CreateTransactionRequest{
-		Id:           txRef,
-		Currency:     payment.Currency,
-		TransactedAt: time.Now().Format(time.RFC3339),
-		Data:         extra.ToProtoStruct(),
-		Entries:      entries,
-		Cleared:      false,
-		Type:         ledgerv1.TransactionType_NORMAL,
-	}
-
-	if _, err := pb.ledgerCli.CreateTransaction(ctx, transaction); err != nil {
-		logger.WithError(err).Error("failed to create deposit step1 transaction")
-		return err
-	}
-	logger.Debug("created deposit step1 transaction")
-	return nil
-}
-
-// ensureLedgerAccount ensures that an account exists in the ledger service.
-func (pb *paymentBusiness) ensureLedgerAccount(
-	ctx context.Context,
-	accountRef, ledgerRef string,
-	profileType string,
-) error {
-	if pb.ledgerCli == nil {
-		return nil
-	}
-
-	logger := util.Log(ctx).WithField("account_ref", accountRef)
-
-	// Check if account already exists
-	searchReq := &commonv1.SearchRequest{
-		Query: fmt.Sprintf("reference:%s", accountRef),
-	}
-
-	accountStream, err := pb.ledgerCli.SearchAccounts(ctx, searchReq)
-	if err != nil {
-		logger.WithError(err).Error("failed to search for existing account")
-		return err
-	}
-	defer func() { _ = accountStream.Close() }()
-
-	var accounts []*ledgerv1.Account
-	for {
-		msg, recvErr := accountStream.Receive()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-		if recvErr != nil {
-			return recvErr
-		}
-
-		accounts = append(accounts, msg.GetData()...)
-	}
-
-	if len(accounts) > 0 {
-		logger.Debug("account already exists")
-		return nil
-	}
-
-	accountData := data.JSONMap{
-		"profile_type": profileType,
-		"created_by":   "payment_service",
-	}
-
-	// Account doesn't exist, create it
-	account := &ledgerv1.CreateAccountRequest{
-		Id:       accountRef,
-		Currency: "",
-		LedgerId: ledgerRef,
-		Data:     accountData.ToProtoStruct(),
-	}
-
-	_, err = pb.ledgerCli.CreateAccount(ctx, account)
-	if err != nil {
-		logger.WithError(err).Error("failed to create ledger account")
-		return err
-	}
-
-	logger.Debug("successfully created ledger account")
-	return nil
 }
 
 // buildCustomersFromRequest builds customer models from the request.

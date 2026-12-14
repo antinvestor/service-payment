@@ -90,9 +90,10 @@ func (s *CollectionServer) CollectPayment(
 	req *collectionv1.CollectPaymentRequest,
 ) (*collectionv1.CollectPaymentResponse, error) {
 	result, err := s.Collection.CollectPayment(ctx, business.CollectPaymentInput{
-		InvoiceID: req.GetInvoiceId(),
-		ReturnURL: req.GetReturnUrl(),
-		Methods:   req.GetMethods(),
+		InvoiceID:    req.GetInvoiceId(),
+		ReturnURL:    req.GetReturnUrl(),
+		Methods:      req.GetMethods(),
+		Alternatives: checkoutAlternatives(req.GetCheckoutAlternatives()),
 	})
 	if err != nil {
 		return nil, toConnectError(err)
@@ -114,6 +115,7 @@ func (s *CollectionServer) StartSubscription(
 		ReturnURL:          req.GetReturnUrl(),
 		PayerDisplayName:   req.GetPayerDisplayName(),
 		Methods:            req.GetMethods(),
+		Alternatives:       checkoutAlternatives(req.GetCheckoutAlternatives()),
 		ExternalEntityID:   req.GetExternalEntityId(),
 		ExternalEntityType: req.GetExternalEntityType(),
 		IntegrationRouteID: req.GetIntegrationRouteId(),
@@ -173,4 +175,12 @@ func collectionResultToProto(r *business.CollectionResult) *collectionv1.Collect
 		SubscriptionId:  r.SubscriptionID,
 		AlreadyComplete: r.AlreadyComplete,
 	}
+}
+
+func checkoutAlternatives(in []*collectionv1.CheckoutAlternative) []business.CheckoutAlternative {
+	out := make([]business.CheckoutAlternative, 0, len(in))
+	for _, a := range in {
+		out = append(out, business.CheckoutAlternative{MethodType: a.GetMethodType(), Label: a.GetLabel(), URL: a.GetUrl()})
+	}
+	return out
 }

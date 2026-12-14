@@ -182,7 +182,11 @@ func TestRPC_InternalMetadata_DoesNotLeak(t *testing.T) {
 		stored.Metadata = make(map[string]any)
 	}
 	stored.Metadata["_method"] = "mpesa"
+	stored.Metadata["_route"] = "fincra"
 	stored.Metadata["_contact_id"] = "contact-1"
+	stored.Metadata["_method_type"] = "mobile_money"
+	stored.Metadata["_paid_contact_id"] = "contact-1"
+	stored.Metadata["_one_off_contact_id"] = "contact-one-off"
 	stored.Metadata["publicKey"] = "visible"
 
 	// Get and verify
@@ -194,7 +198,17 @@ func TestRPC_InternalMetadata_DoesNotLeak(t *testing.T) {
 	meta := getResp.GetData().GetMetadata()
 	assert.NotContains(t, meta, "_method", "_method must not be exposed")
 	assert.NotContains(t, meta, "_contact_id", "_contact_id must not be exposed")
+	assert.NotContains(t, meta, "_paid_contact_id", "_paid_contact_id must not be exposed")
+	assert.NotContains(t, meta, "_one_off_contact_id", "_one_off_contact_id must not be exposed")
 	assert.Equal(t, "visible", meta["publicKey"], "non-internal keys must be passed through")
+	// The paid rail is reported in typed fields: the phone contact's id,
+	// never its number.
+	assert.Equal(t, "mpesa", getResp.GetData().GetPaidMethod())
+	assert.Equal(t, "fincra", getResp.GetData().GetPaidRoute())
+	assert.Equal(t, "mobile_money", getResp.GetData().GetPaidMethodType())
+	assert.Equal(t, "contact-1", getResp.GetData().GetPaidContactId())
+	assert.Equal(t, "contact-one-off", getResp.GetData().GetPayerContactId(),
+		"a one-off number's contact id, for the receipt of a payer without a profile")
 }
 
 // ---------------------------------------------------------------------------

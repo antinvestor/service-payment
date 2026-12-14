@@ -21,6 +21,7 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +76,5 @@ func TestPayerContactNotOnTheProfileIsRefused(t *testing.T) {
 	_, err := payerNumber(context.Background(), payerProfile(),
 		&commonv1.ContactLink{ProfileId: "profile-1", ContactId: "contact-of-someone-else"})
 	require.ErrorIs(t, err, ErrPayerContactUnknown)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "refused: nothing was raised")
 }

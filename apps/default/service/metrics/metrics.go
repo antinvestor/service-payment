@@ -54,6 +54,14 @@ type Metrics struct {
 
 	// Payment link instruments.
 	paymentLinkCreated telemetry.Counter
+
+	// Ledger posting instruments.
+	ledgerPostings telemetry.Counter
+	lateSuccesses  telemetry.Counter
+
+	// Ledger reconciliation instruments.
+	reconcileRuns          telemetry.Counter
+	reconcileDiscrepancies telemetry.Counter
 }
 
 // NewMetrics constructs the single shared Metrics handle for the default payment
@@ -102,6 +110,23 @@ func NewMetrics() *Metrics {
 		paymentLinkCreated: bm.Counter(
 			"payment_links_created_total",
 			"Payment links created successfully",
+		),
+
+		reconcileRuns: bm.Counter(
+			"payment_ledger_reconcile_runs_total",
+			"Ledger reconciliation runs by outcome: ok or failed",
+		),
+		reconcileDiscrepancies: bm.Counter(
+			"payment_ledger_reconcile_discrepancies_total",
+			"Disagreements between payment statuses and the ledger, by kind",
+		),
+		lateSuccesses: bm.Counter(
+			"prompts_late_success_total",
+			"Prompts reported successful after they had failed",
+		),
+		ledgerPostings: bm.Counter(
+			"payment_ledger_postings_total",
+			"Payment ledger postings by outcome: posted, retried, dropped, conflict or not_queued",
 		),
 	}
 }
@@ -166,6 +191,66 @@ func (m *Metrics) RecordPaymentLinkCreated(ctx context.Context) {
 		return
 	}
 	m.paymentLinkCreated.Add(ctx, 1)
+}
+
+// Ledger posting outcomes.
+const (
+	// LedgerPostingPosted is a posting the ledger accepted.
+	LedgerPostingPosted = "posted"
+	// LedgerPostingRetried is a posting that failed transiently and is
+	// handed back to the queue for redelivery.
+	LedgerPostingRetried = "retried"
+	// LedgerPostingDropped is a posting the ledger rejected for good; it
+	// needs reconciliation and should page.
+	LedgerPostingDropped = "dropped"
+	// LedgerPostingConflict is a posting the ledger already holds with
+	// different entries.
+	LedgerPostingConflict = "conflict"
+	// LedgerPostingNotQueued is a posting that could not be queued.
+	LedgerPostingNotQueued = "not_queued"
+)
+
+// RecordLedgerPosting counts a ledger posting attempt by outcome and a
+// bounded reason (a Connect code name or "none").
+func (m *Metrics) RecordLedgerPosting(ctx context.Context, outcome, reason string) {
+	if m == nil {
+		return
+	}
+	if reason == "" {
+		reason = "none"
+	}
+	m.ledgerPostings.Add(ctx, 1,
+		attribute.String("outcome", outcome), attribute.String("reason", reason))
+}
+
+// RecordLateSuccess counts a prompt reported successful after it failed.
+func (m *Metrics) RecordLateSuccess(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.lateSuccesses.Add(ctx, 1)
+}
+
+// Ledger reconciliation run outcomes.
+const (
+	ReconcileRunOK     = "ok"
+	ReconcileRunFailed = "failed"
+)
+
+// RecordReconcileRun counts a reconciliation run by outcome.
+func (m *Metrics) RecordReconcileRun(ctx context.Context, outcome string) {
+	if m == nil {
+		return
+	}
+	m.reconcileRuns.Add(ctx, 1, attribute.String("outcome", outcome))
+}
+
+// RecordReconcileDiscrepancy counts one discrepancy by kind.
+func (m *Metrics) RecordReconcileDiscrepancy(ctx context.Context, kind string) {
+	if m == nil {
+		return
+	}
+	m.reconcileDiscrepancies.Add(ctx, 1, attribute.String("kind", kind))
 }
 
 // --- Legacy PaymentMetrics (kept for backward-compatibility) ---

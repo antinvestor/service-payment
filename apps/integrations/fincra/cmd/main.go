@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
@@ -29,9 +30,12 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
+	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
 
@@ -54,9 +58,33 @@ func main() {
 	logger := svc.Log(ctx)
 	eventsMan := svc.EventsManager()
 
+	if missing := cfg.MissingAccountSettings(); len(missing) > 0 {
+		// The service still starts and stays ready: collections fail with
+		// CREDENTIALS_ERROR ("payments temporarily unavailable" on the pay
+		// page) and webhooks answer 503 until the account is configured.
+		logger.WithField("missing", missing).
+			Warn("Fincra account not configured: payments are unavailable until these are set")
+	}
+
 	paymentCli, err := setupPaymentClient(ctx, cfg)
 	if err != nil {
 		logger.WithError(err).Fatal("could not setup payment client")
+	}
+
+	if len(os.Args) > 1 && (os.Args[1] == confirmRefundCommand || os.Args[1] == failRefundCommand) {
+		// One-off operator command; the service does not start.
+		run := confirmRefund
+		if os.Args[1] == failRefundCommand {
+			run = failRefund
+		}
+		refund, confirmErr := run(ctx, paymentCli, os.Args[2:])
+		if confirmErr != nil {
+			logger.WithError(confirmErr).Fatal("refund not updated")
+		}
+		logger.WithFields(map[string]any{
+			"refund_id": refund.GetId(), "status": refund.GetStatus().String(),
+		}).Info("refund updated")
+		return
 	}
 
 	settingsCli, err := setupSettingsClient(ctx, cfg)
@@ -86,10 +114,49 @@ func main() {
 
 	svc.Init(ctx, serviceOptions...)
 
+	reporter := statement.NewReporter(fincraCli, credsResolver, paymentCli, &cfg, nil)
+	go runStatementPull(ctx, time.Duration(cfg.StatementIntervalSeconds)*time.Second, reporter, svc.WorkManager())
+
 	logger.Info("Initiating Fincra integration server operations")
 	err = svc.Run(ctx, "")
 	if err != nil {
 		logger.WithError(err).Error("could not run Server")
+	}
+}
+
+// runStatementPull ticks every interval and submits a wallet statement pull
+// to the frame worker pool, as the payment service's reconciliation does;
+// it exits when ctx is cancelled. Every pod pulls: reports are idempotent.
+func runStatementPull(
+	ctx context.Context, interval time.Duration, reporter *statement.Reporter, workMan workerpool.Manager,
+) {
+	if !reporter.Enabled() {
+		util.Log(ctx).Info("Fincra wallet statement pull is turned off")
+		return
+	}
+	submit := func() {
+		job := workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+			if _, err := reporter.Run(jobCtx); err != nil {
+				util.Log(jobCtx).WithError(err).Warn("Fincra wallet statement pull failed")
+			}
+			return nil
+		})
+		if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
+			util.Log(ctx).WithError(err).Warn("could not submit Fincra wallet statement pull")
+		}
+	}
+	// Once at start, so a deploy does not delay reports by an interval;
+	// Run skips itself while a previous pull is still going.
+	submit()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			submit()
+		}
 	}
 }
 
@@ -108,11 +175,16 @@ func setupSettingsClient(
 	ctx context.Context,
 	cfg aconfig.FincraConfig,
 ) (settingsv1connect.SettingsServiceClient, error) {
-	return connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
 		Endpoint:              cfg.SettingsServiceURI,
 		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceSettings,
 	}, settingsv1connect.NewSettingsServiceClient)
+	if err != nil {
+		return nil, err
+	}
+	// Credentials are secret settings: read them through ResolveSecret.
+	return settingsclient.ResolvingSecrets(cli), nil
 }
 
 func setupProfileClient(

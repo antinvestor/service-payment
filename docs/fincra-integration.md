@@ -31,6 +31,8 @@ Checkout / Billing
                                        OTP operators → next_action=requires_otp
                         bank_transfer → account details (bank_* extras)
                         card → hosted checkout (direct card needs PCI-DSS)
+       any mode, recurring mobile money (billing's renewal on a saved number):
+                      POST /checkout/charges → PIN request on the phone, no page
   → StatusUpdate(IN_PROCESS | FAILED)
   → webhook (HMAC-SHA512 "signature") → re-read from Fincra by our reference
   → StatusUpdate(SUCCESSFUL | FAILED)
@@ -103,16 +105,74 @@ session expiry.
 
 ## Tenancy and webhooks
 
-Set one webhook URL per Fincra environment on the dashboard:
+Set one webhook URL per Fincra environment on the dashboard. Three path forms
+are served; anything else under `/webhook/fincra` is 404:
 
 ```
-POST https://<integration>/webhook/fincra?tenant_id=…&partition_id=…[&connection=…]
+POST https://<integration>/webhook/fincra                               tenancy from the record
+POST https://<integration>/webhook/fincra/{tenant_id}                   narrowed to a tenant
+POST https://<integration>/webhook/fincra/{tenant_id}/{partition_id}    narrowed to a partition
 ```
+
+Path ids must be xids (20 characters, `0-9a-v`). The older
+`?tenant_id=…&partition_id=…` query form is still read; a query id that
+repeats a path id must agree with it (else 404). `?connection=…` selects a
+named settings connection as before.
+
+- The URL tenancy is untrusted: it only narrows. It picks the account that
+  verifies the signature (the settings connection
+  `tenant:<tenant_id>/partition:<partition_id>`, then `tenant:<tenant_id>`,
+  each bound to that tenancy through `X-FINCRA_TENANT_ID` /
+  `X-FINCRA_PARTITION_ID`; without one, or without a settings service, the
+  service's own account), and it is the only tenancy the outcome may be
+  recorded under. A settings error fails closed (503); a connection bound to
+  another tenancy is refused (503).
+- The signature is verified before anything is read or recorded. The record is
+  then re-read from Fincra; tenancy in its metadata that differs from the URL
+  is refused (403, logged with both tenancies). The status update runs under
+  the URL tenancy, so the payment service looks the prompt up only within it;
+  a record it does not hold there is answered 404.
+- Fincra's hosted checkout API takes no per-transaction webhook URL (only the
+  dashboard one), so a shared Fincra account uses the plain form and hosted
+  checkouts are attributed from their metadata. The tenancy forms are for a
+  tenant's (or partition's) own Fincra account, whose dashboard carries that
+  tenancy's URL.
 
 - Hosted checkouts store `tenant_id` / `partition_id` / `prompt_id` in Fincra
   `metadata`; the verified record's metadata wins over the URL.
 - Direct charges send a per-request `webhookUrl` built from
-  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy and connection.
+  `FINCRA_WEBHOOK_BASE_URL` with the prompt's tenancy in the path
+  (`/webhook/fincra/{tenant_id}/{partition_id}`) and the account that made the
+  charge as a query: `connection=<name>`, or `account=default` for the
+  service's own account. A minted URL is therefore verified with that account,
+  never with another account the tenancy holds; `account` takes no other value
+  and is not combined with `connection` (404).
+- The status update names the URL tenancy to the payment service
+  (`X-Tenant-Id` / `X-Partition-Id`; Frame applies it only when both ids are
+  set, so a webhook resolving to half a tenancy is refused 422, as is a
+  tenant-wide connection's webhook without a partition). Payment's tables are
+  under Frame's fail-closed RLS, and `StatusUpdate`, `Status`, `Release` and
+  `Search` also check the record against the caller (the named tenancy, or a
+  token's own; an internal caller naming none is a trusted platform worker).
+  A record outside the caller's tenancy is not found (the webhook answers
+  404), and a status is stamped with its prompt's or payment's tenancy.
+- Settings lookups for tenancy connections, which unsigned requests can
+  cause, are bounded: missing connections are remembered for 5 minutes
+  (Frame in-memory cache, at most 100k names) and lookups are rate-limited to
+  5/s with a burst of 20; beyond that the webhook answers 503 and Fincra
+  delivers again.
+- In direct mode a mobile money prompt without a phone (a payer known only by
+  email) goes to the hosted checkout, which asks for the phone.
+- A recurring mobile money prompt (`recurring=true`,
+  `payment_method_type=mobile_money`: billing renewing a subscription on the
+  payer's saved number) is a direct charge in every collection mode: nobody
+  is at a page to use a hosted checkout. Without a number it fails
+  (`MISSING_PHONE_NUMBER`). It needs Fincra's direct charge access,
+  `FINCRA_WEBHOOK_BASE_URL` (the outcome arrives only by webhook) and
+  `FINCRA_FALLBACK_CUSTOMER_EMAIL` (billing sends no email). Operators that
+  ask for an OTP (Ghana) cannot be completed off-session: such a renewal
+  ends at billing's charge wait and falls back to the pay link. See
+  [collection-production.md](./collection-production.md#renewal-by-mobile-money-fincra).
 - Payouts use the dashboard URL's query parameters: Fincra's payout API takes
   neither a per-request `webhookUrl` nor `metadata`. A Fincra account's payout
   results are therefore recorded under the tenancy (and `connection`) on that
@@ -168,10 +228,9 @@ Emitted: `checkout_url` + `next_action=redirect_url` (hosted checkout);
 or `payment_reference` (pool accounts); `failure_code`, `failure_message`.
 
 > The OTP step relies on checkout's `Authorize`, which re-sends the prompt
-> with the same id. Since #311 the payment service answers a repeated prompt
-> id from its store without publishing it, so the OTP does not reach any
-> provider until that is fixed in the payment service. Hosted checkout is
-> unaffected.
+> with the same id and `action=authorize`; the payment service forwards such
+> a continuation to the provider (#322). The GHS mobile money chain test in
+> `apps/default/service/ledgerposting` covers it end to end.
 
 ## Quick start
 
@@ -197,14 +256,31 @@ Add the checkout method:
   example `254731234567` Airtel KES passes, `254712345678` M-Pesa fails).
 - Fund the sandbox balance before testing payouts.
 
+## Diagnosing a prompt
+
+The prompt worker logs every prompt it receives (`prompt received`: prompt
+id, route, currency, method), the path it takes (`prompt: hosted checkout`,
+`prompt: direct charge`, with the collection mode and tenancy), what Fincra
+answered (`hosted checkout created` with the pay code, `charge started`,
+`checkout already exists for prompt`), and every refusal as a warning
+`prompt failed` with the prompt id, a reason and the failure code. No
+customer email, phone number or key is logged. A checkout Fincra creates
+without a link or pay code fails the prompt (`PROVIDER_ERROR`) rather than
+leaving it in process with nothing to pay. A prompt with no line at all
+never reached the worker: check `INITIATE_PROMPT_ROUTE_URIS["fincra"]`
+against `QUEUE_FINCRA_PROMPT_URI`; the payment service fails such a prompt
+after `PROMPT_STALL_TIMEOUT_SECONDS`.
+
 ## Production checklist
 
 - [ ] KYC complete; live secret, public and webhook keys issued
 - [ ] Egress IP whitelisted (no `0.0.0.0` wildcard)
 - [ ] `FINCRA_ENVIRONMENT=production`, `FINCRA_BUSINESS_ID` set
 - [ ] Live dashboard webhook URL set with `tenant_id` / `partition_id`
-- [ ] `FINCRA_WEBHOOK_BASE_URL` set if `FINCRA_COLLECTION_MODE=direct`
+- [ ] `FINCRA_WEBHOOK_BASE_URL` set if `FINCRA_COLLECTION_MODE=direct` or
+      billing's `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true`
       (direct charge access granted by Fincra)
+- [ ] `FINCRA_FALLBACK_CUSTOMER_EMAIL` set if mobile money renewals are on
 - [ ] `INITIATE_PROMPT_ROUTE_URIS` includes `fincra`
 - [ ] `PAYMENT_ROUTES` declares the partition's `tx` route with `uri` = `QUEUE_FINCRA_PAYMENT_URI`
 - [ ] Operator codes verified in sandbox; pinned in `FINCRA_CHARGE_OPERATORS` /

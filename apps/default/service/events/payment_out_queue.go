@@ -17,7 +17,6 @@ package events
 import (
 	"context"
 	"errors"
-	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
@@ -119,13 +118,10 @@ func (event *PaymentOutQueue) Execute(ctx context.Context, payload any) error {
 
 	// Publish the payment message for further processing. A route's publisher
 	// is registered the first time a payment uses it.
-	err = event.qMan.Publish(ctx, payment.RouteID, binaryProto)
-	if err != nil && strings.Contains(err.Error(), "reference does not exist") {
-		if _, loadErr := loadRoute(ctx, event.qMan, event.routeRepo, payment.RouteID); loadErr != nil {
-			return loadErr
-		}
-		err = event.qMan.Publish(ctx, payment.RouteID, binaryProto)
+	if err = ensureRoutePublisher(ctx, event.qMan, event.routeRepo, payment.RouteID); err != nil {
+		return err
 	}
+	err = event.qMan.Publish(ctx, payment.RouteID, binaryProto)
 	if err != nil {
 		return err
 	}

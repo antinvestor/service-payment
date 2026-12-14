@@ -29,6 +29,20 @@ abstract final class CheckoutService {
     idempotency: connect.Idempotency.noSideEffects,
   );
 
+  /// CancelCheckoutSession closes an unpaid session so it takes no payment
+  /// (the merchant voided what it was for). A session whose payment may
+  /// still succeed is never closed under it: its prompt is settled first,
+  /// and a prompt still awaiting the payer is answered FailedPrecondition
+  /// (retry later). Completed and expired sessions are returned as they
+  /// are. The response carries the session's final state.
+  static const cancelCheckoutSession = connect.Spec(
+    '/$name/CancelCheckoutSession',
+    connect.StreamType.unary,
+    checkoutv1checkout.CancelCheckoutSessionRequest.new,
+    checkoutv1checkout.CancelCheckoutSessionResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
   /// ListPaymentMethods returns the rails available for the caller's
   /// partition and the given currency / amount / locality.
   static const listPaymentMethods = connect.Spec(

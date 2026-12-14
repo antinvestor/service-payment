@@ -1,213 +1,232 @@
 {{template "layout_top" .}}
+{{template "summary" .}}
 
-<form method="POST" action="/c/{{.SessionRef}}/pay" id="pay-form"
-      data-crypto="{{.CardCryptoURL}}"
-      data-crypto-key="{{.CardCryptoKey}}"
-      data-label-pay="{{t .Lang "pay_button"}}"
-      data-label-saved="{{t .Lang "pay_with_saved_card"}}"
-      data-label-send="{{t .Lang "send_request"}}"
-      data-label-bank="{{t .Lang "get_transfer_details"}}"
-      data-label-processing="{{t .Lang "processing"}}"
-      data-label-securing="{{t .Lang "securing"}}"
-      data-amount-suffix="{{if not .Variable}} {{.AmountDisplay}}{{end}}"
-      data-msg-card-number="{{t .Lang "card_number_invalid"}}"
-      data-msg-card-expiry="{{t .Lang "card_expiry_invalid"}}"
-      data-msg-card-cvv="{{t .Lang "card_cvv_invalid"}}"
-      data-msg-phone="{{t .Lang "phone_invalid"}}"
-      data-msg-amount="{{t .Lang "amount_invalid"}}"
-      data-msg-generic="{{t .Lang "form_error"}}"
-      data-msg-network="{{t .Lang "network_error"}}"
-      data-msg-card-key="{{t .Lang "card_key_error"}}"
-      data-contact-kind="{{.SelectedContactKind}}">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="encrypted_card_number" id="enc-pan" value="">
-  <input type="hidden" name="encrypted_expiry_month" id="enc-mm" value="">
-  <input type="hidden" name="encrypted_expiry_year" id="enc-yy" value="">
-  <input type="hidden" name="encrypted_cvv" id="enc-cvv" value="">
-  <input type="hidden" name="card_nonce" id="enc-nonce" value="">
+    <section class="panel" aria-labelledby="pay-title">
+      <h2 id="pay-title" class="visually-hidden">{{t .Lang "confirm_title"}}</h2>
 
-  <header class="merchant-head">
-    <p class="eyebrow">{{t .Lang "secure_checkout"}}</p>
-    <h1 class="merchant">{{.MerchantName}}</h1>
-    {{if .Description}}<p class="description">{{.Description}}</p>{{end}}
-  </header>
-
-  {{if .Variable}}
-  <div class="field amount-field">
-    <label for="amount">{{t .Lang "amount_label"}}</label>
-    <div class="input-affix">
-      <input id="amount" name="amount" type="text" inputmode="decimal" autocomplete="off"
-             required placeholder="0.00" value="{{.FormAmount}}" aria-describedby="amount-error">
-      <span class="affix">{{.Currency}}</span>
-    </div>
-    <p class="field-error" id="amount-error" role="alert"></p>
-  </div>
-  {{else}}
-  <div class="amount-display">{{.AmountDisplay}}</div>
-  {{end}}
-
-  {{if .Notice}}<div class="banner info">{{.Notice}}</div>{{end}}
-  {{if .FailureReason}}<div class="banner error">{{.FailureReason}}</div>{{end}}
-
-  {{if .RequireProfileContacts}}
-    {{if .Contacts}}
-    <section class="identity" aria-label="{{t .Lang "paying_as"}}">
-      <div class="avatar" aria-hidden="true">{{.PayerInitial}}</div>
-      <div class="identity-body">
-        <span class="identity-label">{{t .Lang "paying_as"}}</span>
-        <span class="identity-name">{{if .PayerName}}{{.PayerName}}{{else}}{{.MerchantName}}{{end}}</span>
-        {{if .SelectedContact}}<span class="identity-contact">{{.SelectedContact.Masked}}</span>{{end}}
+      {{- if and .FailureReason .Prompt}}
+      {{template "attempt_failed" .}}
+      {{- else if .FailureReason}}
+      <div class="banner error" role="alert" tabindex="-1" id="pay-error">
+        {{template "icon_alert"}}
+        <div><strong class="banner-title">{{.FailureReason}}</strong>{{with .FailureHint}}<span class="banner-text">{{.}}</span>{{end}}</div>
       </div>
-      {{if .HasMultipleContacts}}
-      <button type="button" class="link-btn" id="contact-change" aria-expanded="false"
-              aria-controls="contact-list">{{t .Lang "change"}}</button>
-      {{end}}
+      {{- end}}
+      {{- if .Notice}}
+      <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{.Notice}}</span></div></div>
+      {{- end}}
+
+      {{- with .Plan}}{{template "plan_card" dict "P" . "D" $}}{{end}}
+
+      <form method="POST" action="/c/{{.SessionRef}}/pay" id="pay-form" class="pay-form" data-crypto="{{.CardCryptoURL}}">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="encrypted_card_number" id="enc-pan" value="">
+        <input type="hidden" name="encrypted_expiry_month" id="enc-mm" value="">
+        <input type="hidden" name="encrypted_expiry_year" id="enc-yy" value="">
+        <input type="hidden" name="encrypted_cvv" id="enc-cvv" value="">
+        <input type="hidden" name="card_nonce" id="enc-nonce" value="">
+
+        {{- if .Variable}}
+        {{- if and .Bounds .Bounds.Choices}}
+        <fieldset class="amount-choices" id="amount-choices">
+          <legend class="field-label">{{t .Lang "amount_to_pay"}}</legend>
+          <div class="choice-list">
+            <label class="choice">
+              <input type="radio" name="amount_choice" value="min" data-amount="{{.Bounds.MinValue}}"{{if eq .Bounds.Selected "min"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_next"}}</span>
+              <span class="choice-amount">{{.Bounds.Min.String}}</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="amount_choice" value="max" data-amount="{{.Bounds.MaxValue}}"{{if eq .Bounds.Selected "max"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_all"}}</span>
+              <span class="choice-amount">{{.Bounds.Max.String}}</span>
+            </label>
+            <label class="choice choice-other">
+              <input type="radio" name="amount_choice" value="other"{{if eq .Bounds.Selected "other"}} checked{{end}}>
+              <span class="choice-name">{{t .Lang "amount_other"}}</span>
+            </label>
+          </div>
+          <noscript><p class="field-hint">{{t .Lang "amount_other_hint"}}</p></noscript>
+        </fieldset>
+        {{- end}}
+        <div class="field amount-field">
+          <label for="amount">{{t .Lang "amount_label"}} <span class="label-aside">{{.Currency}}</span></label>
+          <input id="amount" name="amount" type="text" inputmode="{{if .WholeAmount}}numeric{{else}}decimal{{end}}" autocomplete="transaction-amount"{{if not (and .Bounds .Bounds.Choices)}} required{{end}} placeholder="0" pattern="{{if .WholeAmount}}[0-9]+{{else}}[0-9]+(\.[0-9]{1,2})?{{end}}"{{with .AmountValue}} value="{{.}}"{{end}}{{if .AmountInvalid}} aria-invalid="true"{{end}}{{if .Bounds}} aria-describedby="{{if .AmountInvalid}}pay-error {{end}}amount-bounds"{{else if .AmountInvalid}} aria-describedby="pay-error"{{end}}>
+          {{- with .Bounds}}
+          <p class="field-hint amount-bounds" id="amount-bounds">{{if and .Min.Number .Max.Number}}{{fill (t $.Lang "amount_bounds") "min" .Min.String "max" .Max.String}}{{else if .Min.Number}}{{fill (t $.Lang "amount_min_only") "min" .Min.String}}{{else}}{{fill (t $.Lang "amount_max_only") "max" .Max.String}}{{end}}</p>
+          {{- end}}
+        </div>
+        {{- end}}
+
+        {{- if .RequireProfileContacts}}
+        <div class="payer-info" id="payer-block">
+          <p class="payer-line">{{t .Lang "paying_as"}}{{if .PayerName}} <strong>{{.PayerName}}</strong>{{end}}</p>
+          {{- if .ProfileUnavailable}}
+          <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{t .Lang "profile_unavailable"}}</span></div></div>
+          {{- else if not .Contacts}}
+          <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{t .Lang "no_profile_contacts"}}</span></div></div>
+          {{- end}}
+          <fieldset class="contact-list" id="contact-list">
+            <legend class="field-label">{{t .Lang "select_contact"}}</legend>
+            {{- range $i, $c := .Contacts}}
+            <label class="contact-option">
+              <input type="radio" name="contact_id" value="{{$c.ContactID}}" data-kind="{{$c.Kind}}"{{if $c.Preferred}} checked{{else if and (eq $i 0) (not $.OneOffSelected) (not $.HasPreferredContact)}} checked{{end}}>
+              <span class="contact-kind">{{if eq $c.Kind "email"}}{{t $.Lang "contact_kind_email"}}{{else}}{{t $.Lang "contact_kind_phone"}}{{end}}</span>
+              <span class="contact-value">{{$c.Masked}}</span>
+              {{- if $c.Verified}}<span class="contact-verified">{{t $.Lang "contact_verified"}}</span>{{end}}
+            </label>
+            {{- end}}
+            <label class="contact-option">
+              <input type="radio" name="contact_id" value="one_off" data-kind="phone" data-one-off="1"{{if or (not .Contacts) .OneOffSelected}} checked{{end}}>
+              <span class="contact-kind">{{t .Lang "contact_kind_phone"}}</span>
+              <span class="contact-value">{{t .Lang "one_off_option"}}</span>
+            </label>
+          </fieldset>
+          <div class="field one-off-field" id="one-off-field">
+            <label for="one-off-phone">{{t .Lang "phone_label"}}</label>
+            <input id="one-off-phone" name="one_off_phone" type="tel" inputmode="tel" autocomplete="tel" aria-describedby="one-off-hint">
+            <p class="field-hint" id="one-off-hint">{{t .Lang "one_off_hint"}}</p>
+          </div>
+        </div>
+        {{- else}}
+        {{- if or .PayerName .MaskedPhone .MaskedEmail}}
+        <div class="payer-info">
+          <p class="payer-line">{{t .Lang "paying_as"}}{{if .PayerName}} <strong>{{.PayerName}}</strong>{{end}}{{if .MaskedEmail}} · {{.MaskedEmail}}{{end}}{{if .MaskedPhone}} · {{.MaskedPhone}}{{end}}</p>
+        </div>
+        {{- end}}
+
+        {{- if .NeedEmail}}
+        <div class="field">
+          <label for="email">{{t .Lang "email_label"}}</label>
+          <input id="email" name="email" type="email" autocomplete="email" required aria-describedby="email-hint" spellcheck="false">
+          <p class="field-hint" id="email-hint">{{t .Lang "email_hint"}}</p>
+        </div>
+        {{- end}}
+        {{- if .NeedName}}
+        <div class="field">
+          <label for="name">{{t .Lang "name_label"}} <span class="label-aside">{{t .Lang "name_optional"}}</span></label>
+          <input id="name" name="name" type="text" autocomplete="name">
+        </div>
+        {{- end}}
+        {{- end}}
+
+        {{- if .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
+
+        {{- if .Methods}}
+        <fieldset class="methods" id="method-chips"{{if .AllMethodsFailed}} data-no-preselect="1"{{end}}>
+          <legend class="field-label">{{t .Lang "choose_method"}}</legend>
+          <div class="method-list">
+            {{- range .Methods}}
+            <label class="method chip{{if .Selected}} chip-selected{{end}}" data-embed="{{if .Embed}}1{{else}}0{{end}}" data-key="{{.Key}}" data-card="{{if or .Card .Embed}}1{{else}}0{{end}}">
+              <input type="radio" name="method" value="{{.Key}}" required{{if .Selected}} checked{{end}}>
+              <span class="method-ico">{{if or .Card .Embed}}{{template "icon_card"}}{{else}}{{template "icon_phone"}}{{end}}</span>
+              <span class="method-text">
+                <span class="method-name">{{.Name}}</span>
+                <span class="method-kind">{{if or .Card .Embed}}{{t $.Lang "method_card"}}{{else}}{{t $.Lang "method_mobile"}}{{end}}{{if .Redirect}} · {{t $.Lang "method_redirect_hint"}}{{end}}</span>
+              </span>
+              <span class="method-check" aria-hidden="true"></span>
+            </label>
+            {{- end}}
+          </div>
+        </fieldset>
+        {{- end}}
+
+        {{- if not .AllMethodsFailed}}{{template "payment_paths" .}}{{end}}
+
+        {{- if not .RequireProfileContacts}}
+        {{- if not .PayerName}}
+        <div class="field phone-field" id="phone-field">
+          <label for="phone">{{t .Lang "phone_label"}}</label>
+          <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" aria-describedby="phone-hint">
+          <p class="field-hint" id="phone-hint">{{t .Lang "phone_hint"}}</p>
+        </div>
+        {{- end}}
+        {{- end}}
+
+        {{- if .HasSavedCard}}
+        <label class="check saved-card">
+          <input type="checkbox" name="use_saved_card" value="1" id="use-saved" checked>
+          <span>{{t .Lang "use_saved_card"}}</span>
+        </label>
+        {{- end}}
+
+        <div id="card-fields" class="card-fields{{if not .ShowCardForm}} hidden{{end}}">
+          <div class="field">
+            <label for="card-number">{{t .Lang "card_number"}}</label>
+            <input id="card-number" type="text" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="•••• •••• •••• ••••" data-clear-card>
+          </div>
+          <div class="card-row">
+            <div class="field">
+              <label for="card-exp">{{t .Lang "card_expiry"}}</label>
+              <input id="card-exp" type="text" inputmode="numeric" autocomplete="cc-exp" maxlength="5" placeholder="MM/YY" data-clear-card>
+            </div>
+            <div class="field">
+              <label for="card-cvv">{{t .Lang "card_cvv"}}</label>
+              <input id="card-cvv" type="password" inputmode="numeric" autocomplete="cc-csc" maxlength="4" placeholder="•••" data-clear-card>
+            </div>
+          </div>
+          <p class="field-hint secure-hint">{{t .Lang "card_secure_hint"}}</p>
+          <p class="field-error hidden" id="card-error" role="alert"></p>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="pay-btn">
+          <span class="btn-label">{{t .Lang "pay_button"}}{{if not .Variable}}{{with .AmountDisplay}} {{.}}{{end}}{{end}}</span>
+          {{template "icon_arrow"}}
+        </button>
+      </form>
+      {{- if .CancelURL}}
+      <p class="panel-foot"><a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a></p>
+      {{- end}}
     </section>
-    {{if .HasMultipleContacts}}
-    <div id="contact-list" class="contact-list hidden">
-      {{range .Contacts}}
-      <label class="contact-option{{if .Preferred}} preferred{{end}}">
-        <input type="radio" name="contact_id" value="{{.ContactID}}"
-               data-kind="{{.Kind}}"{{if .Preferred}} checked{{end}}>
-        <span class="contact-dot" aria-hidden="true"></span>
-        <span class="contact-kind">{{if eq .Kind "email"}}{{t $.Lang "contact_kind_email"}}{{else}}{{t $.Lang "contact_kind_phone"}}{{end}}</span>
-        <span class="contact-value">{{.Masked}}</span>
-        {{if .Preferred}}<span class="pref-tag" aria-hidden="true">★</span>{{end}}
-      </label>
-      {{end}}
-    </div>
-    {{else if .SelectedContact}}
-    <input type="hidden" name="contact_id" value="{{.SelectedContact.ContactID}}">
-    {{end}}
-    {{else}}
-    <div class="empty-state compact">
-      <p class="empty-title">{{t .Lang "no_profile_contacts"}}</p>
-    </div>
-    {{end}}
-  {{else}}
-    {{if or .PayerName .MaskedPhone .MaskedEmail}}
-    <section class="identity" aria-label="{{t .Lang "paying_as"}}">
-      <div class="avatar" aria-hidden="true">{{.PayerInitial}}</div>
-      <div class="identity-body">
-        <span class="identity-label">{{t .Lang "paying_as"}}</span>
-        <span class="identity-name">{{if .PayerName}}{{.PayerName}}{{else}}{{.MerchantName}}{{end}}</span>
-        <span class="identity-contact">
-          {{if .MaskedEmail}}{{.MaskedEmail}}{{end}}
-          {{if and .MaskedEmail .MaskedPhone}} &middot; {{end}}
-          {{if .MaskedPhone}}{{.MaskedPhone}}{{end}}
-        </span>
-      </div>
-    </section>
-    {{end}}
-
-    {{if .NeedEmail}}
-    <div class="field">
-      <label for="email">{{t .Lang "email_label"}}</label>
-      <input id="email" name="email" type="email" autocomplete="email" required
-             placeholder="you@example.com" value="{{.FormEmail}}">
-    </div>
-    {{end}}
-    {{if .NeedName}}
-    <div class="field">
-      <label for="name">{{t .Lang "name_label"}}</label>
-      <input id="name" name="name" type="text" autocomplete="name" placeholder="Full name" value="{{.FormName}}">
-    </div>
-    {{end}}
-  {{end}}
-
-  {{if .Methods}}
-  <section class="methods">
-    <p class="section-label">{{t .Lang "methods_label"}}</p>
-    <div class="method-chips" id="method-chips" role="radiogroup" aria-label="{{t .Lang "methods_label"}}">
-      {{range .Methods}}
-      <label class="chip{{if .Selected}} chip-selected{{end}}"
-             data-embed="{{if .Embed}}1{{else}}0{{end}}"
-             data-key="{{.Key}}"
-             data-card="{{if or .Card .Embed}}1{{else}}0{{end}}"
-             data-kind="{{.Kind}}">
-        <input type="radio" name="method" value="{{.Key}}"{{if .Selected}} checked{{end}}>
-        <span class="chip-icon" aria-hidden="true">
-          {{if eq .Kind "card"}}
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6.5 15h4"/></svg>
-          {{else if eq .Kind "mobile_money"}}
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>
-          {{else}}
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 4l9 5.5"/><path d="M4.5 9.5h15"/><path d="M6.5 12v5.5M11 12v5.5M15.5 12v5.5M20 12v5.5"/><path d="M3.5 20h17"/></svg>
-          {{end}}
-        </span>
-        <span class="chip-name">{{.Name}}</span>
-      </label>
-      {{end}}
-    </div>
-    <p id="method-empty" class="field-hint hidden">{{t .Lang "method_not_allowed_contact"}}</p>
-  </section>
-  {{else}}
-  <div class="empty-state">
-    <div class="empty-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/></svg>
-    </div>
-    <p class="empty-title">{{t .Lang .EmptyHint}}</p>
-  </div>
-  {{end}}
-
-  {{if .ShowSavedCard}}
-  <label class="saved-card{{if .SavedCardHidden}} hidden{{end}}" id="saved-card-row">
-    <input type="checkbox" name="use_saved_card" value="1" id="use-saved" checked>
-    <span class="switch" aria-hidden="true"></span>
-    <span class="saved-card-label">{{t .Lang "use_saved_card"}}</span>
-  </label>
-  {{end}}
-
-  {{if .ShowPhoneField}}
-  <div class="field{{if .PhoneFieldHidden}} hidden{{end}}" id="phone-field">
-    <label for="phone">{{t .Lang "phone_label"}}</label>
-    <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel"
-           placeholder="+254 712 345 678" value="{{.FormPhone}}"
-           aria-describedby="phone-hint phone-error">
-    <p class="field-hint" id="phone-hint">{{t .Lang "phone_hint"}}</p>
-    <p class="field-error" id="phone-error" role="alert"></p>
-  </div>
-  {{end}}
-
-  <div id="card-fields" class="card-fields{{if not .ShowCardForm}} hidden{{end}}">
-    <div class="field">
-      <label for="card-number">{{t .Lang "card_number"}}</label>
-      <div class="input-affix">
-        <input id="card-number" type="text" inputmode="numeric" autocomplete="cc-number"
-               maxlength="23" placeholder="1234 5678 9012 3456" aria-describedby="card-number-error">
-        <span class="affix card-brand" id="card-brand" aria-hidden="true"></span>
-      </div>
-      <p class="field-error" id="card-number-error" role="alert"></p>
-    </div>
-    <div class="card-row">
-      <div class="field">
-        <label for="card-exp">{{t .Lang "card_expiry"}}</label>
-        <input id="card-exp" type="text" inputmode="numeric" autocomplete="cc-exp"
-               maxlength="5" placeholder="MM/YY" aria-describedby="card-exp-error">
-        <p class="field-error" id="card-exp-error" role="alert"></p>
-      </div>
-      <div class="field">
-        <label for="card-cvv">{{t .Lang "card_cvv"}}</label>
-        <input id="card-cvv" type="password" inputmode="numeric" autocomplete="cc-csc"
-               maxlength="4" placeholder="CVV" aria-describedby="card-cvv-error">
-        <p class="field-error" id="card-cvv-error" role="alert"></p>
-      </div>
-    </div>
-    <p class="hint secure-hint">
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10.5" width="16" height="10" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg>
-      {{t .Lang "card_secure_hint"}}
-    </p>
-  </div>
-
-  <div id="form-error" class="banner error hidden" role="alert" aria-live="polite"></div>
-
-  <button type="submit" class="btn-primary" id="pay-btn"
-          {{if or (not .MethodsAvailable) (and .RequireProfileContacts (not .Contacts))}}disabled{{end}}>
-    <span class="btn-label">{{.PayLabel}}</span>
-    <span class="btn-spinner hidden" aria-hidden="true"></span>
-  </button>
-</form>
-
-{{if .CancelURL}}<a href="{{.CancelURL}}" class="return-link cancel-link">{{t .Lang "cancel_return"}}</a>{{end}}
 
 {{template "layout_bottom" .}}
+
+{{define "plan_card"}}{{$p := .P}}{{$d := .D}}
+      <section class="plan" aria-labelledby="plan-title">
+        <div class="plan-head">
+          <h3 id="plan-title" class="plan-label">{{$p.Label}}</h3>
+          <p class="plan-entry">{{fill (t $d.Lang "plan_paying") "entry" (itoa $p.Entry) "entries" (itoa $p.Entries)}}</p>
+        </div>
+        <p class="plan-paid" id="plan-paid">{{if $p.Total.Number}}{{fill (t $d.Lang "plan_paid_of") "paid" $p.Paid.String "total" $p.Total.Number}}{{else if $p.Paid.Number}}{{fill (t $d.Lang "plan_paid") "paid" $p.Paid.String}}{{end}}</p>
+        {{- if $p.Total.Number}}
+        <progress class="plan-bar" max="100" value="{{$p.Percent}}" aria-labelledby="plan-title" aria-describedby="plan-paid">{{fill (t $d.Lang "plan_percent") "percent" (itoa $p.Percent)}}</progress>
+        {{- end}}
+        <dl class="plan-facts">
+          {{- if $p.Balance.Number}}
+          <div><dt>{{t $d.Lang "plan_balance"}}</dt><dd>{{$p.Balance.String}}</dd></div>
+          {{- end}}
+          {{- if and $p.NextDue (not $p.GraceEnds)}}
+          <div><dt>{{t $d.Lang "plan_next"}}</dt><dd>{{if $p.NextAmount.Number}}{{fill (t $d.Lang "plan_next_due") "amount" $p.NextAmount.String "date" $p.NextDue}}{{else}}{{fill (t $d.Lang "plan_due") "date" $p.NextDue}}{{end}}</dd></div>
+          {{- end}}
+        </dl>
+        {{- if $p.GraceEnds}}
+        <p class="plan-overdue">{{template "icon_alert"}}<span>{{if $p.GraceOver}}{{fill (t $d.Lang "plan_grace_over") "date" $p.GraceEnds}}{{else}}{{fill (t $d.Lang "plan_overdue") "date" $p.GraceEnds}}{{end}}</span></p>
+        {{- end}}
+        {{- if $p.Schedule}}
+        <details class="plan-schedule">
+          <summary>{{t $d.Lang "plan_schedule"}}</summary>
+          <ol class="plan-rows">
+            {{- range $p.Schedule}}
+            <li class="plan-row status-{{.Status}}{{if eq .Number $p.Entry}} is-current{{end}}"{{if eq .Number $p.Entry}} aria-current="step"{{end}}>
+              <span class="plan-row-n">{{fill (t $d.Lang "plan_instalment") "n" (itoa .Number)}}</span>
+              <span class="plan-row-date">{{.Due}}</span>
+              <span class="plan-row-amount">{{.Amount.String}}</span>
+              <span class="plan-status">{{if eq .Status "paid"}}<span class="plan-tick" aria-hidden="true">✓</span>{{end}}{{t $d.Lang (printf "instalment_%s" .Status)}}</span>
+            </li>
+            {{- end}}
+          </ol>
+        </details>
+        {{- end}}
+      </section>
+{{end}}
+
+{{define "payment_paths"}}
+        {{- if .PaymentPaths}}
+        <div class="payment-paths{{if .AllMethodsFailed}} payment-paths-lead{{end}}" id="payment-paths">
+          <p class="field-label">{{t .Lang "other_ways"}}</p>
+          {{- range .PaymentPaths}}
+          <a class="btn btn-quiet payment-path" href="{{.URL}}" rel="noopener">{{if .Card}}{{template "icon_card_sm"}}{{else}}{{template "icon_phone_sm"}}{{end}}<span>{{.Label}}</span></a>
+          {{- end}}
+        </div>
+        {{- end}}
+{{end}}

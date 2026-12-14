@@ -33,6 +33,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	checkoutConfig "github.com/antinvestor/service-payments/apps/checkout/config"
+	checkoutv1 "github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1/checkoutv1connect"
 	checkoutBusiness "github.com/antinvestor/service-payments/apps/checkout/service/business"
 	checkoutHandlers "github.com/antinvestor/service-payments/apps/checkout/service/handlers"
@@ -84,6 +85,26 @@ func (f *fakeCheckoutSessionRepo) Update(
 	}
 	f.sessions[s.Ref] = s
 	return 1, nil
+}
+
+// ExpireUnattempted is the compare-and-set close against ClaimAttempt.
+func (f *fakeCheckoutSessionRepo) ExpireUnattempted(_ context.Context, ref string, readAttempts int) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != readAttempts || s.IsTerminal() {
+		return false, nil
+	}
+	s.Status = checkoutModels.SessionStatusExpired
+	return true, nil
+}
+
+// ClaimAttempt is the compare-and-set on the stored attempt count.
+func (f *fakeCheckoutSessionRepo) ClaimAttempt(_ context.Context, ref string, read int, at time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != read || s.IsTerminal() {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = read+1, &at
+	return true, nil
 }
 
 func (f *fakeCheckoutSessionRepo) GetByRef(_ context.Context, ref string) (*checkoutModels.CheckoutSession, error) {
@@ -150,17 +171,20 @@ type fakeCheckoutPaymentClient struct {
 	paymentv1connect.PaymentServiceClient
 	promptResp *paymentv1.InitiatePromptResponse
 	statusResp *commonv1.StatusResponse
+	lastPrompt *paymentv1.InitiatePromptRequest
 }
 
 func (f *fakeCheckoutPaymentClient) InitiatePrompt(
 	_ context.Context,
-	_ *paymentv1.InitiatePromptRequest,
+	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
+	f.lastPrompt = req
 	if f.promptResp != nil {
 		return f.promptResp, nil
 	}
+	// Each prompt is a distinct payment, as in the payment service.
 	return &paymentv1.InitiatePromptResponse{
-		Data: &commonv1.StatusResponse{Id: "prompt-test-id"},
+		Data: &commonv1.StatusResponse{Id: "prompt-test-" + util.IDString()},
 	}, nil
 }
 
@@ -178,6 +202,8 @@ func (f *fakeCheckoutPaymentClient) Status(
 
 type fakeCheckoutProfileClient struct {
 	profilev1connect.ProfileServiceClient
+	// profile, when set, is every payer's profile.
+	profile *profilev1.ProfileObject
 }
 
 //nolint:revive,staticcheck // GetById matches generated interface name.
@@ -185,7 +211,7 @@ func (f *fakeCheckoutProfileClient) GetById(
 	_ context.Context,
 	_ *profilev1.GetByIdRequest,
 ) (*profilev1.GetByIdResponse, error) {
-	return &profilev1.GetByIdResponse{}, nil
+	return &profilev1.GetByIdResponse{Data: f.profile}, nil
 }
 
 func (f *fakeCheckoutProfileClient) Update(
@@ -203,9 +229,23 @@ type checkoutTestHarness struct {
 	sessionRepo *fakeCheckoutSessionRepo
 	server      *httptest.Server
 	client      checkoutv1connect.CheckoutServiceClient
+	// biz is the checkout service behind client; payments and profiles
+	// are its payment and profile service peers.
+	biz      *checkoutBusiness.CheckoutBusiness
+	payments *fakeCheckoutPaymentClient
+	profiles *fakeCheckoutProfileClient
 }
 
 func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
+	t.Helper()
+	// M-PESA from the descriptor plus Dodo so provider plans can open checkout.
+	return newCheckoutTestHarnessWithRoutes(t, "mpesa,dodo",
+		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`)
+}
+
+// newCheckoutTestHarnessWithRoutes runs the checkout service with the
+// given CHECKOUT_ROUTES / CHECKOUT_METHODS.
+func newCheckoutTestHarnessWithRoutes(t *testing.T, routes, methodsJSON string) *checkoutTestHarness {
 	t.Helper()
 
 	sessionRepo := newFakeCheckoutSessionRepo()
@@ -217,12 +257,11 @@ func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 		SessionTTLMinutes:      30,
 		MaxAttempts:            3,
 		AttemptCooldownSeconds: 20,
-		MethodsJSON:            `[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`,
+		MethodsJSON:            methodsJSON,
 		PublicBaseURL:          "http://localhost:8080",
 	}
 
-	// M-PESA from the descriptor plus Stripe so provider plans can open checkout.
-	reg, err := checkoutBusiness.BuildMethodRegistry("mpesa,stripe", "")
+	reg, err := checkoutBusiness.BuildMethodRegistry(routes, methodsJSON)
 	require.NoError(t, err)
 
 	biz := checkoutBusiness.NewCheckoutBusiness(cfg, reg, sessionRepo, linkRepo, payCli, profCli, nil)
@@ -241,6 +280,9 @@ func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 		sessionRepo: sessionRepo,
 		server:      srv,
 		client:      cli,
+		biz:         biz,
+		payments:    payCli,
+		profiles:    profCli,
 	}
 }
 
@@ -266,6 +308,19 @@ func makeIssuedInvoice(
 	resources *billingTests.ServiceResources,
 	profileID string,
 	amount string,
+) *models.Invoice {
+	return makeIssuedInvoiceWith(t, ctx, resources, profileID, amount, nil)
+}
+
+// makeIssuedInvoiceWith is makeIssuedInvoice with draft applied to the
+// invoice before it is issued: an issued invoice cannot be changed.
+func makeIssuedInvoiceWith(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	profileID string,
+	amount string,
+	draft func(*models.Invoice),
 ) *models.Invoice {
 	t.Helper()
 
@@ -306,6 +361,11 @@ func makeIssuedInvoice(
 
 	invoice, err := invoiceEng.GenerateInvoice(ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
 	require.NoError(t, err)
+	if draft != nil {
+		draft(invoice)
+		_, err = resources.InvoiceRepo.Update(ctx, invoice)
+		require.NoError(t, err)
+	}
 
 	invoice, err = invoiceEng.IssueInvoice(ctx, invoice.GetID())
 	require.NoError(t, err)
@@ -354,6 +414,37 @@ func (ts *CheckoutIntegrationSuite) TestCreateInvoiceCheckout_SessionCreated() {
 		}
 
 		assert.Equal(t, profileID, stored.PayerProfileID, "payer profile id should be set")
+	})
+}
+
+// TestCreateInvoiceCheckout_PassesAlternatives: the product's other ways to
+// pay (card in USD for a KES invoice) reach the checkout session.
+func (ts *CheckoutIntegrationSuite) TestCreateInvoiceCheckout_PassesAlternatives() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ch := newCheckoutTestHarness(t)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		invoice := makeIssuedInvoice(t, ctx, resources, profileID, "1300.00")
+
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+		result, err := integ.CreateInvoiceCheckout(ctx, invoice.GetID(), business.CheckoutOptions{
+			Alternatives: []business.CheckoutAlternative{{
+				MethodType: "card", Label: "Pay by card in USD (US$10)", URL: "https://jobs.example.com/pay?currency=USD",
+			}},
+		})
+		require.NoError(t, err)
+
+		stored := ch.sessionRepo.sessions[result.SessionRef]
+		require.NotNil(t, stored)
+		assert.Equal(t, []checkoutBusiness.Alternative{{
+			MethodType: "card", Label: "Pay by card in USD (US$10)", URL: "https://jobs.example.com/pay?currency=USD",
+		}}, checkoutBusiness.SessionAlternatives(stored))
+
+		_, err = integ.CreateInvoiceCheckout(ctx, invoice.GetID(), business.CheckoutOptions{
+			Alternatives: []business.CheckoutAlternative{{MethodType: "card", URL: "javascript:alert(1)"}},
+		})
+		require.Error(t, err, "an alternative must be an http(s) URL")
 	})
 }
 
@@ -432,6 +523,12 @@ func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_FullFlow() {
 		stored := ch.sessionRepo.sessions[checkout.SessionRef]
 		require.NotNil(t, stored)
 		stored.Status = checkoutModels.SessionStatusCompleted
+		if stored.Metadata == nil {
+			stored.Metadata = data.JSONMap{}
+		}
+		// The payer typed a number that is not on a profile (a one-off
+		// number; the payer may have no profile at all).
+		stored.Metadata[checkoutBusiness.MetaOneOffContactID] = "c-paying-phone"
 
 		// Now settle.
 		paid, err := integ.SettleFromCheckout(ctx, checkout.SessionRef)
@@ -440,6 +537,14 @@ func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_FullFlow() {
 		require.NotNil(t, paid)
 		assert.Equal(t, models.InvoiceStatePaid, paid.State, "invoice must be PAID")
 		assert.NotNil(t, paid.PaidAt, "PaidAt must be set")
+
+		// The invoice names no contact: the receipt keeps the contact that
+		// paid (the session's payer_contact_id), so it can be delivered
+		// without a profile.
+		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, invoice.GetID())
+		require.NoError(t, err)
+		require.Len(t, receipts, 1)
+		assert.Equal(t, "c-paying-phone", receipts[0].ContactID)
 	})
 }
 
@@ -679,3 +784,88 @@ func (ts *CheckoutIntegrationSuite) TestBillingWorkflow_SettleInvoiceFromCheckou
 // Ensure InvoiceRepo is exposed in ServiceResources for the test.
 // (If it's not already there, this compilation error tells us to add it.)
 var _ = (*billingTests.ServiceResources)(nil)
+
+// TestSettleFromCheckout_LegacyPaidInvoice: an invoice paid before
+// receipts existed, replayed through the session that paid it, gets no
+// retroactive receipt; a different session's payment of it is receipted
+// and flagged overpaid.
+func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_LegacyPaidInvoice() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		ch := newCheckoutTestHarness(t)
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+
+		// A legacy invoice: never issued through numbering (no snapshot),
+		// paid the old way (state and session only, no receipt).
+		inv := draftInvoice(t, ctx, resources, "15.00")
+		session := func() (string, *checkoutModels.CheckoutSession) {
+			resp, err := ch.client.CreateCheckoutSession(ctx, &checkoutv1.CreateCheckoutSessionRequest{
+				Name: "Invoice payment", Amount: &commonv1.Money{CurrencyCode: inv.Currency, Units: 15},
+				OrderRef: inv.GetID(),
+			})
+			require.NoError(t, err)
+			ref := resp.GetData().GetRef()
+			s := ch.sessionRepo.sessions[ref]
+			require.NotNil(t, s)
+			s.Status = checkoutModels.SessionStatusCompleted
+			s.PromptID = "prompt-" + util.IDString()
+			return ref, s
+		}
+		paidBy, _ := session()
+		require.NoError(t, resources.InvoiceRepo.Pool().DB(ctx, false).Exec(
+			"UPDATE invoices SET state = 'PAID', paid_at = now(), amount_paid = total_amount, "+
+				"data = jsonb_build_object('checkoutSessionRef', ?::text) WHERE id = ?",
+			paidBy, inv.GetID()).Error)
+
+		_, err := integ.SettleFromCheckout(ctx, paidBy)
+		require.NoError(t, err)
+		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, inv.GetID())
+		require.NoError(t, err)
+		assert.Empty(t, receipts, "no retroactive receipt for a legacy payment")
+
+		otherRef, other := session()
+		paid, err := integ.SettleFromCheckout(ctx, otherRef)
+		require.NoError(t, err)
+		assert.True(t, paid.Overpaid, "the second payment is an overpayment")
+		receipts, err = resources.InvoiceEngine.ListReceipts(ctx, inv.GetID())
+		require.NoError(t, err)
+		require.Len(t, receipts, 1)
+		assert.Equal(t, other.PromptID, receipts[0].PromptID)
+	})
+}
+
+// draftInvoice generates an invoice that stays a draft.
+//
+//nolint:revive // t first is idiomatic for test helpers; ctx follows
+func draftInvoice(
+	t *testing.T,
+	ctx context.Context,
+	resources *billingTests.ServiceResources,
+	amount string,
+) *models.Invoice {
+	t.Helper()
+	run := &models.BillingRun{
+		SubscriptionID: util.IDString(), ProfileID: util.IDString(), CatalogVersionID: util.IDString(),
+		State: models.BillingRunStatePending, PeriodStart: time.Now().AddDate(0, -1, 0), PeriodEnd: time.Now(),
+	}
+	run.GenID(ctx)
+	run.Idempotency = run.GetID()
+	require.NoError(t, resources.BillingRunRepo.Create(ctx, run))
+	amt, err := decimalx.NewFromString(amount)
+	require.NoError(t, err)
+	rl := &models.RatedLine{BillingRunID: run.GetID(), Description: "line", Amount: amt.Ptr(), Currency: "KES"}
+	rl.GenID(ctx)
+	inv, err := resources.InvoiceEngine.GenerateInvoice(ctx, run, []*models.RatedLine{rl}, nil, decimalx.Zero())
+	require.NoError(t, err)
+	return inv
+}
+
+func (f *fakeCheckoutSessionRepo) ReleaseAttempt(_ context.Context, ref string, claimed, prev int, prevAt *time.Time) (bool, error) {
+	s, ok := f.sessions[ref]
+	if !ok || s.Attempts != claimed {
+		return false, nil
+	}
+	s.Attempts, s.LastAttemptAt = prev, prevAt
+	return true, nil
+}

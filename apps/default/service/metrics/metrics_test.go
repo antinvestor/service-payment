@@ -140,3 +140,37 @@ func TestPaymentMetricsTenantScoped(t *testing.T) {
 		}
 	}
 }
+
+// Ledger posting outcomes carry a bounded outcome and reason alongside the
+// tenancy attributes, so a dropped posting can page per partition.
+func TestLedgerPostingMetric(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+
+	claims := &security.AuthenticationClaims{TenantID: "tenant-x", PartitionID: "part-y"}
+	claims.Subject = "svc"
+	ctx := claims.ClaimsToContext(context.Background())
+
+	m := metrics.NewMetrics()
+	m.RecordLedgerPosting(ctx, metrics.LedgerPostingDropped, "invalid_argument")
+	m.RecordLedgerPosting(ctx, metrics.LedgerPostingPosted, "")
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	sets := metricAttrSets(rm, "payment_ledger_postings_total")
+	require.Len(t, sets, 2)
+	got := map[string]string{}
+	for _, set := range sets {
+		requireAttr(t, set, "partition_id", "part-y")
+		outcome, _ := set.Value("outcome")
+		reason, _ := set.Value("reason")
+		got[outcome.AsString()] = reason.AsString()
+	}
+	require.Equal(t, map[string]string{
+		metrics.LedgerPostingDropped: "invalid_argument",
+		metrics.LedgerPostingPosted:  "none",
+	}, got)
+}

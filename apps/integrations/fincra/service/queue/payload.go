@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/fincra/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/security"
+	"github.com/rs/xid"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -265,21 +266,40 @@ func webhookURL(base, tenantID, partitionID, connection string) string {
 	if base == "" {
 		return ""
 	}
+	u := base + "/webhook/fincra"
 	q := url.Values{}
-	if tenantID != "" {
-		q.Set("tenant_id", tenantID)
+	// Tenancy ids travel in the path (/webhook/fincra/{tenant}/{partition})
+	// when they are xids, the only ids the path form accepts.
+	switch {
+	case isXID(tenantID) && isXID(partitionID):
+		u += "/" + tenantID + "/" + partitionID
+	case isXID(tenantID) && partitionID == "":
+		u += "/" + tenantID
+	default:
+		if tenantID != "" {
+			q.Set("tenant_id", tenantID)
+		}
+		if partitionID != "" {
+			q.Set("partition_id", partitionID)
+		}
 	}
-	if partitionID != "" {
-		q.Set("partition_id", partitionID)
-	}
+	// The URL names the account that made the charge, so the webhook is
+	// verified with it and never with another account the tenancy holds.
 	if connection != "" {
 		q.Set("connection", connection)
+	} else {
+		q.Set("account", "default")
 	}
-	u := base + "/webhook/fincra"
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	return u
+}
+
+// isXID reports whether id is an xid, the only ids the path form accepts.
+func isXID(id string) bool {
+	_, err := xid.FromString(id)
+	return err == nil
 }
 
 // collectionMethod is the requested rail: mobile_money, bank_transfer,

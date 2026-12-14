@@ -36,10 +36,42 @@ type PaymentConfig struct {
 	// Example: {"mpesa":"nats://…mpesa.prompts","fincra":"nats://…fincra.prompts"}
 	// Publisher reference becomes "prompt.<route>". Unlisted routes fall back to default.
 	InitiatePromptRouteURIs string `env:"INITIATE_PROMPT_ROUTE_URIS"`
+	// PromptStallTimeoutSeconds is how long a payer's prompt may stay
+	// QUEUED (no integration took it up) before it is failed with
+	// PROVIDER_TEMPORARILY_UNAVAILABLE, so the payer can try again and an
+	// unpaid checkout can be closed; 0 never fails one. Off-session renewal
+	// charges are never failed this way.
+	PromptStallTimeoutSeconds int `envDefault:"120" env:"PROMPT_STALL_TIMEOUT_SECONDS"`
+	// RefundRouteURIs is the JSON map of route key → refund queue URI of the
+	// integrations that execute refunds (collection.RefundRequest). A
+	// payment on a route not listed cannot be refunded through Refund.
+	// Example: {"pawapay":"nats://…pawapay.refunds"}
+	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
+	// DashboardRefundRoutes lists (comma separated) the routes whose
+	// provider has no refund API for their collections (Fincra): a refund
+	// of such a payment is recorded as awaiting a refund made on the
+	// provider's dashboard, and is reported refunded once that is
+	// confirmed (StatusUpdate of the refund, SUCCESSFUL). A route in
+	// REFUND_ROUTE_URIS is executed by its integration instead.
+	DashboardRefundRoutes string `env:"DASHBOARD_REFUND_ROUTES"`
 	// PaymentRoutes is the JSON list of payment routes the setup Job writes
 	// (repository.RouteConfig): which queue receives and sends payments, by
 	// partition, mode and contact kind.
 	PaymentRoutes        string `env:"PAYMENT_ROUTES"`
 	PaymentLinkTopicName string `envDefault:"create_payment_link"       env:"PAYMENT_LINK_TOPIC_NAME"    required:"true"`
 	PaymentLinkTopicURI  string `envDefault:"mem://create_payment_link" env:"PAYMENT_LINK_TOPIC_URI"     required:"true"`
+
+	// InvoicePaidQueueURI is billing's paid-invoice queue: each message
+	// moves an invoice's money from suspense to revenue and VAT payable
+	// (docs/invoicing-and-receipts.md §10.1). Empty: revenue is not posted.
+	InvoicePaidQueueURI string `envDefault:"" env:"INVOICE_PAID_QUEUE_URI"`
+	// LedgerReconcileIntervalSeconds is how often the ledger reconciliation
+	// job runs (docs/ledger-money-movement.md); 0 turns it off.
+	LedgerReconcileIntervalSeconds int `envDefault:"900" env:"LEDGER_RECONCILE_INTERVAL_SECONDS"`
+	// LedgerReconcileLookbackHours is how far back each run checks
+	// successful prompts.
+	LedgerReconcileLookbackHours int `envDefault:"72" env:"LEDGER_RECONCILE_LOOKBACK_HOURS"`
+	// LedgerReconcileGraceMinutes is how old a success must be before it is
+	// checked, so the postings it queued have had time to run.
+	LedgerReconcileGraceMinutes int `envDefault:"15" env:"LEDGER_RECONCILE_GRACE_MINUTES"`
 }

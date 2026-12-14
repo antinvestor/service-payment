@@ -16,6 +16,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/data"
@@ -46,6 +47,32 @@ type StatusRepository interface {
 	datastore.BaseRepository[*models.Status]
 	GetByEntity(ctx context.Context, entityID string, entityType string) (*models.Status, error)
 	GetByEntityIDList(ctx context.Context, entityIDs []string, entityType string) (map[string]*models.Status, error)
+	// ListRefunds returns the entity's refund reports (statuses carrying a
+	// refund id), oldest first.
+	ListRefunds(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
+	// ListByEntity returns every status of the entity, oldest first.
+	ListByEntity(ctx context.Context, entityID string, entityType string) ([]*models.Status, error)
+	// ListSuccessfulPrompts returns successful prompt statuses saved in
+	// [since, until] with an id after afterID, by id, at most limit.
+	ListSuccessfulPrompts(
+		ctx context.Context, since, until time.Time, afterID string, limit int,
+	) ([]*models.Status, error)
+	// ListSuccessful returns successful statuses of entityType saved in
+	// [since, until] with an id after afterID, by id, at most limit.
+	ListSuccessful(
+		ctx context.Context, entityType string, since, until time.Time, afterID string, limit int,
+	) ([]*models.Status, error)
+	// ListRefundRequests returns each refund request of the prompt
+	// (collection.EntityTypeRefund) as MergeRefundRequest merges its
+	// statuses, oldest request first.
+	ListRefundRequests(ctx context.Context, promptID string) ([]*models.Status, error)
+	// SaveRefundRequest passes decide each refund request of the prompt (as
+	// ListRefundRequests) and saves the status decide returns (none when
+	// nil), only if no other request of the prompt was saved meanwhile
+	// (the prompt's version is the claim); otherwise decide runs again.
+	SaveRefundRequest(
+		ctx context.Context, promptID string, decide func(requests []*models.Status) (*models.Status, error),
+	) error
 }
 
 type PromptRepository interface {

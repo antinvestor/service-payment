@@ -66,6 +66,8 @@ type CheckoutConfig struct {
 	// Format: {"partition-uuid":["mpesa","card"],"*":["card"]}
 	// "*" is the default when the session partition has no explicit entry.
 	// Empty = no partition-level filtering (only currency/locality/session).
+	// Retiring: a set saved with UpdatePartitionMethods wins; this applies
+	// only to partitions with nothing saved, with a warning.
 	PartitionMethodsJSON string `env:"CHECKOUT_PARTITION_METHODS"`
 
 	// CardEncryptionKey is the base64 AES-256 key of a card provider that
@@ -73,6 +75,58 @@ type CheckoutConfig struct {
 	// Served to the browser for client-side encryption — raw PAN never hits
 	// our servers. Unused while card payments go to a hosted page.
 	CardEncryptionKey string `env:"CHECKOUT_CARD_ENCRYPTION_KEY"`
+
+	// TenancyServiceURI enables per-partition presentation: the page reads
+	// the session partition's properties (branding_*, support_*, locale,
+	// checkout_return_origins) from tenancy. Empty = every partition gets
+	// the house style below. The checkout service account needs
+	// partition_view on the partitions it serves.
+	TenancyServiceURI                   string `env:"TENANCY_SERVICE_URI"`
+	TenancyServiceWorkloadAPITargetPath string `env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/identity/sa/service-tenancy"`
+	// PartitionMethodsCacheSeconds is how long a partition's resolved payment
+	// methods are reused by the page. A save is seen at once on the process
+	// that took it and within this time on the others.
+	PartitionMethodsCacheSeconds int `env:"CHECKOUT_PARTITION_METHODS_CACHE_SECONDS" envDefault:"30"`
+
+	// AuditServiceURI is the audit service that records who changed what
+	// (UpdatePartitionMethods and other writes by people). Empty = entries
+	// are only logged.
+	AuditServiceURI                   string `env:"AUDIT_SERVICE_URI"`
+	AuditServiceWorkloadAPITargetPath string `env:"AUDIT_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/audit/sa/service-audit"`
+
+	// PresentationCacheSeconds is how long a partition's presentation is
+	// cached before tenancy is asked again.
+	PresentationCacheSeconds int `env:"CHECKOUT_PRESENTATION_CACHE_SECONDS" envDefault:"300"`
+
+	// House style: the theme every partition starts from.
+	BrandName         string `env:"CHECKOUT_BRAND_NAME"          envDefault:"Stawi"`
+	BrandLogoURL      string `env:"CHECKOUT_BRAND_LOGO_URL"`
+	BrandPrimary      string `env:"CHECKOUT_BRAND_PRIMARY"       envDefault:"#0f8534"`
+	BrandAccent       string `env:"CHECKOUT_BRAND_ACCENT"        envDefault:"#c9f4d6"`
+	BrandSupportEmail string `env:"CHECKOUT_BRAND_SUPPORT_EMAIL" envDefault:"business@stawi.org"`
+	BrandSupportURL   string `env:"CHECKOUT_BRAND_SUPPORT_URL"   envDefault:"https://stawi.org/contact/"`
+	BrandPrivacyURL   string `env:"CHECKOUT_BRAND_PRIVACY_URL"   envDefault:"https://stawi.org/legal/privacy/"`
+	BrandTermsURL     string `env:"CHECKOUT_BRAND_TERMS_URL"     envDefault:"https://stawi.org/legal/terms/"`
+	// LogoHosts are the hosts partition logos may be served from (besides
+	// the partition's own domain), comma separated.
+	LogoHosts string `env:"CHECKOUT_LOGO_HOSTS" envDefault:"stawi.org,stawi.dev"`
+	// CSPMode is "enforce" (default), "report-only" or "off" for the hosted
+	// page's Content-Security-Policy header.
+	CSPMode string `env:"CHECKOUT_CSP_MODE" envDefault:"enforce"`
+}
+
+// LogoHostList returns the configured partition logo hosts.
+func (c *CheckoutConfig) LogoHostList() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for _, h := range strings.Split(c.LogoHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, strings.ToLower(h))
+		}
+	}
+	return out
 }
 
 // ResolvedCardEncryptionKey returns the encryption key for client-side AES-GCM.

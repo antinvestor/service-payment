@@ -41,6 +41,7 @@ class service_payment implements Namespace {
     granted_prompt_initiate: (profile_user | service_payment)[]
     granted_payment_link_create: (profile_user | service_payment)[]
     granted_reconcile: (profile_user | service_payment)[]
+    granted_payment_refund: (profile_user | service_payment)[]
   }
 
   permits = {
@@ -108,5 +109,11 @@ class service_payment implements Namespace {
       this.related.owner.includes(ctx.subject) ||
       this.related.service.includes(ctx.subject) ||
       this.related.granted_reconcile.includes(ctx.subject),
+
+    payment_refund: (ctx: Context): boolean =>
+      this.related.admin.includes(ctx.subject) ||
+      this.related.owner.includes(ctx.subject) ||
+      this.related.service.includes(ctx.subject) ||
+      this.related.granted_payment_refund.includes(ctx.subject),
   }
 }

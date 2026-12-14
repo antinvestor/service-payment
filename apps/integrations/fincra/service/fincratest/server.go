@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,9 @@ type Server struct {
 	checkouts map[string]*client.CheckoutPayment
 	charges   map[string]*client.Charge
 	payouts   map[string]*client.Payout
+	// statement holds wallet movements by currency, in the documented
+	// JSON shape of GET /wallets/logs/statement results.
+	statement map[string][]map[string]any
 
 	// Providers answers GET /core/banks, keyed by "CURRENCY|destination".
 	Providers map[string][]client.Provider
@@ -56,8 +60,17 @@ type Server struct {
 	// LoseResponse makes the next requests to a path prefix succeed at
 	// Fincra but answer with this status, as when a response is lost.
 	LoseResponse map[string][]int
+	// StatementPageCap, when set, caps the statement page size below what
+	// the client asks for, as an API with its own maximum does.
+	StatementPageCap int
+	// StatementRepeatLastPage answers pages past the end with the last
+	// page and no pagination, as an API that clamps the page does.
+	StatementRepeatLastPage bool
 	// PayoutError makes payout creation fail with this Fincra errorType.
 	PayoutError string
+	// CheckoutWithoutLink answers a created checkout with neither a link
+	// nor a pay code.
+	CheckoutWithoutLink bool
 
 	// Last requests seen, for assertions.
 	LastCheckout  *client.CheckoutRequest
@@ -74,6 +87,7 @@ func New(t *testing.T) *Server {
 		checkouts: map[string]*client.CheckoutPayment{},
 		charges:   map[string]*client.Charge{},
 		payouts:   map[string]*client.Payout{},
+		statement: map[string][]map[string]any{},
 		Providers: map[string][]client.Provider{},
 		FailNext:  map[string][]int{},
 
@@ -138,12 +152,101 @@ func (s *Server) PutPayout(p *client.Payout) {
 	s.payouts[p.CustomerReference] = p
 }
 
+// AddStatementEntry appends a wallet movement in currency.
+func (s *Server) AddStatementEntry(currency string, entry map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statement[currency] = append(s.statement[currency], entry)
+}
+
+// maxStatementPerPage is the largest perPage Fincra's statement accepts.
+const maxStatementPerPage = 50
+
+// statementPage answers GET /wallets/logs/statement, paged by perPage. Like
+// Fincra, a perPage above 50 is refused (422 VALIDATION_FAILED).
+func (s *Server) statementPage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("dateFrom") == "" || q.Get("dateTo") == "" || q.Get("currency") == "" || q.Get("perPage") == "" {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "dateFrom, dateTo, currency and perPage are required")
+		return
+	}
+	entries := s.statement[q.Get("currency")]
+	perPage, _ := strconv.Atoi(q.Get("perPage"))
+	if perPage > maxStatementPerPage {
+		writeError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED",
+			"Error occurred during payload validation. perPage must be less than or equal to 50")
+		return
+	}
+	page, _ := strconv.Atoi(q.Get("page"))
+	if perPage <= 0 {
+		perPage = 20
+	}
+	if s.StatementPageCap > 0 {
+		perPage = min(perPage, s.StatementPageCap)
+	}
+	if page <= 0 {
+		page = 1
+	}
+	start := min((page-1)*perPage, len(entries))
+	if s.StatementRepeatLastPage && start >= len(entries) && len(entries) > 0 {
+		start = ((len(entries) - 1) / perPage) * perPage
+	}
+	end := min(start+perPage, len(entries))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true, "message": "Wallet Log Statement fetched successfully",
+		"data": s.statementData(entries[start:end], page, perPage, len(entries)),
+	})
+}
+
+func (s *Server) statementData(results []map[string]any, page, perPage, total int) map[string]any {
+	out := map[string]any{"results": results}
+	if !s.StatementRepeatLastPage {
+		out["pagination"] = map[string]any{
+			"current_page": page, "page_size": perPage, "count": len(results),
+			"total_count": total, "total_pages": (total + perPage - 1) / perPage,
+		}
+	}
+	return out
+}
+
 // SetCheckout changes a stored checkout's outcome.
 func (s *Server) SetCheckout(ref, status, variance string, received float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := s.checkouts[ref]
 	cp.Status, cp.VarianceType, cp.AmountReceived = status, variance, client.FlexFloat(received)
+}
+
+// LastCheckoutRequest is the last checkout request, safe to call while
+// workers are calling the server.
+func (s *Server) LastCheckoutRequest() *client.CheckoutRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastCheckout
+}
+
+// LastChargeRequest is the last direct charge request (see LastCheckoutRequest).
+func (s *Server) LastChargeRequest() *client.ChargeRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastCharge
+}
+
+// LastAuthorizeRequest is the last charge authorization (see LastCheckoutRequest).
+func (s *Server) LastAuthorizeRequest() *client.AuthorizeRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastAuthorize
+}
+
+// SetCharge changes a stored direct charge's status, as when the payer
+// approves (or declines) the prompt on their phone.
+func (s *Server) SetCharge(ref, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch, ok := s.charges[ref]; ok {
+		ch.Status = status
+	}
 }
 
 // SetPayoutStatus changes a stored payout's status.
@@ -203,6 +306,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/disbursements/payouts/customer-reference/"):
 		ref := strings.TrimPrefix(path, "/disbursements/payouts/customer-reference/")
 		s.lookup(w, r, s.payouts[ref] != nil, func() any { return s.payouts[ref] })
+	case r.Method == http.MethodGet && path == "/wallets/logs/statement":
+		s.statementPage(w, r)
 	case r.Method == http.MethodGet && path == "/core/banks":
 		q := r.URL.Query()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -266,8 +371,12 @@ func (s *Server) createCheckout(w http.ResponseWriter, r *http.Request) {
 		Currency: req.Currency, Reference: payCode, MerchantReference: req.Reference, Status: client.StatusInitiated,
 		FeeBearer: req.FeeBearer, Metadata: meta, Customer: req.Customer,
 	}
+	link := "https://sandbox-checkout.fincra.com/pay/" + payCode
+	if s.CheckoutWithoutLink {
+		link, payCode = "", ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": true, "message": "Hosted link generated", "data": map[string]any{
-		"link": "https://sandbox-checkout.fincra.com/pay/" + payCode, "reference": req.Reference, "payCode": payCode,
+		"link": link, "reference": req.Reference, "payCode": payCode,
 	}})
 }
 

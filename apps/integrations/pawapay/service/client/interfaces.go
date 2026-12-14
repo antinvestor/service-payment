@@ -19,6 +19,8 @@ import "context"
 // PawapayClient defines the interface for pawaPay Merchant API v2 operations.
 // See https://docs.pawapay.io/v2/api-reference for the full specification.
 type PawapayClient interface {
+	StatementClient
+
 	// InitiateDeposit requests a payment from a customer's mobile money wallet (collection).
 	InitiateDeposit(ctx context.Context, creds *Credentials, req *DepositRequest) (*DepositInitiationResponse, error)
 
@@ -84,4 +86,8 @@ type PawapayClient interface {
 	// WalletBalances returns the balances of the account's pawaPay wallets.
 	// country is an optional filter.
 	WalletBalances(ctx context.Context, creds *Credentials, country string) (*WalletBalances, error)
+
+	// PublicKeys returns the keys pawaPay signs callbacks with (RFC-9421,
+	// ecdsa-p256-sha256), each identified by the keyid callbacks name.
+	PublicKeys(ctx context.Context, creds *Credentials) ([]PublicKey, error)
 }

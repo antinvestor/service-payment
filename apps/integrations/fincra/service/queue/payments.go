@@ -276,6 +276,11 @@ func (h *paymentHandler) emitPayout(ctx context.Context, paymentID string, p *cl
 		}
 		return h.fail(ctx, paymentID, p.Reference, "rejected", extras)
 	}
+	if status == commonv1.STATUS_SUCCESSFUL {
+		for k, v := range p.FeeExtras() {
+			extras[k] = v
+		}
+	}
 	h.metrics.QueueProcessed(ctx, "payment")
 	return h.emitStatus(ctx, paymentID, p.Reference, status, extras)
 }

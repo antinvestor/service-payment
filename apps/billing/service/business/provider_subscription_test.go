@@ -65,7 +65,7 @@ func makeProviderCatalogPlan(
 
 	planData := data.JSONMap{}
 	if productID != "" {
-		planData[models.PlanDataPaymentProvider] = "stripe"
+		planData[models.PlanDataPaymentProvider] = "dodo"
 		planData[models.PlanDataProviderProductID] = productID
 	}
 	plan := &models.Plan{
@@ -110,7 +110,7 @@ func (ts *ProviderSubscriptionSuite) TestMirror_ByBillingSubscriptionID() {
 
 		// Webhook metadata carries billing's subscription id: no profile or plan needed.
 		sub, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:               "stripe",
+			Provider:               "dodo",
 			SubscriptionID:         start.Subscription.GetID(),
 			ProviderSubscriptionID: "psub_1",
 			ExternalCustomerID:     "cust_1",
@@ -122,11 +122,11 @@ func (ts *ProviderSubscriptionSuite) TestMirror_ByBillingSubscriptionID() {
 		assert.Equal(t, models.SubscriptionStateActive, sub.State)
 		assert.Equal(t, "psub_1", sub.Data[models.SubDataExternalSubscriptionID])
 		assert.Equal(t, "cust_1", sub.Data[models.SubDataProviderCustomerID])
-		assert.Equal(t, "stripe", sub.Data[models.SubDataPaymentProvider])
+		assert.Equal(t, "dodo", sub.Data[models.SubDataPaymentProvider])
 
 		// From now on the provider id alone finds the row.
 		again, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:               "stripe",
+			Provider:               "dodo",
 			ProviderSubscriptionID: "psub_1",
 			ProviderStatus:         collection.SubscriptionStatusActive,
 			CancelAtPeriodEnd:      true,
@@ -140,7 +140,7 @@ func (ts *ProviderSubscriptionSuite) TestMirror_ByBillingSubscriptionID() {
 
 		// The payer changes their mind: the flag clears.
 		back, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
-			Provider:               "stripe",
+			Provider:               "dodo",
 			ProviderSubscriptionID: "psub_1",
 			ProviderStatus:         collection.SubscriptionStatusActive,
 			OccurredAt:             rfc3339In(2 * time.Second),
@@ -230,7 +230,7 @@ func (ts *ProviderSubscriptionSuite) TestStart_ReusesPendingAndRefusesNonProvide
 		})
 		require.NoError(t, err)
 		assert.Equal(t, first.Subscription.GetID(), second.Subscription.GetID(), "an abandoned checkout reuses its pending row")
-		assert.Equal(t, "stripe", second.Provider)
+		assert.Equal(t, "dodo", second.Provider)
 
 		_, plain := makeProviderCatalogPlan(ctx, t, resources, "")
 		_, err = resources.ProviderSubscriptionBusiness.StartProviderSubscription(ctx, plain, business.StartProviderInput{
@@ -243,10 +243,10 @@ func (ts *ProviderSubscriptionSuite) TestStart_ReusesPendingAndRefusesNonProvide
 func TestProviderProductFor(t *testing.T) {
 	t.Parallel()
 	p, id := business.ProviderProductFor(&models.Plan{Data: map[string]any{
-		models.PlanDataPaymentProvider: "Stripe", models.PlanDataProviderProductID: "price_1",
+		models.PlanDataPaymentProvider: "Dodo", models.PlanDataProviderProductID: "pdt_1",
 	}})
-	assert.Equal(t, "stripe", p)
-	assert.Equal(t, "price_1", id)
+	assert.Equal(t, "dodo", p)
+	assert.Equal(t, "pdt_1", id)
 	p, _ = business.ProviderProductFor(&models.Plan{})
 	assert.Empty(t, p)
 	assert.True(t, business.IsProviderManaged(&models.Subscription{Data: map[string]any{"collectionMode": "provider"}}))

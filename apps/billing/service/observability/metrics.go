@@ -57,6 +57,11 @@ type Metrics struct {
 	providerSubscriptionsMirrored telemetry.Counter
 	providerStateActive           telemetry.Counter
 	providerStateCancelled        telemetry.Counter
+
+	// Layaway instruments.
+	planPaymentsUnsettled telemetry.Counter
+	paymentsHeldForRefund telemetry.Counter
+	layawayRefundOverdue  telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the billing service.
@@ -136,7 +141,47 @@ func NewMetrics() *Metrics {
 			pkgName+"/provider_state_cancelled_total",
 			"Provider subscriptions transitioned to CANCELLED or EXPIRED state",
 		),
+
+		planPaymentsUnsettled: bm.Counter(
+			pkgName+"/plan_payments_unsettled_total",
+			"Payments on retired layaway sessions that could not be settled within the watch window",
+		),
+		paymentsHeldForRefund: bm.Counter(
+			pkgName+"/payments_held_for_refund_total",
+			"Payments received that could not be applied to their invoice and are held for a refund",
+		),
+		layawayRefundOverdue: bm.Counter(
+			pkgName+"/billing_layaway_refund_overdue_total",
+			"Ended layaway plans whose refund credit notes still fall short of the refund due at a refund check",
+		),
 	}
+}
+
+// RecordPlanPaymentUnsettled counts a retired plan session whose payment
+// could not be settled within its watch window.
+func (m *Metrics) RecordPlanPaymentUnsettled(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.planPaymentsUnsettled.Add(ctx, 1)
+}
+
+// RecordLayawayRefundOverdue counts an ended layaway plan whose refund is
+// still short of the refund due at a refund check
+// (billing_layaway_refund_overdue_total).
+func (m *Metrics) RecordLayawayRefundOverdue(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.layawayRefundOverdue.Add(ctx, 1)
+}
+
+// RecordPaymentHeldForRefund counts a payment held for a refund.
+func (m *Metrics) RecordPaymentHeldForRefund(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.paymentsHeldForRefund.Add(ctx, 1)
 }
 
 // StartSpan starts a new traced span and returns the enriched context and span.

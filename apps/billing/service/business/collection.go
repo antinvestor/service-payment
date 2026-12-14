@@ -38,6 +38,10 @@ const (
 	CollectionSourceSubscription  = "subscription"
 )
 
+// ErrInvoiceUpdateConflict: the invoice kept changing while an update was
+// retried; the caller may try again.
+var ErrInvoiceUpdateConflict = errors.New("invoice changed concurrently")
+
 // ErrPlanHasNoUpfrontCharge is returned when StartSubscription finds no flat fee
 // and the caller expected a checkout URL. Callers should treat already_complete=true
 // as success instead.
@@ -48,6 +52,9 @@ type CollectPaymentInput struct {
 	InvoiceID string
 	ReturnURL string   // optional per-call override
 	Methods   []string // optional payment method restriction
+	// Alternatives are the product's other ways to take the payment,
+	// linked from checkout (e.g. card in USD for a KES invoice).
+	Alternatives []CheckoutAlternative
 }
 
 // StartSubscriptionInput creates a subscription and optional first-charge checkout.
@@ -59,6 +66,8 @@ type StartSubscriptionInput struct {
 	ReturnURL        string
 	PayerDisplayName string
 	Methods          []string // optional payment method restriction
+	// Alternatives are the product's other ways to take the first payment.
+	Alternatives []CheckoutAlternative
 
 	// External-entity integration (product systems, entitlements).
 	// Stored on Subscription.Data and included in lifecycle queue events.
@@ -86,6 +95,10 @@ type ConfirmPaymentResult struct {
 	SubscriptionID    string
 	SubscriptionState string
 	Paid              bool
+	// RefundDue: the payment was received but applies to nothing (its
+	// invoice was voided, or its subscription ended); it is receipted and
+	// the invoice flagged for a refund (InvoiceDataRefundDue).
+	RefundDue bool
 }
 
 // CancelSubscriptionResult is the result of CancelSubscription.
@@ -108,29 +121,26 @@ type CollectionBusiness interface {
 	CancelSubscription(ctx context.Context, subscriptionID string) (*CancelSubscriptionResult, error)
 }
 
-// CollectionLedgerAccounts holds optional ledger account IDs for cash capture.
-type CollectionLedgerAccounts struct {
-	CashAccountID string
-	ARAccountID   string
-}
-
 type collectionBusiness struct {
-	checkout       CheckoutIntegration
-	invoiceEng     InvoiceEngine
-	invoiceRepo    repository.InvoiceRepository
-	subBiz         SubscriptionBusiness
-	planRepo       repository.PlanRepository
-	compRepo       repository.ComponentRepository
-	runRepo        repository.BillingRunRepository
-	pricing        *PricingEngine
-	ledger         LedgerIntegration
-	ledgerAccounts CollectionLedgerAccounts
-	instruments    InstrumentSource    // optional — pins COF on first settle
-	scheduler      RenewalScheduler    // optional — per-sub Trustage renew
-	settleSched    SettlementScheduler // optional — per-invoice Trustage settle
-	providerSubs   ProviderSubscriptionBusiness
-	commands       ProviderCommandPublisher
-	obs            *observability.Metrics
+	checkout     CheckoutIntegration
+	invoiceEng   InvoiceEngine
+	invoiceRepo  repository.InvoiceRepository
+	subBiz       SubscriptionBusiness
+	planRepo     repository.PlanRepository
+	versionRepo  repository.CatalogVersionRepository
+	compRepo     repository.ComponentRepository
+	runRepo      repository.BillingRunRepository
+	pricing      *PricingEngine
+	instruments  InstrumentSource    // optional — pins COF on first settle
+	scheduler    RenewalScheduler    // optional — per-sub Trustage renew
+	settleSched  SettlementScheduler // optional — per-invoice Trustage settle
+	refundWatch  time.Duration       // optional — refund checks on paid invoices
+	providerSubs ProviderSubscriptionBusiness
+	commands     ProviderCommandPublisher
+	// collector reads a renewal's saved-instrument charge (optional): a
+	// pay link is not opened while that charge awaits the payer.
+	collector PaymentCollector
+	obs       *observability.Metrics
 }
 
 // CollectionOptions are optional deps for NewCollectionBusiness.
@@ -142,10 +152,17 @@ type CollectionOptions struct {
 	ProviderSubscriptions ProviderSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
+	// Collector reads renewal charges (PIN prompts, saved cards): while
+	// one on an invoice awaits the payer, CollectPayment opens no second
+	// way to pay it. nil: no such check.
+	Collector PaymentCollector
+	// RefundWatchInterval, when positive, keeps a paid invoice's settle
+	// one-shot firing for refund checks (nextRefundCheckAt)
+	// (set it only when the settlement processor has a refund watcher).
+	RefundWatchInterval time.Duration
 }
 
 // NewCollectionBusiness constructs the simplified collection orchestrator.
-// ledger and ledgerAccounts may be nil/empty — cash posting is then skipped.
 // instruments may be nil — then ConfirmPayment skips COF pin (renewals fall back to profile).
 //
 // Optional trailing args: InstrumentSource and/or CollectionOptions.
@@ -155,17 +172,18 @@ func NewCollectionBusiness(
 	invoiceRepo repository.InvoiceRepository,
 	subBiz SubscriptionBusiness,
 	planRepo repository.PlanRepository,
+	versionRepo repository.CatalogVersionRepository,
 	compRepo repository.ComponentRepository,
 	runRepo repository.BillingRunRepository,
 	pricing *PricingEngine,
-	ledger LedgerIntegration,
-	ledgerAccounts CollectionLedgerAccounts,
 	optional ...any,
 ) CollectionBusiness {
 	var inst InstrumentSource
 	var sched RenewalScheduler = NoopRenewalScheduler{}
 	var settleSched SettlementScheduler = NoopSettlementScheduler{}
 	var providerSubs ProviderSubscriptionBusiness
+	var refundWatch time.Duration
+	var collector PaymentCollector
 	commands := NoopProviderCommandPublisher()
 	for _, o := range optional {
 		switch v := o.(type) {
@@ -197,25 +215,28 @@ func NewCollectionBusiness(
 			if v.ProviderCommands != nil {
 				commands = v.ProviderCommands
 			}
+			refundWatch = v.RefundWatchInterval
+			collector = v.Collector
 		}
 	}
 	return &collectionBusiness{
-		checkout:       checkout,
-		invoiceEng:     invoiceEng,
-		invoiceRepo:    invoiceRepo,
-		subBiz:         subBiz,
-		planRepo:       planRepo,
-		instruments:    inst,
-		scheduler:      sched,
-		settleSched:    settleSched,
-		providerSubs:   providerSubs,
-		commands:       commands,
-		compRepo:       compRepo,
-		runRepo:        runRepo,
-		pricing:        pricing,
-		ledger:         ledger,
-		ledgerAccounts: ledgerAccounts,
-		obs:            observability.NewMetrics(),
+		checkout:     checkout,
+		invoiceEng:   invoiceEng,
+		invoiceRepo:  invoiceRepo,
+		subBiz:       subBiz,
+		planRepo:     planRepo,
+		versionRepo:  versionRepo,
+		instruments:  inst,
+		scheduler:    sched,
+		settleSched:  settleSched,
+		refundWatch:  refundWatch,
+		providerSubs: providerSubs,
+		commands:     commands,
+		compRepo:     compRepo,
+		runRepo:      runRepo,
+		pricing:      pricing,
+		collector:    collector,
+		obs:          observability.NewMetrics(),
 	}
 }
 
@@ -250,17 +271,20 @@ func (b *collectionBusiness) CollectPayment(
 		}, nil
 	}
 
+	if invoice.HasPlan() {
+		return b.collectPlanPayment(ctx, invoice.GetID(), in)
+	}
+
 	if invoice.State != models.InvoiceStateIssued {
 		return nil, apperrors.ErrInvoiceNotPayable
 	}
 
 	// Zero-total invoices settle without payment rails.
 	if isZeroAmount(invoice.TotalAmount) {
-		invoice, err = b.invoiceEng.RecordPayment(ctx, invoice.GetID())
+		invoice, _, err = b.invoiceEng.RecordPayment(ctx, invoice.GetID(), PaymentEvidence{})
 		if err != nil {
 			return nil, err
 		}
-		b.postCashIfNeeded(ctx, invoice)
 		if actErr := b.activateSubscriptionIfPending(ctx, invoice.SubscriptionID); actErr != nil {
 			return nil, actErr
 		}
@@ -271,10 +295,17 @@ func (b *collectionBusiness) CollectPayment(
 		}, nil
 	}
 
+	// A renewal charge raised on this invoice (a PIN request on the payer's
+	// phone) may still be approved: a second way to pay it is not opened.
+	if done, guardErr := b.guardRenewalCharge(ctx, invoice); guardErr != nil || done != nil {
+		return done, guardErr
+	}
+
 	checkout, err := b.checkout.CreateInvoiceCheckout(ctx, invoice.GetID(), CheckoutOptions{
-		ReturnURL: in.ReturnURL,
-		Source:    CollectionSourceInvoice,
-		Methods:   in.Methods,
+		ReturnURL:    in.ReturnURL,
+		Source:       CollectionSourceInvoice,
+		Methods:      in.Methods,
+		Alternatives: in.Alternatives,
 	})
 	if err != nil {
 		return nil, err
@@ -316,13 +347,16 @@ func (b *collectionBusiness) StartSubscription(
 	if plan.CatalogVersionID != in.CatalogVersionID {
 		return nil, fmt.Errorf("%w: plan does not belong to catalog version", ErrCatalogVersionRequired)
 	}
+	if in.Currency, err = b.planCurrency(ctx, in.CatalogVersionID, in.Currency); err != nil {
+		return nil, err
+	}
 
 	components, err := b.compRepo.ListByPlanID(ctx, in.PlanID)
 	if err != nil {
 		return nil, err
 	}
 
-	// A provider product (Stripe, Dodo) is charged by the provider.
+	// A provider product (Dodo) is charged by the provider.
 	if provider, productID := ProviderProductFor(plan); provider != "" && productID != "" {
 		return b.startProviderSubscription(ctx, in, plan, components, provider, productID)
 	}
@@ -379,6 +413,7 @@ func (b *collectionBusiness) StartSubscription(
 		Source:           CollectionSourceSubscription,
 		PayerDisplayName: in.PayerDisplayName,
 		Methods:          in.Methods,
+		Alternatives:     in.Alternatives,
 	})
 	if err != nil {
 		return nil, err
@@ -415,29 +450,61 @@ func (b *collectionBusiness) ConfirmPayment(
 
 	// Provider-managed subscriptions have no invoice to settle: the session
 	// completing means the provider charged, so activate the subscription.
-	if state, stateErr := b.checkout.SessionState(ctx, sessionRef); stateErr == nil &&
-		state.Metadata[models.SubDataCollectionMode] == models.CollectionModeProvider {
+	state, stateErr := b.checkout.SessionState(ctx, sessionRef)
+	if stateErr == nil && state.Metadata[models.SubDataCollectionMode] == models.CollectionModeProvider {
 		return b.confirmProviderSubscription(ctx, state)
 	}
 
-	// SettleFromCheckout is idempotent. Cash ledger posting is gated by
-	// invoice.Data["ledgerPaymentTxnId"] so repeat confirms are safe.
+	// SettleFromCheckout is idempotent. The money itself is posted to the
+	// ledger by the payment service, from the prompt that collected it.
 	invoice, err := b.checkout.SettleFromCheckout(ctx, sessionRef)
+	var held *PaymentHeldForRefundError
+	if errors.As(err, &held) {
+		// The payment cannot apply to its invoice (another currency):
+		// nothing was receipted, the invoice is flagged and polling stops
+		// (a plan's retired sessions are still watched).
+		if sched := watchingRetired(b.settleSched, held.Invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, held.Invoice.GetID())
+		}
+		return &ConfirmPaymentResult{
+			InvoiceID: held.Invoice.GetID(), InvoiceState: held.Invoice.State,
+			SubscriptionID: held.Invoice.SubscriptionID, RefundDue: true,
+		}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	if invoice.State == models.InvoiceStatePaid {
-		b.postCashIfNeeded(ctx, invoice)
-		// Paid → no more settlement polls for this invoice.
-		if b.settleSched != nil {
-			_ = b.settleSched.CancelReminder(ctx, invoice.GetID())
+		// Paid → no more settlement polls; a watched invoice keeps its
+		// one-shot for refund checks instead. A plan's retired sessions
+		// keep it armed while they are watched (the earlier fire wins).
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
+			if b.refundWatch > 0 {
+				armRefundWatch(ctx, sched, b.refundWatch, invoice)
+			} else {
+				_ = sched.CancelReminder(ctx, invoice.GetID())
+			}
 		}
+	}
+
+	// A payment completed on an invoice voided meanwhile, or on a layaway
+	// plan that ended: receipted and held for refund; it activates and
+	// renews nothing.
+	if invoice.State == models.InvoiceStateVoided || planEndedCredited(invoice) {
+		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
+			_ = sched.CancelReminder(ctx, invoice.GetID())
+		}
+		return &ConfirmPaymentResult{
+			InvoiceID: invoice.GetID(), InvoiceState: invoice.State,
+			SubscriptionID: invoice.SubscriptionID, RefundDue: refundDue(invoice),
+		}, nil
 	}
 
 	// Subscription activation is best-effort after a successful settle.
 	// A missing or already-terminal subscription must not roll back payment capture.
 	subState := ""
+	refundFlagged := false
 	if invoice.SubscriptionID != "" {
 		if actErr := b.activateSubscriptionIfPending(ctx, invoice.SubscriptionID); actErr != nil {
 			util.Log(ctx).
@@ -447,17 +514,14 @@ func (b *collectionBusiness) ConfirmPayment(
 		}
 		if sub, getErr := b.subBiz.GetSubscription(ctx, invoice.SubscriptionID); getErr == nil {
 			subState = sub.State
-			// Notify product integrators that this subscription invoice was paid.
 			if invoice.State == models.InvoiceStatePaid {
-				b.bootstrapPeriodAndInstrument(ctx, sub, invoice)
-				// Reload after patch for accurate NotifyBilled data.
-				if fresh, g2 := b.subBiz.GetSubscription(ctx, invoice.SubscriptionID); g2 == nil {
-					sub = fresh
-					subState = sub.State
+				if applied := b.applyPaidInvoice(ctx, sub, invoice); applied != nil {
+					subState = applied.State
 				}
-				b.subBiz.NotifyBilled(ctx, sub, invoice.GetID())
-				// First successful pay → schedule per-sub Trustage renew reminder.
-				b.syncRenewalReminder(ctx, sub)
+				refundFlagged = b.flagPaymentOfEndedSubscription(ctx, sub, invoice)
+				if stateErr == nil {
+					b.keepMobileMoneyInstrument(ctx, sub, invoice, state)
+				}
 			}
 		}
 	}
@@ -473,84 +537,225 @@ func (b *collectionBusiness) ConfirmPayment(
 		SubscriptionID:    invoice.SubscriptionID,
 		SubscriptionState: subState,
 		Paid:              invoice.State == models.InvoiceStatePaid,
+		RefundDue:         refundFlagged,
 	}, nil
 }
 
-// bootstrapPeriodAndInstrument pins currentPeriodEnd and COF instrument after
-// a successful interactive pay so silent renewals need no browser.
+// flagPaymentOfEndedSubscription flags a subscription invoice paid after
+// its subscription was cancelled or expired (the payment activates and
+// renews nothing) for a refund, and reports whether it is flagged.
+func (b *collectionBusiness) flagPaymentOfEndedSubscription(
+	ctx context.Context, sub *models.Subscription, invoice *models.Invoice,
+) bool {
+	if sub == nil || invoice.PaidAt == nil {
+		return false
+	}
+	fresh, err := b.subBiz.GetSubscription(ctx, sub.GetID())
+	if err != nil || (fresh.State != models.SubscriptionStateCancelled && fresh.State != models.SubscriptionStateExpired) {
+		return false
+	}
+	ended := fresh.CancelledAt
+	if ended == nil {
+		ended = fresh.EndAt
+	}
+	if ended == nil || !invoice.PaidAt.After(*ended) {
+		return false // paid while it ran: the payment was used
+	}
+	// Only a payment that would have opened service (signup or renewal);
+	// a usage or arrears invoice pays for service already given.
+	signupID, _ := fresh.Data[models.SubDataSignupInvoiceID].(string)
+	if signupID != invoice.GetID() {
+		if renewal, rErr := b.isRenewalInvoice(ctx, invoice); rErr != nil || !renewal {
+			return false
+		}
+	}
+	if refundDue(invoice) {
+		return true
+	}
+	flagged, err := patchInvoiceData(ctx, b.invoiceRepo, invoice.GetID(),
+		markRefundDue(nil, RefundDueEndedSubscription, time.Now()))
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
+			Error("could not flag the renewal of an ended subscription for refund")
+		return false
+	}
+	reportRefundDue(ctx, flagged)
+	return true
+}
+
+// applyPaidInvoice carries a paid invoice onto its subscription. A renewal
+// invoice advances the paid-through period; any other subscription invoice
+// (signup, usage) pins the first period when none is set. Either way
+// subscription.billed goes out once per invoice and the renewal reminder is
+// re-planned, so a replayed ConfirmPayment changes nothing. Failures are
+// logged: payment capture is already the source of truth.
+func (b *collectionBusiness) applyPaidInvoice(
+	ctx context.Context,
+	sub *models.Subscription,
+	invoice *models.Invoice,
+) *models.Subscription {
+	applier := paidInvoiceApplier{subBiz: b.subBiz, invoiceRepo: b.invoiceRepo, scheduler: b.scheduler}
+	log := util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("invoice_id", invoice.GetID())
+
+	renewal, err := b.isRenewalInvoice(ctx, invoice)
+	if err != nil {
+		// Unknown invoice kind: apply nothing and keep the billed marker
+		// free, so a replayed confirm or the renewal run applies it.
+		log.WithError(err).Warn("could not classify paid invoice; subscription left for a retry")
+		return nil
+	}
+	if renewal {
+		fresh, err := applier.applyRenewalPaid(ctx, sub.GetID(), invoice, invoice.PeriodEnd)
+		if err != nil {
+			log.WithError(err).Warn("could not apply paid renewal invoice to subscription")
+			return nil
+		}
+		return fresh
+	}
+
+	fresh, pinned := b.bootstrapPeriodAndInstrument(ctx, sub, invoice)
+	if fresh == nil {
+		return nil // logged; the billed marker stays free for a retry
+	}
+	billed := applier.notifyBilledOnce(ctx, fresh, invoice.GetID())
+	if pinned || billed {
+		// First successful pay → schedule per-sub Trustage renew reminder.
+		applier.syncReminder(ctx, fresh)
+	}
+	return fresh
+}
+
+// isRenewalInvoice reports whether the invoice was raised by the renewal
+// processor for a subscription period.
+func (b *collectionBusiness) isRenewalInvoice(ctx context.Context, invoice *models.Invoice) (bool, error) {
+	if b.runRepo == nil || invoice.BillingRunID == "" {
+		return false, nil
+	}
+	run, err := b.runRepo.GetByID(ctx, invoice.BillingRunID)
+	if err != nil {
+		return false, fmt.Errorf("load billing run %s: %w", invoice.BillingRunID, err)
+	}
+	source, _ := run.Data["source"].(string)
+	return source == BillingRunSourceRenewal, nil
+}
+
+// bootstrapPeriodAndInstrument pins the first currentPeriodEnd and the COF
+// instrument after the first successful interactive pay so renewals can be
+// planned. The dunning bookkeeping is reset only with that first pin: a
+// late replay of the signup confirm must not wipe an in-flight renewal's
+// attempt count or invoice link. It returns the stored row and whether this
+// call pinned the period.
 func (b *collectionBusiness) bootstrapPeriodAndInstrument(
 	ctx context.Context,
 	sub *models.Subscription,
 	invoice *models.Invoice,
-) {
+) (*models.Subscription, bool) {
 	if sub == nil {
-		return
-	}
-	patch := map[string]any{}
-	// First period end = now + 1 calendar month (matches product monthly plans).
-	if _, has := sub.Data[models.SubDataCurrentPeriodEnd]; !has {
-		pe := time.Now().UTC().AddDate(0, 1, 0)
-		if !sub.BillingAnchor.IsZero() {
-			pe = sub.BillingAnchor.UTC().AddDate(0, 1, 0)
-		}
-		patch[models.SubDataCurrentPeriodEnd] = pe.Format(time.RFC3339)
-	}
-	patch[models.SubDataRenewAttemptCount] = 0
-	if invoice != nil {
-		patch[models.SubDataLastRenewInvoiceID] = invoice.GetID()
+		return nil, false
 	}
 	// Pin instrument from profile checkout clues when not already on the sub.
+	var inst *SavedInstrument
 	if instrumentFromData(sub.Data) == nil && b.instruments != nil {
-		if inst, err := b.instruments.ResolveInstrument(ctx, sub); err == nil && inst != nil {
+		if resolved, err := b.instruments.ResolveInstrument(ctx, sub); err == nil {
+			inst = resolved
+		}
+	}
+	pinned := false
+	fresh, _, err := b.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		pinned = false
+		patch := map[string]any{}
+		if _, has := cur.Data[models.SubDataCurrentPeriodEnd]; !has {
+			// First period end = anchor + 1 calendar month (monthly plans).
+			pe := time.Now().UTC().AddDate(0, 1, 0)
+			if !cur.BillingAnchor.IsZero() {
+				pe = cur.BillingAnchor.UTC().AddDate(0, 1, 0)
+			}
+			patch[models.SubDataCurrentPeriodEnd] = pe.Format(time.RFC3339)
+			patch[models.SubDataRenewAttemptCount] = 0
+			if invoice != nil {
+				patch[models.SubDataLastRenewInvoiceID] = invoice.GetID()
+			}
+			pinned = true
+		}
+		if inst != nil && instrumentFromData(cur.Data) == nil {
 			patch[models.SubDataPaymentMethodID] = inst.PaymentMethodID
 			patch[models.SubDataProviderCustomerID] = inst.CustomerID
 			if inst.Provider != "" {
 				patch[models.SubDataPaymentProvider] = inst.Provider
 			}
 		}
-	}
-	if len(patch) == 0 {
-		return
-	}
-	if _, err := b.subBiz.PatchSubscriptionData(ctx, sub.GetID(), patch); err != nil {
+		return patch
+	})
+	if err != nil {
 		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
 			Warn("could not bootstrap period/instrument after payment")
+		return nil, false
+	}
+	return fresh, pinned
+}
+
+// keepMobileMoneyInstrument records the payer's phone on the subscription
+// when its invoice was paid by mobile money on a route that pushes a saved
+// number off-session (Fincra), so renewals can push the PIN request to that
+// phone (BILLING_RENEWAL_MOBILE_MONEY_PROMPTS). What is kept is the phone
+// contact id on the payer's profile, the route and the currency paid in;
+// the payment service reads the number from the profile when it charges.
+// A card payment keeps nothing (no card is tokenized), and a later mobile
+// money payment replaces the number. Best-effort: the payment is recorded.
+func (b *collectionBusiness) keepMobileMoneyInstrument(
+	ctx context.Context,
+	sub *models.Subscription,
+	invoice *models.Invoice,
+	state *CheckoutSessionState,
+) {
+	inst := mobileMoneyInstrumentFromSession(state, invoice)
+	if inst == nil || sub == nil || IsProviderManaged(sub) {
+		return
+	}
+	_, changed, err := b.subBiz.UpdateSubscriptionData(ctx, sub.GetID(), func(cur *models.Subscription) map[string]any {
+		if kept := mobileMoneyInstrumentFromData(cur.Data); kept != nil && *kept == *inst {
+			return nil
+		}
+		return mobileMoneyInstrumentData(inst)
+	})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
+			Warn("could not keep the mobile money renewal instrument")
+		return
+	}
+	if changed {
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("route", inst.Route).
+			WithField("currency", inst.Currency).Info("mobile money renewal instrument kept")
 	}
 }
 
-// postCashIfNeeded posts Debit Cash / Credit AR once per invoice.
-// Uses invoice.Data["ledgerPaymentTxnId"] as an idempotency marker.
-func (b *collectionBusiness) postCashIfNeeded(ctx context.Context, invoice *models.Invoice) {
-	if b.ledger == nil {
-		return
-	}
-	if invoice.Data != nil {
-		if _, ok := invoice.Data["ledgerPaymentTxnId"]; ok {
-			return // already posted
-		}
-	}
-	txnID, err := b.ledger.PostPaymentToLedger(
-		ctx, invoice, b.ledgerAccounts.CashAccountID, b.ledgerAccounts.ARAccountID,
-	)
+// planCurrency is SubscriptionCurrency for StartSubscription.
+func (b *collectionBusiness) planCurrency(ctx context.Context, catalogVersionID, requested string) (string, error) {
+	return SubscriptionCurrency(ctx, b.versionRepo, catalogVersionID, requested)
+}
+
+// SubscriptionCurrency returns the catalog version's currency when requested
+// names it (case-insensitively). Tier fees are plain decimals priced in that
+// currency, so any other currency would bill the same figure in the wrong
+// money; the catalog's spelling is what the subscription keeps. Every path
+// that creates a subscription checks its currency with it.
+func SubscriptionCurrency(
+	ctx context.Context,
+	versions repository.CatalogVersionRepository,
+	catalogVersionID, requested string,
+) (string, error) {
+	version, err := versions.GetByID(ctx, catalogVersionID)
 	if err != nil {
-		util.Log(ctx).WithError(err).WithField("invoice_id", invoice.GetID()).
-			Warn("could not post payment to ledger")
-		return
+		if data.ErrorIsNoRows(err) {
+			return "", apperrors.ErrCatalogVersionNotFound.Extend(catalogVersionID)
+		}
+		return "", fmt.Errorf("load catalog version %s: %w", catalogVersionID, err)
 	}
-	if txnID == "" {
-		return
+	if !strings.EqualFold(version.Currency, requested) {
+		return "", fmt.Errorf("%w: requested %s, catalog version %s is priced in %s",
+			ErrSubscriptionCurrencyMismatch, requested, catalogVersionID, version.Currency)
 	}
-	fresh, getErr := b.invoiceRepo.GetByID(ctx, invoice.GetID())
-	if getErr != nil {
-		return
-	}
-	if fresh.Data == nil {
-		fresh.Data = make(data.JSONMap)
-	}
-	fresh.Data["ledgerPaymentTxnId"] = txnID
-	if _, updateErr := b.invoiceRepo.Update(ctx, fresh); updateErr != nil {
-		util.Log(ctx).WithError(updateErr).Warn("could not persist ledger payment txn id")
-	}
+	return version.Currency, nil
 }
 
 func (b *collectionBusiness) validateStartSubscriptionInput(in StartSubscriptionInput) error {
@@ -569,6 +774,40 @@ func (b *collectionBusiness) validateStartSubscriptionInput(in StartSubscription
 	return nil
 }
 
+// reservedSubscriptionDataKeys are Subscription.Data keys caller metadata
+// may not set: a product could otherwise forge a paid-through date, a
+// cancel flag, dunning counters or provider-managed collection.
+var reservedSubscriptionDataKeys = map[string]struct{}{
+	models.SubDataExternalEntityID:       {},
+	models.SubDataExternalEntityType:     {},
+	models.SubDataIntegrationRouteID:     {},
+	models.SubDataSignupInvoiceID:        {},
+	models.SubDataPaymentMethodID:        {},
+	models.SubDataProviderCustomerID:     {},
+	models.SubDataPaymentProvider:        {},
+	models.SubDataRenewalMethodType:      {},
+	models.SubDataRenewalRoute:           {},
+	models.SubDataRenewalContactID:       {},
+	models.SubDataRenewalCurrency:        {},
+	models.SubDataCancelAtPeriodEnd:      {},
+	models.SubDataCurrentPeriodEnd:       {},
+	models.SubDataLastRenewAttemptAt:     {},
+	models.SubDataRenewAttemptCount:      {},
+	models.SubDataLastRenewInvoiceID:     {},
+	models.SubDataRenewPeriodKey:         {},
+	models.SubDataLastRenewError:         {},
+	models.SubDataLastRenewPromptID:      {},
+	models.SubDataNextRenewAt:            {},
+	models.SubDataTrustageRenewWorkflow:  {},
+	models.SubDataCollectionMode:         {},
+	models.SubDataExternalSubscriptionID: {},
+	models.SubDataExternalProductID:      {},
+	models.SubDataProviderStatus:         {},
+	models.SubDataProviderEventAt:        {},
+	models.SubDataLastProviderOrderID:    {},
+	models.SubDataCheckoutSessionRef:     {},
+}
+
 // buildSubscriptionData packs external-entity integration fields into Data.
 func buildSubscriptionData(in StartSubscriptionInput) data.JSONMap {
 	out := data.JSONMap{}
@@ -577,11 +816,9 @@ func buildSubscriptionData(in StartSubscriptionInput) data.JSONMap {
 		if k == "" || v == "" {
 			continue
 		}
-		// Reserved keys are set from first-class fields below.
-		if k == models.SubDataExternalEntityID ||
-			k == models.SubDataExternalEntityType ||
-			k == models.SubDataIntegrationRouteID ||
-			k == models.SubDataSignupInvoiceID {
+		// Reserved keys are set from first-class fields below or owned by
+		// billing (period, dunning, instrument, provider state).
+		if _, reserved := reservedSubscriptionDataKeys[k]; reserved {
 			continue
 		}
 		out[k] = v
@@ -637,7 +874,7 @@ func (b *collectionBusiness) createUpfrontInvoice(
 	components []*models.Component,
 	_ decimalx.Decimal,
 ) (*models.Invoice, error) {
-	now := time.Now()
+	now := time.Now().UTC()
 	// First period: billing anchor → +1 month (calendar).
 	periodEnd := now.AddDate(0, 1, 0)
 	idempotency := fmt.Sprintf("signup:%s:%s", sub.GetID(), now.Format("2006-01-02"))
@@ -720,20 +957,33 @@ func (b *collectionBusiness) persistCheckoutSession(
 		return nil
 	}
 	// Re-load to avoid overwriting concurrent changes with a stale pointer.
-	fresh, err := b.invoiceRepo.GetByID(ctx, invoice.GetID())
-	if err != nil {
-		return err
-	}
-	if fresh.Data == nil {
-		fresh.Data = make(data.JSONMap)
-	}
-	fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
-	if source != "" {
-		fresh.Data[InvoiceDataCollectionSource] = source
-	}
-	_, err = b.invoiceRepo.Update(ctx, fresh)
-	if err != nil {
-		return err
+	// The update is optimistic on the invoice's version: a concurrent write
+	// (a payment, another session) leaves 0 rows, so re-read and retry
+	// rather than drop the session.
+	var fresh *models.Invoice
+	for attempt := 0; ; attempt++ {
+		var err error
+		if fresh, err = b.invoiceRepo.GetByID(ctx, invoice.GetID()); err != nil {
+			return err
+		}
+		if fresh.Data == nil {
+			fresh.Data = make(data.JSONMap)
+		}
+		fresh.Data[InvoiceDataCheckoutSessionRef] = sessionRef
+		if source != "" {
+			fresh.Data[InvoiceDataCollectionSource] = source
+		}
+		rows, err := b.invoiceRepo.Update(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		if rows > 0 {
+			break
+		}
+		if attempt+1 >= invoiceUpdateAttempts {
+			return fmt.Errorf("%w: invoice %s changed while its checkout session was saved",
+				ErrInvoiceUpdateConflict, invoice.GetID())
+		}
 	}
 	// Per-invoice Trustage settle one-shot (abandoned browser recovery).
 	if b.settleSched != nil {
@@ -749,6 +999,7 @@ func (b *collectionBusiness) persistCheckoutSession(
 //   - PENDING: hard cancel + void open signup invoice
 //   - ACTIVE: soft cancel (cancel_at_period_end) — access until period end;
 //     RenewalSweeper hard-cancels after period end and emits cancelled
+//   - SUSPENDED: hard cancel + void the unpaid renewal invoice
 //
 //nolint:nonamedreturns // named err captured by deferred span-end closure
 func (b *collectionBusiness) CancelSubscription(
@@ -769,6 +1020,15 @@ func (b *collectionBusiness) CancelSubscription(
 
 	voidedInvoiceID := ""
 	if invID, voidErr := b.voidOpenSignupInvoice(ctx, sub); voidErr != nil {
+		if errors.Is(voidErr, ErrCheckoutPaymentInFlight) {
+			return nil, apperrors.ErrInvoicePaymentInFlight
+		}
+		var paid *checkoutPaidError
+		if errors.As(voidErr, &paid) {
+			// Paid on its page meanwhile: settle it, then cancel what
+			// the payment activated.
+			return b.settleThenCancel(ctx, sub, paid)
+		}
 		util.Log(ctx).WithError(voidErr).Warn("could not void open signup invoice on cancel")
 	} else {
 		voidedInvoiceID = invID
@@ -830,11 +1090,86 @@ func (b *collectionBusiness) CancelSubscription(
 			SubscriptionState: patched.State,
 			VoidedInvoiceID:   voidedInvoiceID,
 		}, nil
+	case models.SubscriptionStateSuspended:
+		return b.cancelSuspended(ctx, sub, voidedInvoiceID)
 	default:
 		return nil, apperrors.ErrSubscriptionNotActive.Extend(
 			fmt.Sprintf("cannot cancel subscription in state %s", sub.State),
 		)
 	}
+}
+
+// cancelSuspended ends a suspended subscription now (it gives no service)
+// and voids its unpaid renewal invoice so no pay link reactivates it. A
+// renewal invoice found paid is applied first: the subscription is then
+// active again and its cancel takes effect at the end of the paid period.
+func (b *collectionBusiness) cancelSuspended(
+	ctx context.Context, sub *models.Subscription, voidedInvoiceID string,
+) (*CancelSubscriptionResult, error) {
+	log := util.Log(ctx).WithField("subscription_id", sub.GetID())
+	if invID, _ := sub.Data[models.SubDataLastRenewInvoiceID].(string); invID != "" {
+		inv, err := b.invoiceRepo.GetByID(ctx, invID)
+		if err != nil {
+			return nil, fmt.Errorf("read renewal invoice %s: %w", invID, err)
+		}
+		if inv.State == models.InvoiceStateIssued {
+			// Close its pay page first: never void under a payment that
+			// may still succeed.
+			paidThere, closeErr := closeInvoiceCheckout(ctx, b.checkout, inv)
+			if closeErr != nil {
+				return nil, apperrors.ErrInvoicePaymentInFlight
+			}
+			if paidThere {
+				ref, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
+				return b.settleThenCancel(ctx, sub, &checkoutPaidError{sessionRef: ref})
+			}
+		}
+		if inv.State == models.InvoiceStatePaid {
+			if applied := b.applyPaidInvoice(ctx, sub, inv); applied != nil &&
+				applied.State == models.SubscriptionStateActive {
+				return b.CancelSubscription(ctx, sub.GetID())
+			}
+		}
+	}
+	cancelled, err := b.subBiz.CancelSubscription(ctx, sub.GetID())
+	if err != nil {
+		return nil, err
+	}
+	if b.scheduler != nil {
+		_ = b.scheduler.CancelReminder(ctx, cancelled.GetID())
+	}
+	if invID, voidErr := b.voidOpenRenewalInvoice(ctx, cancelled); voidErr != nil {
+		log.WithError(voidErr).
+			Error("could not void the renewal invoice of a cancelled suspended subscription; a payment of it must be refunded")
+	} else if invID != "" {
+		voidedInvoiceID = invID
+	}
+	return &CancelSubscriptionResult{
+		SubscriptionID:    cancelled.GetID(),
+		SubscriptionState: cancelled.State,
+		VoidedInvoiceID:   voidedInvoiceID,
+	}, nil
+}
+
+// voidOpenRenewalInvoice voids the unpaid renewal invoice of a suspended
+// subscription (SubDataLastRenewInvoiceID), returning its id when voided.
+func (b *collectionBusiness) voidOpenRenewalInvoice(ctx context.Context, sub *models.Subscription) (string, error) {
+	invID, _ := sub.Data[models.SubDataLastRenewInvoiceID].(string)
+	if invID == "" {
+		return "", nil
+	}
+	inv, err := b.invoiceRepo.GetByID(ctx, invID)
+	if err != nil {
+		return "", err
+	}
+	if inv.State != models.InvoiceStateIssued && inv.State != models.InvoiceStateDraft {
+		return "", nil
+	}
+	voided, err := b.invoiceEng.VoidInvoice(ctx, invID)
+	if err != nil {
+		return "", err
+	}
+	return voided.GetID(), nil
 }
 
 func (b *collectionBusiness) syncRenewalReminder(ctx context.Context, sub *models.Subscription) {
@@ -845,6 +1180,32 @@ func (b *collectionBusiness) syncRenewalReminder(ctx context.Context, sub *model
 		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
 			Warn("could not sync trustage renewal reminder")
 	}
+}
+
+// checkoutPaidError: the invoice's checkout session was paid, so it is
+// settled rather than voided.
+type checkoutPaidError struct{ sessionRef string }
+
+func (e *checkoutPaidError) Error() string { return "checkout session paid: " + e.sessionRef }
+
+// settleThenCancel settles the checkout payment that paid the invoice and
+// cancels the subscription as it stands after the payment.
+func (b *collectionBusiness) settleThenCancel(
+	ctx context.Context, sub *models.Subscription, paid *checkoutPaidError,
+) (*CancelSubscriptionResult, error) {
+	if _, err := b.ConfirmPayment(ctx, paid.sessionRef); err != nil {
+		return nil, fmt.Errorf("settle the paid checkout before cancelling: %w", err)
+	}
+	fresh, err := b.subBiz.GetSubscription(ctx, sub.GetID())
+	if err != nil {
+		return nil, err
+	}
+	if fresh.State == sub.State {
+		// The payment changed nothing (applied elsewhere already): avoid
+		// settling again.
+		return nil, apperrors.ErrInvoicePaymentInFlight
+	}
+	return b.CancelSubscription(ctx, sub.GetID())
 }
 
 func (b *collectionBusiness) voidOpenSignupInvoice(
@@ -864,6 +1225,14 @@ func (b *collectionBusiness) voidOpenSignupInvoice(
 	}
 	if inv.State != models.InvoiceStateIssued && inv.State != models.InvoiceStateDraft {
 		return "", nil
+	}
+	paidThere, closeErr := closeInvoiceCheckout(ctx, b.checkout, inv)
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if paidThere {
+		ref, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
+		return "", &checkoutPaidError{sessionRef: ref}
 	}
 	voided, err := b.invoiceEng.VoidInvoice(ctx, invID)
 	if err != nil {
@@ -957,6 +1326,7 @@ func (b *collectionBusiness) startProviderSubscription(
 			Source:           CollectionSourceSubscription,
 			PayerDisplayName: in.PayerDisplayName,
 			Methods:          in.Methods,
+			Alternatives:     in.Alternatives,
 		},
 	})
 	if err != nil {

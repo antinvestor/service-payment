@@ -185,27 +185,44 @@ func routePayment(
 	return route, nil
 }
 
-func loadRoute(
+// routePublishers is the part of queue.Manager a route's publisher needs.
+type routePublishers interface {
+	GetPublisher(reference string) (queue.Publisher, error)
+	AddPublisher(ctx context.Context, reference string, queueURL string) error
+}
+
+// routeLookup is the part of repository.RouteRepository a route's publisher
+// needs.
+type routeLookup interface {
+	GetByID(ctx context.Context, id string) (*models.Route, error)
+}
+
+// ensureRoutePublisher registers the route's publisher (named by the route
+// id, at the route's uri) unless this process already has it. Routes are
+// rows, not config, so a publisher is added the first time a payment uses
+// its route; asking the manager first keeps this independent of the
+// wording of Frame's "unknown publisher" error (Frame v3 says "publisher
+// <ref> not found", v2 said "reference does not exist").
+func ensureRoutePublisher(
 	ctx context.Context,
-	qMan queue.Manager,
-	routeRepo repository.RouteRepository,
+	publishers routePublishers,
+	routes routeLookup,
 	routeID string,
-) (*models.Route, error) {
+) error {
 	if routeID == "" {
-		return nil, errors.New("no route id provided")
+		return errors.New("no route id provided")
 	}
-
-	route, err := routeRepo.GetByID(ctx, routeID)
+	if pub, err := publishers.GetPublisher(routeID); err == nil && pub != nil {
+		return nil
+	}
+	route, err := routes.GetByID(ctx, routeID)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("load route %s: %w", routeID, err)
 	}
-
-	err = qMan.AddPublisher(ctx, route.ID, route.URI)
-	if err != nil {
-		return route, err
+	if err = publishers.AddPublisher(ctx, route.ID, route.URI); err != nil {
+		return fmt.Errorf("add publisher for route %s: %w", routeID, err)
 	}
-
-	return route, nil
+	return nil
 }
 
 func selectRoute(_ context.Context, routes []*models.Route) (*models.Route, error) {

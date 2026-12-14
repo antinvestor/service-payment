@@ -49,21 +49,21 @@ func TestPay_PartitionAllowlistEnforced(t *testing.T) {
 	_, err := b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "mpesa", PhoneNumber: "254700000001"})
 	require.ErrorIs(t, err, business.ErrUnknownMethod)
 	assert.Nil(t, payCli.lastPrompt, "no prompt may be sent for a partition-excluded method")
-	assert.Equal(t, []string{"mtn_momo"}, b.PartitionAllowlist("part-a"))
-	assert.Nil(t, b.PartitionAllowlist("other"))
+	assert.Equal(t, []string{"mtn_momo"}, b.PartitionAllowlist(context.Background(), "part-a"))
+	assert.Nil(t, b.PartitionAllowlist(context.Background(), "other"))
 }
 
 // The prompt carries provider-portable extras: product reference, cancel
 // URL, stable payer id and the instrument class.
 func TestPay_PromptCarriesPortableExtras(t *testing.T) {
-	reg, err := business.BuildMethodRegistry("fincra,stripe", "")
+	reg, err := business.BuildMethodRegistry("fincra,dodo", "")
 	require.NoError(t, err)
 	sessionRepo := newFakeSessionRepo()
 	payCli := &fakePaymentClient{}
 	b := newBusiness(defaultConfig(), reg, sessionRepo, newFakeLinkRepo(), payCli, &fakeProfileClient{})
 
 	sess := &models.CheckoutSession{
-		Ref:            "sess-stripe",
+		Ref:            "sess-dodo",
 		Status:         models.SessionStatusPending,
 		ExpiresAt:      fixedNow().Add(20 * time.Minute),
 		Currency:       "USD",
@@ -76,18 +76,18 @@ func TestPay_PromptCarriesPortableExtras(t *testing.T) {
 	}
 	sessionRepo.sessions[sess.Ref] = sess
 
-	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "stripe", ContactID: "", Email: "payer@example.com"})
+	_, err = b.Pay(context.Background(), sess.Ref, business.PayInput{MethodKey: "dodo", ContactID: "", Email: "payer@example.com"})
 	require.NoError(t, err)
 	require.NotNil(t, payCli.lastPrompt)
 	fields := payCli.lastPrompt.GetExtra().GetFields()
-	assert.Equal(t, "stripe", payCli.lastPrompt.GetRoute())
+	assert.Equal(t, "dodo", payCli.lastPrompt.GetRoute())
 	assert.Equal(t, "prod_123", fields[collection.ExtraProductID].GetStringValue())
 	assert.Equal(t, "sub-9", fields[collection.ExtraSubscriptionID].GetStringValue())
 	assert.Equal(t, "billing", fields[collection.ExtraCollectionSource].GetStringValue())
 	assert.Equal(t, "prof-1", fields[collection.ExtraCustomerExternalID].GetStringValue())
 	assert.Equal(t, collection.PaymentMethodTypeCard, fields[collection.ExtraPaymentMethodType].GetStringValue())
-	assert.Equal(t, "http://localhost:8080/c/sess-stripe", fields[collection.ExtraSuccessURL].GetStringValue())
-	assert.Equal(t, "http://localhost:8080/c/sess-stripe?cancelled=1", fields[collection.ExtraCancelURL].GetStringValue())
+	assert.Equal(t, "http://localhost:8080/c/sess-dodo", fields[collection.ExtraSuccessURL].GetStringValue())
+	assert.Equal(t, "http://localhost:8080/c/sess-dodo?cancelled=1", fields[collection.ExtraCancelURL].GetStringValue())
 	assert.Equal(t, "payer@example.com", fields[collection.ExtraCustomerEmail].GetStringValue())
 }
 

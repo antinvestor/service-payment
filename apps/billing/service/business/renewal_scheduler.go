@@ -57,9 +57,6 @@ type TrustageSchedulerConfig struct {
 	// BillingBaseURL is the in-cluster base for billing (no trailing slash),
 	// e.g. http://service-payment-billing.finance.svc:80
 	BillingBaseURL string
-	// AdminTokenEnv is the Trustage secret placeholder for X-Admin-Token
-	// (literal "${BILLING_INTERNAL_ADMIN_TOKEN}" so Trustage expands at fire time).
-	AdminTokenPlaceholder string
 	// Renewal config for planning next fire.
 	Renewal RenewalConfig
 	// Optional: patch nextRenewAt onto subscription after ensure.
@@ -75,9 +72,6 @@ type trustageRenewalScheduler struct {
 func NewTrustageRenewalScheduler(client WorkflowClient, cfg TrustageSchedulerConfig) RenewalScheduler {
 	if client == nil || strings.TrimSpace(cfg.BillingBaseURL) == "" {
 		return NoopRenewalScheduler{}
-	}
-	if cfg.AdminTokenPlaceholder == "" {
-		cfg.AdminTokenPlaceholder = "${BILLING_INTERNAL_ADMIN_TOKEN}"
 	}
 	cfg.BillingBaseURL = strings.TrimRight(cfg.BillingBaseURL, "/")
 	return &trustageRenewalScheduler{client: client, cfg: cfg}
@@ -184,6 +178,17 @@ func (s *trustageRenewalScheduler) ensure(ctx context.Context, subscriptionID st
 	return activateWorkflow(ctx, s.client, name, createResp.GetWorkflow().GetId())
 }
 
+// trustageStepAuthModeService makes Trustage attach its own short-lived
+// OAuth2 service token (service account service_trustage) to the step's
+// request. Trustage only does so for hosts in TRUSTAGE_SERVICE_AUTH_HOSTS;
+// billing verifies the token on /_internal/billing/* (see
+// handlers.InternalAuth). No secret is stored in the workflow.
+const trustageStepAuthModeService = "service"
+
+func trustageServiceAuth() map[string]any {
+	return map[string]any{"mode": trustageStepAuthModeService}
+}
+
 func buildRenewalDSL(
 	cfg TrustageSchedulerConfig,
 	subscriptionID, name, cronExpr, kind string,
@@ -212,9 +217,9 @@ func buildRenewalDSL(
 					"input": map[string]any{
 						"url":    url,
 						"method": "POST",
+						"auth":   trustageServiceAuth(),
 						"headers": map[string]any{
-							"Content-Type":  "application/json",
-							"X-Admin-Token": cfg.AdminTokenPlaceholder,
+							"Content-Type": "application/json",
 						},
 						"body": map[string]any{"kind": kind},
 					},
@@ -244,14 +249,43 @@ func findWorkflow(ctx context.Context, client WorkflowClient, name string) (id s
 		}
 		switch it.GetStatus() {
 		case workflowv1.WorkflowStatus_WORKFLOW_STATUS_ACTIVE:
-			return it.GetId(), true, cronFromDSL(it.GetDsl()), nil
+			return it.GetId(), true, currentCronFromDSL(it.GetDsl()), nil
 		case workflowv1.WorkflowStatus_WORKFLOW_STATUS_ARCHIVED:
 			continue
 		default:
-			id, cron = it.GetId(), cronFromDSL(it.GetDsl())
+			id, cron = it.GetId(), currentCronFromDSL(it.GetDsl())
 		}
 	}
 	return id, false, cron, nil
+}
+
+// currentCronFromDSL returns the workflow's one-shot cron, or "" when its
+// steps do not all declare Trustage service auth. Workflows created before
+// service auth (they sent an unexpanded X-Admin-Token placeholder and could
+// never authenticate) then never match the desired cron, so ensure archives
+// and recreates them.
+func currentCronFromDSL(dsl *structpb.Struct) string {
+	if !stepsUseServiceAuth(dsl) {
+		return ""
+	}
+	return cronFromDSL(dsl)
+}
+
+// stepsUseServiceAuth reports whether every step's call input declares
+// auth mode "service".
+func stepsUseServiceAuth(dsl *structpb.Struct) bool {
+	steps := dsl.GetFields()["steps"].GetListValue().GetValues()
+	if len(steps) == 0 {
+		return false
+	}
+	for _, step := range steps {
+		input := step.GetStructValue().GetFields()["call"].GetStructValue().GetFields()["input"].GetStructValue()
+		mode := input.GetFields()["auth"].GetStructValue().GetFields()["mode"].GetStringValue()
+		if mode != trustageStepAuthModeService {
+			return false
+		}
+	}
+	return true
 }
 
 func cronFromDSL(dsl *structpb.Struct) string {

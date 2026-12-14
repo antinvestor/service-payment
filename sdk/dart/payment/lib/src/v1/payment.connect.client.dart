@@ -181,4 +181,23 @@ extension type PaymentServiceClient (connect.Transport _transport) {
       onTrailer: onTrailer,
     );
   }
+
+  /// Refund returns part or all of a settled prompt's payment to the payer
+  /// through the provider that collected it.
+  Future<v1payment.RefundResponse> refund(
+    v1payment.RefundRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.PaymentService.refund,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
 }

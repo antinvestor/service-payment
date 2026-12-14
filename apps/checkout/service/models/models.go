@@ -15,6 +15,10 @@
 package models
 
 import (
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/pitabwire/frame/v3/data"
@@ -53,12 +57,22 @@ type CheckoutSession struct {
 	PayerProfileID string       `gorm:"type:varchar(50);index"                            json:"payer_profile_id"`
 	Prefill        data.JSONMap `gorm:"type:jsonb"                                        json:"prefill"`
 	Methods        data.JSONMap `gorm:"type:jsonb"                                        json:"methods"` // {"keys": [...]} restriction
-	PromptID       string       `gorm:"type:varchar(50);index"                            json:"prompt_id"`
-	PaymentID      string       `gorm:"type:varchar(50)"                                  json:"payment_id"`
-	Attempts       int          `gorm:"not null;default:0"                                json:"attempts"`
-	LastAttemptAt  *time.Time   `                                                         json:"last_attempt_at"`
-	Status         string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
-	ExpiresAt      time.Time    `gorm:"index"                                             json:"expires_at"`
+	// Alternatives are the product's other ways to take this payment
+	// ({"items": [{method_type, label, url}]}), linked from the page.
+	Alternatives data.JSONMap `gorm:"type:jsonb" json:"alternatives"`
+	// AmountMin / AmountMax bound what the payer may enter on a variable
+	// session (decimal strings in Currency; "" = unbounded). Checked on Pay.
+	AmountMin string `gorm:"type:varchar(40)" json:"amount_min"`
+	AmountMax string `gorm:"type:varchar(40)" json:"amount_max"`
+	// Progress is the payment plan shown above the amount (layaway); see
+	// business.InstalmentProgress for its shape. Nil for ordinary sessions.
+	Progress      data.JSONMap `gorm:"type:jsonb" json:"progress"`
+	PromptID      string       `gorm:"type:varchar(50);index"                            json:"prompt_id"`
+	PaymentID     string       `gorm:"type:varchar(50)"                                  json:"payment_id"`
+	Attempts      int          `gorm:"not null;default:0"                                json:"attempts"`
+	LastAttemptAt *time.Time   `                                                         json:"last_attempt_at"`
+	Status        string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
+	ExpiresAt     time.Time    `gorm:"index"                                             json:"expires_at"`
 }
 
 func (*CheckoutSession) TableName() string { return "checkout_sessions" }
@@ -97,4 +111,55 @@ func (l *CheckoutLink) IsUsable(now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// PartitionMethodSetting is the set of payment methods a partition has
+// enabled (UpdatePartitionMethods). One live row per partition: the partition
+// is the embedded PartitionID, unique among rows not deleted. The order
+// methods are offered in is the platform fallback chain, never this list's.
+type PartitionMethodSetting struct {
+	data.BaseModel
+
+	// EnabledMethods are catalog keys, stored in catalog order. Its tag also
+	// declares the unique index on partition_id.
+	EnabledMethods StringList `gorm:"type:jsonb;not null;uniqueIndex:uq_checkout_partition_methods_partition,expression:partition_id,where:deleted_at IS NULL" json:"enabled_methods"`
+}
+
+func (*PartitionMethodSetting) TableName() string { return "checkout_partition_methods" }
+
+// StringList is a list of strings stored as a JSON array.
+type StringList []string
+
+// Value implements driver.Valuer.
+func (l StringList) Value() (driver.Value, error) {
+	if l == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]string(l))
+	if err != nil {
+		return nil, fmt.Errorf("marshal string list: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan implements sql.Scanner.
+func (l *StringList) Scan(value any) error {
+	var raw []byte
+	switch v := value.(type) {
+	case nil:
+		*l = nil
+		return nil
+	case []byte:
+		raw = v
+	case string:
+		raw = []byte(v)
+	default:
+		return errors.New("string list: unsupported column type")
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fmt.Errorf("unmarshal string list: %w", err)
+	}
+	*l = out
+	return nil
 }

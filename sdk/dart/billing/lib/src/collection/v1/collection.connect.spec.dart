@@ -38,7 +38,7 @@ abstract final class CollectionService {
   );
 
   /// SyncProviderSubscription mirrors provider-managed subscription state
-  /// (webhooks from Stripe, Dodo) into billing. Grant provider_subscription_sync
+  /// (webhooks from Dodo) into billing. Grant provider_subscription_sync
   /// to integration service accounts only.
   static const syncProviderSubscription = connect.Spec(
     '/$name/SyncProviderSubscription',

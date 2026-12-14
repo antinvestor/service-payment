@@ -44,12 +44,21 @@ const (
 	// CheckoutServiceGetCheckoutSessionProcedure is the procedure name of the CheckoutService's
 	// GetCheckoutSession RPC.
 	CheckoutServiceGetCheckoutSessionProcedure = "/checkout.v1.CheckoutService/GetCheckoutSession"
+	// CheckoutServiceCancelCheckoutSessionProcedure is the procedure name of the CheckoutService's
+	// CancelCheckoutSession RPC.
+	CheckoutServiceCancelCheckoutSessionProcedure = "/checkout.v1.CheckoutService/CancelCheckoutSession"
 	// CheckoutServiceListPaymentMethodsProcedure is the procedure name of the CheckoutService's
 	// ListPaymentMethods RPC.
 	CheckoutServiceListPaymentMethodsProcedure = "/checkout.v1.CheckoutService/ListPaymentMethods"
 	// CheckoutServiceCreateCheckoutLinkProcedure is the procedure name of the CheckoutService's
 	// CreateCheckoutLink RPC.
 	CheckoutServiceCreateCheckoutLinkProcedure = "/checkout.v1.CheckoutService/CreateCheckoutLink"
+	// CheckoutServiceGetPartitionMethodsProcedure is the procedure name of the CheckoutService's
+	// GetPartitionMethods RPC.
+	CheckoutServiceGetPartitionMethodsProcedure = "/checkout.v1.CheckoutService/GetPartitionMethods"
+	// CheckoutServiceUpdatePartitionMethodsProcedure is the procedure name of the CheckoutService's
+	// UpdatePartitionMethods RPC.
+	CheckoutServiceUpdatePartitionMethodsProcedure = "/checkout.v1.CheckoutService/UpdatePartitionMethods"
 )
 
 var (
@@ -68,6 +77,14 @@ var (
 			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
+	checkoutServiceCancelCheckoutSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService").Methods().ByName("CancelCheckoutSession"),
+			Procedure:        CheckoutServiceCancelCheckoutSessionProcedure,
+			IdempotencyLevel: connect.IdempotencyIdempotent,
+		}
+	})
 	checkoutServiceListPaymentMethodsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType:       connect.StreamTypeUnary,
@@ -83,6 +100,21 @@ var (
 			Procedure:  CheckoutServiceCreateCheckoutLinkProcedure,
 		}
 	})
+	checkoutServiceGetPartitionMethodsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService").Methods().ByName("GetPartitionMethods"),
+			Procedure:        CheckoutServiceGetPartitionMethodsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	checkoutServiceUpdatePartitionMethodsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_checkout_v1_checkout_proto.Services().ByName("CheckoutService").Methods().ByName("UpdatePartitionMethods"),
+			Procedure:  CheckoutServiceUpdatePartitionMethodsProcedure,
+		}
+	})
 )
 
 // CheckoutServiceClient is a client for the checkout.v1.CheckoutService service.
@@ -93,12 +125,25 @@ type CheckoutServiceClient interface {
 	// GetCheckoutSession returns the current state of a checkout session;
 	// merchants poll this as one source of payment truth.
 	GetCheckoutSession(context.Context, *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error)
+	// CancelCheckoutSession closes an unpaid session so it takes no payment
+	// (the merchant voided what it was for). A session whose payment may
+	// still succeed is never closed under it: its prompt is settled first,
+	// and a prompt still awaiting the payer is answered FailedPrecondition
+	// (retry later). Completed and expired sessions are returned as they
+	// are. The response carries the session's final state.
+	CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error)
 	// ListPaymentMethods returns the rails available for the caller's
 	// partition and the given currency / amount / locality.
 	ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error)
 	// CreateCheckoutLink creates a reusable, shareable link that spawns a
 	// fresh checkout session per visitor.
 	CreateCheckoutLink(context.Context, *v1.CreateCheckoutLinkRequest) (*v1.CreateCheckoutLinkResponse, error)
+	// GetPartitionMethods returns the payment-method catalog and the methods a
+	// partition has enabled.
+	GetPartitionMethods(context.Context, *v1.GetPartitionMethodsRequest) (*v1.GetPartitionMethodsResponse, error)
+	// UpdatePartitionMethods saves the methods a partition offers. The set
+	// must include a card method; saving the set already saved is a no-op.
+	UpdatePartitionMethods(context.Context, *v1.UpdatePartitionMethodsRequest) (*v1.UpdatePartitionMethodsResponse, error)
 }
 
 // NewCheckoutServiceClient constructs a client for the checkout.v1.CheckoutService service.
@@ -115,12 +160,25 @@ type CheckoutServiceHandler interface {
 	// GetCheckoutSession returns the current state of a checkout session;
 	// merchants poll this as one source of payment truth.
 	GetCheckoutSession(context.Context, *v1.GetCheckoutSessionRequest) (*v1.GetCheckoutSessionResponse, error)
+	// CancelCheckoutSession closes an unpaid session so it takes no payment
+	// (the merchant voided what it was for). A session whose payment may
+	// still succeed is never closed under it: its prompt is settled first,
+	// and a prompt still awaiting the payer is answered FailedPrecondition
+	// (retry later). Completed and expired sessions are returned as they
+	// are. The response carries the session's final state.
+	CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error)
 	// ListPaymentMethods returns the rails available for the caller's
 	// partition and the given currency / amount / locality.
 	ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error)
 	// CreateCheckoutLink creates a reusable, shareable link that spawns a
 	// fresh checkout session per visitor.
 	CreateCheckoutLink(context.Context, *v1.CreateCheckoutLinkRequest) (*v1.CreateCheckoutLinkResponse, error)
+	// GetPartitionMethods returns the payment-method catalog and the methods a
+	// partition has enabled.
+	GetPartitionMethods(context.Context, *v1.GetPartitionMethodsRequest) (*v1.GetPartitionMethodsResponse, error)
+	// UpdatePartitionMethods saves the methods a partition offers. The set
+	// must include a card method; saving the set already saved is a no-op.
+	UpdatePartitionMethods(context.Context, *v1.UpdatePartitionMethodsRequest) (*v1.UpdatePartitionMethodsResponse, error)
 }
 
 // RegisterCheckoutServiceHandler registers svc as the checkout.v1.CheckoutService implementation on
@@ -130,8 +188,11 @@ func RegisterCheckoutServiceHandler(server *connect.Server, svc CheckoutServiceH
 	server.Register(
 		connect.Method{Spec: checkoutServiceCreateCheckoutSessionSpec(), Handler: adapter.createCheckoutSession},
 		connect.Method{Spec: checkoutServiceGetCheckoutSessionSpec(), Handler: adapter.getCheckoutSession},
+		connect.Method{Spec: checkoutServiceCancelCheckoutSessionSpec(), Handler: adapter.cancelCheckoutSession},
 		connect.Method{Spec: checkoutServiceListPaymentMethodsSpec(), Handler: adapter.listPaymentMethods},
 		connect.Method{Spec: checkoutServiceCreateCheckoutLinkSpec(), Handler: adapter.createCheckoutLink},
+		connect.Method{Spec: checkoutServiceGetPartitionMethodsSpec(), Handler: adapter.getPartitionMethods},
+		connect.Method{Spec: checkoutServiceUpdatePartitionMethodsSpec(), Handler: adapter.updatePartitionMethods},
 	)
 }
 
@@ -146,12 +207,24 @@ func (UnimplementedCheckoutServiceHandler) GetCheckoutSession(context.Context, *
 	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.GetCheckoutSession is not implemented")
 }
 
+func (UnimplementedCheckoutServiceHandler) CancelCheckoutSession(context.Context, *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.CancelCheckoutSession is not implemented")
+}
+
 func (UnimplementedCheckoutServiceHandler) ListPaymentMethods(context.Context, *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.ListPaymentMethods is not implemented")
 }
 
 func (UnimplementedCheckoutServiceHandler) CreateCheckoutLink(context.Context, *v1.CreateCheckoutLinkRequest) (*v1.CreateCheckoutLinkResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.CreateCheckoutLink is not implemented")
+}
+
+func (UnimplementedCheckoutServiceHandler) GetPartitionMethods(context.Context, *v1.GetPartitionMethodsRequest) (*v1.GetPartitionMethodsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.GetPartitionMethods is not implemented")
+}
+
+func (UnimplementedCheckoutServiceHandler) UpdatePartitionMethods(context.Context, *v1.UpdatePartitionMethodsRequest) (*v1.UpdatePartitionMethodsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "checkout.v1.CheckoutService.UpdatePartitionMethods is not implemented")
 }
 
 type checkoutServiceClient struct {
@@ -174,6 +247,14 @@ func (c *checkoutServiceClient) GetCheckoutSession(ctx context.Context, req *v1.
 	return &res, nil
 }
 
+func (c *checkoutServiceClient) CancelCheckoutSession(ctx context.Context, req *v1.CancelCheckoutSessionRequest) (*v1.CancelCheckoutSessionResponse, error) {
+	var res v1.CancelCheckoutSessionResponse
+	if err := c.client.CallUnary(ctx, checkoutServiceCancelCheckoutSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *checkoutServiceClient) ListPaymentMethods(ctx context.Context, req *v1.ListPaymentMethodsRequest) (*v1.ListPaymentMethodsResponse, error) {
 	var res v1.ListPaymentMethodsResponse
 	if err := c.client.CallUnary(ctx, checkoutServiceListPaymentMethodsSpec(), req, &res); err != nil {
@@ -185,6 +266,22 @@ func (c *checkoutServiceClient) ListPaymentMethods(ctx context.Context, req *v1.
 func (c *checkoutServiceClient) CreateCheckoutLink(ctx context.Context, req *v1.CreateCheckoutLinkRequest) (*v1.CreateCheckoutLinkResponse, error) {
 	var res v1.CreateCheckoutLinkResponse
 	if err := c.client.CallUnary(ctx, checkoutServiceCreateCheckoutLinkSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *checkoutServiceClient) GetPartitionMethods(ctx context.Context, req *v1.GetPartitionMethodsRequest) (*v1.GetPartitionMethodsResponse, error) {
+	var res v1.GetPartitionMethodsResponse
+	if err := c.client.CallUnary(ctx, checkoutServiceGetPartitionMethodsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *checkoutServiceClient) UpdatePartitionMethods(ctx context.Context, req *v1.UpdatePartitionMethodsRequest) (*v1.UpdatePartitionMethodsResponse, error) {
+	var res v1.UpdatePartitionMethodsResponse
+	if err := c.client.CallUnary(ctx, checkoutServiceUpdatePartitionMethodsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -216,6 +313,18 @@ func (h checkoutServiceHandler) getCheckoutSession(ctx context.Context, _ connec
 	return stream.Send(res)
 }
 
+func (h checkoutServiceHandler) cancelCheckoutSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelCheckoutSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelCheckoutSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
 func (h checkoutServiceHandler) listPaymentMethods(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.ListPaymentMethodsRequest
 	if err := stream.Receive(&req); err != nil {
@@ -234,6 +343,30 @@ func (h checkoutServiceHandler) createCheckoutLink(ctx context.Context, _ connec
 		return err
 	}
 	res, err := h.svc.CreateCheckoutLink(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h checkoutServiceHandler) getPartitionMethods(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetPartitionMethodsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetPartitionMethods(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h checkoutServiceHandler) updatePartitionMethods(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdatePartitionMethodsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdatePartitionMethods(ctx, &req)
 	if err != nil {
 		return err
 	}

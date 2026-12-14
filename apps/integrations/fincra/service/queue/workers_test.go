@@ -215,6 +215,18 @@ func TestPrompt_RedeliveryAfterPaymentReportsSuccess(t *testing.T) {
 	assert.NotContains(t, ex, "checkout_url")
 }
 
+func TestPrompt_CheckoutWithoutLinkFails(t *testing.T) {
+	h := newHarness(t, "checkout")
+	h.srv.CheckoutWithoutLink = true
+	h.prompt(t, checkoutPrompt(t, 500, 0), map[string]string{})
+
+	st, ex := h.events.last(t)
+	assert.Equal(t, commonv1.STATUS_FAILED, st.GetStatus(), "a checkout nobody can open is not left in process")
+	assert.Equal(t, "PROVIDER_ERROR", ex["failure_code"])
+	assert.Equal(t, "The payment provider returned no checkout link", ex["failure_message"])
+	assert.NotContains(t, ex, "checkout_url")
+}
+
 func TestPrompt_FractionalAmountIsRefused(t *testing.T) {
 	h := newHarness(t, "checkout")
 	h.prompt(t, checkoutPrompt(t, 100, 400_000_000), map[string]string{})
@@ -280,7 +292,7 @@ func TestPrompt_DirectMobileMoney(t *testing.T) {
 	assert.Equal(t, "+254700000000", req.Phone)
 	assert.Equal(t, "MPESA", req.Operator, "operator detected from the Safaricom prefix")
 	assert.Equal(t, "prompt-2", req.Reference)
-	assert.Equal(t, "https://hooks.example.com/webhook/fincra?partition_id=partition-1&tenant_id=tenant-1", req.WebhookURL)
+	assert.Equal(t, "https://hooks.example.com/webhook/fincra?account=default&partition_id=partition-1&tenant_id=tenant-1", req.WebhookURL)
 	assert.Equal(t, map[string]string{"prompt_id": "prompt-2", "tenant_id": "tenant-1", "partition_id": "partition-1"},
 		req.Metadata, "tenancy travels with the charge so the webhook can be attributed")
 
@@ -290,6 +302,22 @@ func TestPrompt_DirectMobileMoney(t *testing.T) {
 	assert.Equal(t, "You will receive a prompt on mobile number +254700000000.\nEnter your PIN to authorize your payment.",
 		ex["payment_instruction"])
 	assert.NotContains(t, ex, "next_action")
+}
+
+func TestPrompt_DirectMobileMoneyWithoutPhoneUsesHostedPage(t *testing.T) {
+	// A payer known only by email picked mobile money: in direct mode there
+	// is no phone to prompt, so Fincra's hosted page asks for it.
+	h := newHarness(t, "direct")
+	prompt := momoPrompt(t, "", "KES")
+	prompt.Extra = extras(t, map[string]any{"customer_email": "kweku@example.com", "payment_method_type": "mobile_money"})
+	h.prompt(t, prompt, map[string]string{})
+
+	assert.Nil(t, h.srv.LastCharge, "no direct charge without a phone")
+	require.NotNil(t, h.srv.LastCheckout)
+	assert.Equal(t, []string{"mobile_money"}, h.srv.LastCheckout.PaymentMethods)
+	st, ex := h.events.last(t)
+	assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
+	assert.Equal(t, "redirect_url", ex["next_action"])
 }
 
 func TestPrompt_DirectMobileMoneyOperatorFromConfig(t *testing.T) {
@@ -389,6 +417,88 @@ func TestPrompt_DirectChargeRedeliveryReusesTheCharge(t *testing.T) {
 	assert.Equal(t, 1, countCalls(h.srv.Calls, "POST /checkout/charges"))
 	st, _ := h.events.last(t)
 	assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
+}
+
+// renewalPrompt is billing's renewal of a subscription first paid by
+// mobile money: recurring, mobile money, the payer's saved number.
+func renewalPrompt(t *testing.T, phone, currency string) *paymentv1.InitiatePromptRequest {
+	t.Helper()
+	msg := momoPrompt(t, phone, currency)
+	msg.Id = "renewal-prompt-1"
+	msg.Route = "fincra"
+	msg.Extra = extras(t, map[string]any{
+		"recurring": "true", "payment_method_type": "mobile_money",
+		"invoice_id": "inv-7", "subscription_id": "sub-7",
+	})
+	return msg
+}
+
+// TestPrompt_RecurringMobileMoneyIsADirectChargeInEveryMode: a renewal on a
+// saved number has no payer at a page, so even in checkout mode it is a
+// direct charge that pushes the PIN request to the phone; never a hosted
+// checkout link nobody would open.
+func TestPrompt_RecurringMobileMoneyIsADirectChargeInEveryMode(t *testing.T) {
+	for _, mode := range []string{"checkout", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, mode)
+			h.cfg.FallbackCustomerEmail = "billing@stawi.example"
+			h.prompt(t, renewalPrompt(t, "+254712345678", "KES"), map[string]string{})
+
+			assert.Nil(t, h.srv.LastCheckout, "no hosted checkout for an off-session charge")
+			req := h.srv.LastCharge
+			require.NotNil(t, req)
+			assert.Equal(t, "mobile_money", req.Type)
+			assert.Equal(t, "+254712345678", req.Phone)
+			assert.Equal(t, "MPESA", req.Operator)
+			assert.Equal(t, "KES", req.Currency)
+			assert.Equal(t, int64(600), req.Amount)
+			assert.Equal(t, "renewal-prompt-1", req.Reference, "the prompt id keys the charge")
+			assert.Equal(t, "billing@stawi.example", req.Customer.Email)
+
+			st, ex := h.events.last(t)
+			assert.Equal(t, commonv1.STATUS_IN_PROCESS, st.GetStatus())
+			assert.Equal(t, "direct", ex["mode"])
+		})
+	}
+}
+
+// TestPrompt_RecurringMobileMoneyRedeliveredChargesOnce: the payment
+// service sends an unanswered renewal prompt again; Fincra holds the
+// charge under the prompt id, so the phone is pushed once.
+func TestPrompt_RecurringMobileMoneyRedeliveredChargesOnce(t *testing.T) {
+	h := newHarness(t, "checkout")
+	h.cfg.FallbackCustomerEmail = "billing@stawi.example"
+	h.prompt(t, renewalPrompt(t, "+254712345678", "KES"), map[string]string{})
+	h.prompt(t, renewalPrompt(t, "+254712345678", "KES"), map[string]string{})
+	assert.Equal(t, 1, countCalls(h.srv.Calls, "POST /checkout/charges"))
+	assert.Equal(t, 0, countCalls(h.srv.Calls, "POST /checkout/payments"))
+}
+
+// TestPrompt_RecurringMobileMoneyWithoutNumberFails: with no number there
+// is nobody to push and no page to send the payer to.
+func TestPrompt_RecurringMobileMoneyWithoutNumberFails(t *testing.T) {
+	h := newHarness(t, "checkout")
+	h.cfg.FallbackCustomerEmail = "billing@stawi.example"
+	h.prompt(t, renewalPrompt(t, "", "KES"), map[string]string{})
+
+	assert.Nil(t, h.srv.LastCharge)
+	assert.Nil(t, h.srv.LastCheckout)
+	st, ex := h.events.last(t)
+	assert.Equal(t, commonv1.STATUS_FAILED, st.GetStatus())
+	assert.Equal(t, "MISSING_PHONE_NUMBER", ex["failure_code"])
+}
+
+// TestPrompt_PayerMobileMoneyInCheckoutModeStaysHosted: a payer on the
+// checkout page (not recurring) keeps the hosted page in checkout mode.
+func TestPrompt_PayerMobileMoneyInCheckoutModeStaysHosted(t *testing.T) {
+	h := newHarness(t, "checkout")
+	msg := momoPrompt(t, "+254712345678", "KES")
+	msg.Extra.Fields["payment_method_type"] = structpb.NewStringValue("mobile_money")
+	h.prompt(t, msg, map[string]string{})
+
+	assert.Nil(t, h.srv.LastCharge)
+	require.NotNil(t, h.srv.LastCheckout)
+	assert.Equal(t, []string{"mobile_money"}, h.srv.LastCheckout.PaymentMethods)
 }
 
 func TestPrompt_UnderpaidChargeFails(t *testing.T) {

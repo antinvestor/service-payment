@@ -181,6 +181,70 @@ abstract final class BillingService {
     idempotency: connect.Idempotency.noSideEffects,
   );
 
+  /// CreateInvoice creates an invoice for a product's sale (an order, a
+  /// one-time purchase, a B2B sale). Idempotent on source_type + source_ref.
+  static const createInvoice = connect.Spec(
+    '/$name/CreateInvoice',
+    connect.StreamType.unary,
+    v1billing.CreateInvoiceRequest.new,
+    v1billing.CreateInvoiceResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// IssueCreditNote credits part or all of an issued invoice.
+  static const issueCreditNote = connect.Spec(
+    '/$name/IssueCreditNote',
+    connect.StreamType.unary,
+    v1billing.IssueCreditNoteRequest.new,
+    v1billing.IssueCreditNoteResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// RefundInvoicePayment returns money paid on an invoice to the payer.
+  static const refundInvoicePayment = connect.Spec(
+    '/$name/RefundInvoicePayment',
+    connect.StreamType.unary,
+    v1billing.RefundInvoicePaymentRequest.new,
+    v1billing.RefundInvoicePaymentResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// GetReceipt retrieves a receipt by ID.
+  static const getReceipt = connect.Spec(
+    '/$name/GetReceipt',
+    connect.StreamType.unary,
+    v1billing.GetReceiptRequest.new,
+    v1billing.GetReceiptResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// SearchReceipts searches for receipts.
+  static const searchReceipts = connect.Spec(
+    '/$name/SearchReceipts',
+    connect.StreamType.server,
+    commonv1common.SearchRequest.new,
+    v1billing.SearchReceiptsResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// GetCreditNote retrieves a credit note by ID.
+  static const getCreditNote = connect.Spec(
+    '/$name/GetCreditNote',
+    connect.StreamType.unary,
+    v1billing.GetCreditNoteRequest.new,
+    v1billing.GetCreditNoteResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// SearchCreditNotes searches for credit notes.
+  static const searchCreditNotes = connect.Spec(
+    '/$name/SearchCreditNotes',
+    connect.StreamType.server,
+    commonv1common.SearchRequest.new,
+    v1billing.SearchCreditNotesResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
   /// GrantCredit creates a prepaid credit grant for a customer.
   static const grantCredit = connect.Spec(
     '/$name/GrantCredit',
@@ -213,5 +277,41 @@ abstract final class BillingService {
     commonv1common.SearchRequest.new,
     v1billing.SearchDiscountsResponse.new,
     idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// QuoteLayaway returns the schedule a layaway sale would get now.
+  static const quoteLayaway = connect.Spec(
+    '/$name/QuoteLayaway',
+    connect.StreamType.unary,
+    v1billing.QuoteLayawayRequest.new,
+    v1billing.QuoteLayawayResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// CancelLayaway ends a layaway plan before it is paid in full.
+  static const cancelLayaway = connect.Spec(
+    '/$name/CancelLayaway',
+    connect.StreamType.unary,
+    v1billing.CancelLayawayRequest.new,
+    v1billing.CancelLayawayResponse.new,
+    idempotency: connect.Idempotency.idempotent,
+  );
+
+  /// GetLayawayPolicy reads the partition's layaway policy.
+  static const getLayawayPolicy = connect.Spec(
+    '/$name/GetLayawayPolicy',
+    connect.StreamType.unary,
+    v1billing.GetLayawayPolicyRequest.new,
+    v1billing.GetLayawayPolicyResponse.new,
+    idempotency: connect.Idempotency.noSideEffects,
+  );
+
+  /// UpdateLayawayPolicy sets the partition's layaway policy.
+  static const updateLayawayPolicy = connect.Spec(
+    '/$name/UpdateLayawayPolicy',
+    connect.StreamType.unary,
+    v1billing.UpdateLayawayPolicyRequest.new,
+    v1billing.UpdateLayawayPolicyResponse.new,
+    idempotency: connect.Idempotency.idempotent,
   );
 }

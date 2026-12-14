@@ -15,6 +15,8 @@
 package config
 
 import (
+	"strings"
+
 	"github.com/pitabwire/frame/v3/config"
 )
 
@@ -107,6 +109,25 @@ type FincraConfig struct {
 	// CatalogCacheSeconds bounds how long payout providers are cached.
 	CatalogCacheSeconds int `envDefault:"600" env:"FINCRA_CATALOG_CACHE_SECONDS"`
 
+	// Wallet statement pull (docs/ledger-money-movement.md §7): fees on
+	// collections and settlements to our bank are read from the service
+	// account's wallet statement and reported to the payment service.
+	// StatementIntervalSeconds is the time between pulls; 0 turns it off.
+	StatementIntervalSeconds int `envDefault:"3600" env:"FINCRA_STATEMENT_INTERVAL_SECONDS"`
+	// StatementLookbackDays is how many days back each pull reads; reports
+	// are idempotent, so overlapping pulls post nothing twice.
+	StatementLookbackDays int `envDefault:"7" env:"FINCRA_STATEMENT_LOOKBACK_DAYS"`
+	// StatementCurrencies are the wallet currencies to read (comma-separated,
+	// e.g. "KES,NGN"); empty turns the pull off.
+	StatementCurrencies string `env:"FINCRA_STATEMENT_CURRENCIES"`
+	// SettlementAccounts are our own bank account numbers (comma-separated):
+	// a wallet debit to one of them is a settlement.
+	SettlementAccounts string `env:"FINCRA_SETTLEMENT_ACCOUNTS"`
+	// SettlementTenantID / SettlementPartitionID own the service account's
+	// settlements; without both, settlements are logged and not reported.
+	SettlementTenantID    string `env:"FINCRA_SETTLEMENT_TENANT_ID"`
+	SettlementPartitionID string `env:"FINCRA_SETTLEMENT_PARTITION_ID"`
+
 	// Queue configuration - payment queue for payouts (disbursements).
 	QueuePaymentName string `envDefault:"fincra.payments.dequeue"       env:"QUEUE_FINCRA_PAYMENT_NAME"`
 	QueuePaymentURI  string `envDefault:"mem://fincra.payments.dequeue" env:"QUEUE_FINCRA_PAYMENT_URI"`
@@ -114,4 +135,21 @@ type FincraConfig struct {
 	// Queue configuration - prompt queue for collections.
 	QueuePromptName string `envDefault:"fincra.prompts.dequeue"       env:"QUEUE_FINCRA_PROMPT_NAME"`
 	QueuePromptURI  string `envDefault:"mem://fincra.prompts.dequeue" env:"QUEUE_FINCRA_PROMPT_URI"`
+}
+
+// MissingAccountSettings names the service account settings that are unset.
+// Without the secret key and business id no collection can be made; without
+// the webhook secret no webhook can be verified.
+func (c *FincraConfig) MissingAccountSettings() []string {
+	var missing []string
+	for _, v := range []struct{ name, value string }{
+		{"FINCRA_SECRET_KEY", c.SecretKey},
+		{"FINCRA_BUSINESS_ID", c.BusinessID},
+		{"FINCRA_WEBHOOK_SECRET", c.WebhookSecret},
+	} {
+		if strings.TrimSpace(v.value) == "" {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
 }

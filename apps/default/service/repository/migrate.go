@@ -17,13 +17,18 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/datastore"
 	"github.com/pitabwire/util"
 )
 
-// Migrate runs database migrations for all payment service models.
+// Migrate runs the payment service's migrations through Frame's datastore
+// manager on the migration pool: GORM AutoMigrate of the models, Frame's
+// fail-closed tenancy install (row-level security on every model that
+// embeds data.BaseModel, so a query only sees its bound tenancy), then the
+// SQL files under migrationPath.
 func Migrate(ctx context.Context, dsMan datastore.Manager, migrationPath string) error {
 	logger := util.Log(ctx).WithField("function", "Migrate")
 
@@ -31,16 +36,16 @@ func Migrate(ctx context.Context, dsMan datastore.Manager, migrationPath string)
 		return errors.New("migration path cannot be empty")
 	}
 
-	logger.WithField("migration_path", migrationPath).Debug("starting database migration")
-
-	// Get the default database pool
-	pool := dsMan.GetPool(ctx, datastore.DefaultPoolName)
-	if pool == nil {
+	dbPool := dsMan.GetPool(ctx, datastore.DefaultMigrationPoolName)
+	if dbPool == nil {
+		dbPool = dsMan.GetPool(ctx, datastore.DefaultPoolName)
+	}
+	if dbPool == nil {
 		return errors.New("could not get database pool")
 	}
 
-	// Run migrations for all dbModels
-	dbModels := []any{
+	logger.WithField("migration_path", migrationPath).Debug("starting database migration")
+	if err := dsMan.Migrate(ctx, dbPool, migrationPath,
 		&models.Payment{},
 		&models.Cost{},
 		&models.Status{},
@@ -48,20 +53,9 @@ func Migrate(ctx context.Context, dsMan datastore.Manager, migrationPath string)
 		&models.Account{},
 		&models.Prompt{},
 		&models.PaymentLink{},
+	); err != nil {
+		return fmt.Errorf("migrate payment datastore: %w", err)
 	}
-
-	db := pool.DB(ctx, false)
-	if db == nil {
-		return errors.New("could not get database connection")
-	}
-
-	// AutoMigrate all dbModels
-	err := db.AutoMigrate(dbModels...)
-	if err != nil {
-		logger.WithError(err).Error("failed to run auto migration")
-		return err
-	}
-
 	logger.Debug("database migration completed successfully")
 	return nil
 }

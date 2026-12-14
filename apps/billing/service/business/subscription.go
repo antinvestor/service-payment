@@ -16,7 +16,9 @@ package business
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
@@ -41,10 +43,37 @@ type SubscriptionBusiness interface {
 	CancelPendingSubscription(ctx context.Context, id string) (*models.Subscription, error)
 	// PatchSubscriptionData merges keys into the subscription Data map and persists.
 	PatchSubscriptionData(ctx context.Context, id string, patch map[string]any) (*models.Subscription, error)
+	// UpdateSubscriptionData merges the patch that mutate returns for the
+	// freshest row, guarded by the row version: mutate sees the stored row
+	// and returns nil to leave it alone. applied reports whether this call
+	// wrote the patch, so a caller can act exactly once on a transition.
+	UpdateSubscriptionData(
+		ctx context.Context,
+		id string,
+		mutate func(sub *models.Subscription) map[string]any,
+	) (sub *models.Subscription, applied bool, err error)
+	// UpdateSubscription is UpdateSubscriptionData for any field: mutate
+	// changes the freshest row in place and returns false to leave it
+	// alone; the write is guarded by the row version and retried on a
+	// concurrent change. applied reports whether this call wrote it.
+	UpdateSubscription(
+		ctx context.Context,
+		id string,
+		mutate func(sub *models.Subscription) bool,
+	) (sub *models.Subscription, applied bool, err error)
 	// NotifyBilled emits subscription.billed to external integrators after invoice pay.
 	NotifyBilled(ctx context.Context, sub *models.Subscription, invoiceID string)
 	// NotifyLifecycle emits an arbitrary lifecycle event (payment_failed, past_due, …).
 	NotifyLifecycle(ctx context.Context, eventType string, sub *models.Subscription, invoiceID string)
+	// NotifyLifecycleData emits a lifecycle event whose data carries the
+	// subscription's data overlaid with extra (extra wins on a shared key).
+	NotifyLifecycleData(
+		ctx context.Context,
+		eventType string,
+		sub *models.Subscription,
+		invoiceID string,
+		extra map[string]any,
+	)
 }
 
 type subscriptionBusiness struct {
@@ -123,7 +152,7 @@ func (b *subscriptionBusiness) CreateSubscription(
 		sub.State = models.SubscriptionStateActive
 	}
 	if sub.StartAt.IsZero() {
-		sub.StartAt = time.Now()
+		sub.StartAt = time.Now().UTC()
 	}
 	if sub.BillingAnchor.IsZero() {
 		sub.BillingAnchor = sub.StartAt
@@ -170,23 +199,25 @@ func (b *subscriptionBusiness) CancelSubscription(
 		return nil, ErrSubscriptionIDRequired
 	}
 
-	var sub *models.Subscription
-	sub, err = b.subRepo.GetByID(ctx, id)
+	// A suspended subscription (period ended unpaid) can be cancelled too:
+	// it ends now, as it gives no service. The write is a compare-and-set,
+	// so a concurrent reactivation or renewal is never overwritten.
+	notActive := false
+	sub, _, err := b.UpdateSubscription(ctx, id, func(cur *models.Subscription) bool {
+		notActive = cur.State != models.SubscriptionStateActive && cur.State != models.SubscriptionStateSuspended
+		if notActive {
+			return false
+		}
+		now := time.Now().UTC()
+		cur.State = models.SubscriptionStateCancelled
+		cur.CancelledAt = &now
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if sub.State != models.SubscriptionStateActive {
+	if notActive {
 		return nil, apperrors.ErrSubscriptionNotActive
-	}
-
-	now := time.Now()
-	sub.State = models.SubscriptionStateCancelled
-	sub.CancelledAt = &now
-
-	_, err = b.subRepo.Update(ctx, sub)
-	if err != nil {
-		return nil, err
 	}
 
 	b.notifyLifecycle(ctx, models.SubscriptionEventCancelled, sub, "")
@@ -224,8 +255,9 @@ func (b *subscriptionBusiness) ActivateSubscription(
 		return nil, err
 	}
 
-	// Idempotent: already active is success.
-	if sub.State == models.SubscriptionStateActive {
+	// Idempotent: already active is success. A suspended subscription is
+	// reactivated by applying its paid renewal invoice, not here.
+	if sub.State == models.SubscriptionStateActive || sub.State == models.SubscriptionStateSuspended {
 		return sub, nil
 	}
 	if sub.State != models.SubscriptionStatePending {
@@ -272,7 +304,7 @@ func (b *subscriptionBusiness) CancelPendingSubscription(
 		)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	sub.State = models.SubscriptionStateCancelled
 	sub.CancelledAt = &now
 	_, err = b.subRepo.Update(ctx, sub)
@@ -303,28 +335,100 @@ func (b *subscriptionBusiness) NotifyLifecycle(
 	b.notifyLifecycle(ctx, eventType, sub, invoiceID)
 }
 
+// NotifyLifecycleData publishes a named lifecycle event with event-specific
+// data on top of the subscription's data (best-effort).
+func (b *subscriptionBusiness) NotifyLifecycleData(
+	ctx context.Context,
+	eventType string,
+	sub *models.Subscription,
+	invoiceID string,
+	extra map[string]any,
+) {
+	if b.notifier == nil || sub == nil {
+		return
+	}
+	evt := EventFromSubscription(eventType, sub, invoiceID)
+	maps.Copy(evt.Data, extra)
+	if err := b.notifier.Notify(ctx, evt); err != nil {
+		util.Log(ctx).
+			WithError(err).
+			WithField("event", eventType).
+			WithField("subscription_id", sub.GetID()).
+			Warn("subscription lifecycle notify failed")
+	}
+}
+
 // PatchSubscriptionData merges patch keys into subscription.Data and saves.
 func (b *subscriptionBusiness) PatchSubscriptionData(
 	ctx context.Context,
 	id string,
 	patch map[string]any,
 ) (*models.Subscription, error) {
+	sub, _, err := b.UpdateSubscriptionData(ctx, id, func(*models.Subscription) map[string]any {
+		return patch
+	})
+	return sub, err
+}
+
+// ErrSubscriptionUpdateConflict is returned when the row kept changing
+// under a version-guarded Data update.
+var ErrSubscriptionUpdateConflict = errors.New("subscription changed concurrently; update not applied")
+
+// subscriptionUpdateAttempts bounds re-reads when a concurrent writer bumps
+// the row version between read and write.
+const subscriptionUpdateAttempts = 5
+
+// UpdateSubscriptionData is a compare-and-set on subscription.Data. The base
+// repository's Update matches on the row version and reports zero rows when
+// another writer got there first; the row is then re-read and mutate is
+// asked again, so a decision is always taken against what is stored.
+//
+//nolint:nonamedreturns // documents the (row, applied, err) contract
+func (b *subscriptionBusiness) UpdateSubscriptionData(
+	ctx context.Context,
+	id string,
+	mutate func(sub *models.Subscription) map[string]any,
+) (sub *models.Subscription, applied bool, err error) {
+	return b.UpdateSubscription(ctx, id, func(sub *models.Subscription) bool {
+		patch := mutate(sub)
+		if len(patch) == 0 {
+			return false
+		}
+		if sub.Data == nil {
+			sub.Data = make(map[string]any, len(patch))
+		}
+		maps.Copy(sub.Data, patch)
+		return true
+	})
+}
+
+// UpdateSubscription is a compare-and-set on the whole subscription row
+// (see SubscriptionBusiness.UpdateSubscription).
+//
+//nolint:nonamedreturns // documents the (row, applied, err) contract
+func (b *subscriptionBusiness) UpdateSubscription(
+	ctx context.Context,
+	id string,
+	mutate func(sub *models.Subscription) bool,
+) (sub *models.Subscription, applied bool, err error) {
 	if id == "" {
-		return nil, ErrSubscriptionIDRequired
+		return nil, false, ErrSubscriptionIDRequired
 	}
-	sub, err := b.subRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
+	for range subscriptionUpdateAttempts {
+		sub, err = b.subRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		if !mutate(sub) {
+			return sub, false, nil
+		}
+		rows, updErr := b.subRepo.Update(ctx, sub)
+		if updErr != nil {
+			return nil, false, fmt.Errorf("update subscription: %w", updErr)
+		}
+		if rows > 0 {
+			return sub, true, nil
+		}
 	}
-	if sub.Data == nil {
-		sub.Data = make(map[string]any)
-	}
-	for k, v := range patch {
-		sub.Data[k] = v
-	}
-	_, err = b.subRepo.Update(ctx, sub)
-	if err != nil {
-		return nil, err
-	}
-	return sub, nil
+	return nil, false, fmt.Errorf("%w: %s", ErrSubscriptionUpdateConflict, id)
 }

@@ -53,7 +53,6 @@ type billingWorkflow struct {
 	discountEng     DiscountEngine
 	creditEng       CreditEngine
 	invoiceEng      InvoiceEngine
-	ledgerInteg     LedgerIntegration
 	checkout        CheckoutIntegration
 	obs             *observability.Metrics
 }
@@ -70,7 +69,6 @@ func NewBillingWorkflow(
 	discountEng DiscountEngine,
 	creditEng CreditEngine,
 	invoiceEng InvoiceEngine,
-	ledgerInteg LedgerIntegration,
 	checkoutInteg CheckoutIntegration,
 ) BillingWorkflow {
 	return &billingWorkflow{
@@ -85,7 +83,6 @@ func NewBillingWorkflow(
 		discountEng:     discountEng,
 		creditEng:       creditEng,
 		invoiceEng:      invoiceEng,
-		ledgerInteg:     ledgerInteg,
 		checkout:        checkoutInteg,
 		obs:             observability.NewMetrics(),
 	}
@@ -378,9 +375,9 @@ func (w *billingWorkflow) stepPosting(
 		return run, err
 	}
 
-	// NOTE: Ledger posting will be implemented when AR/Revenue account IDs
-	// are available from configuration. The invoice is generated and can be
-	// posted retroactively.
+	// Billing posts nothing to the ledger: the money is posted by the
+	// payment service from the prompt that collects it
+	// (docs/ledger-money-movement.md).
 
 	// Step 7: Complete
 	run.State = models.BillingRunStateCompleted
@@ -425,6 +422,17 @@ func (w *billingWorkflow) CollectInvoice(
 ) (*InvoiceCheckout, error) {
 	if w.checkout == nil {
 		return nil, errors.New("checkout integration not configured")
+	}
+	// A plan keeps one live session, swapped under the invoice lock by
+	// CollectPayment; a session opened here would be a second one.
+	if w.invoiceEng != nil {
+		inv, err := w.invoiceEng.GetInvoice(ctx, invoiceID)
+		if err != nil {
+			return nil, err
+		}
+		if inv.HasPlan() {
+			return nil, fmt.Errorf("%w: invoice %s", ErrLayawayCollectThroughPlan, invoiceID)
+		}
 	}
 	return w.checkout.CreateInvoiceCheckout(ctx, invoiceID, CheckoutOptions{Source: CollectionSourceInvoice})
 }

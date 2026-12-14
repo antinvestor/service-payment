@@ -69,6 +69,12 @@ type Provider struct {
 	// SavedInstrument reports card-on-file charges with
 	// ExtraPaymentMethodID + ExtraCustomerID (silent renewals).
 	SavedInstrument bool
+	// RecurringPush reports off-session mobile money charges: a prompt
+	// with ExtraRecurring "true", ExtraPaymentMethodType mobile_money and
+	// the payer's number pushes the PIN request straight to that phone (no
+	// page), and the same prompt id delivered again charges once. Billing
+	// renews a subscription first paid by mobile money on such a route.
+	RecurringPush bool
 	// Refunds reports provider refunds.
 	Refunds bool
 	// RequiresProductID marks providers that charge a catalog product
@@ -88,9 +94,13 @@ func (p Provider) IsUniversal() bool {
 // Order is the default display order on the hosted page.
 var Providers = []Provider{
 	{
+		// Fincra's hosted page takes cards and mobile money (a
+		// CHECKOUT_METHODS entry with method_type mobile_money sends the
+		// latter here). A recurring mobile money prompt is a direct charge
+		// to the payer's phone, keyed by the prompt id.
 		Route: "fincra", Name: "Card", MethodKey: "card",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		WholeAmounts: true, Collect: true, Payout: true,
+		WholeAmounts: true, Collect: true, Payout: true, RecurringPush: true,
 	},
 	{
 		Route: "mpesa", Name: "M-PESA", MethodKey: "mpesa",
@@ -115,11 +125,31 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true,
 	},
 	{
+		// pawaPay reaches the mobile money operators of every country it
+		// has activated for the account; the worker predicts the operator
+		// from the payer's number and checks it against pawaPay's active
+		// configuration for the prompt's currency and amount
+		// (https://docs.pawapay.io/v2/docs/providers). USD (DRC, Zimbabwe)
+		// is left out: a method cannot pair a currency with a country, and
+		// a USD session must not offer it to a Kenyan number. A
+		// deployment narrows the list with a CHECKOUT_METHODS entry. A
+		// recurring prompt is a deposit (PIN request) to the payer's
+		// number keyed by the prompt id.
 		Route: "pawapay", Name: "Mobile Money", MethodKey: "pawapay",
 		MethodType: PaymentMethodTypeMobileMoney, Flow: FlowPush,
-		Countries: []string{"BJ", "BF", "CM", "CD", "CG", "CI", "GA", "GH", "KE", "MW", "ML", "MZ", "NG", "RW", "SN", "SL", "TZ", "UG", "ZM"},
-		Prefixes:  []string{"229", "226", "237", "243", "242", "225", "241", "233", "254", "265", "223", "258", "234", "250", "221", "232", "255", "256", "260"},
-		Collect:   true, Payout: true, Refunds: true,
+		Currencies: []string{
+			"KES", "GHS", "UGX", "TZS", "RWF", "ZMW", "MWK", "MZN", "NGN",
+			"XOF", "XAF", "CDF", "SLE", "ETB", "LSL",
+		},
+		Countries: []string{
+			"BJ", "BF", "CM", "CD", "CG", "CI", "ET", "GA", "GH", "KE", "LS", "MW", "ML", "MZ", "NG",
+			"RW", "SN", "SL", "TZ", "UG", "ZM",
+		},
+		Prefixes: []string{
+			"229", "226", "237", "243", "242", "225", "251", "241", "233", "254", "266", "265", "223",
+			"258", "234", "250", "221", "232", "255", "256", "260",
+		},
+		Collect: true, Payout: true, Refunds: true, RecurringPush: true,
 	},
 	{
 		Route: "yellowcard", Name: "Yellow Card", MethodKey: "yellowcard",
@@ -127,9 +157,16 @@ var Providers = []Provider{
 		WholeAmounts: true, Collect: true, Payout: true, Dormant: true,
 	},
 	{
-		Route: "stripe", Name: "Card (Stripe)", MethodKey: "stripe",
+		// Paysafe charges cards entered on the hosted checkout page: its
+		// Paysafe.js fields (checkout.js adapter "paysafe") tokenize the card
+		// with 3-D Secure and the worker charges the token. A subscription's
+		// first payment may keep the card on file, so renewals charge it
+		// (ExtraPaymentMethodID + ExtraCustomerID + ExtraRecurring). A
+		// deployment sends the "card" method to it with a CHECKOUT_METHODS
+		// entry {"key":"card","route":"paysafe","redirect":true,...}.
+		Route: "paysafe", Name: "Card", MethodKey: "paysafe",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		Collect: true, SavedInstrument: true, Subscriptions: true, Refunds: true,
+		Collect: true, SavedInstrument: true, Refunds: true,
 	},
 	{
 		Route: "dodo", Name: "Dodo Payments", MethodKey: "dodo",
@@ -164,6 +201,13 @@ func ProviderByMethodKey(key string) (Provider, bool) {
 		}
 	}
 	return Provider{}, false
+}
+
+// RouteChargesRecurringPush reports whether the route's provider charges a
+// saved mobile money number off-session (RecurringPush).
+func RouteChargesRecurringPush(route string) bool {
+	p, ok := ProviderByRoute(route)
+	return ok && p.RecurringPush
 }
 
 // RouteRequiresWholeAmount reports whether a route only charges whole units.

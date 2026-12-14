@@ -55,10 +55,9 @@ func (NoopSettlementScheduler) CancelReminder(context.Context, string) error    
 
 // SettlementSchedulerConfig wires Trustage callbacks for per-invoice settle.
 type SettlementSchedulerConfig struct {
-	BillingBaseURL        string
-	AdminTokenPlaceholder string
-	Settlement            SettlementConfig
-	InvoiceRepo           repository.InvoiceRepository // optional: persist nextSettleAt
+	BillingBaseURL string
+	Settlement     SettlementConfig
+	InvoiceRepo    repository.InvoiceRepository // optional: persist nextSettleAt
 }
 
 type trustageSettlementScheduler struct {
@@ -70,9 +69,6 @@ type trustageSettlementScheduler struct {
 func NewTrustageSettlementScheduler(client WorkflowClient, cfg SettlementSchedulerConfig) SettlementScheduler {
 	if client == nil || strings.TrimSpace(cfg.BillingBaseURL) == "" {
 		return NoopSettlementScheduler{}
-	}
-	if cfg.AdminTokenPlaceholder == "" {
-		cfg.AdminTokenPlaceholder = "${BILLING_INTERNAL_ADMIN_TOKEN}"
 	}
 	cfg.BillingBaseURL = strings.TrimRight(cfg.BillingBaseURL, "/")
 	return &trustageSettlementScheduler{client: client, cfg: cfg}
@@ -108,9 +104,19 @@ func (s *trustageSettlementScheduler) EnsureAt(ctx context.Context, invoiceID st
 		return nil
 	}
 	name := TrustageSettleWorkflowName(invoiceID)
-	desiredCron := CronForOneShot(nextAt)
+	return ensureOneShot(ctx, s.client, name, CronForOneShot(nextAt), func(cronExpr string) (*structpb.Struct, error) {
+		return buildSettleDSL(s.cfg, invoiceID, name, cronExpr)
+	})
+}
 
-	id, active, cron, err := findWorkflow(ctx, s.client, name)
+// ensureOneShot keeps the Trustage workflow name armed at desiredCron: an
+// active workflow on that cron is kept, any other is archived and
+// replaced by build's.
+func ensureOneShot(
+	ctx context.Context, client WorkflowClient, name, desiredCron string,
+	build func(cronExpr string) (*structpb.Struct, error),
+) error {
+	id, active, cron, err := findWorkflow(ctx, client, name)
 	if err != nil {
 		return err
 	}
@@ -118,30 +124,30 @@ func (s *trustageSettlementScheduler) EnsureAt(ctx context.Context, invoiceID st
 		return nil
 	}
 	if id != "" {
-		if aerr := archiveWorkflowByName(ctx, s.client, name); aerr != nil {
+		if aerr := archiveWorkflowByName(ctx, client, name); aerr != nil {
 			return aerr
 		}
 	}
 
-	dsl, err := buildSettleDSL(s.cfg, invoiceID, name, desiredCron)
+	dsl, err := build(desiredCron)
 	if err != nil {
 		return err
 	}
-	createResp, err := s.client.CreateWorkflow(ctx, &workflowv1.CreateWorkflowRequest{Dsl: dsl})
+	createResp, err := client.CreateWorkflow(ctx, &workflowv1.CreateWorkflowRequest{Dsl: dsl})
 	if err != nil {
 		if !isAlreadyExistsErr(err) {
-			return fmt.Errorf("settle schedule create %s: %w", name, err)
+			return fmt.Errorf("one-shot schedule create %s: %w", name, err)
 		}
-		id, active, _, lerr := findWorkflow(ctx, s.client, name)
+		id, active, _, lerr := findWorkflow(ctx, client, name)
 		if lerr != nil {
 			return lerr
 		}
 		if active || id == "" {
 			return nil
 		}
-		return activateWorkflow(ctx, s.client, name, id)
+		return activateWorkflow(ctx, client, name, id)
 	}
-	return activateWorkflow(ctx, s.client, name, createResp.GetWorkflow().GetId())
+	return activateWorkflow(ctx, client, name, createResp.GetWorkflow().GetId())
 }
 
 func (s *trustageSettlementScheduler) CancelReminder(ctx context.Context, invoiceID string) error {
@@ -183,17 +189,24 @@ func (s *trustageSettlementScheduler) patchNext(ctx context.Context, invoiceID, 
 
 func buildSettleDSL(cfg SettlementSchedulerConfig, invoiceID, name, cronExpr string) (*structpb.Struct, error) {
 	url := fmt.Sprintf("%s/_internal/billing/invoices/%s/settle", cfg.BillingBaseURL, invoiceID)
+	return buildInvoiceCallDSL(name, fmt.Sprintf("Invoice %s checkout settlement reminder", invoiceID),
+		"settle_invoice", "Process invoice settlement", "settle_result", url, cronExpr)
+}
+
+// buildInvoiceCallDSL is a one-shot Trustage workflow that POSTs url once
+// at cronExpr with Trustage's service token.
+func buildInvoiceCallDSL(name, description, stepID, stepName, outputVar, url, cronExpr string) (*structpb.Struct, error) {
 	m := map[string]any{
 		"version":     "1.0",
 		"name":        name,
-		"description": fmt.Sprintf("Invoice %s checkout settlement reminder", invoiceID),
+		"description": description,
 		"timeout":     "2m",
 		"on_error":    map[string]any{"action": "abort"},
 		"steps": []any{
 			map[string]any{
-				"id":      "settle_invoice",
+				"id":      stepID,
 				"type":    "call",
-				"name":    "Process invoice settlement",
+				"name":    stepName,
 				"timeout": "90s",
 				"retry": map[string]any{
 					"max_attempts":     float64(2),
@@ -205,13 +218,13 @@ func buildSettleDSL(cfg SettlementSchedulerConfig, invoiceID, name, cronExpr str
 					"input": map[string]any{
 						"url":    url,
 						"method": "POST",
+						"auth":   trustageServiceAuth(),
 						"headers": map[string]any{
-							"Content-Type":  "application/json",
-							"X-Admin-Token": cfg.AdminTokenPlaceholder,
+							"Content-Type": "application/json",
 						},
 						"body": map[string]any{},
 					},
-					"output_var": "settle_result",
+					"output_var": outputVar,
 				},
 			},
 		},

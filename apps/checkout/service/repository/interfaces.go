@@ -39,10 +39,36 @@ type SessionRepository interface {
 	ListExpiredBefore(
 		ctx context.Context, statuses []string, now time.Time, limit int,
 	) ([]*models.CheckoutSession, error)
+	// ClaimAttempt records a new payment attempt on the session at time at,
+	// only while it still has the attempt count the caller read. It reports
+	// false when another request claimed an attempt first, so two
+	// concurrent attempts never both send a prompt.
+	ClaimAttempt(ctx context.Context, ref string, readAttempts int, at time.Time) (bool, error)
+	// ReleaseAttempt undoes the attempt ClaimAttempt recorded (claimed is
+	// the count it set) when nothing was sent: the count and the last
+	// attempt time go back to prevAttempts and prevAt. It reports false
+	// when another attempt has been claimed since, which it leaves as is.
+	ReleaseAttempt(ctx context.Context, ref string, claimed, prevAttempts int, prevAt *time.Time) (bool, error)
+	// ExpireUnattempted closes the session (status expired) only while it
+	// is still open and has the attempt count the caller read, so it never
+	// closes a session under an attempt that claimed it meanwhile. It
+	// reports whether it closed it.
+	ExpireUnattempted(ctx context.Context, ref string, readAttempts int) (bool, error)
 }
 
 // LinkRepository manages CheckoutLink persistence.
 type LinkRepository interface {
 	datastore.BaseRepository[*models.CheckoutLink]
 	GetByRef(ctx context.Context, ref string) (*models.CheckoutLink, error)
+}
+
+// PartitionMethodRepository stores each partition's enabled payment methods.
+type PartitionMethodRepository interface {
+	datastore.BaseRepository[*models.PartitionMethodSetting]
+	// GetByPartition returns the partition's live setting, or a not-found
+	// error when none is saved.
+	GetByPartition(ctx context.Context, partitionID string) (*models.PartitionMethodSetting, error)
+	// UpdateEnabled replaces the setting's methods only while it still has
+	// the version the caller read; it reports whether it did.
+	UpdateEnabled(ctx context.Context, id string, version uint, methods []string) (bool, error)
 }

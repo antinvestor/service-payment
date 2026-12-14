@@ -46,6 +46,10 @@ const (
 	SubscriptionStateCancelled = "CANCELLED"
 	SubscriptionStateExpired   = "EXPIRED"
 	SubscriptionStatePending   = "PENDING"
+	// SubscriptionStateSuspended: the paid period ended without a paid
+	// renewal. The product stops service; paying the renewal invoice
+	// reactivates the subscription for a full period from the payment.
+	SubscriptionStateSuspended = "SUSPENDED"
 )
 
 // DiscountType defines the type of discount.
@@ -69,6 +73,10 @@ const (
 	InvoiceStatePaid    = "PAID"
 	InvoiceStateVoided  = "VOIDED"
 	InvoiceStateOverdue = "OVERDUE"
+	// InvoiceStatePartiallyPaid: part of the total received (issuer allows part payments).
+	InvoiceStatePartiallyPaid = "PARTIALLY_PAID"
+	// InvoiceStateCredited: credit notes cover the whole total.
+	InvoiceStateCredited = "CREDITED"
 )
 
 // InvoiceLineType defines the type of invoice line item.

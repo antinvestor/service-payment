@@ -16,12 +16,9 @@
 package queue
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
-	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,77 +125,4 @@ func TestPaymentMetadata(t *testing.T) {
 	assert.Equal(t, "ZMW", md["currency"])
 	assert.Equal(t, "tenant-1", md["tenantId"])
 	assert.Equal(t, "partition-1", md["partitionId"])
-}
-
-// stubPawapayClient overrides PredictProvider for resolveProvider tests.
-type stubPawapayClient struct {
-	client.PawapayClient
-
-	prediction *client.ProviderPrediction
-	err        error
-	called     bool
-}
-
-func (s *stubPawapayClient) PredictProvider(
-	_ context.Context,
-	_ *client.Credentials,
-	_ string,
-) (*client.ProviderPrediction, error) {
-	s.called = true
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.prediction, nil
-}
-
-func TestResolveProvider(t *testing.T) {
-	t.Run("extra provider takes precedence", func(t *testing.T) {
-		stub := &stubPawapayClient{}
-		provider, msisdn, err := resolveProvider(
-			context.Background(), stub, &client.Credentials{Provider: "DEFAULT_PROVIDER"},
-			"EXTRA_PROVIDER", "260763456789",
-		)
-
-		require.NoError(t, err)
-		assert.Equal(t, "EXTRA_PROVIDER", provider)
-		assert.Equal(t, "260763456789", msisdn)
-		assert.False(t, stub.called)
-	})
-
-	t.Run("credential default used when no extra", func(t *testing.T) {
-		stub := &stubPawapayClient{}
-		provider, _, err := resolveProvider(
-			context.Background(), stub, &client.Credentials{Provider: "DEFAULT_PROVIDER"},
-			"", "260763456789",
-		)
-
-		require.NoError(t, err)
-		assert.Equal(t, "DEFAULT_PROVIDER", provider)
-		assert.False(t, stub.called)
-	})
-
-	t.Run("prediction used as last resort and sanitises msisdn", func(t *testing.T) {
-		stub := &stubPawapayClient{
-			prediction: &client.ProviderPrediction{
-				Country:     "ZMB",
-				Provider:    "MTN_MOMO_ZMB",
-				PhoneNumber: "260763456789",
-			},
-		}
-		provider, msisdn, err := resolveProvider(
-			context.Background(), stub, &client.Credentials{}, "", "+260 763 456 789",
-		)
-
-		require.NoError(t, err)
-		assert.Equal(t, "MTN_MOMO_ZMB", provider)
-		assert.Equal(t, "260763456789", msisdn)
-		assert.True(t, stub.called)
-	})
-
-	t.Run("prediction failure surfaces error", func(t *testing.T) {
-		stub := &stubPawapayClient{err: errors.New("prediction unavailable")}
-		_, _, err := resolveProvider(context.Background(), stub, &client.Credentials{}, "", "12345")
-
-		require.Error(t, err)
-	})
 }

@@ -38,6 +38,9 @@ type internalCreateSessionRequest struct {
 	ReturnURL   string   `json:"return_url"`
 	CancelURL   string   `json:"cancel_url"`
 	Methods     []string `json:"methods"`
+	// Alternatives are the product's other ways to take the payment
+	// ([{method_type, label, url}]), e.g. card in USD for a KES session.
+	Alternatives []business.Alternative `json:"alternatives"`
 	// TenantID / PartitionID scope the session like an authenticated RPC
 	// would (partition method allowlists, provider credential routing).
 	TenantID    string            `json:"tenant_id"`
@@ -121,6 +124,7 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		Metadata:     meta,
 		Payer:        payer,
 		Methods:      in.Methods,
+		Alternatives: in.Alternatives,
 	})
 	if err != nil {
 		util.Log(r.Context()).WithError(err).Warn("internal create session failed")
@@ -183,12 +187,30 @@ func (s *WebServer) HandleInternalGetSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
+	out := map[string]string{
 		"ref":       session.Ref,
 		"status":    session.Status,
 		"prompt_id": session.PromptID,
 		"order_ref": session.OrderRef,
-	})
+	}
+	// ?include=refunds adds what was refunded on a completed session's
+	// payment (refund_state partial|full, refunded_amount, refund_currency),
+	// so products can end what a refunded payment bought.
+	if r.URL.Query().Get("include") == "refunds" {
+		refund, refundErr := s.business.RefundOf(r.Context(), session)
+		if refundErr != nil {
+			util.Log(r.Context()).WithError(refundErr).WithField("session_ref", session.Ref).
+				Warn("internal get session: refund status unavailable")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "refund_status_unavailable"})
+			return
+		}
+		if refund.State != "" {
+			out["refund_state"] = refund.State
+			out["refunded_amount"] = refund.Amount
+			out["refund_currency"] = refund.Currency
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *WebServer) authorizeInternal(r *http.Request) bool {

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -280,12 +281,19 @@ type testHarness struct {
 
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newHarnessWith(t, testConfig(), testRegistry(), nil)
+}
+
+func newHarnessWith(
+	t *testing.T,
+	cfg *config.CheckoutConfig,
+	reg *business.MethodRegistry,
+	partitions business.PartitionAllowlists,
+) *testHarness {
+	t.Helper()
 	sessionRepo := newFakeSessionRepo()
 	linkRepo := newFakeLinkRepo()
 	payCli := &fakePaymentClient{}
-
-	cfg := testConfig()
-	reg := testRegistry()
 
 	biz := business.NewCheckoutBusiness(
 		cfg,
@@ -296,12 +304,12 @@ func newHarness(t *testing.T) *testHarness {
 		&fakeProfileClient{},
 		nil,
 	)
-	biz = biz.WithClock(fixedNow)
+	biz = biz.WithClock(fixedNow).WithPartitionAllowlists(partitions)
 
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg)
 	return &testHarness{
 		sessionRepo: sessionRepo,
 		linkRepo:    linkRepo,
@@ -310,6 +318,26 @@ func newHarness(t *testing.T) *testHarness {
 		server:      srv,
 		router:      srv.NewRouter(),
 	}
+}
+
+// cardOnlyRegistry offers one embedded card rail.
+func cardOnlyRegistry(t *testing.T) *business.MethodRegistry {
+	t.Helper()
+	reg, err := business.ParseMethodRegistry(
+		`[{"key":"card","name":"Visa / Mastercard","route":"fincra","embed":true,"method_type":"card","currencies":["KES"]}]`,
+	)
+	require.NoError(t, err)
+	return reg
+}
+
+// twoRailsRegistry offers two KES mobile rails so partition filters are visible.
+func twoRailsRegistry(t *testing.T) *business.MethodRegistry {
+	t.Helper()
+	reg, err := business.ParseMethodRegistry(
+		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},{"key":"airtel","name":"Airtel Money","route":"airtel","prefixes":["254"],"currencies":["KES"]}]`,
+	)
+	require.NoError(t, err)
+	return reg
 }
 
 func (h *testHarness) addPendingSession(ref string) *models.CheckoutSession {
@@ -737,7 +765,7 @@ func TestHandleLink_RateLimit_429(t *testing.T) {
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg)
 	router := srv.NewRouter()
 
 	// Add an active link
@@ -845,7 +873,7 @@ func TestRateLimiter_XFF_Buckets(t *testing.T) {
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg)
 	router := srv.NewRouter()
 
 	// Active link
@@ -996,4 +1024,284 @@ func TestHandlePay_PaymentInProgress_409(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Contains(t, rec.Body.String(), "already in progress")
 	assert.Equal(t, 1, h.sessionRepo.sessions["sess-busy"].Attempts)
+}
+
+// ---------------------------------------------------------------------------
+// Rail switching, card availability, JSON submission and retry
+// ---------------------------------------------------------------------------
+
+// An embedded card rail is never offered when the browser encryption key is
+// missing: the chip would always fail on submit.
+func TestHandlePage_CardRailWithoutEncryptionKey_NotOffered(t *testing.T) {
+	h := newHarnessWith(t, testConfig(), cardOnlyRegistry(t), nil)
+	h.addPendingSession("sess-card-nokey")
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-card-nokey", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, `value="card"`, "embedded card must not be offered without a key")
+	assert.Contains(t, body, "Card payments are temporarily unavailable")
+}
+
+// With a key the card form is on the page immediately and the key is embedded
+// so the first submission needs no extra round trip.
+func TestHandlePage_CardRailWithEncryptionKey_ReadyToType(t *testing.T) {
+	cfg := testConfig()
+	cfg.CardEncryptionKey = "test-aes-key"
+	h := newHarnessWith(t, cfg, cardOnlyRegistry(t), nil)
+	h.addPendingSession("sess-card-key")
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-card-key", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, `value="card"`)
+	assert.Contains(t, body, `class="card-fields"`, "card fields render without a hidden class")
+	assert.Contains(t, body, `data-crypto-key="test-aes-key"`)
+	assert.Contains(t, body, `data-crypto="/c/sess-card-key/crypto"`)
+}
+
+// The same session and registry can offer different rails per partition.
+func TestHandlePage_PartitionAllowlistSwitchesRail(t *testing.T) {
+	parts := business.PartitionAllowlists{"part-1": {"airtel"}}
+	h := newHarnessWith(t, testConfig(), twoRailsRegistry(t), parts)
+	h.addGuestPendingSession("sess-part")
+	h.sessionRepo.sessions["sess-part"].PartitionID = "part-1"
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-part", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, `value="airtel"`, "partition allowlist rail is offered")
+	assert.NotContains(t, body, `value="mpesa"`, "other rails are not offered")
+}
+
+// The fetch path returns JSON and a redirect instead of re-rendering HTML.
+func TestHandlePay_JSONSuccess_ReturnsRedirect(t *testing.T) {
+	h := newHarness(t)
+	h.addGuestPendingSession("sess-json-ok")
+
+	form := url.Values{
+		"csrf":   {validCSRF("sess-json-ok")},
+		"method": {"mpesa"},
+		"phone":  {"254712345678"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/c/sess-json-ok/pay", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Requested-With", "fetch")
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	var payload map[string]any
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&payload))
+	assert.Equal(t, true, payload["ok"])
+	assert.Equal(t, "/c/sess-json-ok", payload["redirect"])
+	assert.Equal(t, 1, h.payCli.promptCount)
+}
+
+// JSON failures carry a code/message and keep the payer's typed values (no
+// HTML re-render, no card re-entry).
+func TestHandlePay_JSONError_KeepsHTMLOut(t *testing.T) {
+	h := newHarness(t)
+	h.sessionRepo.sessions["sess-json-fail"] = &models.CheckoutSession{
+		Ref:          "sess-json-fail",
+		Name:         "Test Merchant",
+		Amount:       "100.00",
+		Currency:     "KES",
+		AmountOption: models.AmountOptionFixed,
+		Status:       models.SessionStatusPending,
+		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		Attempts:     3,
+	}
+
+	form := url.Values{
+		"csrf":   {validCSRF("sess-json-fail")},
+		"method": {"mpesa"},
+		"phone":  {"254712345678"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/c/sess-json-fail/pay", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, "<form", "JSON errors must not re-render the page")
+	var payload map[string]any
+	require.NoError(t, json.NewDecoder(strings.NewReader(body)).Decode(&payload))
+	assert.Equal(t, false, payload["ok"])
+	assert.Equal(t, "too_many_attempts", payload["code"])
+	assert.NotEmpty(t, payload["message"])
+}
+
+// After the prompt window closes, retry returns to the pay form.
+func TestHandlePage_RetryAfterPromptTimeout_ShowsPayForm(t *testing.T) {
+	h := newHarness(t)
+	sent := fixedNow().Add(-4 * time.Minute)
+	h.sessionRepo.sessions["sess-retry"] = &models.CheckoutSession{
+		Ref:           "sess-retry",
+		Name:          "Retry Merchant",
+		Amount:        "100.00",
+		Currency:      "KES",
+		AmountOption:  models.AmountOptionFixed,
+		Status:        models.SessionStatusProcessing,
+		PromptID:      "prompt-old",
+		Attempts:      1,
+		LastAttemptAt: &sent,
+		ExpiresAt:     fixedNow().Add(30 * time.Minute),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-retry?retry=1", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, `id="pay-form"`)
+	assert.Contains(t, body, "previous request may have expired")
+}
+
+// While the prompt is live, retry stays on the confirm screen.
+func TestHandlePage_RetryWhilePromptLive_StaysOnConfirm(t *testing.T) {
+	h := newHarness(t)
+	sent := fixedNow().Add(-30 * time.Second)
+	h.sessionRepo.sessions["sess-live"] = &models.CheckoutSession{
+		Ref:           "sess-live",
+		Name:          "Live Merchant",
+		Amount:        "100.00",
+		Currency:      "KES",
+		AmountOption:  models.AmountOptionFixed,
+		Status:        models.SessionStatusProcessing,
+		PromptID:      "prompt-live",
+		Attempts:      1,
+		LastAttemptAt: &sent,
+		ExpiresAt:     fixedNow().Add(30 * time.Minute),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-live?retry=1", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, "Waiting for approval")
+	assert.NotContains(t, body, `id="pay-form"`)
+	assert.Contains(t, body, `data-seconds="150"`)
+}
+
+// Status polling exposes the same retry window the page renders.
+func TestHandleStatus_Processing_ExposesRetryWindow(t *testing.T) {
+	h := newHarness(t)
+	sent := fixedNow().Add(-30 * time.Second)
+	h.sessionRepo.sessions["sess-window"] = &models.CheckoutSession{
+		Ref:           "sess-window",
+		Status:        models.SessionStatusProcessing,
+		Currency:      "KES",
+		ExpiresAt:     fixedNow().Add(30 * time.Minute),
+		LastAttemptAt: &sent,
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-window/status", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var payload map[string]any
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&payload))
+	assert.Equal(t, float64(150), payload["prompt_seconds_left"])
+	assert.Equal(t, false, payload["retry_allowed"])
+}
+
+// When the preferred contact is an email but only mobile money is available,
+// the page switches to a usable phone contact instead of dead-ending.
+func TestHandlePage_ContactMismatch_AutoSwitchesContact(t *testing.T) {
+	h := newHarness(t)
+	h.sessionRepo.sessions["sess-switch"] = &models.CheckoutSession{
+		Ref:            "sess-switch",
+		Name:           "Switch Merchant",
+		Amount:         "100.00",
+		Currency:       "KES",
+		AmountOption:   models.AmountOptionFixed,
+		Status:         models.SessionStatusPending,
+		ExpiresAt:      fixedNow().Add(30 * time.Minute),
+		PayerProfileID: "profile-001",
+		Prefill: map[string]any{
+			"displayName":   "Alice Wanjiru",
+			"clueContactId": "email-1",
+			"contacts": []any{
+				map[string]any{"contactId": "email-1", "detail": "alice@example.com", "kind": "email"},
+				map[string]any{"contactId": "phone-1", "msisdn": "254712345678", "kind": "phone"},
+			},
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-switch", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	// The only KES rail (M-PESA) is phone-only; the phone contact must win.
+	assert.Contains(t, body, `value="mpesa"`)
+	preferredPhone := regexp.MustCompile(`contact-option preferred">\s*<input[^>]*value="phone-1"[^>]*checked`)
+	assert.Regexp(t, preferredPhone, body)
+}
+
+// A no-JS rejection keeps the payer's typed phone instead of clearing it.
+func TestHandlePay_FormError_EchoesTypedPhone(t *testing.T) {
+	h := newHarness(t)
+	h.sessionRepo.sessions["sess-echo"] = &models.CheckoutSession{
+		Ref:          "sess-echo",
+		Name:         "Echo Merchant",
+		Amount:       "100.00",
+		Currency:     "KES",
+		AmountOption: models.AmountOptionFixed,
+		Status:       models.SessionStatusPending,
+		ExpiresAt:    fixedNow().Add(30 * time.Minute),
+		Attempts:     3,
+	}
+
+	form := url.Values{
+		"csrf":   {validCSRF("sess-echo")},
+		"method": {"mpesa"},
+		"phone":  {"254712345678"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/c/sess-echo/pay", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Contains(t, rec.Body.String(), `value="254712345678"`)
+}
+
+// A stored card turns the primary action into one tap: the toggle is already
+// on and the button names the saved instrument.
+func TestHandlePage_SavedCard_OneTapLabel(t *testing.T) {
+	cfg := testConfig()
+	cfg.CardEncryptionKey = "test-aes-key"
+	h := newHarnessWith(t, cfg, cardOnlyRegistry(t), nil)
+	s := h.addPendingSession("sess-saved")
+	s.Prefill["paymentMethodId"] = "pm-123"
+	s.Prefill["providerCustomerId"] = "cus-1"
+
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-saved", nil)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, `id="use-saved"`)
+	assert.Contains(t, body, "Pay with saved card")
 }

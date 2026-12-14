@@ -392,8 +392,8 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 }
 
 // productIDKeys are the metadata keys product apps use for a provider
-// catalog product (Polar product, Stripe price). First non-empty wins.
-var productIDKeys = []string{collection.ExtraProductID, "productId", "polarProductId", "stripePriceId"}
+// catalog product (Stripe price, Dodo product). First non-empty wins.
+var productIDKeys = []string{collection.ExtraProductID, "productId", "stripePriceId", "dodoProductId"}
 
 // MetadataProductID returns the provider product reference in session metadata.
 func MetadataProductID(meta map[string]string) string {
@@ -1562,6 +1562,28 @@ func (b *CheckoutBusiness) failSession(
 	}
 	b.obs.RecordOutcomeFailed(ctx)
 	return session, nil
+}
+
+// PromptStillLive reports whether the session's current prompt may still be
+// completed by the payer (exported for the hosted page's retry affordance).
+func (b *CheckoutBusiness) PromptStillLive(session *models.CheckoutSession) bool {
+	return b.promptStillLive(session)
+}
+
+// PromptSecondsLeft is the remaining live-prompt window in whole seconds.
+func (b *CheckoutBusiness) PromptSecondsLeft(session *models.CheckoutSession) int {
+	if session == nil || session.LastAttemptAt == nil {
+		return 0
+	}
+	timeout := defaultPromptTimeout
+	if b.cfg != nil && b.cfg.PromptTimeoutSeconds > 0 {
+		timeout = time.Duration(b.cfg.PromptTimeoutSeconds) * time.Second
+	}
+	left := timeout - b.now().Sub(*session.LastAttemptAt)
+	if left <= 0 {
+		return 0
+	}
+	return int(left.Seconds())
 }
 
 // promptStillLive reports whether the session's current prompt was sent less

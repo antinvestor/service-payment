@@ -2095,7 +2095,7 @@ func TestRefreshStatus_NilWorkMan_AsyncFallback_NoPanic(t *testing.T) {
 func redirectRegistry() *business.MethodRegistry {
 	reg, err := business.ParseMethodRegistry(
 		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
-			`{"key":"card","name":"Card","route":"polar","prefixes":[],"currencies":[],"redirect":true}]`,
+			`{"key":"card","name":"Card","route":"stripe","prefixes":[],"currencies":[],"redirect":true}]`,
 	)
 	if err != nil {
 		panic(err)
@@ -2138,7 +2138,7 @@ func TestPay_RedirectMethod_NoPhoneRequired(t *testing.T) {
 	assert.Equal(t, 1, updated.Attempts)
 
 	require.NotNil(t, payCli.lastPrompt)
-	assert.Equal(t, "polar", payCli.lastPrompt.GetRoute())
+	assert.Equal(t, "stripe", payCli.lastPrompt.GetRoute())
 	assert.Empty(t, payCli.lastPrompt.GetSource().GetContactId())
 }
 
@@ -2193,7 +2193,7 @@ func TestRefreshStatus_CapturesCheckoutURL(t *testing.T) {
 	linkRepo := newFakeLinkRepo()
 
 	extras, err := structpb.NewStruct(map[string]any{
-		"checkout_url": "https://polar.sh/checkout/abc123",
+		"checkout_url": "https://pay.example.com/checkout/abc123",
 	})
 	require.NoError(t, err)
 
@@ -2209,7 +2209,7 @@ func TestRefreshStatus_CapturesCheckoutURL(t *testing.T) {
 	s := &models.CheckoutSession{
 		Ref:      "sess-redirect-url",
 		Status:   models.SessionStatusProcessing,
-		PromptID: "prompt-polar",
+		PromptID: "prompt-redirect",
 		Currency: "USD",
 	}
 	sessionRepo.sessions["sess-redirect-url"] = s
@@ -2218,7 +2218,7 @@ func TestRefreshStatus_CapturesCheckoutURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionStatusProcessing, updated.Status)
 	require.NotNil(t, updated.Metadata)
-	assert.Equal(t, "https://polar.sh/checkout/abc123", updated.Metadata["_redirect_url"])
+	assert.Equal(t, "https://pay.example.com/checkout/abc123", updated.Metadata["_redirect_url"])
 }
 
 func TestRefreshStatus_CapturesBankTransferExtras(t *testing.T) {

@@ -219,7 +219,7 @@ func (c *checkoutIntegration) CreateSubscriptionCheckout(
 		return nil, ErrSubscriptionIDRequired
 	}
 	if in.Provider == "" || in.ProductID == "" {
-		return nil, ErrPlanNotPolarCollected
+		return nil, ErrPlanNotProviderCollected
 	}
 	// Only the provider's own rail can open a provider-managed subscription:
 	// a caller may narrow the list, never widen it onto another rail.
@@ -237,7 +237,7 @@ func (c *checkoutIntegration) CreateSubscriptionCheckout(
 		}
 		if !allowed {
 			return nil, fmt.Errorf("%w: plan is charged by %s, methods must include %q",
-				ErrPlanNotPolarCollected, in.Provider, providerKey)
+				ErrPlanNotProviderCollected, in.Provider, providerKey)
 		}
 	}
 	name := "Subscription"

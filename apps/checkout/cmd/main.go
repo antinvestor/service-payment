@@ -132,7 +132,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		return
 	}
 
-	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg, partitionAllowlists)
+	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg)
 	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg)
 	rpcHandler := setupConnectServer(ctx, svc.SecurityManager(), rpcServer)
 

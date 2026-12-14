@@ -26,7 +26,7 @@ const testMethodsJSON = `[
   {"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"],"countries":["KE"]},
   {"key":"mtn_momo","name":"MTN MoMo","route":"mtn","prefixes":["256","260"],"currencies":["UGX","ZMW"],"countries":["UG","ZM"]},
   {"key":"pawapay","name":"Mobile Money","route":"pawapay","prefixes":[],"currencies":[]},
-  {"key":"card","name":"Card","route":"polar","prefixes":[],"currencies":[],"redirect":true}
+  {"key":"card","name":"Card","route":"stripe","prefixes":[],"currencies":[],"redirect":true}
 ]`
 
 func TestParseMethodRegistry(t *testing.T) {
@@ -96,17 +96,17 @@ func TestPreselect(t *testing.T) {
 
 func TestParseMethodRegistry_RedirectFlag(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(
-		`[{"key":"card","name":"Card","route":"polar","prefixes":[],"currencies":[],"redirect":true}]`,
+		`[{"key":"card","name":"Card","route":"stripe","prefixes":[],"currencies":[],"redirect":true}]`,
 	)
 	require.NoError(t, err)
 	require.Len(t, reg.Methods, 1)
 	assert.True(t, reg.Methods[0].Redirect)
-	assert.Equal(t, "polar", reg.Methods[0].Route)
+	assert.Equal(t, "stripe", reg.Methods[0].Route)
 }
 
 func TestPreselect_SkipsRedirectForPhonePrefix(t *testing.T) {
 	reg, err := business.ParseMethodRegistry(
-		`[{"key":"card","name":"Card","route":"polar","prefixes":["254"],"currencies":[],"redirect":true},` +
+		`[{"key":"card","name":"Card","route":"stripe","prefixes":["254"],"currencies":[],"redirect":true},` +
 			`{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]}]`,
 	)
 	require.NoError(t, err)

@@ -128,7 +128,7 @@ type collectionBusiness struct {
 	instruments    InstrumentSource    // optional — pins COF on first settle
 	scheduler      RenewalScheduler    // optional — per-sub Trustage renew
 	settleSched    SettlementScheduler // optional — per-invoice Trustage settle
-	providerSubs   PolarSubscriptionBusiness
+	providerSubs   ProviderSubscriptionBusiness
 	commands       ProviderCommandPublisher
 	obs            *observability.Metrics
 }
@@ -139,7 +139,7 @@ type CollectionOptions struct {
 	Scheduler           RenewalScheduler
 	SettlementScheduler SettlementScheduler
 	// ProviderSubscriptions opens and mirrors provider-managed subscriptions.
-	ProviderSubscriptions PolarSubscriptionBusiness
+	ProviderSubscriptions ProviderSubscriptionBusiness
 	// ProviderCommands reaches the integration workers (cancel at provider).
 	ProviderCommands ProviderCommandPublisher
 }
@@ -165,7 +165,7 @@ func NewCollectionBusiness(
 	var inst InstrumentSource
 	var sched RenewalScheduler = NoopRenewalScheduler{}
 	var settleSched SettlementScheduler = NoopSettlementScheduler{}
-	var providerSubs PolarSubscriptionBusiness
+	var providerSubs ProviderSubscriptionBusiness
 	commands := NoopProviderCommandPublisher()
 	for _, o := range optional {
 		switch v := o.(type) {
@@ -322,7 +322,7 @@ func (b *collectionBusiness) StartSubscription(
 		return nil, err
 	}
 
-	// A provider product (Polar, Stripe) is charged by the provider.
+	// A provider product (Stripe, Dodo) is charged by the provider.
 	if provider, productID := ProviderProductFor(plan); provider != "" && productID != "" {
 		return b.startProviderSubscription(ctx, in, plan, components, provider, productID)
 	}
@@ -911,7 +911,7 @@ func (b *collectionBusiness) startProviderSubscription(
 	if upfront.IsZero() {
 		return nil, fmt.Errorf("%w: provider plans need a flat fee so checkout can show the charge", ErrPlanHasNoUpfrontCharge)
 	}
-	start, err := b.providerSubs.StartPolarSubscription(ctx, plan, StartPolarInput{
+	start, err := b.providerSubs.StartProviderSubscription(ctx, plan, StartProviderInput{
 		ProfileID:        in.ProfileID,
 		PlanID:           in.PlanID,
 		CatalogVersionID: in.CatalogVersionID,

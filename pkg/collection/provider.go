@@ -127,8 +127,8 @@ const DefaultCardRoute = "fincra"
 
 // Product and provider-session extras.
 const (
-	// ExtraProductID names the provider catalog product to charge (Polar
-	// products, Stripe prices). Billing sets it from the plan.
+	// ExtraProductID names the provider catalog product to charge (Stripe
+	// prices, Dodo products). Billing sets it from the plan.
 	ExtraProductID = "product_id"
 	// ExtraCancelURL is where a hosted page sends the payer on cancel.
 	ExtraCancelURL = "cancel_url"

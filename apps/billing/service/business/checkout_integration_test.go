@@ -221,8 +221,8 @@ func newCheckoutTestHarness(t *testing.T) *checkoutTestHarness {
 		PublicBaseURL:          "http://localhost:8080",
 	}
 
-	// M-PESA from the descriptor plus Polar so provider plans can open checkout.
-	reg, err := checkoutBusiness.BuildMethodRegistry("mpesa,polar", "")
+	// M-PESA from the descriptor plus Stripe so provider plans can open checkout.
+	reg, err := checkoutBusiness.BuildMethodRegistry("mpesa,stripe", "")
 	require.NoError(t, err)
 
 	biz := checkoutBusiness.NewCheckoutBusiness(cfg, reg, sessionRepo, linkRepo, payCli, profCli, nil)

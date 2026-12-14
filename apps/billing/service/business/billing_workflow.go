@@ -118,14 +118,14 @@ func (w *billingWorkflow) RunBilling(
 		return nil, apperrors.ErrSubscriptionNotActive
 	}
 
-	// Guard: polar-collected plans skip internal invoice generation.
+	// Guard: provider-collected plans skip internal invoice generation.
 	var plan *models.Plan
 	plan, err = w.catalogBusiness.GetPlan(ctx, sub.PlanID)
 	if err != nil {
-		return nil, fmt.Errorf("RunBilling: load plan for polar-check: %w", err)
+		return nil, fmt.Errorf("RunBilling: load plan for provider-check: %w", err)
 	}
 	if IsProviderCollected(plan) || IsProviderManaged(sub) {
-		return w.completePolarRun(ctx, subscriptionID, sub, periodStart, periodEnd)
+		return w.completeProviderRun(ctx, subscriptionID, sub, periodStart, periodEnd)
 	}
 
 	// Create idempotent billing run
@@ -171,9 +171,9 @@ func (w *billingWorkflow) RunBilling(
 	return run, nil
 }
 
-// completePolarRun creates a COMPLETED billing run for a polar-collected subscription
+// completeProviderRun creates a COMPLETED billing run for a provider-collected subscription
 // without generating any invoice. It is idempotent via the existing idempotency key.
-func (w *billingWorkflow) completePolarRun(
+func (w *billingWorkflow) completeProviderRun(
 	ctx context.Context,
 	subscriptionID string,
 	sub *models.Subscription,
@@ -182,7 +182,7 @@ func (w *billingWorkflow) completePolarRun(
 	util.Log(ctx).
 		WithField("subscription_id", subscriptionID).
 		WithField("plan_id", sub.PlanID).
-		Info("polar-collected subscription: skipping internal invoice generation")
+		Info("provider-collected subscription: skipping internal invoice generation")
 
 	idempotencyKey := fmt.Sprintf("%s:%s:%s",
 		subscriptionID,
@@ -190,7 +190,7 @@ func (w *billingWorkflow) completePolarRun(
 		periodEnd.Format(time.RFC3339))
 
 	now := time.Now()
-	polarRun := &models.BillingRun{
+	providerRun := &models.BillingRun{
 		SubscriptionID:   subscriptionID,
 		ProfileID:        sub.ProfileID,
 		CatalogVersionID: sub.CatalogVersionID,
@@ -201,9 +201,9 @@ func (w *billingWorkflow) completePolarRun(
 		CompletedAt:      &now,
 		Idempotency:      idempotencyKey,
 	}
-	polarRun.GenID(ctx)
+	providerRun.GenID(ctx)
 
-	if createErr := w.runRepo.Create(ctx, polarRun); createErr != nil {
+	if createErr := w.runRepo.Create(ctx, providerRun); createErr != nil {
 		if data.ErrorIsDuplicateKey(createErr) {
 			existing, getErr := w.runRepo.GetByIdempotency(ctx, idempotencyKey)
 			if getErr != nil {
@@ -214,7 +214,7 @@ func (w *billingWorkflow) completePolarRun(
 		return nil, createErr
 	}
 
-	return polarRun, nil
+	return providerRun, nil
 }
 
 func (w *billingWorkflow) stepMetering(

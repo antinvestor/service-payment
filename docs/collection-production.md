@@ -55,7 +55,7 @@ Product / Admin UI  (or opportunities SPA)
 | `BILLING_LEDGER_REVENUE_ACCOUNT_ID` | Revenue on invoice issue | ledger account id |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_NAME` | Default lifecycle queue ref | `subscription.lifecycle` |
 | `BILLING_SUBSCRIPTION_LIFECYCLE_TOPIC_URI` | Queue URI product apps subscribe to | `nats://…` / `mem://…` |
-| `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Polar/Stripe) | `{"polar":"nats://…/polar.subscriptions.dequeue"}` |
+| `BILLING_PROVIDER_COMMAND_URIS` | Provider command queues (cancel at Stripe/Dodo) | `{"stripe":"nats://…/stripe.subscriptions.dequeue"}` |
 
 ### Yellow Card (`apps/integrations/yellowcard`) — dormant
 
@@ -79,12 +79,6 @@ Docs: [docs.yellowcard.engineering](https://docs.yellowcard.engineering/).
 Checkout method key `yellowcard` (route `yellowcard`). Webhooks:
 `POST /webhook/yellowcard/receives`, `POST /webhook/yellowcard/sends` with
 `?tenant_id=…&partition_id=…`. Production needs Yellow Card IP allow-listing.
-
-### Polar (`apps/integrations/polar`) — provider-managed subscriptions
-
-See [provider-subscriptions.md](./provider-subscriptions.md) for the flow,
-plan configuration, billing's `SyncProviderSubscription` RPC and the
-`provider_subscription_sync` grant.
 
 ### Fincra (`apps/integrations/fincra`) — card provider
 
@@ -163,7 +157,7 @@ reference, amount and currency must match).
 | airtel | `AIRTEL_DISBURSEMENT_PIN`, `AIRTEL_PUBLIC_KEY` | Disbursements need the RSA-encrypted PIN; payouts fail with a clear reason when unset |
 | jenga | `JENGA_ENV` (`sandbox`/`production`), `JENGA_BASE_URL`, `JENGA_BASE_URL_ALLOWLIST`, `JENGA_PRIVATE_KEY_PEM`, `JENGA_CALLBACK_URL` (service base) | The private key no longer ships in the image; tenant connections must bring their own key and a known Jenga host; callbacks carry a hashed per-prompt secret; payouts are unsupported (tills-pay only) |
 | stripe | `STRIPE_WEBHOOK_SECRET` (required), `BILLING_SERVICE_URI`, `QUEUE_STRIPE_SUBSCRIPTION_URI`, headers `X-STRIPE_*` | Hosted Checkout Sessions, subscription mirror into billing; settings connections keyed `X-API_*` must be re-saved |
-| polar | `POLAR_WEBHOOK_SECRET` (required), `BILLING_SERVICE_URI`, `QUEUE_POLAR_SUBSCRIPTION_URI`, headers `X-POLAR_*` | See provider-subscriptions.md |
+| dodo | `DODO_API_KEY`, `DODO_WEBHOOK_SECRET` (required), `DODO_ENVIRONMENT` (`test_mode`/`live_mode`), `BILLING_SERVICE_URI`, `QUEUE_DODO_SUBSCRIPTION_URI`, headers `X-DODO_*` | One-time payments and subscriptions; see provider-subscriptions.md |
 
 Known limits: Daraja's Transaction Status API is asynchronous, so a B2C
 result is accepted on binding + amount match (the query is available for
@@ -272,7 +266,7 @@ Checkout derives its catalog from the deployed payment routes:
   queueing it where nobody listens.
 
 On the page: card is first and opens the provider's hosted page; MoMo rails
-appear when the payer's currency and locality match; product rails (Polar)
+appear when the payer's currency and locality match; product rails (Dodo)
 appear only on sessions carrying `product_id` metadata. The submitted method
 is validated with the same resolution the page used, so a crafted POST cannot
 pick an excluded rail. Product apps can ask `CheckoutService.ListPaymentMethods`
@@ -281,7 +275,7 @@ which rails a session would be offered. Sessions take a `cancel_url`;
 
 Silent saved-card renewals are off (`BILLING_RENEWAL_DEFAULT_ROUTE` empty):
 each renewal sends the payer to the hosted page. Provider-managed plans
-(Polar, Stripe) never renew through billing: see
+(Stripe, Dodo) never renew through billing: see
 [provider-subscriptions.md](./provider-subscriptions.md).
 
 ## Health checklist
@@ -294,4 +288,4 @@ each renewal sends the payer to the hosted page. Provider-managed plans
 - [ ] Keto grants for `payment_collect`  
 - [ ] Provider integrations subscribed to prompt queues  
 - [ ] `CHECKOUT_ROUTES` ⊆ keys of `INITIATE_PROMPT_ROUTE_URIS`  
-- [ ] Integration service accounts granted `provider_subscription_sync` (Polar/Stripe)  
+- [ ] Integration service accounts granted `provider_subscription_sync` (Stripe/Dodo)

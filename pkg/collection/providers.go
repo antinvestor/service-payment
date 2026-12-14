@@ -132,7 +132,7 @@ var Providers = []Provider{
 		Collect: true, SavedInstrument: true, Subscriptions: true, Refunds: true,
 	},
 	{
-		Route: "polar", Name: "Polar", MethodKey: "polar",
+		Route: "dodo", Name: "Dodo Payments", MethodKey: "dodo",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,
 	},

@@ -1,0 +1,93 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package config
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/pitabwire/frame/v3/config"
+)
+
+const (
+	HeaderConnectionCredentials = "X-API_CONNECTION_CREDENTIALS"
+	HeaderAPIKey                = "X-DODO_API_KEY"
+	HeaderWebhookSecret         = "X-DODO_WEBHOOK_SECRET" //nolint:gosec // header name, not a credential
+	HeaderEnvironment           = "X-DODO_ENVIRONMENT"
+
+	// Dodo's own mode names; keys, products and webhooks never cross modes.
+	EnvironmentTest = "test_mode"
+	EnvironmentLive = "live_mode"
+)
+
+type DodoConfig struct {
+	config.ConfigurationDefault
+
+	PaymentServiceURI                    string `envDefault:"127.0.0.1:7006"                  env:"PAYMENT_SERVICE_URI"`
+	SettingsServiceURI                   string `envDefault:"127.0.0.1:7005"                  env:"SETTINGS_SERVICE_URI"`
+	PaymentServiceWorkloadAPITargetPath  string `envDefault:"/ns/payments/sa/service-payment" env:"PAYMENT_SERVICE_WORKLOAD_API_TARGET_PATH"`
+	SettingsServiceWorkloadAPITargetPath string `envDefault:"/ns/profile/sa/service-settings" env:"SETTINGS_SERVICE_WORKLOAD_API_TARGET_PATH"`
+	// Billing receives subscription and renewal webhooks (SyncProviderSubscription).
+	// Empty disables the mirror: webhooks then only settle payment prompts.
+	BillingServiceURI                   string `env:"BILLING_SERVICE_URI"`
+	BillingServiceWorkloadAPITargetPath string `envDefault:"/ns/payments/sa/service-billing" env:"BILLING_SERVICE_WORKLOAD_API_TARGET_PATH"`
+
+	// Settings integration lookup
+	SettingsIntegrationName string `envDefault:"dodo" env:"SETTINGS_INTEGRATION_NAME"`
+	SettingsIntegrationID   string `envDefault:"dodo" env:"SETTINGS_INTEGRATION_ID"`
+
+	// Dodo API credentials (service defaults, overridable per message via headers
+	// or a settings connection).
+	APIKey        string `env:"DODO_API_KEY"`
+	WebhookSecret string `env:"DODO_WEBHOOK_SECRET"`
+
+	// Environment: test_mode (default) or live_mode. A missing value never
+	// selects live mode.
+	Environment string `envDefault:"test_mode" env:"DODO_ENVIRONMENT"`
+
+	// Queue configuration - payment queue (no-op for Dodo, no disbursements)
+	QueuePaymentName string `envDefault:"dodo.payments.dequeue"       env:"QUEUE_DODO_PAYMENT_NAME"`
+	QueuePaymentURI  string `envDefault:"mem://dodo.payments.dequeue" env:"QUEUE_DODO_PAYMENT_URI"`
+
+	// Queue configuration - prompt queue for checkout session creation
+	// (INITIATE_PROMPT_ROUTE_URIS["dodo"] on the payment service must be this queue).
+	QueuePromptName string `envDefault:"dodo.prompts.dequeue"       env:"QUEUE_DODO_PROMPT_NAME"`
+	QueuePromptURI  string `envDefault:"mem://dodo.prompts.dequeue" env:"QUEUE_DODO_PROMPT_URI"`
+
+	// Queue configuration - subscription commands from billing
+	// (BILLING_PROVIDER_COMMAND_URIS["dodo"] must be this queue).
+	QueueSubscriptionName string `envDefault:"dodo.subscriptions.dequeue"       env:"QUEUE_DODO_SUBSCRIPTION_NAME"`
+	QueueSubscriptionURI  string `envDefault:"mem://dodo.subscriptions.dequeue" env:"QUEUE_DODO_SUBSCRIPTION_URI"`
+}
+
+// Validate refuses a configuration that would accept forged webhooks or
+// silently talk to the wrong Dodo mode.
+func (c *DodoConfig) Validate() error {
+	env := strings.ToLower(strings.TrimSpace(c.Environment))
+	if env != EnvironmentTest && env != EnvironmentLive {
+		return errors.New("DODO_ENVIRONMENT must be test_mode or live_mode")
+	}
+	c.Environment = env
+	if strings.TrimSpace(c.WebhookSecret) == "" {
+		return errors.New("DODO_WEBHOOK_SECRET is required: unsigned webhooks are never accepted")
+	}
+	if env == EnvironmentLive && strings.HasPrefix(strings.TrimSpace(c.APIKey), "dodo_test_") {
+		return errors.New("DODO_API_KEY is a test key but DODO_ENVIRONMENT is live_mode")
+	}
+	if env == EnvironmentTest && strings.HasPrefix(strings.TrimSpace(c.APIKey), "dodo_live_") {
+		return errors.New("DODO_API_KEY is a live key but DODO_ENVIRONMENT is test_mode")
+	}
+	return nil
+}

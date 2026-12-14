@@ -126,28 +126,23 @@ type WebServer struct {
 	business     *business.CheckoutBusiness
 	renderer     *Renderer
 	registry     *business.MethodRegistry
-	partitions   business.PartitionAllowlists
 	cfg          *config.CheckoutConfig
 	spawnLimiter *rateLimiter
 }
 
-// NewWebServer creates a WebServer with a real clock rate limiter.
-// partitions may be empty (no partition-level method filtering).
+// NewWebServer creates a WebServer with a real clock rate limiter. Method
+// availability (including partition allowlists) lives on the business layer,
+// so the page and Pay always resolve rails identically.
 func NewWebServer(
 	biz *business.CheckoutBusiness,
 	renderer *Renderer,
 	registry *business.MethodRegistry,
 	cfg *config.CheckoutConfig,
-	partitions business.PartitionAllowlists,
 ) *WebServer {
-	if partitions == nil {
-		partitions = business.PartitionAllowlists{}
-	}
 	return &WebServer{
 		business:     biz,
 		renderer:     renderer,
 		registry:     registry,
-		partitions:   partitions,
 		cfg:          cfg,
 		spawnLimiter: newRateLimiter(cfg.LinkSpawnPerMinute, nil),
 	}
@@ -380,6 +375,7 @@ func methodChoices(available []business.Method, selected business.Method) []Meth
 			Embed:    m.IsEmbedded(),
 			Redirect: m.Redirect,
 			Card:     m.IsCard(),
+			Kind:     m.ResolvedMethodType(),
 		})
 	}
 	return choices
@@ -468,15 +464,84 @@ func (s *WebServer) buildMethods(
 	// Email contact → card only; phone keeps card + mobile money.
 	kind := business.ContactKindFromString(selectedContactKind)
 	available := business.FilterMethodsForContactKind(resolved.Available, kind)
-	if len(available) == 0 {
+	// An embedded card rail cannot work without the browser encryption key.
+	// Drop it instead of offering a chip that always fails on submit. Hosted
+	// (redirect) card rails stay available because the provider collects PAN.
+	cardFormAvailable := s.cfg != nil && s.cfg.ResolvedCardEncryptionKey() != ""
+	usable := make([]business.Method, 0, len(available))
+	for _, m := range available {
+		if m.IsEmbedded() && !cardFormAvailable {
+			continue
+		}
+		usable = append(usable, m)
+	}
+	if len(usable) == 0 {
 		return nil
 	}
-	// Re-pick selected if filtered out.
+	// Re-pick selected if filtered out (contact kind, card form availability,
+	// or a partition switch that changed the rail set).
 	selected := resolved.Selected
-	if !business.MethodAllowedForContact(selected, kind) {
-		selected = available[0]
+	if !methodInList(usable, selected.Key) {
+		selected = usable[0]
 	}
-	return methodChoices(available, selected)
+	return methodChoices(usable, selected)
+}
+
+// methodInList reports whether key is one of methods.
+func methodInList(methods []business.Method, key string) bool {
+	for _, m := range methods {
+		if strings.EqualFold(m.Key, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// cardFormAvailable reports whether browser-side card encryption is configured.
+func (s *WebServer) cardFormAvailable() bool {
+	return s.cfg != nil && s.cfg.ResolvedCardEncryptionKey() != ""
+}
+
+// hasEmbeddedCardRail reports whether the registry contains an on-page card rail.
+func (s *WebServer) hasEmbeddedCardRail() bool {
+	if s.registry == nil {
+		return false
+	}
+	for _, m := range s.registry.Methods {
+		if m.IsEmbedded() {
+			return true
+		}
+	}
+	return false
+}
+
+// payButtonLabel is the primary action text for the resolved rail.
+func payButtonLabel(data *PageData) string {
+	suffix := ""
+	if amount := strings.TrimSpace(data.AmountDisplay); !data.Variable && amount != "" {
+		suffix = " " + amount
+	}
+	if data.SelectedMethod == nil {
+		return T(data.Lang, "pay_button") + suffix
+	}
+	switch {
+	case data.HasSavedCard && data.SelectedMethod.Card:
+		return T(data.Lang, "pay_with_saved_card") + suffix
+	case data.SelectedMethod.Card:
+		return T(data.Lang, "pay_button") + suffix
+	case data.SelectedMethod.Kind == "bank_transfer":
+		return T(data.Lang, "get_transfer_details")
+	default:
+		return T(data.Lang, "send_request")
+	}
+}
+
+// initialOf returns the uppercase first rune of name.
+func initialOf(name string) string {
+	for _, r := range strings.TrimSpace(name) {
+		return strings.ToUpper(string(r))
+	}
+	return "?"
 }
 
 // pageDataFor builds a PageData from a session and request (common fields).
@@ -529,6 +594,22 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 				data.Contacts[i].Preferred = data.Contacts[i].ContactID == selectedID
 			}
 		}
+		// Exactly one contact is checked: the preferred one, else the first.
+		preferred := -1
+		for i := range data.Contacts {
+			if data.Contacts[i].Preferred {
+				preferred = i
+				break
+			}
+		}
+		if preferred < 0 && len(data.Contacts) > 0 {
+			preferred = 0
+			data.Contacts[0].Preferred = true
+		}
+		if preferred >= 0 {
+			data.SelectedContact = &data.Contacts[preferred]
+			data.HasMultipleContacts = len(data.Contacts) > 1
+		}
 		if cluePhone != "" {
 			data.MaskedPhone = MaskMsisdn(cluePhone)
 		}
@@ -550,19 +631,70 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	// Free-text email/name only for guests without a profile (anti-forgery).
 	data.NeedEmail = !data.RequireProfileContacts && strings.TrimSpace(email) == ""
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
+	data.PayerInitial = initialOf(data.PayerName)
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
-
-	// Card form when selected method is embedded card and encryption is configured.
-	selectedEmbed := false
-	for _, m := range data.Methods {
-		if m.Selected && m.Embed {
-			selectedEmbed = true
+	// If the selected contact cannot use any rail (e.g. an email contact on a
+	// mobile-money-only partition), prefer another contact that can instead of
+	// dead-ending the page.
+	if len(data.Methods) == 0 && len(data.Contacts) > 1 {
+		for i := range data.Contacts {
+			if strings.EqualFold(data.Contacts[i].Kind, data.SelectedContactKind) {
+				continue
+			}
+			alt := s.buildMethods(session, r, cluePhone, contactPhones, data.Contacts[i].Kind)
+			if len(alt) == 0 {
+				continue
+			}
+			for j := range data.Contacts {
+				data.Contacts[j].Preferred = j == i
+			}
+			data.SelectedContact = &data.Contacts[i]
+			data.SelectedContactKind = data.Contacts[i].Kind
+			data.Methods = alt
 			break
 		}
 	}
-	if selectedEmbed && s.cfg.ResolvedCardEncryptionKey() != "" {
+	data.MethodsAvailable = len(data.Methods) > 0
+	for i := range data.Methods {
+		if data.Methods[i].Selected {
+			data.SelectedMethod = &data.Methods[i]
+			break
+		}
+	}
+	if data.SelectedMethod == nil && len(data.Methods) > 0 {
+		data.Methods[0].Selected = true
+		data.SelectedMethod = &data.Methods[0]
+	}
+	if !data.MethodsAvailable {
+		if s.hasEmbeddedCardRail() && !s.cardFormAvailable() {
+			data.EmptyHint = "empty_card_unavailable"
+		} else {
+			data.EmptyHint = "empty_no_methods"
+		}
+	}
+	// Keep the phone input and saved-card toggle in the DOM whenever they could
+	// apply, so switching rails (card ↔ mobile money) never loses the control.
+	phoneRailAvailable := false
+	for _, m := range data.Methods {
+		if !m.Card && m.Kind != "bank_transfer" {
+			phoneRailAvailable = true
+			break
+		}
+	}
+	data.ShowPhoneField = !data.RequireProfileContacts && phoneRailAvailable
+	data.PhoneFieldHidden = data.SelectedMethod == nil ||
+		data.SelectedMethod.Card || data.SelectedMethod.Kind == "bank_transfer"
+	data.ShowSavedCard = data.HasSavedCard
+	data.SavedCardHidden = data.SelectedMethod == nil || !data.SelectedMethod.Card
+	data.PayLabel = payButtonLabel(&data)
+
+	// Card form when selected method is embedded card and encryption is configured.
+	if data.SelectedMethod != nil && data.SelectedMethod.Embed && s.cardFormAvailable() {
 		data.ShowCardForm = true
 		data.CardCryptoURL = "/c/" + ref + "/crypto"
+		// The key is already public to this session via CardCryptoURL; embedding
+		// it removes a round trip before the first card submission.
+		data.CardCryptoKey = s.cfg.ResolvedCardEncryptionKey()
 	}
 	data.AuthorizeURL = "/c/" + ref + "/authorize"
 
@@ -685,9 +817,21 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, http.StatusOK, "gone", data)
 
 	case models.SessionStatusProcessing:
+		// A retry returns to the pay form once the live prompt window closed;
+		// while it is still live the confirm page is the only safe screen.
+		if r.URL.Query().Get("retry") == "1" && !s.business.PromptStillLive(session) {
+			data := s.pageDataFor(session, r)
+			data.Notice = T(data.Lang, "retry_notice")
+			s.renderPage(w, r, http.StatusOK, "pay", data)
+			return
+		}
 		data := s.pageDataFor(session, r)
 		data.PollURL = "/c/" + ref + "/status"
 		data.ReturnURL = buildReturnURL(session.ReturnURL, ref, "completed")
+		data.RetryURL = "/c/" + ref + "?retry=1"
+		data.PromptSecondsLeft = s.business.PromptSecondsLeft(session)
+		data.PromptCountdown = fmt.Sprintf("%d:%02d", data.PromptSecondsLeft/60, data.PromptSecondsLeft%60)
+		data.RetryAllowed = data.PromptSecondsLeft == 0
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
@@ -726,8 +870,14 @@ func cancelURLFor(session *models.CheckoutSession, ref string) string {
 // HandlePay processes a payment form submission.
 func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 	ref := r.PathValue("ref")
+	jsonResponse := wantsJSON(r)
 
 	if err := r.ParseForm(); err != nil {
+		if jsonResponse {
+			writeJSON(w, http.StatusBadRequest, payErrorPayload(
+				"bad_request", T(pickLang(r, ""), "form_error"), "", ""))
+			return
+		}
 		renderError(w, http.StatusBadRequest, "bad request")
 		return
 	}
@@ -735,6 +885,11 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 	// CSRF check
 	token := r.FormValue("csrf")
 	if !VerifyCSRF(s.signingSecret(), ref, token) {
+		if jsonResponse {
+			writeJSON(w, http.StatusForbidden, payErrorPayload(
+				"forbidden", T(pickLang(r, ""), "form_error"), "", ""))
+			return
+		}
 		renderError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -774,6 +929,10 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 
 	_, payErr := s.business.Pay(r.Context(), ref, in)
 	if payErr != nil {
+		if jsonResponse {
+			s.writePayErrorJSON(w, r, ref, payErr)
+			return
+		}
 		s.handlePayError(w, r, ref, payErr)
 		return
 	}
@@ -801,55 +960,111 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if jsonResponse {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": "/c/" + ref})
+		return
+	}
 	//nolint:gosec // G710: ref is retrieved from the database; it is not user-controlled redirect input.
 	http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
 }
 
-// handlePayError maps business errors to HTTP responses for HandlePay.
-// Error messages are localised via translation keys — the raw error text is
+// payErrorView is the portable description of a Pay failure shared by the
+// HTML re-render and the JSON (fetch) response.
+type payErrorView struct {
+	code   string
+	msgKey string
+	field  string
+	status int
+}
+
+// payErrorDetails maps business errors to a response view. Raw error text is
 // never reflected to the page to prevent user-input leakage.
-func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref string, payErr error) {
+func payErrorDetails(payErr error) payErrorView {
 	switch {
 	case errors.Is(payErr, business.ErrSessionGone):
-		//nolint:gosec // G710: ref is retrieved from the database; not user-controlled redirect input.
-		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
-		return
-
+		return payErrorView{code: "session_gone", msgKey: "gone_title", status: http.StatusConflict}
 	case errors.Is(payErr, business.ErrTooManyAttempts):
-		s.reRenderPayWithError(w, r, ref, "too_many_attempts", http.StatusTooManyRequests)
-		return
-
+		return payErrorView{code: "too_many_attempts", msgKey: "too_many_attempts", status: http.StatusTooManyRequests}
 	case errors.Is(payErr, business.ErrCooldown):
-		s.reRenderPayWithError(w, r, ref, "cooldown", http.StatusTooManyRequests)
-		return
-
+		return payErrorView{code: "cooldown", msgKey: "cooldown", status: http.StatusTooManyRequests}
 	case errors.Is(payErr, business.ErrPaymentInProgress):
-		s.reRenderPayWithError(w, r, ref, "payment_in_progress", http.StatusConflict)
-		return
-
-	case errors.Is(payErr, business.ErrUnknownMethod):
-		s.reRenderPayWithError(w, r, ref, "bad_method", http.StatusBadRequest)
-		return
-
+		return payErrorView{code: "payment_in_progress", msgKey: "payment_in_progress", status: http.StatusConflict}
 	case errors.Is(payErr, business.ErrAmountRequired):
-		s.reRenderPayWithError(w, r, ref, "amount_required", http.StatusBadRequest)
-		return
-
+		return payErrorView{code: "amount_required", msgKey: "amount_required", field: "amount", status: http.StatusBadRequest}
+	case errors.Is(payErr, business.ErrMethodCurrencyUnsupported):
+		return payErrorView{code: "method_currency_unsupported", msgKey: "method_currency_unsupported", field: "method", status: http.StatusBadRequest}
+	case errors.Is(payErr, business.ErrMethodAmountUnsupported):
+		return payErrorView{code: "method_amount_unsupported", msgKey: "method_amount_unsupported", field: "method", status: http.StatusBadRequest}
+	case errors.Is(payErr, business.ErrUnknownMethod):
+		return payErrorView{code: "bad_method", msgKey: "bad_method", field: "method", status: http.StatusBadRequest}
 	case errors.Is(payErr, business.ErrContactRequired):
-		s.reRenderPayWithError(w, r, ref, "contact_required", http.StatusBadRequest)
+		return payErrorView{code: "contact_required", msgKey: "contact_required", field: "phone", status: http.StatusBadRequest}
 	case errors.Is(payErr, business.ErrContactNotOnProfile):
-		s.reRenderPayWithError(w, r, ref, "contact_not_on_profile", http.StatusBadRequest)
+		return payErrorView{code: "contact_not_on_profile", msgKey: "contact_not_on_profile", field: "contact", status: http.StatusBadRequest}
 	case errors.Is(payErr, business.ErrMethodNotAllowedForContact):
-		s.reRenderPayWithError(w, r, ref, "method_not_allowed_contact", http.StatusBadRequest)
-		return
-
+		return payErrorView{code: "method_not_allowed_contact", msgKey: "method_not_allowed_contact", field: "method", status: http.StatusBadRequest}
 	default:
 		if isNotFoundErr(payErr) {
-			renderError(w, http.StatusNotFound, "not found")
-			return
+			return payErrorView{code: "not_found", msgKey: "gone_title", status: http.StatusNotFound}
 		}
-		s.reRenderPayWithError(w, r, ref, "failed_title", http.StatusInternalServerError)
+		return payErrorView{code: "failed", msgKey: "failed_title", status: http.StatusInternalServerError}
 	}
+}
+
+// handlePayError maps business errors to HTTP responses for form posts.
+func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref string, payErr error) {
+	view := payErrorDetails(payErr)
+	switch view.code {
+	case "session_gone":
+		//nolint:gosec // G710: ref is retrieved from the database; not user-controlled redirect input.
+		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+	case "not_found":
+		renderError(w, http.StatusNotFound, "not found")
+	default:
+		s.reRenderPayWithError(w, r, ref, view.msgKey, view.status)
+	}
+}
+
+// wantsJSON reports whether the caller asked for a machine-readable response
+// (the progressive-enhancement JS sets X-Requested-With; Accept is also read).
+func wantsJSON(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "application/json") ||
+		strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Requested-With")), "fetch")
+}
+
+// payErrorPayload is the JSON shape the pay form's fetch handler understands.
+func payErrorPayload(code, message, field, redirect string) map[string]any {
+	payload := map[string]any{"ok": false, "code": code, "message": message}
+	if field != "" {
+		payload["field"] = field
+	}
+	if redirect != "" {
+		payload["redirect"] = redirect
+	}
+	return payload
+}
+
+// writePayErrorJSON writes a localised error without re-rendering HTML, so the
+// browser keeps the card/phone values the payer already entered.
+func (s *WebServer) writePayErrorJSON(w http.ResponseWriter, r *http.Request, ref string, payErr error) {
+	view := payErrorDetails(payErr)
+	redirect := ""
+	if view.code == "session_gone" {
+		redirect = "/c/" + ref
+	}
+	writeJSON(w, view.status, payErrorPayload(
+		view.code, T(s.sessionLang(r, ref), view.msgKey), view.field, redirect))
+}
+
+// sessionLang resolves the checkout language from the request and the session
+// prefill (the same order the page uses).
+func (s *WebServer) sessionLang(r *http.Request, ref string) string {
+	prefillLang := ""
+	if session, err := s.business.GetSessionByRef(r.Context(), ref); err == nil &&
+		session != nil && session.Prefill != nil {
+		prefillLang, _ = session.Prefill["language"].(string)
+	}
+	return pickLang(r, prefillLang)
 }
 
 // reRenderPayWithError reloads the session and re-renders the pay page with a localised
@@ -863,6 +1078,11 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 	}
 	data := s.pageDataFor(session, r)
 	data.FailureReason = T(data.Lang, msgKey)
+	// Keep what the payer typed (card data is never echoed).
+	data.FormPhone = strings.TrimSpace(r.FormValue("phone"))
+	data.FormEmail = strings.TrimSpace(r.FormValue("email"))
+	data.FormName = strings.TrimSpace(r.FormValue("name"))
+	data.FormAmount = strings.TrimSpace(r.FormValue("amount"))
 	s.renderPage(w, r, code, "pay", data)
 }
 
@@ -887,6 +1107,11 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	// GetSessionByRef already refreshed a live prompt; no second poll here.
 	payload := map[string]any{
 		"status": session.Status,
+	}
+	if session.Status == models.SessionStatusProcessing {
+		left := s.business.PromptSecondsLeft(session)
+		payload["prompt_seconds_left"] = left
+		payload["retry_allowed"] = left == 0
 	}
 	if session.Status == models.SessionStatusFailed {
 		lang := pickLang(r, "")

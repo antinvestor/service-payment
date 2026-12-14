@@ -1,0 +1,480 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package handlers
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
+	"connectrpc.com/connect/v2"
+	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
+	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/security"
+	"github.com/pitabwire/util"
+)
+
+const (
+	maxWebhookBodyBytes = 1 << 20
+	providerName        = "dodo"
+
+	extraEventType = "dodo_event_type"
+
+	// Payment charge types.
+	chargeTypeNew        = "new"
+	chargeTypeRenewal    = "renewal"
+	chargeTypePlanChange = "plan_change"
+	chargeTypeOnDemand   = "on_demand"
+)
+
+// DodoWebhookServer handles Dodo Payments webhook events.
+//
+// Payment events settle the prompt that opened the checkout session;
+// subscription events and renewal payments are mirrored into billing, which
+// owns the subscription state and the lifecycle fan-out to product systems.
+type DodoWebhookServer struct {
+	paymentCli    paymentv1connect.PaymentServiceClient
+	billingCli    collectionv1connect.CollectionServiceClient
+	dodoCli       client.DodoClient
+	webhookSecret string
+	metrics       *integrationobs.Metrics
+}
+
+// NewDodoWebhookServer creates a new webhook server. billingCli may be nil:
+// subscription events are then acknowledged without a mirror.
+func NewDodoWebhookServer(
+	paymentCli paymentv1connect.PaymentServiceClient,
+	billingCli collectionv1connect.CollectionServiceClient,
+	dodoCli client.DodoClient,
+	cfg *config.DodoConfig,
+) *DodoWebhookServer {
+	return &DodoWebhookServer{
+		paymentCli:    paymentCli,
+		billingCli:    billingCli,
+		dodoCli:       dodoCli,
+		webhookSecret: cfg.WebhookSecret,
+		metrics:       integrationobs.NewMetrics(providerName),
+	}
+}
+
+// NewRouterV1 creates the HTTP routes for Dodo webhooks.
+func (s *DodoWebhookServer) NewRouterV1() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/webhook/dodo", s.HandleWebhook)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	return mux
+}
+
+// HandleWebhook processes Dodo webhook events.
+func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	s.metrics.WebhookReceived(ctx, providerName)
+	logger := util.Log(ctx).WithField("type", "dodo.webhook")
+	defer logger.Release()
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBodyBytes+1))
+	if err != nil || len(body) > maxWebhookBodyBytes {
+		logger.Error("failed to read webhook body or body too large")
+		s.metrics.WebhookRejected(ctx, providerName, "decode_error")
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	headers := map[string]string{
+		"webhook-signature": r.Header.Get("Webhook-Signature"),
+		"webhook-id":        r.Header.Get("Webhook-Id"),
+		"webhook-timestamp": r.Header.Get("Webhook-Timestamp"),
+	}
+	event, err := s.dodoCli.VerifyWebhookSignature(body, headers, s.webhookSecret)
+	if err != nil {
+		logger.WithError(err).Error("webhook signature verification failed")
+		s.metrics.WebhookRejected(ctx, providerName, "verification_failed")
+		http.Error(w, "invalid signature", http.StatusBadRequest)
+		return
+	}
+
+	logger = logger.WithField("event_type", event.Type).WithField("webhook_id", event.ID)
+	logger.Debug("processing Dodo webhook event")
+
+	var handleErr error
+	switch {
+	case strings.HasPrefix(event.Type, "payment."):
+		handleErr = s.handlePaymentEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "subscription."):
+		handleErr = s.handleSubscriptionEvent(ctx, event)
+	default:
+		logger.Debug("unhandled event type, acknowledged")
+	}
+
+	if handleErr != nil {
+		logger.WithError(handleErr).Error("webhook not applied; asking Dodo to retry")
+		s.metrics.WebhookRejected(ctx, providerName, "status_update_error")
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// ─── payment events → prompt (and renewals → billing) ────────────────────────
+
+// handlePaymentEvent settles the prompt for first charges (one-time purchases
+// and subscription signups) and reports renewal charges to billing.
+func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *client.WebhookEvent) error {
+	metadata := getMetadata(event.Data)
+	ctx = injectTenantContext(ctx, metadata)
+	paymentID := getStringField(event.Data, "payment_id")
+	subID := getStringField(event.Data, "subscription_id")
+	chargeType := strings.ToLower(getStringField(event.Data, "charge_type"))
+	customer := getCustomer(event.Data)
+	amount, currency, hasAmount := paymentAmount(event.Data)
+
+	status := commonv1.STATUS_IN_PROCESS
+	switch event.Type {
+	case "payment.succeeded":
+		status = commonv1.STATUS_SUCCESSFUL
+	case "payment.failed", "payment.cancelled":
+		status = commonv1.STATUS_FAILED
+	case "payment.processing":
+		status = commonv1.STATUS_IN_PROCESS
+	default:
+		return nil
+	}
+
+	// A later charge on a subscription: billing learns, the prompt that
+	// opened the subscription is left alone.
+	if subID != "" && isLaterCharge(chargeType) {
+		req := &collectionv1.SyncProviderSubscriptionRequest{
+			Provider:               providerName,
+			ExternalSubscriptionId: subID,
+			ExternalCustomerId:     customer.CustomerID,
+			ExternalOrderId:        paymentID,
+			SubscriptionId:         metadata[collection.ExtraSubscriptionID],
+			ProfileId:              metadata["profile_id"],
+			OccurredAt:             firstNonEmpty(getStringField(event.Data, "created_at"), event.Timestamp),
+			Metadata:               metadata,
+		}
+		switch status {
+		case commonv1.STATUS_SUCCESSFUL:
+			req.Event = collection.SubscriptionEventBilled
+			if hasAmount {
+				req.Amount = amount
+			}
+		case commonv1.STATUS_FAILED:
+			req.Event = collection.SubscriptionEventPaymentFailed
+		default:
+			return nil
+		}
+		return s.syncBilling(ctx, req)
+	}
+
+	promptID := metadata["prompt_id"]
+	if promptID == "" {
+		// Not one of ours (opened in the dashboard): nothing to settle.
+		return nil
+	}
+	extras := data.JSONMap{
+		extraEventType:   event.Type,
+		"payment_id":     paymentID,
+		"payment_status": getStringField(event.Data, "status"),
+	}
+	if sessionID := getStringField(event.Data, "checkout_session_id"); sessionID != "" {
+		extras["checkout_id"] = sessionID
+	}
+	if status == commonv1.STATUS_SUCCESSFUL {
+		// The payment reports what it charged; the checkout session verifies it.
+		if hasAmount {
+			extras["Amount"] = collection.DecimalString(amount)
+			extras["Currency"] = currency
+		}
+		if subID != "" {
+			extras[collection.ExtraExternalSubscriptionID] = subID
+		}
+		if customer.CustomerID != "" {
+			extras[collection.ExtraCustomerID] = customer.CustomerID
+		}
+	}
+	if status == commonv1.STATUS_FAILED {
+		extras[events.ExtraError] = firstNonEmpty(getStringField(event.Data, "error_message"),
+			getStringField(event.Data, "error_code"), event.Type)
+	}
+	return s.updatePrompt(ctx, promptID, paymentID, status, extras)
+}
+
+func isLaterCharge(chargeType string) bool {
+	switch chargeType {
+	case chargeTypeRenewal, chargeTypePlanChange, chargeTypeOnDemand:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *DodoWebhookServer) updatePrompt(
+	ctx context.Context,
+	promptID, externalID string,
+	status commonv1.STATUS,
+	extras data.JSONMap,
+) error {
+	extras[events.ExtraEntityType] = events.EntityTypePrompt
+	_, err := s.paymentCli.StatusUpdate(ctx, &commonv1.StatusUpdateRequest{
+		Id:         promptID,
+		State:      events.StateFor(status),
+		Status:     status,
+		ExternalId: externalID,
+		Extras:     extras.ToProtoStruct(),
+	})
+	return err
+}
+
+// ─── subscription events → billing ───────────────────────────────────────────
+
+// handleSubscriptionEvent mirrors subscription.* into billing. Activation
+// also marks the prompt that opened the subscription successful, so a
+// checkout session completes even when payment.succeeded was missed.
+// subscription.renewed additionally reports the renewal as billed.
+func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *client.WebhookEvent) error {
+	metadata := getMetadata(event.Data)
+	ctx = injectTenantContext(ctx, metadata)
+	subID := getStringField(event.Data, "subscription_id")
+	status := normalizeSubscriptionStatus(getStringField(event.Data, "status"))
+	cancelAtPeriodEnd := getBoolField(event.Data, "cancel_at_next_billing_date")
+	customer := getCustomer(event.Data)
+	periodStart := getStringField(event.Data, "previous_billing_date")
+	periodEnd := getStringField(event.Data, "next_billing_date")
+	occurredAt := firstNonEmpty(event.Timestamp, getStringField(event.Data, "created_at"))
+
+	req := &collectionv1.SyncProviderSubscriptionRequest{
+		Provider:               providerName,
+		Event:                  collection.SubscriptionEventUpdated,
+		ExternalSubscriptionId: subID,
+		ExternalCustomerId:     customer.CustomerID,
+		ExternalProductId:      getStringField(event.Data, "product_id"),
+		Status:                 status,
+		CancelAtPeriodEnd:      cancelAtPeriodEnd,
+		CurrentPeriodStart:     periodStart,
+		CurrentPeriodEnd:       periodEnd,
+		SubscriptionId:         metadata[collection.ExtraSubscriptionID],
+		ProfileId:              metadata["profile_id"],
+		PlanId:                 metadata["plan_id"],
+		OccurredAt:             occurredAt,
+		Metadata:               metadata,
+	}
+	if err := s.syncBilling(ctx, req); err != nil {
+		return err
+	}
+
+	if event.Type == "subscription.renewed" {
+		billed := &collectionv1.SyncProviderSubscriptionRequest{
+			Provider:               providerName,
+			Event:                  collection.SubscriptionEventBilled,
+			ExternalSubscriptionId: subID,
+			ExternalCustomerId:     customer.CustomerID,
+			ExternalProductId:      getStringField(event.Data, "product_id"),
+			ExternalOrderId:        getStringField(event.Data, "payment_id"),
+			CurrentPeriodStart:     periodStart,
+			CurrentPeriodEnd:       periodEnd,
+			SubscriptionId:         metadata[collection.ExtraSubscriptionID],
+			ProfileId:              metadata["profile_id"],
+			OccurredAt:             occurredAt,
+			Metadata:               metadata,
+		}
+		if amt, _, ok := subscriptionAmount(event.Data); ok {
+			billed.Amount = amt
+		}
+		if err := s.syncBilling(ctx, billed); err != nil {
+			return err
+		}
+	}
+
+	// Activation also settles the prompt that opened it (idempotent).
+	if promptID := metadata["prompt_id"]; promptID != "" && event.Type == "subscription.active" &&
+		status == collection.SubscriptionStatusActive {
+		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+			extraEventType:                         event.Type,
+			"subscription_status":                  status,
+			collection.ExtraExternalSubscriptionID: subID,
+			collection.ExtraCustomerID:             customer.CustomerID,
+			"current_period_end":                   periodEnd,
+		})
+	}
+	return nil
+}
+
+// syncBilling calls billing; an unknown subscription is logged and dropped
+// (Dodo would otherwise retry for hours), anything else is retried.
+func (s *DodoWebhookServer) syncBilling(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
+	if s.billingCli == nil {
+		util.Log(ctx).WithField("event", req.GetEvent()).Debug("billing client not configured; subscription event acknowledged")
+		return nil
+	}
+	resp, err := s.billingCli.SyncProviderSubscription(ctx, req)
+	if err != nil {
+		var connectErr *connect.Error
+		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeNotFound {
+			util.Log(ctx).WithError(err).
+				WithField("external_subscription_id", req.GetExternalSubscriptionId()).
+				Warn("no billing subscription for Dodo subscription; event dropped")
+			s.metrics.WebhookRejected(ctx, providerName, "unknown_payment")
+			return nil
+		}
+		return err
+	}
+	util.Log(ctx).WithField("subscription_id", resp.GetSubscriptionId()).
+		WithField("state", resp.GetSubscriptionState()).
+		WithField("applied", resp.GetApplied()).
+		Debug("billing subscription mirrored")
+	return nil
+}
+
+// ─── helpers ─────────────────────────────────────────────────────────────────
+
+// normalizeSubscriptionStatus maps Dodo's status vocabulary onto the
+// portable set in pkg/collection.
+//
+//	pending   → incomplete         (being created, no access yet)
+//	active    → active             (also during a trial)
+//	past_due  → past_due           (grace period, access kept)
+//	on_hold   → past_due           (renewal failed, recoverable: billing keeps
+//	                                the row and emits past_due once)
+//	paused    → paused
+//	cancelled → canceled           (cancel_at_next_billing_date keeps it active
+//	                                until next_billing_date)
+//	failed    → incomplete_expired (never started)
+//	expired   → revoked            (term ended, terminal)
+func normalizeSubscriptionStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending":
+		return collection.SubscriptionStatusIncomplete
+	case "active":
+		return collection.SubscriptionStatusActive
+	case "past_due", "on_hold":
+		return collection.SubscriptionStatusPastDue
+	case "paused":
+		return collection.SubscriptionStatusPaused
+	case "cancelled", "canceled":
+		return collection.SubscriptionStatusCanceled
+	case "failed":
+		return collection.SubscriptionStatusIncompleteExpired
+	case "expired":
+		return collection.SubscriptionStatusRevoked
+	default:
+		return strings.ToLower(strings.TrimSpace(status))
+	}
+}
+
+func paymentAmount(d map[string]any) (*commonv1.Money, string, bool) {
+	currency := strings.ToUpper(getStringField(d, "currency"))
+	if minor, ok := getIntField(d, "total_amount"); ok && currency != "" {
+		return collection.FromMinorUnits(minor, currency), currency, true
+	}
+	return nil, "", false
+}
+
+func subscriptionAmount(d map[string]any) (*commonv1.Money, string, bool) {
+	currency := strings.ToUpper(getStringField(d, "currency"))
+	if minor, ok := getIntField(d, "recurring_pre_tax_amount"); ok && currency != "" {
+		return collection.FromMinorUnits(minor, currency), currency, true
+	}
+	return nil, "", false
+}
+
+func getCustomer(d map[string]any) client.Customer {
+	nested, _ := d["customer"].(map[string]any)
+	return client.Customer{
+		CustomerID: getStringField(nested, "customer_id"),
+		Email:      getStringField(nested, "email"),
+		Name:       getStringField(nested, "name"),
+	}
+}
+
+func getStringField(d map[string]any, key string) string {
+	if v, ok := d[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func getBoolField(d map[string]any, key string) bool {
+	v, _ := d[key].(bool)
+	return v
+}
+
+func getIntField(d map[string]any, key string) (int64, bool) {
+	switch v := d[key].(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func getMetadata(eventData map[string]any) map[string]string {
+	metadata := make(map[string]string)
+	if meta, metaOk := eventData["metadata"].(map[string]any); metaOk {
+		for k, v := range meta {
+			switch t := v.(type) {
+			case string:
+				metadata[k] = t
+			case float64:
+				metadata[k] = strconv.FormatFloat(t, 'f', -1, 64)
+			case bool:
+				metadata[k] = strconv.FormatBool(t)
+			}
+		}
+	}
+	return metadata
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// injectTenantContext creates AuthenticationClaims from webhook metadata and injects into context.
+func injectTenantContext(ctx context.Context, metadata map[string]string) context.Context {
+	tenantID := metadata["tenant_id"]
+	partitionID := metadata["partition_id"]
+	if tenantID == "" && partitionID == "" {
+		return ctx
+	}
+	claims := &security.AuthenticationClaims{
+		TenantID:    tenantID,
+		PartitionID: partitionID,
+	}
+	return claims.ClaimsToContext(ctx)
+}

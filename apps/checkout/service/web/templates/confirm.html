@@ -1,8 +1,16 @@
 {{template "layout_top" .}}
 
-<h2>{{t .Lang "confirm_title"}}</h2>
-<p class="hint">{{t .Lang "confirm_hint"}}</p>
+<header class="merchant-head">
+  <p class="eyebrow">{{t .Lang "secure_checkout"}}</p>
+  <h2>{{t .Lang "waiting_title"}}</h2>
+  <p class="confirm-merchant">{{.MerchantName}}</p>
+  <p class="hint">{{t .Lang "waiting_hint"}}</p>
+</header>
+
+{{if .AmountDisplay}}<div class="amount-display compact">{{.AmountDisplay}}</div>{{end}}
+
 <div id="payment-instruction" class="banner info{{if not .PaymentInstruction}} hidden{{end}}">{{.PaymentInstruction}}</div>
+
 <div id="bank-transfer" class="bank-transfer{{if not .BankTransfer}} hidden{{end}}">
   <h3>{{t .Lang "bank_transfer_title"}}</h3>
   <dl>
@@ -13,8 +21,16 @@
     <div><dt>{{t .Lang "bank_expires"}}</dt><dd id="bt-expires">{{with .BankTransfer}}{{.ExpiresAt}}{{end}}</dd></div>
   </dl>
 </div>
+
 <p class="hint redirect-hint">{{t .Lang "redirect_hint"}}</p>
 <div class="spinner" aria-label="loading"></div>
+
+<div class="retry-block">
+  <p class="hint retry-timer{{if .RetryAllowed}} hidden{{end}}" id="retry-timer" data-seconds="{{.PromptSecondsLeft}}">
+    {{t .Lang "retry_in"}} <span id="retry-count" class="mono">{{.PromptCountdown}}</span>
+  </p>
+  <a id="retry-link" class="retry-link{{if not .RetryAllowed}} hidden{{end}}" href="{{.RetryURL}}">{{t .Lang "retry_now"}}</a>
+</div>
 
 {{/* 3DS: prefer in-page frame when bank allows; status poll also may top-level redirect */}}
 <div id="auth-frame-wrap" class="auth-frame-wrap hidden">
@@ -46,7 +62,6 @@
   </form>
 </div>
 
-<a href="/c/{{.SessionRef}}" class="retry-link">{{t .Lang "retry"}}</a>
 {{if .CancelURL}}<a href="{{.CancelURL}}" class="return-link cancel-link">{{t .Lang "cancel_return"}}</a>{{end}}
 
 {{template "layout_bottom" .}}

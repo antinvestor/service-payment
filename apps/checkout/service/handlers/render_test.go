@@ -238,8 +238,8 @@ func testPayRecognizedPayer(t *testing.T, r *handlers.Renderer) {
 	if !strings.Contains(out, "789") || !strings.Contains(out, "254") {
 		t.Errorf("expected masked phone digits in output; got snippet: %q", truncate(out, 500))
 	}
-	if !strings.Contains(out, "payer-info") {
-		t.Error("expected payer-info section for recognized payer")
+	if !strings.Contains(out, "identity") {
+		t.Error("expected identity section for recognized payer")
 	}
 	if strings.Contains(out, `name="phone"`) {
 		t.Error("recognized payer should NOT show phone input")
@@ -251,6 +251,9 @@ func testPayGuestPayer(t *testing.T, r *handlers.Renderer) {
 	data := samplePageData("en", "pay")
 	data.PayerName = ""
 	data.MaskedPhone = ""
+	// The handler derives ShowPhoneField from the resolved rail; the
+	// template only renders the input when it is set.
+	data.ShowPhoneField = true
 	var buf bytes.Buffer
 	if err := r.Render(&buf, "pay", data); err != nil {
 		t.Fatalf("Render: %v", err)

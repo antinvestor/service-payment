@@ -394,7 +394,7 @@ on its side. Dodo needs `DODO_API_KEY`, `DODO_WEBHOOK_SECRET`, and a
 a phone contact on our page; a payer known only by email enters the phone on
 the hosted page.
 
-**Paysafe for card (alternative).** `CHECKOUT_ROUTES` includes `paysafe` and
+**Paysafe for card (optional).** `CHECKOUT_ROUTES` includes `paysafe` and
 the `card` entry points at it
 (`{"key":"card","name":"Card","route":"paysafe","redirect":true,"method_type":"card","currencies":["USD"]}`).
 With `BILLING_RENEWAL_DEFAULT_ROUTE=paysafe`, card payers renew silently on
@@ -747,8 +747,8 @@ Checkout derives its catalog from the deployed payment routes:
   (`TENANCY_SERVICE_URI` is required for this).
 - `CHECKOUT_PARTITION_METHODS` (retiring) restricts keys for partitions with
   nothing saved, with a warning naming the partition (once per process); with neither, the whole
-  catalog is offered. Disjoint session/partition allowlists offer nothing,
-  and the page still shows the card alternative or hand-back. A partition's
+  catalog is offered. Disjoint session/partition allowlists offer nothing.
+  A partition's
   resolution is cached for `CHECKOUT_PARTITION_METHODS_CACHE_SECONDS`
   (default 30): a save is seen at once on the process that took it and
   within that time on the others.
@@ -852,34 +852,21 @@ card path. Use `CHECKOUT_ROUTES=pawapay,dodo` with the methods above.
 - Billing: `BILLING_RENEWAL_MOBILE_MONEY_PROMPTS=true` renews on the push rail
   the subscription was paid on.
 
-#### Fallback chain: always a way to pay
+#### Fallback chain
 
-For the payer's selected contact and the session's currency, the hosted
-page offers, in order (generic: no provider is named in checkout):
+For the payer's selected contact and the session's currency, the hosted page
+offers, in order (generic: no provider is named in checkout):
 
 1. pawaPay mobile money when an operator the account enables serves the
    payer's number (its live capability); not offered when the capability is
    unavailable or older than an hour;
 2. another mobile money rail configured for the currency (M-Pesa, MTN,
    Airtel, Jenga);
-3. **always a card path**: a card method offered here (Dodo), else the
-   product's card alternative, else a hand-back to the
-   product to pay by card.
+3. the card rail when it can take the session (Dodo, with the session's
+   `product_id`).
 
-**Product alternatives** (`CreateCheckoutSession.alternatives`, billing's
-`StartSubscription` / `CollectPayment` `checkout_alternatives`, or
-`alternatives` on `POST /internal/v1/sessions`): up to five
-`{method_type, label, url}`, each an absolute http(s) product page that takes
-the payment another way, e.g.
-`{"method_type":"card","label":"Pay by card in USD (US$10)","url":"https://<product>/…?currency=USD"}`.
-The page links each one whose instrument class no offered method takes.
-
-**Hand-back**: when no card method is offered and the product gave no card
-alternative, the page links "Pay by card" to the session's `cancel_url`
-(else `return_url`) with `checkout_alternative=card&checkout_ref=<ref>`. A
-product handles that parameter by opening a card payment in a currency that
-has one (e.g. switching the subscription to USD); one that does not shows
-its usual return page.
+The page never links a payment priced in another currency: there is no
+cross-currency "pay by card in USD" alternative.
 
 **A rail that cannot take the payment**: when a prompt fails because its
 operator has no channel or is closed (`unsupported_network`,
@@ -888,9 +875,8 @@ limits), the failure screen offers no resend to the same rail, lists it
 last and preselects the next method. The session remembers every rail that
 failed this way (metadata `_failed_rails`, in the order they failed): all of
 them rank below the methods not yet tried, so when pawaPay and then card
-cannot take the payment, card leads and pawaPay is not preselected again. A
-failed card rail does not count as the session's card path, so the product's
-card alternative (or the hand-back) stays on the page. Any other failure on a
+cannot take the payment, card leads and pawaPay is not preselected again. Any
+other failure on a
 rail (a wrong PIN, a prompt not approved, a timeout, not enough balance)
 keeps it offered first, and takes it off the list if it was on it. A rail
 whose prompt the payment service will not even send (no integration serves

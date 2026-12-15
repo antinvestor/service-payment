@@ -525,37 +525,6 @@ func (s *WebServer) buildMethods(
 	return methodChoices(available, selected)
 }
 
-// paymentPaths are the links off the page to pay another way (see
-// business.PaymentPaths), labelled in the page language when the product
-// gave no label. A method whose rail could not take this payment does not
-// count as a way to pay by its instrument: a card rail that failed so
-// still leaves the product's card alternative on the page.
-func (s *WebServer) paymentPaths(session *models.CheckoutSession, offered []MethodChoice, lang string) []PathChoice {
-	failed := business.FailedRails(session)
-	methods := make([]business.Method, 0, len(offered))
-	for _, c := range offered {
-		if slices.ContainsFunc(failed, func(k string) bool { return strings.EqualFold(k, c.Key) }) {
-			continue
-		}
-		if m, ok := s.registry.Get(c.Key); ok {
-			methods = append(methods, m)
-		}
-	}
-	var out []PathChoice
-	for _, p := range business.PaymentPaths(session, methods) {
-		card := p.MethodType == collection.PaymentMethodTypeCard
-		label := p.Label
-		if label == "" {
-			label = T(lang, "other_method")
-			if card {
-				label = T(lang, "pay_by_card")
-			}
-		}
-		out = append(out, PathChoice{Label: label, URL: p.URL, Card: card})
-	}
-	return out
-}
-
 // pageDataFor builds a PageData from a session and request (common fields).
 func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request) PageData {
 	ref := session.Ref
@@ -652,7 +621,6 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	data.NeedEmail = !data.RequireProfileContacts && strings.TrimSpace(email) == ""
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
-	data.PaymentPaths = s.paymentPaths(session, data.Methods, lang)
 	data.AllMethodsFailed = allMethodsFailed(session, data.Methods)
 
 	// Choice-free checkout: one rail means there is nothing to choose. A card
@@ -863,7 +831,7 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		data.Prompt = s.promptPageFor(r, session)
 		data.FailureReason, data.FailureHint = failureCopy(data.Lang, session, data.Prompt != nil)
 		if data.AllMethodsFailed {
-			data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.PaymentPaths)
+			data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.Methods)
 		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
@@ -930,11 +898,13 @@ func allMethodsFailed(session *models.CheckoutSession, offered []MethodChoice) b
 }
 
 // allFailedCopy explains that none of the session's methods could take the
-// payment: the payer may try one again or, where the page has one, pay by
-// card.
-func allFailedCopy(lang string, paths []PathChoice) (string, string) {
-	if slices.ContainsFunc(paths, func(p PathChoice) bool { return p.Card }) {
-		return T(lang, "all_failed_title"), T(lang, "all_failed_card")
+// payment: the payer may try one again or, where a card method is offered,
+// pay by card.
+func allFailedCopy(lang string, methods []MethodChoice) (string, string) {
+	for _, m := range methods {
+		if m.Card || m.Embed {
+			return T(lang, "all_failed_title"), T(lang, "all_failed_card")
+		}
 	}
 	return T(lang, "all_failed_title"), T(lang, "all_failed_retry")
 }
@@ -1183,7 +1153,7 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 	data.FailureReason = T(data.Lang, msgKey)
 	data.FailureHint = ""
 	if msgKey == "fail_unavailable" && data.AllMethodsFailed {
-		data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.PaymentPaths)
+		data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.Methods)
 	}
 	s.renderPage(w, r, code, "pay", data)
 }

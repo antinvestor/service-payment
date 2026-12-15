@@ -54,13 +54,6 @@ type MethodChoice struct {
 	Card bool
 }
 
-// PathChoice is a link off the page to another way to pay.
-type PathChoice struct {
-	Label string
-	URL   string
-	Card  bool
-}
-
 // BankTransferDetails are the account details shown on the confirm page for
 // push-payment rails (Yellow Card bank receives, provider bank transfers).
 type BankTransferDetails struct {
@@ -136,10 +129,6 @@ type PageData struct {
 	ShowSavedCard bool
 	// SelectedContactID is submitted even when the contact picker is hidden.
 	SelectedContactID string
-	// PaymentPaths leave the page to pay another way: the product's
-	// alternatives (card in USD) and, without any card here, a hand-back
-	// to the product to pay by card.
-	PaymentPaths []PathChoice
 	// AllMethodsFailed: every method on the page has a rail that could not
 	// take this payment; the page leads with the ways to pay by card and
 	// keeps the methods to try again.

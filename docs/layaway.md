@@ -15,7 +15,7 @@ platform already has:
 | Need | Existing concept it uses |
 |------|--------------------------|
 | The plan | A billing **invoice**, issued with part payments allowed (#380, #381, #387). The plan is a payment schedule stored on the invoice. |
-| Paying an instalment | A hosted **checkout** session with a variable amount, plus the alternatives and fallback chain (#402) |
+| Paying an instalment | A hosted **checkout** session with a variable amount, plus the fallback chain (#402) |
 | Proof of each payment | Billing **receipts**: one per payment |
 | Cancellation | Billing **credit notes** and the refund-due flag |
 | Holding the goods | Commerce **stock reservation** and instalment orders |
@@ -342,7 +342,7 @@ When the bounds change (a payment landed, a due date passed), the next
 Every session that can still take a payment is "live" for this: pending,
 processing, and failed too (checkout lets the payer try a failed session
 again). It is reused only while its bounds, its plan card (entry statuses,
-next due date, grace end) and the methods, return URL and alternatives
+next due date, grace end) and the methods and return URL
 asked for are unchanged; otherwise it is cancelled. A session cancelled
 with a payment started on it is kept in `plan_state.retired_sessions`
 (`ref`, `prompt_id`, `retired_at`), because checkout still completes a
@@ -374,8 +374,8 @@ under the existing invoice lock:
   covered.
 - `plan_next_at` is recomputed.
 
-**Payment methods.** The plan can be paid with mobile money, card or the
-partition's alternatives (#402). All of them come from checkout's
+**Payment methods.** The plan can be paid with mobile money, card or another rail the
+partition offers. All of them come from checkout's
 existing method list.
 
 **Commerce.** Commerce keeps its own checkout sessions

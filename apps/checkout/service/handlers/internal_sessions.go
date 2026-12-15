@@ -41,9 +41,6 @@ type internalCreateSessionRequest struct {
 	// Layaway activates the payment-plan presentation (plan card and
 	// bounded instalment amount).
 	Layaway bool `json:"layaway"`
-	// Alternatives are the product's other ways to take the payment
-	// ([{method_type, label, url}]), e.g. card in USD for a KES session.
-	Alternatives []business.Alternative `json:"alternatives"`
 	// TenantID / PartitionID scope the session like an authenticated RPC
 	// would (partition method allowlists, provider credential routing).
 	TenantID    string            `json:"tenant_id"`
@@ -127,7 +124,6 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		Metadata:     meta,
 		Payer:        payer,
 		Methods:      in.Methods,
-		Alternatives: in.Alternatives,
 		Layaway:      in.Layaway,
 	})
 	if err != nil {

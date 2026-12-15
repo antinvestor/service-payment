@@ -388,11 +388,6 @@ func (ts *LayawaySuite) TestCollectPayment_OtherOptionsReplaceTheSession() {
 
 		s3 := collect(business.CollectPaymentInput{Methods: []string{"card"}, ReturnURL: "https://shop.test/back"})
 		assert.NotEqual(t, s2, s3, "another return URL")
-
-		s4 := collect(business.CollectPaymentInput{Methods: []string{"card"}, ReturnURL: "https://shop.test/back",
-			Alternatives: []business.CheckoutAlternative{{MethodType: "card", Label: "Card in USD", URL: "https://shop.test/usd"}}})
-		assert.NotEqual(t, s3, s4, "other alternatives")
-		assert.Equal(t, "https://shop.test/usd", e.checkout.lastCreated().GetAlternatives()[0].GetUrl())
 	})
 }
 
@@ -842,13 +837,11 @@ func (ts *LayawaySuite) TestCollectPayment_OptionsInAnotherOrderReuseTheSession(
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		e := ts.newEnv(t, dep)
 		inv := e.plan(t)
-		usd := business.CheckoutAlternative{MethodType: "card", Label: "Card in USD", URL: "https://shop.test/usd"}
-		eur := business.CheckoutAlternative{MethodType: "card", Label: "Card in EUR", URL: "https://shop.test/eur"}
 		first, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID(),
-			Methods: []string{"mpesa", "card"}, Alternatives: []business.CheckoutAlternative{usd, eur}})
+			Methods: []string{"mpesa", "card"}})
 		require.NoError(t, err)
 		again, err := e.collection.CollectPayment(e.ctx, business.CollectPaymentInput{InvoiceID: inv.GetID(),
-			Methods: []string{"card", "mpesa"}, Alternatives: []business.CheckoutAlternative{eur, usd}})
+			Methods: []string{"card", "mpesa"}})
 		require.NoError(t, err)
 		assert.Equal(t, first.SessionRef, again.SessionRef)
 	})

@@ -52,9 +52,6 @@ type CollectPaymentInput struct {
 	InvoiceID string
 	ReturnURL string   // optional per-call override
 	Methods   []string // optional payment method restriction
-	// Alternatives are the product's other ways to take the payment,
-	// linked from checkout (e.g. card in USD for a KES invoice).
-	Alternatives []CheckoutAlternative
 }
 
 // StartSubscriptionInput creates a subscription and optional first-charge checkout.
@@ -66,8 +63,6 @@ type StartSubscriptionInput struct {
 	ReturnURL        string
 	PayerDisplayName string
 	Methods          []string // optional payment method restriction
-	// Alternatives are the product's other ways to take the first payment.
-	Alternatives []CheckoutAlternative
 
 	// External-entity integration (product systems, entitlements).
 	// Stored on Subscription.Data and included in lifecycle queue events.
@@ -302,10 +297,9 @@ func (b *collectionBusiness) CollectPayment(
 	}
 
 	checkout, err := b.checkout.CreateInvoiceCheckout(ctx, invoice.GetID(), CheckoutOptions{
-		ReturnURL:    in.ReturnURL,
-		Source:       CollectionSourceInvoice,
-		Methods:      in.Methods,
-		Alternatives: in.Alternatives,
+		ReturnURL: in.ReturnURL,
+		Source:    CollectionSourceInvoice,
+		Methods:   in.Methods,
 	})
 	if err != nil {
 		return nil, err
@@ -413,7 +407,6 @@ func (b *collectionBusiness) StartSubscription(
 		Source:           CollectionSourceSubscription,
 		PayerDisplayName: in.PayerDisplayName,
 		Methods:          in.Methods,
-		Alternatives:     in.Alternatives,
 	})
 	if err != nil {
 		return nil, err
@@ -1326,7 +1319,6 @@ func (b *collectionBusiness) startProviderSubscription(
 			Source:           CollectionSourceSubscription,
 			PayerDisplayName: in.PayerDisplayName,
 			Methods:          in.Methods,
-			Alternatives:     in.Alternatives,
 		},
 	})
 	if err != nil {

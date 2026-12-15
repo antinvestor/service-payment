@@ -105,11 +105,6 @@ func (s *CheckoutServer) CreateCheckoutSession(
 		Payer:        payer,
 		Methods:      msg.GetMethods(),
 	}
-	for _, a := range msg.GetAlternatives() {
-		in.Alternatives = append(in.Alternatives, business.Alternative{
-			MethodType: a.GetMethodType(), Label: a.GetLabel(), URL: a.GetUrl(),
-		})
-	}
 	if err := applyPlan(&in, msg); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}

@@ -163,36 +163,27 @@ func TestPayPage_RailThatRecoversLeavesTheFailedRails(t *testing.T) {
 }
 
 // TestPayPage_AllRailsFailed: every method on the page failed to take the
-// payment. The page says so, leads with the way to pay by card and keeps
-// the methods to try again.
+// payment. The page says so and keeps the methods to try again.
 func TestPayPage_AllRailsFailed(t *testing.T) {
 	tests := []struct {
 		name     string
 		registry func(*testing.T) *business.MethodRegistry
-		usdCard  bool // the product gave a card alternative in USD
 		fails    []string
-		wantPath string
+		wantCard bool
 	}{
 		{
-			name: "no local card: the product takes the payer back to pay by card", registry: pawapayFirstRegistry,
-			fails:    []string{"mobile_money", "mobile_money_dodo"},
-			wantPath: "https://merchant.example.com/return?checkout_alternative=card",
+			name: "no local card", registry: pawapayFirstRegistry,
+			fails: []string{"mobile_money", "mobile_money_dodo"},
 		},
 		{
-			name: "the local card rail failed too: the product's USD card", registry: localCardRegistry, usdCard: true,
-			fails:    []string{"mobile_money", "mobile_money_dodo", "card"},
-			wantPath: "https://jobs.example.com/billing/pay?currency=USD",
+			name: "the local card rail failed too", registry: localCardRegistry,
+			fails: []string{"mobile_money", "mobile_money_dodo", "card"}, wantCard: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarnessWith(t, tt.registry(t))
 			s := ghanaSession(h, "sess-all-failed-"+strings.Repeat("x", len(tt.fails)))
-			if tt.usdCard {
-				s.Alternatives = data.JSONMap{"items": []any{map[string]any{
-					"method_type": "card", "label": "Pay by card in USD", "url": "https://jobs.example.com/billing/pay?currency=USD",
-				}}}
-			}
 
 			var body string
 			for _, m := range tt.fails {
@@ -200,12 +191,11 @@ func TestPayPage_AllRailsFailed(t *testing.T) {
 			}
 
 			assert.Contains(t, body, "None of these methods could take this payment")
-			assert.Contains(t, body, "Pay by card below, or try one of the methods again")
-			paths := renderedPaths(body)
-			require.Len(t, paths, 1, "the card path is on the page")
-			assert.True(t, strings.HasPrefix(paths[0], tt.wantPath), "path %s", paths[0])
-			assert.Less(t, strings.Index(body, `id="payment-paths"`), strings.Index(body, `id="method-chips"`),
-				"the card path comes before the methods")
+			if tt.wantCard {
+				assert.Contains(t, body, "Pay by card below, or try one of the methods again")
+			} else {
+				assert.Contains(t, body, "Try one of the methods again")
+			}
 			keys, _ := renderedMethods(body)
 			assert.ElementsMatch(t, tt.fails, keys, "every method stays to try again")
 			assert.Contains(t, body, `id="pay-form"`)

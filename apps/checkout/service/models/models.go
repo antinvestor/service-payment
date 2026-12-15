@@ -57,9 +57,6 @@ type CheckoutSession struct {
 	PayerProfileID string       `gorm:"type:varchar(50);index"                            json:"payer_profile_id"`
 	Prefill        data.JSONMap `gorm:"type:jsonb"                                        json:"prefill"`
 	Methods        data.JSONMap `gorm:"type:jsonb"                                        json:"methods"` // {"keys": [...]} restriction
-	// Alternatives are the product's other ways to take this payment
-	// ({"items": [{method_type, label, url}]}), linked from the page.
-	Alternatives data.JSONMap `gorm:"type:jsonb" json:"alternatives"`
 	// AmountMin / AmountMax bound what the payer may enter on a variable
 	// session (decimal strings in Currency; "" = unbounded). Checked on Pay.
 	AmountMin string `gorm:"type:varchar(40)" json:"amount_min"`

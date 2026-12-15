@@ -15,7 +15,6 @@
 package business
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -82,11 +81,10 @@ func (b *collectionBusiness) collectPlanPayment(
 		}
 
 		checkout, err := b.checkout.CreateInvoiceCheckout(ctx, invoiceID, CheckoutOptions{
-			ReturnURL:    in.ReturnURL,
-			Source:       CollectionSourceInvoice,
-			Methods:      in.Methods,
-			Alternatives: in.Alternatives,
-			Layaway:      true,
+			ReturnURL: in.ReturnURL,
+			Source:    CollectionSourceInvoice,
+			Methods:   in.Methods,
+			Layaway:   true,
 		})
 		if err != nil {
 			return nil, err
@@ -142,21 +140,16 @@ func sessionLive(st *CheckoutSessionState) bool {
 const sessionStatusExpired = "expired"
 
 // sessionOptionsKey fingerprints what a collect asked of the page besides
-// its amount (methods, return URL, alternatives): a live session is reused
-// only for the same ones.
+// its amount (methods, return URL): a live session is reused only for the
+// same ones.
 func sessionOptionsKey(in CollectPaymentInput) string {
 	// The same options in another order are the same page.
 	methods := slices.Clone(in.Methods)
 	slices.Sort(methods)
-	alternatives := slices.Clone(in.Alternatives)
-	slices.SortFunc(alternatives, func(a, b CheckoutAlternative) int {
-		return cmp.Or(cmp.Compare(a.MethodType, b.MethodType), cmp.Compare(a.Label, b.Label), cmp.Compare(a.URL, b.URL))
-	})
 	raw, err := json.Marshal(struct {
-		Methods      []string              `json:"m"`
-		ReturnURL    string                `json:"r"`
-		Alternatives []CheckoutAlternative `json:"a"`
-	}{methods, in.ReturnURL, alternatives})
+		Methods   []string `json:"m"`
+		ReturnURL string   `json:"r"`
+	}{methods, in.ReturnURL})
 	if err != nil {
 		return ""
 	}

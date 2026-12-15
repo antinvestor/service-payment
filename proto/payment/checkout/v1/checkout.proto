@@ -306,7 +306,9 @@ service CheckoutService {
       "checkout_session_create",
       "checkout_session_view",
       "checkout_link_create",
-      "checkout_session_cancel"
+      "checkout_session_cancel",
+      "checkout_methods_view",
+      "checkout_methods_manage"
     ]
     role_bindings: [
       {
@@ -315,7 +317,9 @@ service CheckoutService {
           "checkout_session_create",
           "checkout_session_view",
           "checkout_link_create",
-          "checkout_session_cancel"
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
         ]
       },
       {
@@ -324,7 +328,9 @@ service CheckoutService {
           "checkout_session_create",
           "checkout_session_view",
           "checkout_link_create",
-          "checkout_session_cancel"
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
         ]
       },
       {
@@ -333,7 +339,8 @@ service CheckoutService {
           "checkout_session_create",
           "checkout_session_view",
           "checkout_link_create",
-          "checkout_session_cancel"
+          "checkout_session_cancel",
+          "checkout_methods_view"
         ]
       },
       {
@@ -350,7 +357,9 @@ service CheckoutService {
           "checkout_session_create",
           "checkout_session_view",
           "checkout_link_create",
-          "checkout_session_cancel"
+          "checkout_session_cancel",
+          "checkout_methods_view",
+          "checkout_methods_manage"
         ]
       }
     ]

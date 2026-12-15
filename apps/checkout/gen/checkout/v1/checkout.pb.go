@@ -1792,8 +1792,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\x19SESSION_STATUS_PROCESSING\x10\x01\x12\x1c\n" +
 	"\x18SESSION_STATUS_COMPLETED\x10\x02\x12\x19\n" +
 	"\x15SESSION_STATUS_FAILED\x10\x03\x12\x1a\n" +
-	"\x16SESSION_STATUS_EXPIRED\x10\x042\x83\n" +
-	"\n" +
+	"\x16SESSION_STATUS_EXPIRED\x10\x042\xdd\v\n" +
 	"\x0fCheckoutService\x12\x8d\x01\n" +
 	"\x15CreateCheckoutSession\x12).checkout.v1.CreateCheckoutSessionRequest\x1a*.checkout.v1.CreateCheckoutSessionResponse\"\x1d\x82\xb5\x18\x19\n" +
 	"\x17checkout_session_create\x12\x85\x01\n" +
@@ -1804,8 +1803,8 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\x12ListPaymentMethods\x12&.checkout.v1.ListPaymentMethodsRequest\x1a'.checkout.v1.ListPaymentMethodsResponse\"\x1e\x82\xb5\x18\x17\n" +
 	"\x15checkout_session_view\x90\x02\x01\x12\x81\x01\n" +
 	"\x12CreateCheckoutLink\x12&.checkout.v1.CreateCheckoutLinkRequest\x1a'.checkout.v1.CreateCheckoutLinkResponse\"\x1a\x82\xb5\x18\x16\n" +
-	"\x14checkout_link_create\x1a\xb8\x04\x82\xb5\x18\xb3\x04\n" +
-	"\x10service_checkout\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x1aa\b\x01\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x1aa\b\x02\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x1aa\b\x03\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x1a\x19\b\x04\x12\x15checkout_session_view\x1a\x19\b\x05\x12\x15checkout_session_view\x1aa\b\x06\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancelB\xbf\x01\n" +
+	"\x14checkout_link_create\x1a\x92\x06\x82\xb5\x18\x8d\x06\n" +
+	"\x10service_checkout\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x12\x15checkout_methods_view\x12\x17checkout_methods_manage\x1a\x91\x01\b\x01\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x12\x15checkout_methods_view\x12\x17checkout_methods_manage\x1a\x91\x01\b\x02\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x12\x15checkout_methods_view\x12\x17checkout_methods_manage\x1ax\b\x03\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x12\x15checkout_methods_view\x1a\x19\b\x04\x12\x15checkout_session_view\x1a\x19\b\x05\x12\x15checkout_session_view\x1a\x91\x01\b\x06\x12\x17checkout_session_create\x12\x15checkout_session_view\x12\x14checkout_link_create\x12\x17checkout_session_cancel\x12\x15checkout_methods_view\x12\x17checkout_methods_manageB\xbf\x01\n" +
 	"\x0fcom.checkout.v1B\rCheckoutProtoP\x01ZPgithub.com/antinvestor/service-payments/apps/checkout/gen/checkout/v1;checkoutv1\xa2\x02\x03CXX\xaa\x02\vCheckout.V1\xca\x02\vCheckout\\V1\xe2\x02\x17Checkout\\V1\\GPBMetadata\xea\x02\fCheckout::V1b\x06proto3"
 
 var (

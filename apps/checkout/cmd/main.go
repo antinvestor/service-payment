@@ -25,6 +25,7 @@ import (
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
+	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -116,11 +117,11 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		log.WithError(err).Error("could not setup tenancy client")
 		return
 	}
-	partitionMethods := business.NewPartitionMethods(
-		repository.NewPartitionMethodRepository(ctx, dbPool, workMan), registry, partitionAllowlists)
-	if partitions != nil {
-		partitionMethods = partitionMethods.WithPartitions(partitions)
+	settingsCli, err := setupSettingsClient(ctx, cfg)
+	if err != nil {
+		log.WithError(err).Warn("could not setup settings client; partition methods use CHECKOUT_PARTITION_METHODS")
 	}
+	partitionMethods := business.NewPartitionMethods(settingsCli, registry, partitionAllowlists)
 	if raw, ok := svc.GetRawCache(business.PartitionMethodsCacheName()); ok {
 		partitionMethods = partitionMethods.WithCache(raw,
 			time.Duration(cfg.PartitionMethodsCacheSeconds)*time.Second)
@@ -155,7 +156,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 
 	webServer := handlers.NewWebServer(checkoutBiz, renderer, registry, &cfg, partitionAllowlists).
 		WithPresentation(presentation)
-	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg).WithPartitionMethods(partitionMethods)
+	rpcServer := handlers.NewCheckoutServer(checkoutBiz, &cfg)
 	rpcHandler := setupConnectServer(ctx, svc.SecurityManager(), rpcServer, setupAuditInterceptor(ctx, cfg))
 
 	mux := webServer.NewRouter()
@@ -249,6 +250,25 @@ func setupPartitions(ctx context.Context, cfg aconfig.CheckoutConfig) (business.
 		return nil, fmt.Errorf("tenancy client: %w", err)
 	}
 	return business.TenancyPartitions{Client: tenancyCli}, nil
+}
+
+// setupSettingsClient returns the settings client when SETTINGS_SERVICE_URI
+// is set, else nil (partition methods then use CHECKOUT_PARTITION_METHODS).
+func setupSettingsClient(
+	ctx context.Context, cfg aconfig.CheckoutConfig,
+) (settingsv1connect.SettingsServiceClient, error) {
+	if cfg.SettingsServiceURI == "" {
+		return nil, nil //nolint:nilnil // settings is optional
+	}
+	cli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.SettingsServiceURI,
+		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceSettings,
+	}, settingsv1connect.NewSettingsServiceClient)
+	if err != nil {
+		return nil, fmt.Errorf("settings client: %w", err)
+	}
+	return cli, nil
 }
 
 // setupPresentation returns how partitions are presented on the hosted page:

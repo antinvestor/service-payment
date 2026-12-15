@@ -110,20 +110,6 @@ func (l *CheckoutLink) IsUsable(now time.Time) bool {
 	return true
 }
 
-// PartitionMethodSetting is the set of payment methods a partition has
-// enabled (UpdatePartitionMethods). One live row per partition: the partition
-// is the embedded PartitionID, unique among rows not deleted. The order
-// methods are offered in is the platform fallback chain, never this list's.
-type PartitionMethodSetting struct {
-	data.BaseModel
-
-	// EnabledMethods are catalog keys, stored in catalog order. Its tag also
-	// declares the unique index on partition_id.
-	EnabledMethods StringList `gorm:"type:jsonb;not null;uniqueIndex:uq_checkout_partition_methods_partition,expression:partition_id,where:deleted_at IS NULL" json:"enabled_methods"`
-}
-
-func (*PartitionMethodSetting) TableName() string { return "checkout_partition_methods" }
-
 // StringList is a list of strings stored as a JSON array.
 type StringList []string
 

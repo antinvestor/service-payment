@@ -37,7 +37,6 @@ import (
 type CheckoutServer struct {
 	business *business.CheckoutBusiness
 	cfg      *config.CheckoutConfig
-	methods  *business.PartitionMethods
 }
 
 // Ensure interface is satisfied at compile time.
@@ -177,8 +176,10 @@ func (s *CheckoutServer) ListPaymentMethods(
 	req *checkoutv1.ListPaymentMethodsRequest,
 ) (*checkoutv1.ListPaymentMethodsResponse, error) {
 	partitionID := ""
+	tenantID := ""
 	if claims := security.ClaimsFromContext(ctx); claims != nil {
 		partitionID = claims.GetPartitionID()
+		tenantID = claims.GetTenantID()
 	}
 	filter := business.MethodFilter{
 		Currency:           req.GetCurrency(),
@@ -186,7 +187,7 @@ func (s *CheckoutServer) ListPaymentMethods(
 		Country:            req.GetCountry(),
 		Phones:             req.GetPhones(),
 		SessionRestriction: req.GetMethods(),
-		PartitionAllowlist: s.business.PartitionAllowlist(ctx, partitionID),
+		PartitionAllowlist: s.business.PartitionAllowlist(ctx, tenantID, partitionID),
 		HasProductID:       business.MetadataProductID(req.GetMetadata()) != "",
 	}
 	for _, key := range req.GetMethods() {

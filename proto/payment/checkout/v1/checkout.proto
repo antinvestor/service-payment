@@ -401,6 +401,4 @@ service CheckoutService {
       permissions: ["checkout_link_create"]
     };
   }
-
-
 }

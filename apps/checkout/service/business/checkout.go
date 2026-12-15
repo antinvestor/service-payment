@@ -299,11 +299,11 @@ func (b *CheckoutBusiness) Registry() *MethodRegistry {
 }
 
 // PartitionAllowlist returns the method keys a partition allows (nil = none).
-func (b *CheckoutBusiness) PartitionAllowlist(ctx context.Context, partitionID string) []string {
+func (b *CheckoutBusiness) PartitionAllowlist(ctx context.Context, tenantID, partitionID string) []string {
 	if b.partitionMethods == nil {
 		return nil
 	}
-	return b.partitionMethods.Allowlist(ctx, partitionID)
+	return b.partitionMethods.Allowlist(ctx, tenantID, partitionID)
 }
 
 // Now is the business clock (the pages compare plan dates against it).
@@ -534,7 +534,7 @@ func (b *CheckoutBusiness) MethodFilterFor(
 		Phones:             PrefillPhones(session.Prefill),
 		Country:            country,
 		SessionRestriction: SessionRestrictionKeys(session.Methods),
-		PartitionAllowlist: b.PartitionAllowlist(ctx, session.PartitionID),
+		PartitionAllowlist: b.PartitionAllowlist(ctx, session.TenantID, session.PartitionID),
 		HasProductID:       SessionProductID(session) != "",
 	}
 }

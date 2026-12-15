@@ -83,14 +83,19 @@ type CheckoutConfig struct {
 	// partition_view on the partitions it serves.
 	TenancyServiceURI                   string `env:"TENANCY_SERVICE_URI"`
 	TenancyServiceWorkloadAPITargetPath string `env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/identity/sa/service-tenancy"`
+	// SettingsServiceURI is service-settings: a partition's enabled payment
+	// methods are one setting there (checkout / payment_methods / default),
+	// managed by admins. Empty = only CHECKOUT_PARTITION_METHODS applies.
+	// The checkout service account needs setting_view (setting_secret_read
+	// for a secret setting) on the partitions it serves.
+	SettingsServiceURI                   string `env:"SETTINGS_SERVICE_URI"`
+	SettingsServiceWorkloadAPITargetPath string `env:"SETTINGS_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/profile/sa/service-settings"`
 	// PartitionMethodsCacheSeconds is how long a partition's resolved payment
-	// methods are reused by the page. A save is seen at once on the process
-	// that took it and within this time on the others.
+	// methods are reused by the page before settings is asked again.
 	PartitionMethodsCacheSeconds int `env:"CHECKOUT_PARTITION_METHODS_CACHE_SECONDS" envDefault:"30"`
 
 	// AuditServiceURI is the audit service that records who changed what
-	// (UpdatePartitionMethods and other writes by people). Empty = entries
-	// are only logged.
+	// on the CheckoutService. Empty = entries are only logged.
 	AuditServiceURI                   string `env:"AUDIT_SERVICE_URI"`
 	AuditServiceWorkloadAPITargetPath string `env:"AUDIT_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/audit/sa/service-audit"`
 

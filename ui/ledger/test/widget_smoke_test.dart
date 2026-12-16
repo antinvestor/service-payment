@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
-import 'package:antinvestor_api_ledger/src/google/type/money.pb.dart';
+import 'package:antinvestor_api_common/antinvestor_api_common.dart';
+import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart' as ledger_money;
 import 'package:antinvestor_ui_ledger/antinvestor_ui_ledger.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/material.dart';
@@ -66,10 +67,10 @@ void main() {
       ..transactionId = 'txn1'
       ..transactedAt = '2026-01-10T00:00:00Z'
       ..credit = true
-      ..amount = (Money()
+      ..amount = (ledger_money.Money()
         ..currencyCode = 'UGX'
         ..units = Int64(150))
-      ..accBalance = (Money()
+      ..accBalance = (ledger_money.Money()
         ..currencyCode = 'UGX'
         ..units = Int64(150));
 

@@ -14,8 +14,13 @@
 
 // ignore_for_file: implementation_imports
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
-import 'package:antinvestor_api_ledger/src/google/type/money.pb.dart';
+import 'package:antinvestor_api_common/antinvestor_api_common.dart';
+import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart' as ledger_money;
 import 'package:fixnum/fixnum.dart';
+
+/// The ledger API's Money as the platform's common Money (same fields).
+Money commonMoney(ledger_money.Money m) =>
+    Money(currencyCode: m.currencyCode, units: m.units, nanos: m.nanos);
 
 /// Report models derived client-side.
 ///
@@ -209,7 +214,7 @@ AccountStatementReport buildAccountStatement({
           return a.transactedAt.compareTo(b.transactedAt);
         });
 
-  final currency = own.isNotEmpty ? own.first.amount.currencyCode : '';
+  final currency = own.isNotEmpty ? commonMoney(own.first.amount).currencyCode : '';
 
   TransactionEntry? lastBefore;
   final inPeriod = <TransactionEntry>[];
@@ -225,17 +230,17 @@ AccountStatementReport buildAccountStatement({
   }
 
   final opening = lastBefore != null
-      ? lastBefore.accBalance
+      ? commonMoney(lastBefore.accBalance)
       : moneyZero(currency);
-  final closing = inPeriod.isNotEmpty ? inPeriod.last.accBalance : opening;
+  final closing = inPeriod.isNotEmpty ? commonMoney(inPeriod.last.accBalance) : opening;
 
   var debits = moneyZero(currency);
   var credits = moneyZero(currency);
   for (final e in inPeriod) {
     if (e.credit) {
-      credits = moneyAdd(credits, e.amount);
+      credits = moneyAdd(credits, commonMoney(e.amount));
     } else {
-      debits = moneyAdd(debits, e.amount);
+      debits = moneyAdd(debits, commonMoney(e.amount));
     }
   }
 
@@ -252,8 +257,8 @@ AccountStatementReport buildAccountStatement({
             transactedAt: e.transactedAt,
             transactionId: e.transactionId,
             credit: e.credit,
-            amount: e.amount,
-            runningBalance: e.accBalance,
+            amount: commonMoney(e.amount),
+            runningBalance: commonMoney(e.accBalance),
           ),
         )
         .toList(),
@@ -279,13 +284,13 @@ TrialBalanceReport buildTrialBalance({
 
   final lines = <TrialBalanceLine>[];
   for (final account in accounts) {
-    final accountCurrency = account.balance.currencyCode;
+    final accountCurrency = commonMoney(account.balance).currencyCode;
     if (currency.isNotEmpty && accountCurrency != currency) continue;
     if (ledgerId.isNotEmpty && account.ledger != ledgerId) continue;
     final type = typeByLedger[account.ledger];
     if (ledgerType.isNotEmpty && type?.name != ledgerType) continue;
 
-    final net = account.balance;
+    final net = commonMoney(account.balance);
     final negative = moneyIsNegative(net);
     lines.add(
       TrialBalanceLine(

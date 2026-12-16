@@ -14,7 +14,7 @@
 
 name: antinvestor_api_payment
 description: Dart client library for Ant Investor Payment Service
-version: 2.0.0
+version: 2.1.0
 repository: https://github.com/antinvestor/service-payment
 homepage: https://github.com/antinvestor/service-payment
 issue_tracker: https://github.com/antinvestor/service-payment/issues

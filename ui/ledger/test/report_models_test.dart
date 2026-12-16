@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
-import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart';
+import 'package:antinvestor_api_common/antinvestor_api_common.dart';
+import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart' as ledger_money;
 import 'package:antinvestor_ui_ledger/antinvestor_ui_ledger.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,12 @@ Money money(int units, {int nanos = 0, String currency = 'UGX'}) => Money()
   ..currencyCode = currency
   ..units = Int64(units)
   ..nanos = nanos;
+
+/// A common Money as the ledger API's own Money, for building API objects.
+ledger_money.Money apiMoney(Money m) => ledger_money.Money()
+  ..currencyCode = m.currencyCode
+  ..units = m.units
+  ..nanos = m.nanos;
 
 TransactionEntry entry({
   required String account,
@@ -22,8 +29,8 @@ TransactionEntry entry({
   ..transactionId = txn
   ..transactedAt = at
   ..credit = credit
-  ..amount = amount
-  ..accBalance = accBalance;
+  ..amount = apiMoney(amount)
+  ..accBalance = apiMoney(accBalance);
 
 void main() {
   group('buildAccountStatement', () {
@@ -119,15 +126,15 @@ void main() {
       Account()
         ..id = 'acc1'
         ..ledger = 'led-assets'
-        ..balance = money(100),
+        ..balance = apiMoney(money(100)),
       Account()
         ..id = 'acc2'
         ..ledger = 'led-liab'
-        ..balance = money(-100),
+        ..balance = apiMoney(money(-100)),
       Account()
         ..id = 'acc3'
         ..ledger = 'led-assets'
-        ..balance = money(25, currency: 'USD'),
+        ..balance = apiMoney(money(25, currency: 'USD')),
     ];
 
     test('splits signed balances into debit/credit columns', () {

@@ -33,7 +33,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  antinvestor_ui_core: ^0.6.0
+  antinvestor_ui_core: ^0.8.0
   antinvestor_api_payment: ^2.0.0
   antinvestor_api_common: ^2.0.0
   connectrpc: ^2.0.0
@@ -47,7 +47,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-  build_runner: ^2.17.1
+  build_runner: ^2.15.1
   riverpod_generator: ^4.0.3
 
 flutter:

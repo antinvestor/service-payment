@@ -46,7 +46,6 @@ const DefaultPromptWindow = 90 * time.Second
 var promptWindows = map[string]time.Duration{
 	// Daraja STK push: the SIM toolkit request lapses after about a minute.
 	"mpesa": 90 * time.Second,
-	"jenga": 90 * time.Second,
 	// Airtel Money USSD push.
 	"airtel": 90 * time.Second,
 	// MTN MoMo requestToPay: the approval stays pending on the wallet longer

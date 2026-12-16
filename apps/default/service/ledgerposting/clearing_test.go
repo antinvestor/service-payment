@@ -31,7 +31,7 @@ func TestClearingCode_NamesTheProvidersAccount(t *testing.T) {
 	}{
 		{"dodo", "clr_dodo"},
 		{" PawaPay ", "clr_pawapay"},
-		{"jenga-api", "clr_jenga_api"},
+		{"my-provider", "clr_my_provider"},
 		{"yellowcard", "clr_yellowcard"},
 		{"abcdefghijk", "clr_abcdefghijk"},
 		{"abcdefghijkl", ledgerposting.AccountMobileOperator},

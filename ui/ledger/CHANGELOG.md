@@ -1,3 +1,7 @@
+## 0.4.0
+
+- Move to `antinvestor_ui_core` 0.8.0.
+
 ## 0.3.0
 
 - BREAKING: migrate to `antinvestor_api_ledger` ^1.53.0 (and

@@ -1,3 +1,7 @@
+## 0.3.0
+
+- Move to `antinvestor_ui_core` 0.8.0.
+
 ## 0.2.1
 
 - Depend on antinvestor_ui_core ^0.5.0 (constraint alignment).

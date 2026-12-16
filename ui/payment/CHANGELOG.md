@@ -1,3 +1,8 @@
+## 0.5.0
+
+- Add the payment options partition configuration pack (`PaymentOptionsStep`) and the `PartitionScope` it uses.
+- Move to `antinvestor_ui_core` 0.9.0.
+
 ## 0.4.0
 
 - Move to `antinvestor_ui_core` 0.8.0.

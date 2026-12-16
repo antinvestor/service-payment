@@ -25,3 +25,6 @@ export 'src/screens/payment_links_screen.dart';
 
 // Routing
 export 'src/routing/payment_route_module.dart';
+
+// Admin: partition payment options configuration.
+export 'src/admin/payment_options_step.dart';

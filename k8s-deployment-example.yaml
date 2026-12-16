@@ -34,11 +34,6 @@
 #   Subject naming convention: svc.payment.<integration>.<purpose>
 #   Stream naming convention:  svc_payment_<integration>
 #
-# Database Route seeding (for routed payments):
-#   INSERT INTO routes (id, name, route_type, mode, uri, partition_id, tenant_id)
-#   VALUES ('route-jenga-tx', 'Jenga Disbursement', 'bank_transfer', 'tx',
-#     'nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.jenga.payments&jetstream=true&stream_name=svc_payment_jenga&stream_subjects=svc.payment.jenga.%3E&stream_retention=workqueue&stream_storage=file&consumer_durable_name=svc_payment_jenga_payments&consumer_ack_policy=explicit&consumer_deliver_policy=all&consumer_replay_policy=instant',
-#     '<partition-id>', '<tenant-id>');
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -92,9 +87,9 @@ spec:
           env:
             # NATS JetStream: prompt publisher — subject must match the integration's QUEUE_*_PROMPT_URI
             - name: INITIATE_PROMPT_TOPIC_URI
-              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.jenga.prompts&jetstream=true&stream_name=svc_payment_jenga&stream_subjects=svc.payment.jenga.%3E&stream_retention=workqueue&stream_storage=file"
+              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.default.prompts&jetstream=true&stream_name=svc_payment_default&stream_subjects=svc.payment.default.%3E&stream_retention=workqueue&stream_storage=file"
             - name: PAYMENT_LINK_TOPIC_URI
-              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.jenga.payment_links&jetstream=true&stream_name=svc_payment_jenga&stream_subjects=svc.payment.jenga.%3E&stream_retention=workqueue&stream_storage=file"
+              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.default.payment_links&jetstream=true&stream_name=svc_payment_default&stream_subjects=svc.payment.default.%3E&stream_retention=workqueue&stream_storage=file"
             # NATS credentials from secret
             - name: QUEUE_USERNAME
               valueFrom:
@@ -106,100 +101,6 @@ spec:
                 secretKeyRef:
                   name: nats-credentials
                   key: password
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: service-payment-jenga-api
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: service-payment-jenga-api
-  template:
-    metadata:
-      labels:
-        app: service-payment-jenga-api
-    spec:
-      containers:
-        - name: jenga-api
-          image: ghcr.io/antinvestor/service-payment/jenga-api:latest
-          ports:
-            - containerPort: 80
-              name: http
-            - containerPort: 6060
-              name: pprof
-          resources:
-            # Right-sized: Jenga is an integration bridge (no DB, no heavy compute).
-            # With NATS JetStream subscribers (not mem://), idle CPU is near zero.
-            # The service only uses CPU when processing queue messages or callbacks.
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              # No CPU limit — avoids kernel CFS throttling which causes latency spikes.
-              # Memory limit prevents OOM from affecting other pods.
-              memory: 128Mi
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 80
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 80
-            initialDelaySeconds: 15
-            periodSeconds: 20
-            timeoutSeconds: 3
-            failureThreshold: 3
-          startupProbe:
-            httpGet:
-              path: /healthz
-              port: 80
-            initialDelaySeconds: 5
-            periodSeconds: 5
-            failureThreshold: 12
-          env:
-            - name: JENGA_PRIVATE_KEY_PATH
-              value: "/keys/privatekey.pem"
-            # Profiling: enable pprof on port 6060 for CPU/memory profiling
-            # kubectl port-forward pod/<pod> 6060:6060
-            # go tool pprof http://localhost:6060/debug/pprof/profile?seconds=30
-            - name: PROFILER_ENABLE
-              value: "true"
-            # Debug: enable Frame introspection endpoints at /debug/frame/*
-            # Exposes /debug/frame/queues, /debug/frame/config, /debug/frame/health
-            - name: FRAME_DEBUG_ENDPOINTS
-              value: "true"
-            # NATS JetStream: payment subscriber — subject matches Route.URI in the database
-            - name: QUEUE_JENGA_PAYMENT_URI
-              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.jenga.payments&jetstream=true&stream_name=svc_payment_jenga&stream_subjects=svc.payment.jenga.%3E&stream_retention=workqueue&stream_storage=file&consumer_durable_name=svc_payment_jenga_payments&consumer_ack_policy=explicit&consumer_deliver_policy=all&consumer_replay_policy=instant"
-            # NATS JetStream: prompt subscriber — subject matches INITIATE_PROMPT_TOPIC_URI in payment-default
-            - name: QUEUE_JENGA_PROMPT_URI
-              value: "nats://$(QUEUE_USERNAME):$(QUEUE_PASSWORD)@queue.datastore.svc.cluster.local:4222?subject=svc.payment.jenga.prompts&jetstream=true&stream_name=svc_payment_jenga&stream_subjects=svc.payment.jenga.%3E&stream_retention=workqueue&stream_storage=file&consumer_durable_name=svc_payment_jenga_prompts&consumer_ack_policy=explicit&consumer_deliver_policy=all&consumer_replay_policy=instant"
-            # NATS credentials from secret
-            - name: QUEUE_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: nats-credentials
-                  key: username
-            - name: QUEUE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nats-credentials
-                  key: password
-          volumeMounts:
-            - name: keys
-              mountPath: /keys
-              readOnly: true
-      volumes:
-        - name: keys
-          secret:
-            secretName: jenga-api-keys
 ---
 apiVersion: v1
 kind: Service
@@ -208,18 +109,6 @@ metadata:
 spec:
   selector:
     app: service-payment-default
-  ports:
-    - protocol: TCP
-      port: 80
-      targetPort: 80
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: service-payment-jenga-api
-spec:
-  selector:
-    app: service-payment-jenga-api
   ports:
     - protocol: TCP
       port: 80

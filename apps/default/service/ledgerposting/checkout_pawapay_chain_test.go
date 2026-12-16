@@ -45,14 +45,14 @@ import (
 )
 
 // pawapayFirstMethods is the CHECKOUT_METHODS of a deployment with
-// CHECKOUT_ROUTES=pawapay,jenga,paysafe: mobile money in KES, GHS and UGX
+// CHECKOUT_ROUTES=pawapay,mpesa,paysafe: mobile money in KES, GHS and UGX
 // through pawaPay, a second Kenyan mobile money rail, and card in USD, NGN
 // and ZAR through Paysafe's hosted page. pawaPay's entry follows the
 // worker's live capability (capability_url).
 const pawapayFirstMethods = `[` +
 	`{"key":"mobile_money","name":"Mobile Money","route":"pawapay","method_type":"mobile_money",` +
 	`"capability_url":"%s"},` +
-	`{"key":"mobile_money_jenga","name":"Other mobile money","route":"jenga","method_type":"mobile_money",` +
+	`{"key":"mobile_money_mpesa","name":"Other mobile money","route":"mpesa","method_type":"mobile_money",` +
 	`"currencies":["KES","GHS","UGX"],"prefixes":["254"],"countries":["KE"],"redirect":true},` +
 	`{"key":"card","name":"Card","route":"paysafe","method_type":"card",` +
 	`"currencies":["USD","NGN","ZAR"],"redirect":true}]`
@@ -108,7 +108,7 @@ func (s *postingSuite) startPawapayChainWith(payerPhone string, conf *pawapayCli
 	// The worker's HTTP server (callbacks; /capability in-cluster).
 	workerSrv := httptest.NewServer(webhook)
 	s.T().Cleanup(workerSrv.Close)
-	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,jenga,paysafe",
+	registry, err := checkoutBusiness.BuildMethodRegistry("pawapay,mpesa,paysafe",
 		fmt.Sprintf(pawapayFirstMethods, workerSrv.URL+collection.CapabilityPath))
 	s.Require().NoError(err)
 	registry.RefreshCapabilities(s.T().Context(), checkoutBusiness.HTTPCapabilityFetcher(workerSrv.Client()))
@@ -366,7 +366,7 @@ func (s *postingSuite) TestPawapayCheckout_FollowsTheAccountsActiveCountries() {
 	kenyan := s.startPawapayChainWith(chainPhone, noKenya)
 	sess := s.openSession(kenyan, "1300", "KES", []string{"mobile_money"})
 	res := kenyan.checkout.Registry().Resolve(kenyan.checkout.MethodFilterFor(s.T().Context(), sess, ""))
-	s.Equal("mobile_money_jenga", res.Selected.Key)
+	s.Equal("mobile_money_mpesa", res.Selected.Key)
 	for _, m := range res.Available {
 		s.NotEqual("pawapay", m.Route, "pawaPay is not offered where the account is not active")
 	}

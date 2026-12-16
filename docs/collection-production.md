@@ -552,7 +552,6 @@ reference, amount and currency must match).
 | mpesa | `MPESA_CALLBACK_ALLOWED_CIDRS`, `MPESA_TRUSTED_PROXY_HOPS`; per-record `cb_secret` on STK/B2C URLs (set by the workers) | Callbacks must come from Safaricom's ranges and carry the secret minted for that prompt/payout; C2B confirmations settle only with the allowlist configured, the paybill shortcode belonging to the connection that issued the prompt, and the amount matching; otherwise nothing is written (logged for reconciliation) |
 | mtn | `MTN_TARGET_ENVIRONMENT` | Market code sent as `X-Target-Environment` (`sandbox` outside production; required in production, e.g. `mtnuganda`) |
 | airtel | `AIRTEL_DISBURSEMENT_PIN`, `AIRTEL_PUBLIC_KEY` | Disbursements need the RSA-encrypted PIN; payouts fail with a clear reason when unset |
-| jenga | `JENGA_ENV` (`sandbox`/`production`), `JENGA_BASE_URL`, `JENGA_BASE_URL_ALLOWLIST`, `JENGA_PRIVATE_KEY_PEM`, `JENGA_CALLBACK_URL` (service base) | The private key no longer ships in the image; tenant connections must bring their own key and a known Jenga host; callbacks carry a hashed per-prompt secret; payouts are unsupported (tills-pay only) |
 | dodo | `DODO_API_KEY`, `DODO_WEBHOOK_SECRET` (required), `DODO_ENVIRONMENT` (`test_mode`/`live_mode`), `BILLING_SERVICE_URI`, `QUEUE_DODO_SUBSCRIPTION_URI`, headers `X-DODO_*` | See provider-subscriptions.md |
 
 ### Prompts no integration takes up
@@ -573,8 +572,7 @@ are never failed this way: billing raises them again.
 
 Known limits: Daraja's Transaction Status API is asynchronous, so a B2C
 result is accepted on binding + amount match (the query is available for
-reconciliation); Jenga exposes no transaction query, so an STK success is
-recorded on callback secret + amount match only.
+reconciliation).
 
 ## Gateway exposure (Colony / Gateway API)
 
@@ -825,7 +823,7 @@ money method and one card method:
 
 - `mobile_money` follows pawaPay's live capability (country, prefix and
   currencies per active deposit country). Other push rails (M-Pesa, MTN,
-  Airtel, Jenga) stay available where their descriptors match.
+  Airtel) stay available where their descriptors match.
 - `card` is Dodo's hosted checkout. Paysafe or another card route can take the
   same key by changing the `CHECKOUT_METHODS` entry.
 - The product asks per session: KES/GHS/UGX sessions with methods
@@ -861,7 +859,7 @@ offers, in order (generic: no provider is named in checkout):
    payer's number (its live capability); not offered when the capability is
    unavailable or older than an hour;
 2. another mobile money rail configured for the currency (M-Pesa, MTN,
-   Airtel, Jenga);
+   Airtel);
 3. the card rail when it can take the session (Dodo, with the session's
    `product_id`).
 

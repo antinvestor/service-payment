@@ -166,12 +166,6 @@ var Providers = []Provider{
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
 		Collect: true, Subscriptions: true, RequiresProductID: true,
 	},
-	{
-		Route: "jenga", Name: "Jenga", MethodKey: "jenga",
-		MethodType: PaymentMethodTypeMobileMoney, Flow: FlowPush,
-		Currencies: []string{"KES"}, Countries: []string{"KE"}, Prefixes: []string{"254"},
-		Collect: true, Payout: true, Dormant: true,
-	},
 }
 
 // ProviderByRoute returns the descriptor for a payment route key.

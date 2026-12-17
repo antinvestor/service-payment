@@ -151,6 +151,12 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	if routes := promptRouteKeys(ctx, cfg); len(routes) > 0 {
 		paymentBusiness = paymentBusiness.WithPromptRoutes(routes)
 	}
+	refundURIs := refundRouteURIs(ctx, cfg)
+	refundRoutes := make([]string, 0, len(refundURIs))
+	for route := range refundURIs {
+		refundRoutes = append(refundRoutes, route)
+	}
+	paymentBusiness = paymentBusiness.WithRefundRoutes(refundRoutes)
 
 	// Setup Connect server
 	connectHandler := setupConnectServer(
@@ -179,6 +185,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	)
 	serviceOptions = append(serviceOptions, promptPublisher, paymentLinkPublisher)
 	serviceOptions = append(serviceOptions, registerPromptRoutePublishers(ctx, cfg)...)
+	serviceOptions = append(serviceOptions, registerRefundRoutePublishers(ctx, refundURIs)...)
 
 	// Ledger postings run from these durable events (see ledgerposting).
 	ledgerPoster := ledgerposting.NewPoster(ledgerCli)
@@ -217,7 +224,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 		Lookback:    time.Duration(cfg.LedgerReconcileLookbackHours) * time.Hour,
 		Grace:       time.Duration(cfg.LedgerReconcileGraceMinutes) * time.Minute,
 	}, statusRepo, paymentRepo, promptRepo, ledgerPoster, evtsMan, ledgerMetrics)
-	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler, workMan)
+	go runLedgerReconcile(ctx, time.Duration(cfg.LedgerReconcileIntervalSeconds)*time.Second, reconciler,
+		paymentBusiness, workMan)
 
 	// Start the service
 	err = svc.Run(ctx, "")
@@ -231,11 +239,16 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 // periodic-job primitive, so the ticker loop is the scheduler (as in
 // checkout's sweeper); the work itself runs on the managed pool, and a tick
 // is skipped while the previous run is still going. Each pod runs it: a run
-// only reads and re-posts idempotent ledger postings.
+// only reads and re-posts idempotent ledger postings. Each run also sends
+// refund requests stuck in the queue to their integration again
+// (idempotent on the refund id).
 func runLedgerReconcile(
 	ctx context.Context,
 	interval time.Duration,
 	reconciler *reconcile.Reconciler,
+	refunds interface {
+		RepublishStaleRefunds(ctx context.Context) (int, error)
+	},
 	workMan workerpool.Manager,
 ) {
 	if interval <= 0 {
@@ -253,6 +266,9 @@ func runLedgerReconcile(
 				if _, err := reconciler.Run(jobCtx); err != nil {
 					util.Log(jobCtx).WithError(err).Warn("ledger reconciliation run failed")
 				}
+				if _, err := refunds.RepublishStaleRefunds(jobCtx); err != nil {
+					util.Log(jobCtx).WithError(err).Warn("stale refund requests could not be sent again")
+				}
 				return nil
 			})
 			if err := workerpool.SubmitJob(ctx, workMan, job); err != nil {
@@ -264,13 +280,23 @@ func runLedgerReconcile(
 
 // promptRouteURIs parses INITIATE_PROMPT_ROUTE_URIS: route key → queue URI.
 func promptRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]string {
-	raw := strings.TrimSpace(cfg.InitiatePromptRouteURIs)
+	return routeURIs(ctx, "INITIATE_PROMPT_ROUTE_URIS", cfg.InitiatePromptRouteURIs)
+}
+
+// refundRouteURIs parses REFUND_ROUTE_URIS: route key → refund queue URI.
+func refundRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]string {
+	return routeURIs(ctx, "REFUND_ROUTE_URIS", cfg.RefundRouteURIs)
+}
+
+// routeURIs parses a JSON map of route key → queue URI from env.
+func routeURIs(ctx context.Context, env, raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	var routes map[string]string
 	if err := json.Unmarshal([]byte(raw), &routes); err != nil {
-		util.Log(ctx).WithError(err).Fatal("INITIATE_PROMPT_ROUTE_URIS is not valid JSON")
+		util.Log(ctx).WithError(err).Fatal(env + " is not valid JSON")
 		return nil
 	}
 	out := make(map[string]string, len(routes))
@@ -281,11 +307,23 @@ func promptRouteURIs(ctx context.Context, cfg aconfig.PaymentConfig) map[string]
 			continue
 		}
 		if _, known := collection.ProviderByRoute(route); !known {
-			util.Log(ctx).WithField("route", route).Warn("INITIATE_PROMPT_ROUTE_URIS names a route with no provider descriptor in pkg/collection")
+			util.Log(ctx).WithField("route", route).Warn(env + " names a route with no provider descriptor in pkg/collection")
 		}
 		out[route] = uri
 	}
 	return out
+}
+
+// registerRefundRoutePublishers registers one publisher per route as
+// collection.RefundPublisherRef(route) so Refund reaches the integration.
+func registerRefundRoutePublishers(ctx context.Context, uris map[string]string) []frame.Option {
+	opts := make([]frame.Option, 0, len(uris))
+	for route, uri := range uris {
+		ref := collection.RefundPublisherRef(route)
+		util.Log(ctx).WithField("route", route).WithField("publisher", ref).Info("registering refund route publisher")
+		opts = append(opts, frame.WithRegisterPublisher(ref, uri))
+	}
+	return opts
 }
 
 // promptRouteKeys lists the routes with a dedicated prompt queue.

@@ -62,6 +62,10 @@ type PaysafeClient interface {
 	GetSettlement(ctx context.Context, creds *Credentials, settlementID string) (*Settlement, error)
 	// GetRefund reads a refund.
 	GetRefund(ctx context.Context, creds *Credentials, refundID string) (*Refund, error)
+	// CreateRefund refunds part or all of a settlement.
+	CreateRefund(ctx context.Context, creds *Credentials, settlementID string, req *CreateRefundRequest) (*Refund, error)
+	// FindRefund returns the refund made with merchantRefNum, or nil.
+	FindRefund(ctx context.Context, creds *Credentials, merchantRefNum string) (*Refund, error)
 	// CreateCustomer creates a vault customer.
 	CreateCustomer(ctx context.Context, creds *Credentials, req *CreateCustomerRequest) (*Customer, error)
 	// FindCustomer returns the customer created with merchantCustomerID
@@ -244,6 +248,49 @@ func (c *paysafeClient) GetSettlement(
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *paysafeClient) CreateRefund(
+	ctx context.Context, creds *Credentials, settlementID string, req *CreateRefundRequest,
+) (_ *Refund, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "create_refund")
+	defer func() { done(retErr) }()
+	if settlementID == "" || req.MerchantRefNum == "" || req.Amount <= 0 {
+		return nil, errors.New("paysafe refund needs a settlement, a merchantRefNum and a positive amount")
+	}
+	var out Refund
+	path := "/settlements/" + url.PathEscape(settlementID) + "/refunds"
+	if err := c.do(ctx, creds, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	if out.ID == "" {
+		return nil, collection.Uncertain(errors.New("paysafe refund response has no id"))
+	}
+	return &out, nil
+}
+
+func (c *paysafeClient) FindRefund(
+	ctx context.Context, creds *Credentials, merchantRefNum string,
+) (_ *Refund, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "find_refund")
+	defer func() { done(retErr) }()
+	if merchantRefNum == "" {
+		return nil, errors.New("paysafe merchantRefNum is empty")
+	}
+	var out refundList
+	q := url.Values{"merchantRefNum": {merchantRefNum}}
+	if err := c.do(ctx, creds, http.MethodGet, "/refunds?"+q.Encode(), nil, &out); err != nil {
+		if IsNotFound(err) {
+			return nil, nil //nolint:nilnil // no such refund is not an error
+		}
+		return nil, err
+	}
+	for i := range out.Refunds {
+		if out.Refunds[i].MerchantRefNum == merchantRefNum {
+			return &out.Refunds[i], nil
+		}
+	}
+	return nil, nil //nolint:nilnil // no such refund is not an error
 }
 
 func (c *paysafeClient) GetRefund(ctx context.Context, creds *Credentials, refundID string) (_ *Refund, retErr error) {

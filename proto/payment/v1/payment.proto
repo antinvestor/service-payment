@@ -236,34 +236,54 @@ message CreatePaymentLinkResponse {
   common.v1.StatusResponse data = 1; // Status response with link
 }
 
-// RefundRequest returns money from a settled prompt to the payer, through
-// the provider that collected it. Part of the payment may be returned, and
-// a payment may be refunded several times until nothing is left.
+// RefundRequest asks to return money from a settled prompt to the payer,
+// through the provider that collected it. Part of the payment may be
+// returned, and a payment may be refunded several times until nothing is
+// left.
 message RefundRequest {
   // Prompt whose payment is returned. It must have succeeded and collected money.
   string id = 1 [
     (buf.validate.field).string.min_len = 3,
-    (buf.validate.field).string.max_len = 50
+    (buf.validate.field).string.max_len = 40,
+    (buf.validate.field).string.pattern = "[0-9a-z_-]{3,40}"
   ];
   // Caller's idempotency key: a retry with the same reference returns the
-  // same refund instead of starting another.
+  // same refund instead of starting another. The same reference with
+  // another amount is refused (ALREADY_EXISTS).
   string reference = 2 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.max_len = 100
   ];
-  // Amount to return, in the prompt's currency. Omitted, everything still
-  // refundable is returned. It may not exceed what is still refundable.
-  common.v1.Money amount = 3;
-  // Why the money is returned (shown to operators, kept on the refund).
-  string reason = 4 [(buf.validate.field).string.max_len = 500];
+  // Amount to return, in the prompt's currency (another currency is
+  // refused with INVALID_ARGUMENT). Omitted, everything still refundable is
+  // returned. More than is still refundable is refused (FAILED_PRECONDITION).
+  common.v1.Money amount = 3 [(buf.validate.field).cel = {
+    id: "refund.amount_positive"
+    message: "amount must be positive"
+    expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+  }];
+  // Why the money is returned (kept on the refund, for the provider's records).
+  string description = 4 [(buf.validate.field).string.max_len = 500];
 }
 
-// RefundResponse reports the refund. Its id is the refund id the provider
-// reports back (refund_id), its status QUEUED until the provider settles
-// it, then SUCCESSFUL or FAILED. Extras carry prompt_id, refund_amount,
-// refund_currency and reference.
+// RefundResponse is the refund. data is its status: QUEUED until the
+// provider settles it, then SUCCESSFUL or FAILED; data.id is refund_id.
+// Status with the refund id and extras entity_type "refund" reads it
+// again. Once settled, the refund is listed on the prompt's status (the
+// "refunds" extra, keyed by refund_id) and reversed in the ledger.
 message RefundResponse {
   common.v1.StatusResponse data = 1;
+  // The payment service's refund id (a lowercase UUID). Integrations pass
+  // it to the provider as the refund's idempotency key and report the
+  // refund under it.
+  string refund_id = 2;
+  string prompt_id = 3;
+  string reference = 4;
+  // Amount being returned.
+  common.v1.Money amount = 5;
+  // What is still refundable on the prompt beyond this and every other
+  // refund requested or reported.
+  common.v1.Money refundable = 6;
 }
 
 // -----------------------------------------------------
@@ -500,7 +520,7 @@ service PaymentService {
     option (gnostic.openapi.v3.operation) = {
       operation_id: "refundPayment"
       summary: "Refund a payment"
-      description: "Returns part or all of a settled prompt's payment to the payer through the provider that collected it. Idempotent on the caller's reference; the amount may not exceed what is still refundable. The refund is reported on the prompt's status (refund_* extras) once the provider settles it, and reversed in the ledger."
+      description: "Returns part or all of a settled prompt's payment to the payer through the provider that collected it. Idempotent on the caller's reference; the amount may not exceed what is still refundable. Once the provider settles it, the refund is listed on the prompt's status (refunds extra) and reversed in the ledger."
       tags: "Payments"
     };
   }

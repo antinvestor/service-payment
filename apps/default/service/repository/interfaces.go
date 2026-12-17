@@ -62,6 +62,22 @@ type StatusRepository interface {
 	ListSuccessful(
 		ctx context.Context, entityType string, since, until time.Time, afterID string, limit int,
 	) ([]*models.Status, error)
+	// ListRefundRequests returns each refund request of the prompt
+	// (collection.EntityTypeRefund) as MergeRefundRequest merges its
+	// statuses, oldest request first.
+	ListRefundRequests(ctx context.Context, promptID string) ([]*models.Status, error)
+	// SaveRefundRequest locks the prompt, passes decide each of its refund
+	// requests (as ListRefundRequests) and saves the status decide returns
+	// (none when nil), all in one transaction.
+	SaveRefundRequest(
+		ctx context.Context, promptID string, decide func(requests []*models.Status) (*models.Status, error),
+	) error
+	// ListStaleRefundRequests returns refund requests made in
+	// (requestedAfter, requestedBefore) that are still QUEUED (no FAILED
+	// status), oldest first, at most limit.
+	ListStaleRefundRequests(
+		ctx context.Context, requestedBefore, requestedAfter time.Time, limit int,
+	) ([]*models.Status, error)
 }
 
 type PromptRepository interface {

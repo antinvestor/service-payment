@@ -81,12 +81,14 @@ func main() {
 		time.Duration(cfg.WebhookMaxAgeHours)*time.Hour)
 	paymentWorker := queue.NewPaymentHandler(eventsMan)
 	promptWorker := queue.NewPromptHandler(eventsMan, paysafeCli, credsResolver, paymentCli, &cfg)
+	refundWorker := queue.NewRefundHandler(eventsMan, paysafeCli, credsResolver)
 
 	svc.Init(ctx,
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
 		frame.WithRegisterEvents(events.NewPaymentStatusUpdate(ctx, paymentCli)),
 		frame.WithRegisterSubscriber(cfg.QueuePaymentName, cfg.QueuePaymentURI, paymentWorker),
 		frame.WithRegisterSubscriber(cfg.QueuePromptName, cfg.QueuePromptURI, promptWorker),
+		frame.WithRegisterSubscriber(cfg.QueueRefundName, cfg.QueueRefundURI, refundWorker),
 	)
 
 	logger.WithField("environment", cfg.Environment).Info("Initiating Paysafe integration server operations")

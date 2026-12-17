@@ -291,7 +291,9 @@ type RefundInitiationResponse struct {
 
 // Refund is the full refund representation used by status checks and callbacks.
 type Refund struct {
-	RefundID              string            `json:"refundId"`
+	RefundID string `json:"refundId"`
+	// DepositID is the refunded deposit, when pawaPay names it.
+	DepositID             string            `json:"depositId,omitempty"`
 	Status                string            `json:"status"`
 	Amount                string            `json:"amount"`
 	Currency              string            `json:"currency"`

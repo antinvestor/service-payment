@@ -25,6 +25,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	utilmoney "github.com/pitabwire/util/moneyx"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -299,5 +300,63 @@ func (s *BillingServer) SearchCreditNotes(
 		if sendErr := stream.Send(&billingv1.SearchCreditNotesResponse{Data: items}); sendErr != nil {
 			return sendErr
 		}
+	}
+}
+
+// RefundInvoicePayment returns money paid on an invoice to the payer.
+func (s *BillingServer) RefundInvoicePayment(
+	ctx context.Context,
+	req *billingv1.RefundInvoicePaymentRequest,
+) (*billingv1.RefundInvoicePaymentResponse, error) {
+	if s.Refunds == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented,
+			"refunds are unavailable: billing has no payment service or refund watch")
+	}
+	in := business.InvoiceRefundInput{
+		InvoiceID:   req.GetInvoiceId(),
+		Reference:   req.GetReference(),
+		Description: req.GetDescription(),
+		PromptID:    req.GetPromptId(),
+	}
+	if req.GetAmount() != nil {
+		amount := utilmoney.FromMoney(req.GetAmount())
+		in.Amount, in.Currency = &amount, req.GetAmount().GetCurrencyCode()
+	}
+	refund, inv, err := s.Refunds.RefundInvoicePayment(ctx, in)
+	if err != nil {
+		return nil, refundError(ctx, err)
+	}
+	out, err := s.invoiceWithDocuments(ctx, inv)
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+	return &billingv1.RefundInvoicePaymentResponse{
+		Refund: refund.GetData(), Invoice: out,
+		RefundId: refund.GetRefundId(), PromptId: refund.GetPromptId(),
+		Amount: refund.GetAmount(), Refundable: refund.GetRefundable(),
+	}, nil
+}
+
+// refundError maps a refund failure: the payment service's verdicts on
+// the refund pass through; its refusing billing itself (billing's own
+// access) is billing's fault, not the caller's.
+func refundError(ctx context.Context, err error) error {
+	if errors.Is(err, business.ErrInvoiceNotRefundable) {
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error())
+	}
+	var peer *connect.Error
+	if !errors.As(err, &peer) {
+		return documentError(err)
+	}
+	switch peer.Code() {
+	case connect.CodeInvalidArgument, connect.CodeFailedPrecondition, connect.CodeAlreadyExists,
+		connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return connect.NewError(peer.Code(), peer.Message())
+	case connect.CodeNotFound:
+		// The invoice's payment is unknown to the payment service.
+		return connect.NewError(connect.CodeFailedPrecondition, "the invoice's payment cannot be found: "+peer.Message())
+	default:
+		util.Log(ctx).WithError(err).Error("payment service refused billing's refund request")
+		return connect.NewError(connect.CodeInternal, "the refund could not be requested")
 	}
 }

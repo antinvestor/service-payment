@@ -100,6 +100,10 @@ type PaysafeConfig struct {
 	// Queue configuration - prompt queue for card collections.
 	QueuePromptName string `envDefault:"paysafe.prompts.dequeue"       env:"QUEUE_PAYSAFE_PROMPT_NAME"`
 	QueuePromptURI  string `envDefault:"mem://paysafe.prompts.dequeue" env:"QUEUE_PAYSAFE_PROMPT_URI"`
+	// QueueRefund is the payment service's refund queue for Paysafe
+	// (REFUND_ROUTE_URIS["paysafe"] there): refund requests to execute.
+	QueueRefundName string `envDefault:"paysafe.refunds.dequeue"       env:"QUEUE_PAYSAFE_REFUND_NAME"`
+	QueueRefundURI  string `envDefault:"mem://paysafe.refunds.dequeue" env:"QUEUE_PAYSAFE_REFUND_URI"`
 }
 
 // Validate refuses settings that would charge the wrong environment or

@@ -39,6 +39,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/antinvestor/service-payments/apps/default/service/repository"
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/connecterr"
 )
 
@@ -262,4 +263,33 @@ func (s *paymentTenancySuite) TestRouteSyncWritesEachRouteInItsTenancy() {
 	}
 	s.Equal(int64(1), count(userCaller(f.ctx, tenantA, partitionA)))
 	s.Zero(count(userCaller(f.ctx, tenantB, partitionB)), "the route is invisible to another tenancy")
+}
+
+// TestRefundStatusOnlyFromAnIntegrationAndOnlyFailed: a refund request's
+// status is reported by the integration executing it, and only its
+// failure (its success is reported on the prompt with the refund extras).
+func (s *paymentTenancySuite) TestRefundStatusOnlyFromAnIntegrationAndOnlyFailed() {
+	f := s.fixture()
+	for _, tt := range []struct {
+		name   string
+		ctx    context.Context
+		status commonv1.STATUS
+		want   connect.Code
+	}{
+		{name: "a user reporting a failure", ctx: userCaller(f.ctx, tenantA, partitionA),
+			status: commonv1.STATUS_FAILED, want: connect.CodePermissionDenied},
+		{name: "an integration reporting a success", ctx: internalCaller(f.ctx),
+			status: commonv1.STATUS_SUCCESSFUL, want: connect.CodeInvalidArgument},
+	} {
+		s.Run(tt.name, func() {
+			extras, err := structpb.NewStruct(map[string]any{"entity_type": collection.EntityTypeRefund})
+			s.Require().NoError(err)
+			before := len(f.saved.saved)
+			_, err = f.pb.StatusUpdate(tt.ctx, &commonv1.StatusUpdateRequest{
+				Id: collection.RefundID(f.prompt.ID, "r"), Status: tt.status, Extras: extras,
+			})
+			s.Equal(tt.want, connect.CodeOf(err), "%v", err)
+			s.Len(f.saved.saved, before, "nothing is saved")
+		})
+	}
 }

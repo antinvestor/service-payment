@@ -62,6 +62,13 @@ type Server struct {
 	chargeThenFail bool // charge, then answer 500 (an uncertain outcome)
 	failSaveCard   bool
 	hideList       bool // list no payments (an index lagging behind dupCheck)
+	// RefundStatus is the status a new refund starts in (default PENDING).
+	RefundStatus string
+	// NotBatched refuses refunds as Paysafe does before the settlement is
+	// batched (3406).
+	NotBatched bool
+	// RefundsCreated are every refund request received.
+	RefundsCreated []client.CreateRefundRequest
 }
 
 // New starts a fake Paysafe API, closed with the test.
@@ -78,6 +85,8 @@ func New(t *testing.T) *Server {
 	mux.HandleFunc("GET /paymenthub/v1/payments/{id}", s.getPayment)
 	mux.HandleFunc("GET /paymenthub/v1/settlements/{id}", s.getSettlement)
 	mux.HandleFunc("GET /paymenthub/v1/refunds/{id}", s.getRefund)
+	mux.HandleFunc("GET /paymenthub/v1/refunds", s.listRefunds)
+	mux.HandleFunc("POST /paymenthub/v1/settlements/{id}/refunds", s.createRefund)
 	mux.HandleFunc("POST /paymenthub/v1/customers", s.createCustomer)
 	mux.HandleFunc("GET /paymenthub/v1/customers", s.findCustomer)
 	mux.HandleFunc("POST /paymenthub/v1/customers/{id}/paymenthandles", s.saveCard)
@@ -296,6 +305,86 @@ func (s *Server) getSettlement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, p.Settlements[0])
+}
+
+// createRefund refunds a settlement up to what is still available, once
+// per merchantRefNum (dupCheck).
+func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var req client.CreateRefundRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.MerchantRefNum == "" || req.Amount <= 0 {
+		writeError(w, http.StatusBadRequest, "5068", "Field error(s)")
+		return
+	}
+	s.RefundsCreated = append(s.RefundsCreated, req)
+	p, ok := s.payments[r.PathValue("id")]
+	if !ok || len(p.Settlements) == 0 {
+		writeError(w, http.StatusNotFound, "5269", "The entity you requested could not be found")
+		return
+	}
+	for _, rf := range s.refunds {
+		if rf.MerchantRefNum == req.MerchantRefNum && req.DupCheck {
+			writeError(w, http.StatusConflict, client.CodeDuplicate, "The transaction you have submitted has already been processed")
+			return
+		}
+	}
+	settlement := &p.Settlements[0]
+	if s.NotBatched {
+		writeError(w, http.StatusBadRequest, "3406", "The settlement you are attempting to refund has not been batched yet")
+		return
+	}
+	if req.Amount > settlement.AvailableToRefund {
+		writeError(w, http.StatusBadRequest, "3407", "The refund amount exceeds the amount available to refund")
+		return
+	}
+	settlement.AvailableToRefund -= req.Amount
+	status := s.RefundStatus
+	if status == "" {
+		status = "PENDING"
+	}
+	s.nextID++
+	rf := &client.Refund{
+		ID: fmt.Sprintf("rf-%04d-4e21-9b0b-%012d", s.nextID, s.nextID), MerchantRefNum: req.MerchantRefNum,
+		Status: status, Amount: req.Amount, TxnTime: time.Now().UTC().Format(time.RFC3339),
+	}
+	s.refunds[rf.ID] = rf
+	writeJSON(w, http.StatusCreated, rf)
+}
+
+func (s *Server) listRefunds(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ref := r.URL.Query().Get("merchantRefNum")
+	out := []client.Refund{}
+	for _, rf := range s.refunds {
+		if rf.MerchantRefNum == ref {
+			out = append(out, *rf)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"refunds": out})
+}
+
+// SetRefundStatus moves refund id to status (COMPLETED once paid out).
+func (s *Server) SetRefundStatus(id, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rf, ok := s.refunds[id]; ok {
+		rf.Status = status
+	}
+}
+
+// RefundFor is the refund made with merchantRefNum, or nil.
+func (s *Server) RefundFor(merchantRefNum string) *client.Refund {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rf := range s.refunds {
+		if rf.MerchantRefNum == merchantRefNum {
+			cp := *rf
+			return &cp
+		}
+	}
+	return nil
 }
 
 func (s *Server) getRefund(w http.ResponseWriter, r *http.Request) {

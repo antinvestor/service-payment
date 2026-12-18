@@ -340,6 +340,9 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 			return nil, ErrConcurrentSubscriptionUpdate
 		}
 	}
+	// Mirror notifications go out after the write and a failed publish is
+	// only logged by the notifier: the row is already the truth. Events that
+	// revoke access must not use this path; they publish before the write.
 	for _, evt := range events {
 		invoiceID := ""
 		if evt == models.SubscriptionEventBilled {

@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	routeDefaultPageSize = 25
-	routeMaxPageSize     = 100
-	routeNameLimit       = 50 // width of routes.name
+	routeDefaultPageSize  = 25
+	routeMaxPageSize      = 100
+	routeNameLimit        = 50 // width of routes.name
+	routeDescriptionLimit = 500
 )
 
 // routeTypePattern and routeCounterPattern are the values the route_type and
@@ -139,6 +140,16 @@ func validateRouteName(name string) error {
 	return nil
 }
 
+func validateRouteDescription(description string) error {
+	if utf8.RuneCountInString(description) > routeDescriptionLimit {
+		return connect.NewError(
+			connect.CodeInvalidArgument,
+			fmt.Sprintf("description is longer than %d characters", routeDescriptionLimit),
+		)
+	}
+	return nil
+}
+
 func validateRouteCounter(counterID string) error {
 	if counterID != "" && !routeCounterPattern.MatchString(counterID) {
 		return connect.NewError(connect.CodeInvalidArgument, "counter_id is not a valid id")
@@ -204,6 +215,9 @@ func (pb *paymentBusiness) CreateRoute(
 	if err = validateRouteName(route.Name); err != nil {
 		return nil, err
 	}
+	if err = validateRouteDescription(route.Description); err != nil {
+		return nil, err
+	}
 	if err = validateRouteCounter(route.CounterID); err != nil {
 		return nil, err
 	}
@@ -243,6 +257,9 @@ func (pb *paymentBusiness) UpdateRoute(
 		fields = append(fields, "name")
 	}
 	if v := strings.TrimSpace(req.GetDescription()); v != "" {
+		if err = validateRouteDescription(v); err != nil {
+			return nil, err
+		}
 		route.Description = v
 		fields = append(fields, "description")
 	}

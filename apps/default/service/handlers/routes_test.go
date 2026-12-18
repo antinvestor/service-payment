@@ -433,6 +433,7 @@ func (s *routeAdminSuite) TestRouteFieldsAreValidated() {
 	for name, change := range map[string]func(*paymentv1.CreateRouteRequest){
 		"no name":              func(r *paymentv1.CreateRouteRequest) { r.Name = " " },
 		"long name":            func(r *paymentv1.CreateRouteRequest) { r.Name = long },
+		"long description":     func(r *paymentv1.CreateRouteRequest) { r.Description = strings.Repeat("é", 501) },
 		"no type":              func(r *paymentv1.CreateRouteRequest) { r.RouteType = "" },
 		"long type":            func(r *paymentv1.CreateRouteRequest) { r.RouteType = "mobile_money" },
 		"type with a wildcard": func(r *paymentv1.CreateRouteRequest) { r.RouteType = "%" },
@@ -456,12 +457,17 @@ func (s *routeAdminSuite) TestRouteFieldsAreValidated() {
 		})
 	}
 
+	atLimit := env.receiptsRoute()
+	atLimit.Description = strings.Repeat("é", 500)
+	s.create(env, adminA, atLimit)
+
 	created := s.create(env, adminA, env.receiptsRoute())
 	for name, req := range map[string]*paymentv1.UpdateRouteRequest{
-		"no id":           {Name: "x"},
-		"nothing":         {Id: created.GetId()},
-		"long name":       {Id: created.GetId(), Name: long},
-		"invalid counter": {Id: created.GetId(), CounterId: "a b"},
+		"no id":            {Name: "x"},
+		"nothing":          {Id: created.GetId()},
+		"long name":        {Id: created.GetId(), Name: long},
+		"long description": {Id: created.GetId(), Description: strings.Repeat("é", 501)},
+		"invalid counter":  {Id: created.GetId(), CounterId: "a b"},
 	} {
 		s.Run("update: "+name, func() {
 			_, err := client.UpdateRoute(env.ctx, req)

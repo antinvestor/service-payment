@@ -188,6 +188,18 @@ func TestPrompt_UncertainErrorRedelivers_RejectionFails(t *testing.T) {
 	require.Error(t, err, "unknown outcome is redelivered")
 	assert.Empty(t, ev.emitted)
 
+	// A 5xx answer is redelivered, but the error handed to the queue layer (which logs it on every
+	// redelivery) must not carry Dodo's body.
+	const payerBody = "customer jane@example.com card declined"
+	dodo = &fakeDodo{checkoutErr: collection.Uncertain(&client.APIError{StatusCode: 503, Body: payerBody})}
+	h = NewPromptHandler(ev, dodo, nil, nil, testCfg())
+	err = h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"}))
+	require.Error(t, err)
+	assert.True(t, collection.IsUncertain(err), "still redelivered")
+	assert.NotContains(t, err.Error(), payerBody)
+	assert.NotContains(t, err.Error(), "jane@example.com")
+	assert.Contains(t, err.Error(), "503")
+
 	dodo = &fakeDodo{checkoutErr: &client.APIError{StatusCode: 422, Body: "bad product"}}
 	h = NewPromptHandler(ev, dodo, nil, nil, testCfg())
 	require.NoError(t, h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"})))

@@ -16,6 +16,7 @@ package queue
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -143,6 +144,11 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 			}
 			logger.Warn("create checkout outcome unknown; redelivering")
 			h.metrics.QueueFailed(ctx, "prompt", "provider_error")
+			// The queue layer logs the returned error on every redelivery, so a Dodo
+			// answer is replaced by its status: the body never leaves the client layer.
+			if status := client.RefusalStatus(err); status != 0 {
+				return collection.Uncertain(fmt.Errorf("dodo create checkout: status %d", status))
+			}
 			return err
 		}
 		// The Dodo response body stays out of the payer-facing failure

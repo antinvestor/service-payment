@@ -65,7 +65,7 @@ type DodoWebhookServer struct {
 	onOutcome func(string)
 }
 
-// WithOutcomeObserver registers fn to receive the outcome of every webhook
+// WithOutcomeObserver is a test hook: it registers fn to receive the outcome of every webhook
 // answered 200, exactly as the Info log line reports it.
 func (s *DodoWebhookServer) WithOutcomeObserver(fn func(string)) *DodoWebhookServer {
 	s.onOutcome = fn
@@ -120,6 +120,15 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 		"webhook-signature": r.Header.Get("Webhook-Signature"),
 		"webhook-id":        r.Header.Get("Webhook-Id"),
 		"webhook-timestamp": r.Header.Get("Webhook-Timestamp"),
+	}
+	// Dodo always sends all three headers. A request without them is a probe or a
+	// misrouted caller (smoke tests send one on purpose): counted apart, so the
+	// verification_failed alert only sees well-formed requests (wrong secret/mode, clock skew).
+	if headers["webhook-signature"] == "" || headers["webhook-id"] == "" || headers["webhook-timestamp"] == "" {
+		logger.Warn("webhook without signature headers rejected")
+		s.metrics.WebhookRejected(ctx, providerName, "missing_headers")
+		http.Error(w, "invalid signature", http.StatusBadRequest)
+		return
 	}
 	event, err := s.dodoCli.VerifyWebhookSignature(body, headers, s.webhookSecret)
 	if err != nil {

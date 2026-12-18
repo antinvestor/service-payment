@@ -1613,7 +1613,6 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     $core.String? providerStatus,
     $core.String? cancelRequestedAt,
     $core.String? providerEventAt,
-    $core.String? accessSuspendedReason,
   }) {
     final result = ProviderSubscription._();
     if (subscriptionId != null) result.subscriptionId = subscriptionId;
@@ -1628,8 +1627,6 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     if (providerStatus != null) result.providerStatus = providerStatus;
     if (cancelRequestedAt != null) result.cancelRequestedAt = cancelRequestedAt;
     if (providerEventAt != null) result.providerEventAt = providerEventAt;
-    if (accessSuspendedReason != null)
-      result.accessSuspendedReason = accessSuspendedReason;
     return result;
   }
 
@@ -1657,7 +1654,6 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     ..aOS(9, _omitFieldNames ? '' : 'providerStatus')
     ..aOS(10, _omitFieldNames ? '' : 'cancelRequestedAt')
     ..aOS(11, _omitFieldNames ? '' : 'providerEventAt')
-    ..aOS(12, _omitFieldNames ? '' : 'accessSuspendedReason')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1784,16 +1780,6 @@ class ProviderSubscription extends $pb.GeneratedMessage {
   $core.bool hasProviderEventAt() => $_has(10);
   @$pb.TagNumber(11)
   void clearProviderEventAt() => $_clearField(11);
-
-  /// Non-empty while paid access is suspended (e.g. dispute_open).
-  @$pb.TagNumber(12)
-  $core.String get accessSuspendedReason => $_getSZ(11);
-  @$pb.TagNumber(12)
-  set accessSuspendedReason($core.String value) => $_setString(11, value);
-  @$pb.TagNumber(12)
-  $core.bool hasAccessSuspendedReason() => $_has(11);
-  @$pb.TagNumber(12)
-  void clearAccessSuspendedReason() => $_clearField(12);
 }
 
 class ListProviderSubscriptionsResponse extends $pb.GeneratedMessage {

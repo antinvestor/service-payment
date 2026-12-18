@@ -175,7 +175,6 @@ func (s *CollectionServer) ListProviderSubscriptions(
 			ProviderStatus:         business.ProviderStatus(sub),
 			CancelRequestedAt:      business.SubscriptionDataString(sub, models.SubDataCancelRequestedAt),
 			ProviderEventAt:        business.SubscriptionDataString(sub, models.SubDataProviderEventAt),
-			AccessSuspendedReason:  business.SubscriptionDataString(sub, models.SubDataAccessSuspendedReason),
 		}
 		if sub.EndAt != nil {
 			item.CurrentPeriodEnd = sub.EndAt.UTC().Format(time.RFC3339)

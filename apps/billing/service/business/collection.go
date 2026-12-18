@@ -800,8 +800,6 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataLastProviderOrderID:    {},
 	models.SubDataCheckoutSessionRef:     {},
 	models.SubDataCancelRequestedAt:      {},
-	models.SubDataAccessSuspendedReason:  {},
-	models.SubDataAccessSuspendedAt:      {},
 }
 
 // buildSubscriptionData packs external-entity integration fields into Data.

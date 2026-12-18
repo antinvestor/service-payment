@@ -1190,10 +1190,8 @@ type ProviderSubscription struct {
 	// the provider time of the last provider status event applied.
 	CancelRequestedAt string `protobuf:"bytes,10,opt,name=cancel_requested_at,json=cancelRequestedAt,proto3" json:"cancel_requested_at,omitempty"`
 	ProviderEventAt   string `protobuf:"bytes,11,opt,name=provider_event_at,json=providerEventAt,proto3" json:"provider_event_at,omitempty"`
-	// Non-empty while paid access is suspended (e.g. dispute_open).
-	AccessSuspendedReason string `protobuf:"bytes,12,opt,name=access_suspended_reason,json=accessSuspendedReason,proto3" json:"access_suspended_reason,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ProviderSubscription) Reset() {
@@ -1299,13 +1297,6 @@ func (x *ProviderSubscription) GetCancelRequestedAt() string {
 func (x *ProviderSubscription) GetProviderEventAt() string {
 	if x != nil {
 		return x.ProviderEventAt
-	}
-	return ""
-}
-
-func (x *ProviderSubscription) GetAccessSuspendedReason() string {
-	if x != nil {
-		return x.AccessSuspendedReason
 	}
 	return ""
 }
@@ -1473,7 +1464,7 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05B\n" +
 	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\x12\x1f\n" +
 	"\vended_since\x18\x04 \x01(\tR\n" +
-	"endedSince\"\x86\x04\n" +
+	"endedSince\"\xce\x03\n" +
 	"\x14ProviderSubscription\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x128\n" +
@@ -1487,8 +1478,7 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x0fprovider_status\x18\t \x01(\tR\x0eproviderStatus\x12.\n" +
 	"\x13cancel_requested_at\x18\n" +
 	" \x01(\tR\x11cancelRequestedAt\x12*\n" +
-	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\x126\n" +
-	"\x17access_suspended_reason\x18\f \x01(\tR\x15accessSuspendedReason\"}\n" +
+	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\"}\n" +
 	"!ListProviderSubscriptionsResponse\x127\n" +
 	"\x04data\x18\x01 \x03(\v2#.collection.v1.ProviderSubscriptionR\x04data\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +

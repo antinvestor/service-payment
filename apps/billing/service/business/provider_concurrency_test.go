@@ -438,8 +438,9 @@ func (ts *ProviderSubscriptionSuite) TestMirror_PendingRowRebindsActiveRowRefuse
 	})
 }
 
-// A suspension of paid access (a dispute) survives provider status
-// mirroring: only the signal that set it clears it.
+// Keys mirroring does not own survive it: the dispute records that suspend
+// paid access (providerOpenDisputes / providerClosedDisputes, #480) stay,
+// and the row stays as it was apart from the provider's own fields.
 func (ts *ProviderSubscriptionSuite) TestMirror_KeepsAccessSuspension() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
@@ -449,14 +450,16 @@ func (ts *ProviderSubscriptionSuite) TestMirror_KeepsAccessSuspension() {
 		_, err := mirrorActive(ctx, t, resources, subID, "sub_disputed", false)
 		require.NoError(t, err)
 		_, err = resources.SubscriptionBusiness.PatchSubscriptionData(ctx, subID, map[string]any{
-			models.SubDataAccessSuspendedReason: "dispute_open",
+			"providerOpenDisputes":   []any{"dsp_1"},
+			"providerClosedDisputes": []any{"dsp_0"},
 		})
 		require.NoError(t, err)
 
 		got, err := mirrorActive(ctx, t, resources, subID, "sub_disputed", true)
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateActive, got.State)
-		assert.Equal(t, "dispute_open", got.Data[models.SubDataAccessSuspendedReason])
+		assert.Equal(t, []any{"dsp_1"}, got.Data["providerOpenDisputes"])
+		assert.Equal(t, []any{"dsp_0"}, got.Data["providerClosedDisputes"])
 		assert.Equal(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "the provider's cancel flag is mirrored")
 	})
 }

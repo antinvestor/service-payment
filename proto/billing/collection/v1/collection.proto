@@ -257,8 +257,6 @@ message ProviderSubscription {
   // the provider time of the last provider status event applied.
   string cancel_requested_at = 10;
   string provider_event_at = 11;
-  // Non-empty while paid access is suspended (e.g. dispute_open).
-  string access_suspended_reason = 12;
 }
 
 message ListProviderSubscriptionsResponse {

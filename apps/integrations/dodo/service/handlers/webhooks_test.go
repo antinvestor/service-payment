@@ -67,6 +67,8 @@ type fakeBillingClient struct {
 	collectionv1connect.CollectionServiceClient
 	syncReqs []*collectionv1.SyncProviderSubscriptionRequest
 	err      error
+	// unapplied makes billing answer Applied=false (a stale or duplicate update).
+	unapplied bool
 }
 
 func (f *fakeBillingClient) SyncProviderSubscription(
@@ -77,7 +79,7 @@ func (f *fakeBillingClient) SyncProviderSubscription(
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &collectionv1.SyncProviderSubscriptionResponse{SubscriptionId: "bsub", SubscriptionState: "ACTIVE", Applied: true}, nil
+	return &collectionv1.SyncProviderSubscriptionResponse{SubscriptionId: "bsub", SubscriptionState: "ACTIVE", Applied: !f.unapplied}, nil
 }
 
 type fakeDodoClient struct {
@@ -444,4 +446,63 @@ func TestHandleWebhook_RealSignature(t *testing.T) {
 		srv.NewRouterV1().ServeHTTP(rr, signedRequest(t, []byte(""), body))
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 	})
+}
+
+// ─── the outcome the Info line reports is what actually happened ─────────────
+
+func TestWebhook_OutcomeReflectsWhatHappened(t *testing.T) {
+	cases := []struct {
+		name    string
+		event   *client.WebhookEvent
+		billing *fakeBillingClient // nil: no billing client
+		want    string
+	}{
+		{"settles the prompt", paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "p1"}), nil, "prompt_updated"},
+		{"payment without our prompt id", paymentEvent("payment.succeeded", "pay_2", "", "", map[string]any{}), nil, "no_prompt_id"},
+		{"unhandled payment type", paymentEvent("payment.dispute", "pay_3", "", "", map[string]any{"prompt_id": "p1"}), nil, "ignored_payment_type"},
+		{"unhandled event family", &client.WebhookEvent{Type: "refund.succeeded", Data: map[string]any{}}, nil, "ignored_event_type"},
+		{"renewal mirrored", paymentEvent("payment.succeeded", "pay_4", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{}, "billing_mirrored"},
+		{"renewal billing did not apply", paymentEvent("payment.succeeded", "pay_6", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{unapplied: true}, "billing_not_applied"},
+		{"renewal still processing", paymentEvent("payment.processing", "pay_7", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{}, "ignored_renewal_status"},
+		{"subscription without billing client", subEvent("subscription.on_hold", "sub_4", "on_hold", false, map[string]any{}), nil, "billing_not_configured"},
+		{"subscription unknown at billing", subEvent("subscription.updated", "sub_3", "active", false, map[string]any{}),
+			&fakeBillingClient{err: connect.NewError(connect.CodeNotFound, "nope")}, "billing_subscription_not_found"},
+		{"activation mirrored and prompt settled", subEvent("subscription.active", "sub_5", "active", false, map[string]any{"prompt_id": "p2"}),
+			&fakeBillingClient{}, "billing_mirrored+prompt_updated"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			cfg := &config.DodoConfig{WebhookSecret: "test-secret"}
+			var billing collectionv1connect.CollectionServiceClient
+			if tc.billing != nil {
+				billing = tc.billing
+			}
+			srv := handlers.NewDodoWebhookServer(&fakePaymentClient{}, billing, &fakeDodoClient{event: tc.event}, cfg).
+				WithOutcomeObserver(func(o string) { got = append(got, o) })
+			rr := postWebhook(t, srv)
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.Equal(t, []string{tc.want}, got)
+		})
+	}
+}
+
+func TestWebhook_MissingSignatureHeadersAreRejectedApart(t *testing.T) {
+	var outcomes []string
+	event := paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "p1"})
+	pay := &fakePaymentClient{}
+	srv := newWebhookServer(pay, nil, event).WithOutcomeObserver(func(o string) { outcomes = append(outcomes, o) })
+	for _, drop := range []string{"Webhook-Id", "Webhook-Timestamp", "Webhook-Signature", "all"} {
+		req := httptest.NewRequest(http.MethodPost, "/webhook/dodo", strings.NewReader(`{}`))
+		for k, v := range map[string]string{"Webhook-Id": "msg_1", "Webhook-Timestamp": strconv.FormatInt(time.Now().Unix(), 10), "Webhook-Signature": "v1,x"} {
+			if drop != "all" && k != drop {
+				req.Header.Set(k, v)
+			}
+		}
+		rr := httptest.NewRecorder()
+		srv.NewRouterV1().ServeHTTP(rr, req)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, "dropping %s", drop)
+	}
+	assert.Empty(t, outcomes, "a rejected request is never reported as handled")
+	assert.Nil(t, pay.last(), "nothing reaches payment")
 }

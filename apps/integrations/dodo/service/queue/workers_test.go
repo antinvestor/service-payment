@@ -200,6 +200,18 @@ func TestPrompt_UncertainErrorRedelivers_RejectionFails(t *testing.T) {
 	require.Error(t, err, "unknown outcome is redelivered")
 	assert.Empty(t, ev.emitted)
 
+	// A 5xx answer is redelivered, but the error handed to the queue layer (which logs it on every
+	// redelivery) must not carry Dodo's body.
+	const payerBody = "customer jane@example.com card declined"
+	dodo = &fakeDodo{checkoutErr: collection.Uncertain(&client.APIError{StatusCode: 503, Body: payerBody})}
+	h = NewPromptHandler(ev, dodo, nil, nil, testCfg())
+	err = h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"}))
+	require.Error(t, err)
+	assert.True(t, collection.IsUncertain(err), "still redelivered")
+	assert.NotContains(t, err.Error(), payerBody)
+	assert.NotContains(t, err.Error(), "jane@example.com")
+	assert.Contains(t, err.Error(), "503")
+
 	dodo = &fakeDodo{checkoutErr: &client.APIError{StatusCode: 422, Body: "bad product"}}
 	h = NewPromptHandler(ev, dodo, nil, nil, testCfg())
 	require.NoError(t, h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"})))
@@ -207,12 +219,14 @@ func TestPrompt_UncertainErrorRedelivers_RejectionFails(t *testing.T) {
 	assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
 	reason := ev.emitted[0].GetExtras().GetFields()["error"].GetStringValue()
 	assert.NotContains(t, reason, "bad product", "Dodo's response body must not reach the payer")
-	assert.Contains(t, reason, "422")
+	assert.Equal(t, payerMessage(), reason)
 }
 
-func TestPayerMessage(t *testing.T) {
-	assert.NotContains(t, payerMessage(0), "status")
-	assert.Contains(t, payerMessage(401), "401")
+func TestPayerMessage_IsGeneric(t *testing.T) {
+	msg := payerMessage()
+	for _, leak := range []string{"401", "403", "status", "settings", "Dodo", "product_id"} {
+		assert.NotContains(t, msg, leak)
+	}
 }
 
 func TestPrompt_MissingAPIKeyFails(t *testing.T) {

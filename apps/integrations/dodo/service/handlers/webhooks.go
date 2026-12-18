@@ -62,6 +62,15 @@ type DodoWebhookServer struct {
 	webhookSecret string
 	metrics       *integrationobs.Metrics
 	duplicates    *duplicateSubscriptions
+	// onOutcome, when set, receives the outcome logged for each handled webhook (tests).
+	onOutcome func(string)
+}
+
+// WithOutcomeObserver is a test hook: it registers fn to receive the outcome of every webhook
+// answered 200, exactly as the Info log line reports it.
+func (s *DodoWebhookServer) WithOutcomeObserver(fn func(string)) *DodoWebhookServer {
+	s.onOutcome = fn
+	return s
 }
 
 // NewDodoWebhookServer creates a new webhook server. billingCli may be nil:
@@ -114,6 +123,15 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 		"webhook-id":        r.Header.Get("Webhook-Id"),
 		"webhook-timestamp": r.Header.Get("Webhook-Timestamp"),
 	}
+	// Dodo always sends all three headers. A request without them is a probe or a
+	// misrouted caller (smoke tests send one on purpose): counted apart, so the
+	// verification_failed alert only sees well-formed requests (wrong secret/mode, clock skew).
+	if headers["webhook-signature"] == "" || headers["webhook-id"] == "" || headers["webhook-timestamp"] == "" {
+		logger.Warn("webhook without signature headers rejected")
+		s.metrics.WebhookRejected(ctx, providerName, "missing_headers")
+		http.Error(w, "invalid signature", http.StatusBadRequest)
+		return
+	}
 	event, err := s.dodoCli.VerifyWebhookSignature(body, headers, s.webhookSecret)
 	if err != nil {
 		logger.WithError(err).Error("webhook signature verification failed")
@@ -126,11 +144,9 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 	logger.Debug("processing Dodo webhook event")
 	logger = logger.WithField("prompt_id", getMetadata(event.Data)["prompt_id"]).
 		WithField("subscription_id", getStringField(event.Data, "subscription_id"))
-	outcome := "applied"
+	var rec *outcomeRecorder
+	ctx, rec = withOutcomeRecorder(ctx)
 
-	if !strings.HasPrefix(event.Type, "payment.") && !strings.HasPrefix(event.Type, "subscription.") {
-		outcome = "ignored_event_type"
-	}
 	if handleErr := s.ApplyEvent(ctx, event); handleErr != nil {
 		logger.WithError(handleErr).WithField("outcome", "retry_requested").
 			Error("webhook not applied; asking Dodo to retry")
@@ -138,7 +154,10 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	logger.WithField("outcome", outcome).Info("Dodo webhook handled")
+	logger.WithField("outcome", rec.String()).Info("Dodo webhook handled")
+	if s.onOutcome != nil {
+		s.onOutcome(rec.String())
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -152,7 +171,7 @@ func (s *DodoWebhookServer) ApplyEvent(ctx context.Context, event *client.Webhoo
 	case strings.HasPrefix(event.Type, "subscription."):
 		return s.handleSubscriptionEvent(ctx, event)
 	default:
-		util.Log(ctx).WithField("event_type", event.Type).Debug("unhandled event type, acknowledged")
+		recordOutcome(ctx, "ignored_event_type")
 		return nil
 	}
 }
@@ -179,6 +198,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	case "payment.processing":
 		status = commonv1.STATUS_IN_PROCESS
 	default:
+		recordOutcome(ctx, "ignored_payment_type")
 		return nil
 	}
 
@@ -204,6 +224,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		case commonv1.STATUS_FAILED:
 			req.Event = collection.SubscriptionEventPaymentFailed
 		default:
+			recordOutcome(ctx, "ignored_renewal_status")
 			return nil
 		}
 		return s.syncBilling(ctx, req)
@@ -212,6 +233,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	promptID := metadata["prompt_id"]
 	if promptID == "" {
 		// Not one of ours (opened in the dashboard): nothing to settle.
+		recordOutcome(ctx, "no_prompt_id")
 		return nil
 	}
 	extras := data.JSONMap{
@@ -265,6 +287,9 @@ func (s *DodoWebhookServer) updatePrompt(
 		ExternalId: externalID,
 		Extras:     extras.ToProtoStruct(),
 	})
+	if err == nil {
+		recordOutcome(ctx, "prompt_updated")
+	}
 	return err
 }
 
@@ -366,6 +391,7 @@ func (s *DodoWebhookServer) syncBillingResp(
 ) (*collectionv1.SyncProviderSubscriptionResponse, error) {
 	if s.billingCli == nil {
 		util.Log(ctx).WithField("event", req.GetEvent()).Debug("billing client not configured; subscription event acknowledged")
+		recordOutcome(ctx, "billing_not_configured")
 		return nil, nil //nolint:nilnil // no billing: nothing to answer
 	}
 	resp, err := s.billingCli.SyncProviderSubscription(ctx, req)
@@ -376,9 +402,11 @@ func (s *DodoWebhookServer) syncBillingResp(
 				WithField("external_subscription_id", req.GetExternalSubscriptionId()).
 				Warn("no billing subscription for Dodo subscription; event dropped")
 			s.metrics.WebhookRejected(ctx, providerName, "unknown_payment")
+			recordOutcome(ctx, "billing_subscription_not_found")
 			return nil, nil //nolint:nilnil // dropped on purpose
 		}
 		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeAlreadyExists {
+			recordOutcome(ctx, "duplicate_subscription_cancelled")
 			return nil, s.duplicates.handle(ctx, req)
 		}
 		return nil, err
@@ -387,6 +415,11 @@ func (s *DodoWebhookServer) syncBillingResp(
 		WithField("state", resp.GetSubscriptionState()).
 		WithField("applied", resp.GetApplied()).
 		Debug("billing subscription mirrored")
+	if resp.GetApplied() {
+		recordOutcome(ctx, "billing_mirrored")
+	} else {
+		recordOutcome(ctx, "billing_not_applied")
+	}
 	return resp, nil
 }
 
@@ -514,4 +547,40 @@ func injectTenantContext(ctx context.Context, metadata map[string]string) contex
 		PartitionID: partitionID,
 	}
 	return claims.ClaimsToContext(ctx)
+}
+
+// ─── outcome of one webhook, for the Info log line ───────────────────────────
+
+type outcomeKey struct{}
+
+// outcomeRecorder collects what a webhook actually did (one token per effect,
+// in order), so the Info line never claims "applied" for an acknowledged no-op.
+type outcomeRecorder struct{ parts []string }
+
+func withOutcomeRecorder(ctx context.Context) (context.Context, *outcomeRecorder) {
+	rec := &outcomeRecorder{}
+	return context.WithValue(ctx, outcomeKey{}, rec), rec
+}
+
+func (r *outcomeRecorder) set(part string) {
+	for _, p := range r.parts {
+		if p == part {
+			return
+		}
+	}
+	r.parts = append(r.parts, part)
+}
+
+// String joins the recorded effects; "no_action" when the event reached no effect.
+func (r *outcomeRecorder) String() string {
+	if len(r.parts) == 0 {
+		return "no_action"
+	}
+	return strings.Join(r.parts, "+")
+}
+
+func recordOutcome(ctx context.Context, part string) {
+	if rec, ok := ctx.Value(outcomeKey{}).(*outcomeRecorder); ok {
+		rec.set(part)
+	}
 }

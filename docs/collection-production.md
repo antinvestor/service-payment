@@ -43,6 +43,29 @@ Product / Admin UI  (or opportunities SPA)
 | `PAYMENT_SERVICE_URI` | Core payment service | cluster DNS |
 | `PROFILE_SERVICE_URI` | Profile prefill/clues | cluster DNS |
 
+### Payment service refund window (`apps/default`)
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `SETTINGS_SERVICE_URI` | service-settings; each partition's refund window is read there. Unset: no window anywhere | `http://service-settings.<env>-platform.svc` |
+
+A partition's refund window is the setting `payment` / `refund_window_days`
+/ `default`, module `payment`, value a whole number of days (`14`, or
+`{"days":14}`). Unset, blank or not positive: no window. The service-payment
+account needs `setting_view` on the partitions it serves; an unreadable
+setting refuses the refund with `UNAVAILABLE` (retry).
+
+The window applies only to refunds a person asks for through
+`PaymentService.Refund`. Past it the refund is refused with
+`FAILED_PRECONDITION` ("refund window closed"). A partition owner or admin
+(`payment_refund`) who signed in within the last five minutes may override it
+with a reason; the refund record then carries `refund_window_override_by`,
+`_at`, `_reason`, `refund_window_days` and `refund_window_paid_at`, and a
+`refund window overridden` line is logged. A retry of a recorded refund (same
+reference) is answered whatever the window. Not limited: service accounts
+calling `Refund` (billing's refunds and retries), and refunds or chargebacks
+the providers report (they never pass through `Refund`).
+
 ### Billing (`apps/billing`)
 
 | Variable | Purpose | Example |

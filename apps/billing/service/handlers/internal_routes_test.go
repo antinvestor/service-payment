@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/handlers"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 const (
@@ -349,4 +351,75 @@ func TestParseServiceCallers(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, []string{"service_trustage", "service_ops"}, handlers.ParseServiceCallers(" service_trustage,, service_ops ,"))
 	require.Empty(t, handlers.ParseServiceCallers(""))
+}
+
+// recordingCommands is a provider command queue that records what it gets.
+type recordingCommands struct {
+	mu   sync.Mutex
+	cmds []collection.ProviderCommand
+	err  error
+}
+
+func (r *recordingCommands) Configured(provider string) bool { return provider == "dodo" }
+
+func (r *recordingCommands) Publish(_ context.Context, cmd collection.ProviderCommand) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cmds = append(r.cmds, cmd)
+	return r.err
+}
+
+// Trustage's reconcile call queues one reconcile command for the provider's
+// worker; only authorised callers, configured providers and valid windows
+// get through.
+func (s *InternalRoutesSuite) TestProviderReconcileRoute() {
+	cases := []struct {
+		name       string
+		path       string
+		body       string
+		auth       map[string]string
+		publishErr error
+		want       int
+		queued     *collection.ProviderCommand
+	}{
+		{name: "hourly pass", path: "/_internal/billing/providers/dodo/reconcile", body: `{"window":"72h"}`,
+			auth: bearer(s.sign(s.trustageToken())), want: http.StatusAccepted,
+			queued: &collection.ProviderCommand{Provider: "dodo", Command: collection.CommandReconcile, Window: "72h"}},
+		{name: "daily report", path: "/_internal/billing/providers/dodo/reconcile", body: `{"window":"168h","report":true}`,
+			auth: bearer(s.sign(s.trustageToken())), want: http.StatusAccepted,
+			queued: &collection.ProviderCommand{Provider: "dodo", Command: collection.CommandReconcile, Window: "168h", Report: true}},
+		{name: "no body uses the worker default", path: "/_internal/billing/providers/dodo/reconcile",
+			auth: bearer(s.sign(s.trustageToken())), want: http.StatusAccepted,
+			queued: &collection.ProviderCommand{Provider: "dodo", Command: collection.CommandReconcile}},
+		{name: "unauthenticated", path: "/_internal/billing/providers/dodo/reconcile", want: http.StatusUnauthorized},
+		{name: "unknown provider", path: "/_internal/billing/providers/stripe/reconcile",
+			auth: bearer(s.sign(s.trustageToken())), want: http.StatusNotFound},
+		{name: "bad window", path: "/_internal/billing/providers/dodo/reconcile", body: `{"window":"-1h"}`,
+			auth: bearer(s.sign(s.trustageToken())), want: http.StatusBadRequest},
+		{name: "queue down", path: "/_internal/billing/providers/dodo/reconcile",
+			auth: bearer(s.sign(s.trustageToken())), publishErr: errors.New("nats down"), want: http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			commands := &recordingCommands{err: tc.publishErr}
+			mux := http.NewServeMux()
+			handlers.MountInternalProviderRoutes(mux, s.authConfig(), commands)
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			for k, v := range tc.auth {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+
+			mux.ServeHTTP(rec, req)
+
+			s.Equal(tc.want, rec.Code, rec.Body.String())
+			if tc.queued == nil {
+				if tc.publishErr == nil {
+					s.Empty(commands.cmds, "nothing is queued")
+				}
+				return
+			}
+			s.Equal([]collection.ProviderCommand{*tc.queued}, commands.cmds)
+		})
+	}
 }

@@ -1,0 +1,272 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tests
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
+	"github.com/pitabwire/frame/v3/frametests/definition"
+	"github.com/pitabwire/util"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	"github.com/antinvestor/service-payments/apps/billing/service/business"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/handlers"
+	dodoqueue "github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/reconcile"
+	"github.com/antinvestor/service-payments/pkg/collection"
+)
+
+// cancelCommand is billing's cancel for a bound subscription.
+func cancelCommand(sub *models.Subscription, externalID string) collection.ProviderCommand {
+	return collection.ProviderCommand{
+		Provider: "dodo", Command: collection.CommandCancelSubscription,
+		SubscriptionID: sub.GetID(), ExternalSubscriptionID: externalID,
+		TenantID: sub.GetTenantID(), PartitionID: sub.GetPartitionID(),
+	}
+}
+
+// webhook delivers a signed Dodo event to the integration's webhook route.
+func webhook(t *testing.T, srv *handlers.DodoWebhookServer, eventType string, data map[string]any) int {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	srv.HandleWebhook(rr, signedWebhook(t, eventType, data))
+	return rr.Code
+}
+
+func (e *env) webhookServer() *handlers.DodoWebhookServer {
+	return handlers.NewDodoWebhookServer(e.paymentCli, e.billingCli, e.dodoCli, e.cfg)
+}
+
+// activate binds billing subscription sub to Dodo subscription dodoID, as
+// Dodo's subscription.active webhook does.
+func (e *env) activate(t *testing.T, srv *handlers.DodoWebhookServer, sub *models.Subscription, dodoID string) {
+	t.Helper()
+	dodoSub := dodoSubscription(dodoID, "active", sub.GetID(), "")
+	e.dodo.addSubscription(dodoSub)
+	require.Equal(t, http.StatusOK, webhook(t, srv, "subscription.active", dodoSub))
+	bound := e.subscription(t, sub.GetID())
+	require.Equal(t, models.SubscriptionStateActive, bound.State)
+	require.Equal(t, dodoID, business.ExternalSubscriptionID(bound))
+}
+
+// TestCancel_SurvivesAnOutageLongerThanAnHour: billing queues a cancel
+// while no Dodo pod runs, for longer than an hour (scaled). On the seven-day
+// command stream the cancel reaches Dodo when a pod comes back; on the
+// one-hour stream that carried commands before, it expired unseen and the
+// customer kept being charged.
+func (s *IntegrationSuite) TestCancel_SurvivesAnOutageLongerThanAnHour() {
+	s.Require().NoError(collection.CheckCommandQueueDurability(productionURI(commandsStream)))
+	s.Require().ErrorIs(collection.CheckCommandQueueDurability(productionURI(railsStream)),
+		collection.ErrCommandQueueNotDurable, "the old stream must be reported as not durable")
+
+	outage := scaled(90 * time.Minute)
+	cases := []struct {
+		name      string
+		shape     streamShape
+		cancelled bool
+	}{
+		{"seven-day command stream keeps the cancel", commandsStream, true},
+		{"one-hour rails stream loses it", railsStream, false},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+				e := s.newEnv(t, dep)
+				srv := e.webhookServer()
+				sub := e.pendingSubscription(t)
+				dodoID := "sub_" + util.RandomAlphaNumericString(6)
+				e.activate(t, srv, sub, dodoID)
+
+				uri := s.commandURI(e.ctx, tc.shape)
+				ctx, publisher := billingPublisher(t, uri)
+				require.NoError(t, publisher.Publish(ctx, cancelCommand(sub, dodoID)))
+
+				time.Sleep(outage) // every Dodo pod is down
+
+				startWorker(t, uri, dodoqueue.NewSubscriptionHandler(e.dodoCli, nil, e.cfg))
+				cancelled := func() bool { return e.dodo.subscription(dodoID)["status"] == "cancelled" }
+				if tc.cancelled {
+					require.Eventually(t, cancelled, 15*time.Second, 100*time.Millisecond,
+						"the cancel queued during the outage must reach Dodo")
+					return
+				}
+				time.Sleep(3 * time.Second)
+				require.False(t, cancelled(), "a one-hour stream drops a cancel older than an hour")
+				require.Empty(t, e.dodo.callsTo(http.MethodPatch, "/subscriptions/"))
+			})
+		})
+	}
+}
+
+// TestCancel_RateLimitedIsRedelivered: Dodo answers 429 then 408; the
+// cancel is redelivered until Dodo applies it.
+func (s *IntegrationSuite) TestCancel_RateLimitedIsRedelivered() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		sub := e.pendingSubscription(t)
+		dodoID := "sub_" + util.RandomAlphaNumericString(6)
+		e.activate(t, srv, sub, dodoID)
+
+		uri := s.commandURI(e.ctx, commandsStream)
+		startWorker(t, uri, dodoqueue.NewSubscriptionHandler(e.dodoCli, nil, e.cfg))
+		e.dodo.refusePatches(http.StatusTooManyRequests, http.StatusRequestTimeout)
+		ctx, publisher := billingPublisher(t, uri)
+		require.NoError(t, publisher.Publish(ctx, cancelCommand(sub, dodoID)))
+
+		require.Eventually(t, func() bool { return e.dodo.subscription(dodoID)["status"] == "cancelled" },
+			15*time.Second, 100*time.Millisecond, "a rate-limited cancel must be retried, not dropped")
+		patches := e.dodo.callsTo(http.MethodPatch, "/subscriptions/"+dodoID)
+		require.Len(t, patches, 3, "429, 408, then applied")
+		for _, p := range patches {
+			require.Equal(t, patches[0].IdempotencyKey, p.IdempotencyKey, "every attempt is the same cancel")
+		}
+	})
+}
+
+// promptMessage is the prompt the payment service queues for Dodo.
+func promptMessage(t *testing.T, promptID, billingSubID string) []byte {
+	t.Helper()
+	extras, err := structpb.NewStruct(map[string]any{
+		collection.ExtraProductID:      productID,
+		collection.ExtraSubscriptionID: billingSubID,
+		collection.ExtraCustomerEmail:  "a@example.com",
+	})
+	require.NoError(t, err)
+	raw, err := proto.Marshal(&paymentv1.InitiatePromptRequest{
+		Id:     promptID,
+		Source: &commonv1.ContactLink{ProfileId: "prof-1"},
+		Amount: &commonv1.Money{CurrencyCode: "USD", Units: 19},
+		Extra:  extras,
+	})
+	require.NoError(t, err)
+	return raw
+}
+
+// TestCheckout_SecondAttemptIsShownTheOpenCheckout: a payer who pays again
+// for the same billing subscription (a second tab, a retry) is shown the
+// Dodo checkout already open instead of a second one, so only one Dodo
+// subscription can start; its activation settles both attempts.
+func (s *IntegrationSuite) TestCheckout_SecondAttemptIsShownTheOpenCheckout() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		sub := e.pendingSubscription(t)
+		events := &recordingEvents{}
+		worker := dodoqueue.NewPromptHandler(events, e.dodoCli, nil, e.paymentCli, e.cfg, e.billingCli)
+
+		first, second := "prompt-"+util.RandomAlphaNumericString(6), "prompt-"+util.RandomAlphaNumericString(6)
+		for _, id := range []string{first, second} {
+			e.payment.setStatus(id, commonv1.STATUS_QUEUED)
+			require.NoError(t, worker.Handle(e.ctx, nil, promptMessage(t, id, sub.GetID())))
+		}
+
+		require.Len(t, e.dodo.callsTo(http.MethodPost, "/checkouts"), 1, "one Dodo checkout for one subscription")
+		require.Len(t, events.emitted, 2)
+		checkout := events.emitted[0].GetExtras().GetFields()[dodoqueue.ExtraCheckoutID].GetStringValue()
+		require.NotEmpty(t, checkout)
+		require.Equal(t, second, events.emitted[1].GetId())
+		require.Equal(t, checkout, events.emitted[1].GetExtras().GetFields()[dodoqueue.ExtraCheckoutID].GetStringValue(),
+			"the second attempt is shown the first attempt's checkout")
+
+		dodoSub := dodoSubscription("sub_"+util.RandomAlphaNumericString(6), "active", sub.GetID(), first)
+		require.Equal(t, http.StatusOK, webhook(t, e.webhookServer(), "subscription.active", dodoSub))
+		require.Equal(t, commonv1.STATUS_SUCCESSFUL, e.payment.statusOf(first))
+		require.Equal(t, commonv1.STATUS_SUCCESSFUL, e.payment.statusOf(second),
+			"the attempt that shared the checkout settles with it")
+	})
+}
+
+// TestWebhook_DuplicateSubscriptionIsCancelledAtOnce: a second Dodo
+// subscription for a billing subscription already bound to another is
+// cancelled at Dodo when it activates, and the webhook is acknowledged.
+func (s *IntegrationSuite) TestWebhook_DuplicateSubscriptionIsCancelledAtOnce() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		sub := e.pendingSubscription(t)
+		kept, duplicate := "sub_"+util.RandomAlphaNumericString(6), "sub_"+util.RandomAlphaNumericString(6)
+		e.activate(t, srv, sub, kept)
+
+		dup := dodoSubscription(duplicate, "active", sub.GetID(), "")
+		e.dodo.addSubscription(dup)
+		require.Equal(t, http.StatusOK, webhook(t, srv, "subscription.active", dup),
+			"the duplicate is handled, so Dodo must not retry it")
+
+		require.Equal(t, "cancelled", e.dodo.subscription(duplicate)["status"], "the duplicate is cancelled at Dodo")
+		require.Equal(t, "active", e.dodo.subscription(kept)["status"])
+		require.Equal(t, kept, business.ExternalSubscriptionID(e.subscription(t, sub.GetID())),
+			"billing stays bound to the first subscription")
+	})
+}
+
+// TestReconcile_RecoversMissedWebhooks: a payment, an activation and a
+// cancel whose webhook or command was lost are repaired by one pass.
+func (s *IntegrationSuite) TestReconcile_RecoversMissedWebhooks() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		hourAgo := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+		// A one-time payment that succeeded at Dodo; its webhook never came.
+		promptID := "prompt-" + util.RandomAlphaNumericString(6)
+		e.payment.setStatus(promptID, commonv1.STATUS_IN_PROCESS)
+		e.dodo.addPayment(map[string]any{
+			"payload_type": "Payment", "payment_id": "pay_" + util.RandomAlphaNumericString(6),
+			"status": "succeeded", "total_amount": float64(1900), "currency": "USD",
+			"customer": map[string]any{"customer_id": "cus_1"}, "created_at": hourAgo,
+			"metadata": map[string]any{"prompt_id": promptID},
+		})
+
+		// A subscription Dodo activated; billing never heard.
+		missed := e.pendingSubscription(t)
+		missedDodo := dodoSubscription("sub_"+util.RandomAlphaNumericString(6), "active", missed.GetID(), "")
+		e.dodo.addSubscription(missedDodo)
+
+		// A subscription cancelled in billing whose cancel never reached Dodo.
+		lost := e.pendingSubscription(t)
+		lostDodo := "sub_" + util.RandomAlphaNumericString(6)
+		e.activate(t, srv, lost, lostDodo)
+		_, err := e.resources.SubscriptionBusiness.CancelSubscription(e.ctx, lost.GetID())
+		require.NoError(t, err)
+
+		r := reconcile.New(e.dodoCli, &client.DodoCredentials{APIKey: e.cfg.APIKey, Environment: e.cfg.Environment},
+			e.paymentCli, e.billingCli, srv)
+		summary, err := r.Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+
+		require.Equal(t, commonv1.STATUS_SUCCESSFUL, e.payment.statusOf(promptID), "the missed payment is applied")
+		recovered := e.subscription(t, missed.GetID())
+		require.Equal(t, models.SubscriptionStateActive, recovered.State, "the missed activation is mirrored")
+		require.Equal(t, missedDodo["subscription_id"], business.ExternalSubscriptionID(recovered))
+		require.Equal(t, "cancelled", e.dodo.subscription(lostDodo)["status"], "the lost cancel is sent again")
+		require.Equal(t, 1, summary.Payments.Recovered, "%+v", summary)
+		require.GreaterOrEqual(t, summary.Subscriptions.Recovered, 2, "%+v", summary)
+
+		// A second pass finds everything in agreement.
+		again, err := r.Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.Zero(t, again.Payments.Missing+again.Payments.Mismatched, "%+v", again)
+		require.Zero(t, again.Subscriptions.Missing+again.Subscriptions.Mismatched, "%+v", again)
+	})
+}

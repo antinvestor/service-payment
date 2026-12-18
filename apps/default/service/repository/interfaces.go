@@ -101,4 +101,5 @@ type RouteRepository interface {
 		offset int,
 		limit int,
 	) ([]*models.Route, error)
+	ListDestinations(ctx context.Context, tenantID, partitionID string) ([]*models.Route, error)
 }

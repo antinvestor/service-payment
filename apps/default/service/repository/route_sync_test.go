@@ -81,6 +81,11 @@ func (s *routeSyncSuite) SetupSuite() {
 }
 
 func (s *routeSyncSuite) pool() (context.Context, pool.Pool) {
+	ctx, _, dbPool := s.service()
+	return ctx, dbPool
+}
+
+func (s *routeSyncSuite) service() (context.Context, *frame.Service, pool.Pool) {
 	ctx := s.T().Context()
 	var db definition.DependancyConn
 	for _, r := range s.Resources() {
@@ -100,7 +105,7 @@ func (s *routeSyncSuite) pool() (context.Context, pool.Pool) {
 	s.Require().NoError(repository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
 	dbPool := svc.DatastoreManager().GetPool(ctx, datastore.DefaultPoolName)
 	s.Require().NotNil(dbPool)
-	return ctx, dbPool
+	return ctx, svc, dbPool
 }
 
 // Declared routes are written, a re-run changes nothing, and a changed
@@ -130,4 +135,34 @@ func (s *routeSyncSuite) TestSyncRoutesWritesAndUpdatesDeclaredRoutes() {
 	s.Require().NoError(dbPool.DB(ctx, true).Table("routes").Where("id = ?", "tx-mpesa").Take(&updated).Error)
 	s.Equal("gcppubsub://proj/mpesa-payouts", updated.URI)
 	s.Equal(int64(2), updated.Version)
+}
+
+// A route seeded before routes named their destination is still the
+// deployment's after the upgrade, and the next sync leaves it as it is.
+func (s *routeSyncSuite) TestRoutesSeededByAnEarlierVersionKeepTheirDestination() {
+	ctx, svc, dbPool := s.service()
+	db := dbPool.DB(ctx, false)
+	s.Require().NoError(db.Exec(`ALTER TABLE routes DROP COLUMN destination_id`).Error)
+	s.Require().NoError(db.Exec(`
+INSERT INTO routes (id, tenant_id, partition_id, name, description, route_type, mode, uri, version)
+VALUES ('rx-ops', 't1', 'p1', 'Ops', '', 'any', 'rx', 'gcppubsub://proj/ops-received', 1)`).Error)
+
+	s.Require().NoError(repository.Migrate(ctx, svc.DatastoreManager(), "../../migrations/0001"))
+
+	repo := repository.NewRouteRepository(ctx, dbPool, svc.WorkManager())
+	route, err := repo.GetByID(ctx, "rx-ops")
+	s.Require().NoError(err)
+	destination, err := repository.ResolveDestination(ctx, repo, route)
+	s.Require().NoError(err)
+	s.Equal("gcppubsub://proj/ops-received", destination.URI)
+	offered, err := repo.ListDestinations(ctx, "t1", "p1")
+	s.Require().NoError(err)
+	s.Require().Len(offered, 1)
+
+	routes, err := repository.ParseRouteConfig(routesJSON)
+	s.Require().NoError(err)
+	s.Require().NoError(repository.SyncRoutes(ctx, dbPool, routes[:1]))
+	route, err = repo.GetByID(ctx, "rx-ops")
+	s.Require().NoError(err)
+	s.Equal(uint(1), route.Version)
 }

@@ -244,14 +244,16 @@ message PaymentRoute {
   string description = 3; // What the route carries
   string route_type = 4; // email, sms, card, any, ...
   string mode = 5; // tx, rx or trx
-  string uri = 6; // Queue URI the route publishes to
+  // Destination the route publishes to: a queue URI the deployment declares
+  // for the partition, without credentials. Empty when the route has none.
+  string uri = 6;
   string counter_id = 7; // Counter the route settles to
   string partition_id = 8; // Owning partition
 }
 
 // ListRoutesRequest lists the partition's routes.
 message ListRoutesRequest {
-  string query = 1; // Optional filter on name, type or URI
+  string query = 1; // Optional filter on name or type
   int32 page = 2; // Page number, from 1
   int32 count = 3; // Page size, default 25
 }
@@ -267,7 +269,9 @@ message CreateRouteRequest {
   string description = 2; // What the route carries
   string route_type = 3; // email, sms, card, any, ...
   string mode = 4; // tx, rx or trx
-  string uri = 5; // Queue URI the route publishes to
+  // One of the destinations the deployment declares for the partition, as
+  // ListRoutes shows it, for this route_type and mode. Others are refused.
+  string uri = 5;
   string counter_id = 6; // Counter the route settles to
 }
 
@@ -281,6 +285,8 @@ message UpdateRouteRequest {
   string id = 1; // Route to change
   string name = 2;
   string description = 3;
+  // As in CreateRouteRequest. The destination of a route the deployment
+  // declares does not change.
   string uri = 4;
   string counter_id = 5;
 }
@@ -431,8 +437,7 @@ service PaymentService {
         role: ROLE_MEMBER
         permissions: [
           "payment_search",
-          "payment_status_view",
-          "route_view"
+          "payment_status_view"
         ]
       },
       {

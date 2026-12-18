@@ -156,33 +156,59 @@ func routePayment(
 	routeMode string,
 	payment *models.Payment,
 ) (*models.Route, error) {
+	var candidates []*models.Route
 	if payment.RouteID != "" {
 		route, err := routeRepo.GetByID(ctx, payment.RouteID)
+		if err != nil && !data.ErrorIsNoRows(err) {
+			return nil, err
+		}
+		if err == nil {
+			candidates = append(candidates, route)
+		}
+	} else {
+		var err error
+		candidates, err = routeRepo.GetByModeTypeAndPartitionID(ctx,
+			routeMode, payment.PaymentType, payment.PartitionID)
 		if err != nil {
 			return nil, err
 		}
-		return route, nil
 	}
 
-	routes, err := routeRepo.GetByModeTypeAndPartitionID(ctx,
-		routeMode, payment.PaymentType, payment.PartitionID)
-	if err != nil {
-		return nil, err
+	routes := make([]*models.Route, 0, len(candidates))
+	for _, route := range candidates {
+		_, err := paymentDestination(ctx, routeRepo, routeMode, route, payment)
+		if errors.Is(err, repository.ErrRouteRefused) {
+			util.Log(ctx).WithError(err).
+				WithFields(map[string]any{"payment_id": payment.GetID(), "route_id": route.GetID()}).
+				Error("payment route refused")
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		routes = append(routes, route)
 	}
 
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("no routes matched for payment : %s", payment.GetID())
 	}
+	return selectRoute(ctx, routes)
+}
 
-	route := routes[0]
-	if len(routes) > 1 {
-		route, err = selectRoute(ctx, routes)
-		if err != nil {
-			return nil, err
-		}
+// paymentDestination is the destination route gives payment. A payment only
+// takes a route of its own partition, in the route's direction.
+func paymentDestination(
+	ctx context.Context,
+	routes repository.RouteLookup,
+	routeMode string,
+	route *models.Route,
+	payment *models.Payment,
+) (*models.Route, error) {
+	if route.PartitionID != payment.PartitionID || !route.Carries(routeMode) {
+		return nil, fmt.Errorf("%w: route %s does not carry payment %s",
+			repository.ErrRouteRefused, route.GetID(), payment.GetID())
 	}
-
-	return route, nil
+	return repository.ResolveDestination(ctx, routes, route)
 }
 
 // routePublishers is the part of queue.Manager a route's publisher needs.
@@ -191,38 +217,46 @@ type routePublishers interface {
 	AddPublisher(ctx context.Context, reference string, queueURL string) error
 }
 
-// routeLookup is the part of repository.RouteRepository a route's publisher
-// needs.
-type routeLookup interface {
-	GetByID(ctx context.Context, id string) (*models.Route, error)
-}
-
-// ensureRoutePublisher registers the route's publisher (named by the route
-// id, at the route's uri) unless this process already has it. Routes are
-// rows, not config, so a publisher is added the first time a payment uses
-// its route; asking the manager first keeps this independent of the
-// wording of Frame's "unknown publisher" error (Frame v3 says "publisher
+// ensureRoutePublisher returns the reference of the publisher for payment's
+// route. The publisher is that of the route's destination, named by the
+// destination's id and opened at the URI the deployment declared; it is
+// registered the first time a payment uses it. The route is read and checked
+// for every payment, so a changed, deleted or refused route takes effect at
+// once, also where its publisher is already open.
+//
+// Asking the manager whether the publisher exists keeps this independent of
+// the wording of Frame's "unknown publisher" error (Frame v3 says "publisher
 // <ref> not found", v2 said "reference does not exist").
 func ensureRoutePublisher(
 	ctx context.Context,
 	publishers routePublishers,
-	routes routeLookup,
-	routeID string,
-) error {
+	routes repository.RouteLookup,
+	routeMode string,
+	payment *models.Payment,
+) (string, error) {
+	routeID := payment.RouteID
 	if routeID == "" {
-		return errors.New("no route id provided")
-	}
-	if pub, err := publishers.GetPublisher(routeID); err == nil && pub != nil {
-		return nil
+		return "", errors.New("no route id provided")
 	}
 	route, err := routes.GetByID(ctx, routeID)
 	if err != nil {
-		return fmt.Errorf("load route %s: %w", routeID, err)
+		return "", fmt.Errorf("load route %s: %w", routeID, err)
 	}
-	if err = publishers.AddPublisher(ctx, route.ID, route.URI); err != nil {
-		return fmt.Errorf("add publisher for route %s: %w", routeID, err)
+	destination, err := paymentDestination(ctx, routes, routeMode, route, payment)
+	if err != nil {
+		util.Log(ctx).WithError(err).
+			WithFields(map[string]any{"payment_id": payment.GetID(), "route_id": routeID}).
+			Error("could not resolve the payment route's destination")
+		return "", err
 	}
-	return nil
+	reference := destination.GetID()
+	if pub, getErr := publishers.GetPublisher(reference); getErr == nil && pub != nil {
+		return reference, nil
+	}
+	if err = publishers.AddPublisher(ctx, reference, destination.URI); err != nil {
+		return "", fmt.Errorf("add publisher for route %s: %w", routeID, data.DSN(destination.URI).ScrubError(err))
+	}
+	return reference, nil
 }
 
 func selectRoute(_ context.Context, routes []*models.Route) (*models.Route, error) {

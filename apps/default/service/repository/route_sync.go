@@ -94,6 +94,10 @@ func (r RouteConfig) validate() error {
 // SyncRoutes writes the declared routes, creating or updating each by id.
 // Routes not declared are left as they are.
 //
+// The written routes have no author and no destination of their own, which is
+// what marks them as the deployment's (models.Route.DeclaredByDeployment):
+// declaring an id takes over a row an administrator made.
+//
 // Each route is written in its own tenancy (a SystemPrincipal scoped to the
 // route's tenant and partition), so Frame's fail-closed RLS admits the row.
 func SyncRoutes(ctx context.Context, dbPool pool.Pool, routes []RouteConfig) error {
@@ -110,11 +114,13 @@ ON CONFLICT (id) DO UPDATE SET
     tenant_id = EXCLUDED.tenant_id, partition_id = EXCLUDED.partition_id,
     name = EXCLUDED.name, description = EXCLUDED.description,
     route_type = EXCLUDED.route_type, mode = EXCLUDED.mode, uri = EXCLUDED.uri,
+    destination_id = NULL, created_by = NULL,
     deleted_at = NULL, modified_at = CURRENT_TIMESTAMP, version = routes.version + 1
 WHERE (routes.tenant_id, routes.partition_id, routes.name, routes.description, routes.route_type,
-       routes.mode, routes.uri, routes.deleted_at IS NULL)
+       routes.mode, routes.uri, routes.deleted_at IS NULL,
+       COALESCE(routes.destination_id, '') = '' AND COALESCE(routes.created_by, '') = '')
    IS DISTINCT FROM (EXCLUDED.tenant_id, EXCLUDED.partition_id, EXCLUDED.name, EXCLUDED.description,
-       EXCLUDED.route_type, EXCLUDED.mode, EXCLUDED.uri, true)`,
+       EXCLUDED.route_type, EXCLUDED.mode, EXCLUDED.uri, true, true)`,
 			r.ID, r.TenantID, r.PartitionID, r.Name, r.Description, r.RouteType, r.Mode, r.URI,
 		).Error; err != nil {
 			return fmt.Errorf("write payment route %s: %w", r.ID, err)

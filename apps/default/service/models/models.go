@@ -16,6 +16,7 @@ package models
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,6 +32,9 @@ const (
 	RouteModeTransmit   = "tx"
 	RouteModeReceive    = "rx"
 	RouteModeTransceive = "trx"
+
+	// RouteTypeAny matches every payment type.
+	RouteTypeAny = "any"
 )
 
 // Payment Table holds the payment details.
@@ -162,17 +166,63 @@ type Route struct {
 	Description string `gorm:"type:text"`
 	RouteType   string `gorm:"type:varchar(10)"`
 	Mode        string `gorm:"type:varchar(10)"`
-	URI         string `gorm:"type:varchar(255)"`
+	// URI is set on routes the deployment declares and on no other: it may
+	// carry a credential, so it is never returned or logged (see PublicURI).
+	URI string `gorm:"type:varchar(255)"`
+	// DestinationID is the deployment-declared route an administrator's route
+	// publishes through. Empty on the deployment's own routes.
+	DestinationID string `gorm:"type:varchar(50)"`
 }
 
-func (r *Route) ToAPI() *paymentv1.PaymentRoute {
+// DeclaredByDeployment reports whether the deployment's config wrote the
+// route (repository.SyncRoutes): such a route names no destination and has no
+// author, while a route made through the API always records both.
+func (r *Route) DeclaredByDeployment() bool {
+	return r.DestinationID == "" && r.CreatedBy == ""
+}
+
+// Offers reports whether other may publish to this route's queue: only a
+// route the deployment declared is a destination, only for its own partition,
+// and only for the directions and payment types it was declared for.
+func (r *Route) Offers(other *Route) bool {
+	return r.DeclaredByDeployment() && r.URI != "" &&
+		r.TenantID != "" && r.TenantID == other.TenantID &&
+		r.PartitionID != "" && r.PartitionID == other.PartitionID &&
+		(r.Mode == RouteModeTransceive || r.Mode == other.Mode) &&
+		(r.RouteType == RouteTypeAny || r.RouteType == other.RouteType)
+}
+
+// Carries reports whether the route takes payments in the given direction.
+func (r *Route) Carries(mode string) bool {
+	return r.Mode == RouteModeTransceive || r.Mode == mode
+}
+
+// PublicURI is the route's URI without credentials: the form the API shows,
+// and the name an administrator chooses the destination by. It is empty for a
+// URI that cannot be parsed.
+func (r *Route) PublicURI() string {
+	u, err := url.Parse(data.RedactURL(r.URI))
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	return u.String()
+}
+
+// ToAPI converts the route; destination is the route it publishes through
+// (itself when the deployment declared it), nil when it has none.
+func (r *Route) ToAPI(destination *Route) *paymentv1.PaymentRoute {
+	uri := ""
+	if destination != nil {
+		uri = destination.PublicURI()
+	}
 	return &paymentv1.PaymentRoute{
 		Id:          r.ID,
 		Name:        r.Name,
 		Description: r.Description,
 		RouteType:   r.RouteType,
 		Mode:        r.Mode,
-		Uri:         r.URI,
+		Uri:         uri,
 		CounterId:   r.CounterID,
 		PartitionId: r.PartitionID,
 	}

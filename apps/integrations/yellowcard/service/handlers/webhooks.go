@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -28,7 +29,9 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/yellowcard/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/yellowcard/service/credentials"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
@@ -49,8 +52,10 @@ const (
 // the body is only used to learn which record to look at: the authoritative
 // status and amounts are re-fetched from the Yellow Card API before any
 // payment status is updated. Yellow Card records carry no partner metadata,
-// so tenancy comes from the tenant_id / partition_id query parameters the
-// operator configures on the webhook URL.
+// so for the service's own account tenancy comes from the tenant_id /
+// partition_id query parameters the operator configures on the webhook URL;
+// for a partition's own connection it is the one the payment service has the
+// payment under (resolveCredentials).
 type YellowcardWebhookServer struct {
 	paymentCli    paymentv1connect.PaymentServiceClient
 	ycCli         client.YellowcardClient
@@ -175,10 +180,7 @@ func (s *YellowcardWebhookServer) handle(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	creds, err := s.resolveCredentials(ctx, r.URL.Query().Get("connection"))
-	if err == nil && creds.Connection != "" && creds.TenantID == "" {
-		err = errors.New("connection " + creds.Connection + " has no bound tenancy")
-	}
+	creds, err := s.resolveCredentials(ctx, r.URL.Query().Get("connection"), kind, &event)
 	if err != nil {
 		logger.WithError(err).Error("cannot resolve credentials to verify webhook, rejecting")
 		s.metrics.WebhookRejected(ctx, metricKind, "verification_failed")
@@ -228,11 +230,60 @@ func (s *YellowcardWebhookServer) handle(w http.ResponseWriter, r *http.Request,
 // resolveCredentials returns the named connection's credentials, or the
 // service's own account when none is named. A named connection that cannot
 // be resolved is an error, never a fallback to the service's account.
-func (s *YellowcardWebhookServer) resolveCredentials(ctx context.Context, connection string) (*client.Credentials, error) {
-	if connection != "" {
-		return s.credsResolver.FromConnection(ctx, connection)
+//
+// A connection is read in the partition owning the payment the event names
+// (its sequenceId is our prompt or payment id), as the payment service has it
+// on record, and must be bound to that partition. Naming a payment therefore
+// only selects whose key the signature has to verify with; nothing is
+// recorded before it does.
+func (s *YellowcardWebhookServer) resolveCredentials(
+	ctx context.Context, connection, kind string, event *webhookEvent,
+) (*client.Credentials, error) {
+	if connection == "" {
+		return s.credsResolver.Default()
 	}
-	return s.credsResolver.Default()
+	owner, err := s.recordOwner(ctx, kind, event)
+	if err != nil {
+		return nil, fmt.Errorf("connection %s: %w", connection, err)
+	}
+	settingsCtx, err := owner.Context(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connection %s: payment %s: %w", connection, event.SequenceID, err)
+	}
+	creds, err := s.credsResolver.FromConnection(settingsCtx, connection)
+	if err != nil {
+		return nil, err
+	}
+	if creds.TenantID == "" {
+		return nil, errors.New("connection " + connection + " has no bound tenancy")
+	}
+	if creds.TenantID != owner.TenantID || (creds.PartitionID != "" && creds.PartitionID != owner.PartitionID) {
+		return nil, errors.New("connection " + connection + " is bound to another tenancy than the payment's")
+	}
+	creds.PartitionID = owner.PartitionID
+	return creds, nil
+}
+
+// recordOwner is the partition owning the prompt or payment the event names.
+func (s *YellowcardWebhookServer) recordOwner(
+	ctx context.Context, kind string, event *webhookEvent,
+) (settingsclient.Partition, error) {
+	if kind == "" {
+		kind = kindFromEvent(event.Event)
+	}
+	entityType := events.EntityTypePrompt
+	if kind == kindSend {
+		entityType = events.EntityTypePayment
+	}
+	if event.SequenceID == "" {
+		return settingsclient.Partition{}, errors.New("the event names no payment of ours")
+	}
+	lookup := data.JSONMap{events.ExtraEntityType: entityType}
+	status, err := s.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: event.SequenceID, Extras: lookup.ToProtoStruct()})
+	if err != nil {
+		return settingsclient.Partition{}, fmt.Errorf("look up payment %s: %w", event.SequenceID, err)
+	}
+	return settingsclient.RecordPartition(status), nil
 }
 
 func (s *YellowcardWebhookServer) fetch(
@@ -457,6 +508,11 @@ func injectTenant(r *http.Request, creds *client.Credentials) (context.Context, 
 	claims := &security.AuthenticationClaims{
 		TenantID:    tenantID,
 		PartitionID: partitionID,
+	}
+	if creds.Connection != "" {
+		// The payment service then finds the payment only within the
+		// connection's partition.
+		ctx = util.SetTenancy(ctx, claims)
 	}
 	return claims.ClaimsToContext(ctx), true
 }

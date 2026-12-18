@@ -354,26 +354,50 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 		}
 	}
 
-	// Activation also settles the prompt that opened it (idempotent), and
-	// every other attempt that was shown the same checkout.
+	// Activation also settles the prompt that opened it (idempotent). The
+	// other attempts shown the same checkout are settled as superseded: the
+	// customer paid once, so only the opener's payment reaches the ledger.
 	if promptID := metadata["prompt_id"]; promptID != "" && event.Type == "subscription.active" &&
 		status == collection.SubscriptionStatusActive {
-		for i, id := range append([]string{promptID}, synced.GetLinkedPromptIds()...) {
-			if id == "" || (i > 0 && id == promptID) {
+		base := data.JSONMap{
+			extraEventType:                         event.Type,
+			"subscription_status":                  status,
+			collection.ExtraExternalSubscriptionID: subID,
+			collection.ExtraCustomerID:             customer.CustomerID,
+			"current_period_end":                   periodEnd,
+		}
+		if err = s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, base); err != nil {
+			return err
+		}
+		for _, id := range synced.GetLinkedPromptIds() {
+			if id == "" || id == promptID {
 				continue
 			}
-			if err = s.updatePrompt(ctx, id, subID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
-				extraEventType:                         event.Type,
-				"subscription_status":                  status,
-				collection.ExtraExternalSubscriptionID: subID,
-				collection.ExtraCustomerID:             customer.CustomerID,
-				"current_period_end":                   periodEnd,
-			}); err != nil {
+			if err = s.updatePrompt(ctx, id, subID, commonv1.STATUS_SUCCESSFUL,
+				SupersededPromptExtras(promptID, base)); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// ExtraSupersededByPrompt names, on a prompt settled through another
+// prompt's checkout, the prompt whose payment collected the money.
+const ExtraSupersededByPrompt = "superseded_by_prompt"
+
+// SupersededPromptExtras are the success extras of a prompt that was shown
+// the checkout opener paid: the prompt settles, but it collected no money
+// of its own (collection.ExtraFundsCollected), so no second receipt is
+// posted for the one charge.
+func SupersededPromptExtras(opener string, base data.JSONMap) data.JSONMap {
+	out := data.JSONMap{}
+	for k, v := range base {
+		out[k] = v
+	}
+	out[collection.ExtraFundsCollected] = "false"
+	out[ExtraSupersededByPrompt] = opener
+	return out
 }
 
 // syncBilling calls billing; an unknown subscription is logged and dropped

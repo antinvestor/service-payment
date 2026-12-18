@@ -54,12 +54,14 @@ import (
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	pmodels "github.com/antinvestor/service-payments/apps/default/service/models"
 	prepository "github.com/antinvestor/service-payments/apps/default/service/repository"
+	dodohandlers "github.com/antinvestor/service-payments/apps/integrations/dodo/service/handlers"
 	lconfig "github.com/antinvestor/service-payments/apps/ledger/config"
 	lbusiness "github.com/antinvestor/service-payments/apps/ledger/service/business"
 	lhandlers "github.com/antinvestor/service-payments/apps/ledger/service/handlers"
 	"github.com/antinvestor/service-payments/apps/ledger/service/models"
 	lrepository "github.com/antinvestor/service-payments/apps/ledger/service/repository"
 	"github.com/antinvestor/service-payments/internal/rlsadmin"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/ledgerchart"
 )
 
@@ -580,6 +582,57 @@ func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 	s.Require().NoError(err)
 	s.Equal(ledgerv1.TransactionStatus_POSTED, txn.GetStatus())
 	s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+}
+
+// One Dodo charge shown to two prompts (a reused checkout) posts one
+// receipt: the opener's. The superseded prompt settles with the extras the
+// Dodo webhook sends and records a payment that moved no money.
+func (s *postingSuite) TestSharedCheckout_OneChargePostsOneReceipt() {
+	l := s.startLedger()
+	env := s.startPayment(l)
+	owner := partitionMember(env.ctx, tenantA, partitionA)
+
+	account := &pmodels.Account{AccountNumber: "stawi-cv", Name: "Stawi CV"}
+	account.GenID(owner)
+	s.Require().NoError(env.accounts.Create(owner, account))
+	amount := decimalx.New(4999, -2)
+	newPrompt := func(ref string) *pmodels.Prompt {
+		p := &pmodels.Prompt{SourceID: "payer-1", RecipientID: "merchant-1", Amount: &amount, Route: "dodo",
+			AccountID: account.ID, Extra: data.JSONMap{"currency": "KES", "reference_id": ref}}
+		p.GenID(owner)
+		p.ID = p.GetID()
+		s.Require().NoError(env.prompts.Create(owner, p))
+		return p
+	}
+	opener, superseded := newPrompt("CHK-OPEN"), newPrompt("CHK-AGAIN")
+
+	caller := serviceCaller(env.ctx, tenantA, partitionA)
+	base := data.JSONMap{"provider": "dodo", collection.ExtraExternalSubscriptionID: "sub_1"}
+	emit := func(promptID string, extras data.JSONMap) {
+		st := &pmodels.Status{
+			EntityID: promptID, EntityType: "prompt",
+			State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+			Extra: extras,
+		}
+		st.GenID(caller)
+		s.Require().NoError(env.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+	}
+	emit(opener.ID, base)
+	emit(superseded.ID, dodohandlers.SupersededPromptExtras(opener.ID, base))
+
+	s.requireStatus(l, opener.ID, ledgerv1.TransactionStatus_POSTED)
+	s.requireReceipt(l, tenantA, partitionA, opener.ID, "KES", amount)
+	s.Require().Eventually(func() bool {
+		got, err := env.payments.GetByID(owner, superseded.ID)
+		return err == nil && got != nil
+	}, 30*time.Second, 100*time.Millisecond, "the superseded prompt records its payment")
+	got, err := env.payments.GetByID(owner, superseded.ID)
+	s.Require().NoError(err)
+	s.Equal("false", got.Extra.GetString(collection.ExtraFundsCollected))
+	s.holds(func() bool {
+		_, getErr := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, superseded.ID))
+		return getErr != nil
+	}, "no receipt for the superseded prompt")
 }
 
 // A deposit rebuilt with another timestamp (a replayed status) or simply

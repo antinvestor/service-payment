@@ -69,6 +69,8 @@ type fakeBillingClient struct {
 	err      error
 	// unapplied makes billing answer Applied=false (a stale or duplicate update).
 	unapplied bool
+	// linked are the other prompts billing reports were shown the checkout.
+	linked []string
 }
 
 func (f *fakeBillingClient) SyncProviderSubscription(
@@ -79,7 +81,9 @@ func (f *fakeBillingClient) SyncProviderSubscription(
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &collectionv1.SyncProviderSubscriptionResponse{SubscriptionId: "bsub", SubscriptionState: "ACTIVE", Applied: !f.unapplied}, nil
+	return &collectionv1.SyncProviderSubscriptionResponse{SubscriptionId: "bsub", SubscriptionState: "ACTIVE", Applied: !f.unapplied,
+		LinkedPromptIds: f.linked,
+	}, nil
 }
 
 type fakeDodoClient struct {
@@ -302,6 +306,28 @@ func TestSubscriptionActive_MirrorsToBillingAndSettlesPrompt(t *testing.T) {
 	assert.Equal(t, "sub_1", st.GetExternalId())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, st.GetStatus())
 	assert.Equal(t, "sub_1", st.GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
+}
+
+// One charge settles the prompt that opened the checkout as collected; the
+// other prompts shown that checkout settle without funds, so the charge is
+// recorded once.
+func TestSubscriptionActive_LinkedPromptsSettleWithoutFunds(t *testing.T) {
+	event := subEvent("subscription.active", "sub_1", "active", false, map[string]any{
+		"prompt_id": "prompt-1", "subscription_id": "bsub-1", "tenant_id": "t1", "partition_id": "p1",
+	})
+	pay := &fakePaymentClient{}
+	bill := &fakeBillingClient{linked: []string{"prompt-0", "prompt-1", ""}}
+	rr := postWebhook(t, newWebhookServer(pay, bill, event))
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	require.Len(t, pay.statusReqs, 2)
+	opener, linked := pay.statusReqs[0], pay.statusReqs[1]
+	assert.Equal(t, "prompt-1", opener.GetId())
+	assert.NotContains(t, opener.GetExtras().AsMap(), collection.ExtraFundsCollected)
+	assert.Equal(t, "prompt-0", linked.GetId())
+	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, linked.GetStatus())
+	assert.Equal(t, "false", linked.GetExtras().AsMap()[collection.ExtraFundsCollected])
+	assert.Equal(t, "prompt-1", linked.GetExtras().AsMap()[handlers.ExtraSupersededByPrompt])
 }
 
 func TestSubscriptionStatus_Normalisation(t *testing.T) {

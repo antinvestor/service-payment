@@ -23,11 +23,13 @@ import (
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/config"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/cockroachdb/apd/v3"
 	frameEvents "github.com/pitabwire/frame/v3/events"
 	"github.com/pitabwire/frame/v3/queue"
@@ -92,7 +94,14 @@ func (h *refundHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 	logger = logger.WithField("refund_id", refundID).WithField("prompt_id", req.PromptID).WithField("deposit_id", depositID)
 
-	creds, err := h.credsResolver.FromHeaders(ctx, headers)
+	// The connection is the partition's that owns the refunded payment.
+	credsCtx, err := settingsclient.ForRecord(ctx, headers[config.HeaderConnectionCredentials],
+		settingsclient.Partition{TenantID: req.TenantID, PartitionID: req.PartitionID})
+	if err != nil {
+		logger.WithError(err).Error("refund request names no partition")
+		return fmt.Errorf("refund %s credentials: %w", req.RefundID, err)
+	}
+	creds, err := h.credsResolver.FromHeaders(credsCtx, headers)
 	if err != nil {
 		// Configuration, not the payer: redeliver until it is fixed.
 		logger.WithError(err).Error("failed to resolve credentials")
@@ -104,20 +113,25 @@ func (h *refundHandler) Handle(ctx context.Context, headers map[string]string, p
 		return h.fail(ctx, req, "INVALID_AMOUNT", err.Error())
 	}
 
+	metadata := map[string]string{
+		"entityType":  events.EntityTypePrompt,
+		"paymentId":   req.PromptID,
+		"depositId":   depositID,
+		"refundId":    req.RefundID,
+		"tenantId":    req.TenantID,
+		"partitionId": req.PartitionID,
+	}
+	if connection := headers[config.HeaderConnectionCredentials]; connection != "" {
+		// The refund's callback is checked with the same connection.
+		metadata["connection"] = connection
+	}
 	resp, err := h.pawapayCli.InitiateRefund(ctx, creds, &client.RefundRequest{
 		RefundID:          refundID,
 		DepositID:         depositID,
 		Amount:            amount,
 		Currency:          strings.ToUpper(req.Currency),
 		ClientReferenceID: req.PromptID,
-		Metadata: map[string]string{
-			"entityType":  events.EntityTypePrompt,
-			"paymentId":   req.PromptID,
-			"depositId":   depositID,
-			"refundId":    req.RefundID,
-			"tenantId":    req.TenantID,
-			"partitionId": req.PartitionID,
-		},
+		Metadata:          metadata,
 	})
 	switch {
 	case err != nil || resp.Status == client.InitiationStatusDuplicateIgnored:

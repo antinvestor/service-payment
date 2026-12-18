@@ -32,6 +32,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
@@ -198,6 +199,7 @@ const extraStoredStatus = "_stored_status"
 type stkBinding struct {
 	requestedAmount string
 	connection      string
+	owner           settingsclient.Partition
 	secretHash      string
 }
 
@@ -309,6 +311,7 @@ func (s *MpesaWebhookServer) bindPrompt(ctx context.Context, r *http.Request, pr
 	return &stkBinding{
 		requestedAmount: stored.GetString(client.ExtraRequestedAmount),
 		connection:      stored.GetString(client.ExtraCredentialsConnection),
+		owner:           settingsclient.StoredPartition(stored),
 		secretHash:      stored.GetString(client.ExtraCallbackSecretHash),
 	}, nil
 }
@@ -332,7 +335,7 @@ func (s *MpesaWebhookServer) confirmSTKSuccess(
 	if s.mpesaCli == nil || s.resolveCreds == nil {
 		return commonv1.STATUS_UNKNOWN, errors.New("STK query not configured")
 	}
-	creds, err := s.resolveCreds(ctx, binding.connection)
+	creds, err := s.recordCreds(ctx, binding.connection, binding.owner)
 	if err != nil {
 		return commonv1.STATUS_UNKNOWN, fmt.Errorf("resolve credentials: %w", err)
 	}
@@ -506,6 +509,18 @@ func (s *MpesaWebhookServer) HandleC2BConfirmation(w http.ResponseWriter, r *htt
 	})
 }
 
+// recordCreds resolves the credentials a prompt was issued with: its
+// connection, read in the partition owning the prompt, else the service's own.
+func (s *MpesaWebhookServer) recordCreds(
+	ctx context.Context, connection string, owner settingsclient.Partition,
+) (*client.MpesaCredentials, error) {
+	ctx, err := settingsclient.ForRecord(ctx, connection, owner)
+	if err != nil {
+		return nil, err
+	}
+	return s.resolveCreds(ctx, connection)
+}
+
 // shortcodeMatches resolves the credentials of the connection that issued
 // the prompt (empty = service defaults) and checks the confirmation's
 // BusinessShortCode against that connection's shortcode.
@@ -513,7 +528,8 @@ func (s *MpesaWebhookServer) shortcodeMatches(ctx context.Context, stored data.J
 	if s.resolveCreds == nil {
 		return fmt.Errorf("%w: no credentials resolver to check the shortcode", errNotBound)
 	}
-	creds, err := s.resolveCreds(ctx, stored.GetString(client.ExtraCredentialsConnection))
+	creds, err := s.recordCreds(ctx, stored.GetString(client.ExtraCredentialsConnection),
+		settingsclient.StoredPartition(stored))
 	if err != nil {
 		return fmt.Errorf("resolve credentials: %w", err)
 	}

@@ -20,10 +20,14 @@ import (
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/config"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/credentials"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/pawapaytest"
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/queue"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
+	"github.com/antinvestor/service-payments/pkg/settingsclient/settingstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -143,4 +147,31 @@ func TestRefundWorker_RedeliveryReportsTheSettledRefund(t *testing.T) {
 	assert.Equal(t, "300", extras[collection.ExtraRefundAmount])
 	assert.Equal(t, "KES", extras[collection.ExtraRefundCurrency])
 	assert.Equal(t, 2, fake.RefundRequestCount(), "the redelivery reached pawaPay, which ignored it")
+}
+
+// A refund named a connection reads it in the partition owning the payment,
+// whatever partition the message itself came under, and passes the name on so
+// the refund's callback is checked with the same account.
+func TestRefundWorker_ConnectionPartition(t *testing.T) {
+	owner := settingsclient.Partition{TenantID: "t1", PartitionID: "p1"}
+	settingstest.Modes(func(mode string, scoped bool) {
+		t.Run(mode, func(t *testing.T) {
+			fake := paidDeposit(t)
+			settings := &settingstest.Fake{Scoped: scoped, Values: map[settingsclient.Partition]map[string]string{
+				owner: {"main": `{"X-PAWAPAY_API_TOKEN":"` + fake.Credentials().APIToken + `"}`},
+			}}
+			resolver := credentials.NewResolver(settings, &config.PawapayConfig{BaseURL: fake.Credentials().BaseURL})
+			refundID, payload := refundPayload(t, "r1", "300")
+			ctx, err := settingsclient.Partition{TenantID: "other", PartitionID: "other"}.Context(t.Context())
+			require.NoError(t, err)
+
+			err = queue.NewRefundHandler(&fakeEvents{}, client.NewClient(), resolver).
+				Handle(ctx, map[string]string{config.HeaderConnectionCredentials: "main"}, payload)
+			require.NoError(t, err)
+			require.Equal(t, []settingsclient.Partition{owner}, settings.Named)
+			held := fake.Refund(refundID)
+			require.NotNil(t, held)
+			assert.Equal(t, "main", held.Metadata["connection"])
+		})
+	})
 }

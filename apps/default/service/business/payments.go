@@ -499,6 +499,9 @@ func (pb *paymentBusiness) Status(
 		}
 	}
 	resp := status.ToAPI()
+	if err = setRecordOwner(entity.owner, resp); err != nil {
+		return nil, err
+	}
 	if entityType == entityTypePrompt {
 		if err = addPromptAmount(entity.prompt, resp); err != nil {
 			return nil, err
@@ -508,6 +511,29 @@ func (pb *paymentBusiness) Status(
 		}
 	}
 	return resp, nil
+}
+
+// setRecordOwner adds the tenant and partition owning the record to its status
+// (collection.ExtraRecordTenantID / ExtraRecordPartitionID), replacing any
+// stored under those keys: an integration reads the record's credential
+// connection in that partition.
+func setRecordOwner(owner *data.BaseModel, resp *commonv1.StatusResponse) error {
+	fields := map[string]any{}
+	if resp.GetExtras() != nil {
+		fields = resp.GetExtras().AsMap()
+	}
+	delete(fields, collection.ExtraRecordTenantID)
+	delete(fields, collection.ExtraRecordPartitionID)
+	if owner != nil {
+		fields[collection.ExtraRecordTenantID] = owner.TenantID
+		fields[collection.ExtraRecordPartitionID] = owner.PartitionID
+	}
+	extras, err := structpb.NewStruct(fields)
+	if err != nil {
+		return fmt.Errorf("owner of %s: %w", resp.GetId(), err)
+	}
+	resp.Extras = extras
+	return nil
 }
 
 // addPromptAmount adds the prompt's amount and currency to its status

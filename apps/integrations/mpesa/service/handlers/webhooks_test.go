@@ -62,7 +62,7 @@ func (s *stubPaymentClient) Status(
 	return &commonv1.StatusResponse{
 		Id:     req.GetId(),
 		Status: status,
-		Extras: extras.ToProtoStruct(),
+		Extras: ownedBy(extras, recordOwner),
 	}, nil
 }
 

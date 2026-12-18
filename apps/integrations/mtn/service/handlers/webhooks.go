@@ -29,6 +29,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/mtn/service/client"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
@@ -227,7 +228,14 @@ func (s *MtnWebhookServer) query(ctx context.Context, entityType string, stored 
 	if s.mtnCli == nil || s.resolveCreds == nil {
 		return nil, errors.New("MTN status query not configured")
 	}
-	creds, err := s.resolveCreds(ctx, stored.GetString(client.ExtraCredentialsConnection))
+	// The connection the request was made with, read in the partition owning
+	// the record.
+	connection := stored.GetString(client.ExtraCredentialsConnection)
+	credsCtx, err := settingsclient.ForRecord(ctx, connection, settingsclient.StoredPartition(stored))
+	if err != nil {
+		return nil, fmt.Errorf("resolve credentials: %w", err)
+	}
+	creds, err := s.resolveCreds(credsCtx, connection)
 	if err != nil {
 		return nil, fmt.Errorf("resolve credentials: %w", err)
 	}

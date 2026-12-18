@@ -53,7 +53,8 @@ type fakeDodo struct {
 		id    string
 		atEnd bool
 	}
-	cancelErr error
+	cancelCreds *client.DodoCredentials
+	cancelErr   error
 }
 
 func (f *fakeDodo) CreateCheckoutSession(_ context.Context, creds *client.DodoCredentials, req *client.CheckoutRequest) (*client.CheckoutResponse, error) {
@@ -65,7 +66,8 @@ func (f *fakeDodo) CreateCheckoutSession(_ context.Context, creds *client.DodoCr
 	return &client.CheckoutResponse{SessionID: "cks_1", CheckoutURL: "https://test.checkout.dodopayments.com/session/cks_1"}, nil
 }
 
-func (f *fakeDodo) CancelSubscription(_ context.Context, _ *client.DodoCredentials, id string, atEnd bool) (*client.Subscription, error) {
+func (f *fakeDodo) CancelSubscription(_ context.Context, creds *client.DodoCredentials, id string, atEnd bool) (*client.Subscription, error) {
+	f.cancelCreds = creds
 	f.cancelCalls = append(f.cancelCalls, struct {
 		id    string
 		atEnd bool

@@ -58,7 +58,7 @@ func NewPromptHandler(
 	cfg *config.DodoConfig,
 ) queue.SubscribeWorker {
 	return &promptHandler{
-		credentialResolver: credentialResolver{settingsCli: settingsCli, cfg: cfg},
+		credentialResolver: newCredentialResolver(settingsCli, cfg),
 		emitter:            events.NewStatusEmitter(eventsMan),
 		dodoCli:            dodoCli,
 		paymentCli:         paymentCli,

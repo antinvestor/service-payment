@@ -169,6 +169,9 @@ type Reconciler struct {
 	eventMan fevents.Manager
 	metrics  *metrics.Metrics
 	running  sync.Mutex
+	// inProcessRoutes are the routes the in-process age gauge was set for,
+	// so a route whose prompts all settled is set back to 0. Guarded by running.
+	inProcessRoutes map[string]bool
 }
 
 // New returns a Reconciler.
@@ -198,7 +201,7 @@ func New(
 	}
 	return &Reconciler{
 		cfg: cfg, statuses: statuses, payments: payments, prompts: prompts,
-		ledger: ledger, eventMan: eventMan, metrics: m,
+		ledger: ledger, eventMan: eventMan, metrics: m, inProcessRoutes: map[string]bool{},
 	}
 }
 
@@ -212,6 +215,7 @@ func (r *Reconciler) Run(ctx context.Context) (*Report, error) {
 	}
 	defer r.running.Unlock()
 
+	r.recordInProcessAge(ctx)
 	report := &Report{feesChecked: map[string]bool{}}
 	err := r.run(ctx, report)
 	outcome := metrics.ReconcileRunOK
@@ -274,6 +278,34 @@ func (r *Reconciler) run(ctx context.Context, report *Report) error {
 		r.checkClearing(partitionCtx, partitionID, report)
 	}
 	return nil
+}
+
+// recordInProcessAge sets payment_prompts_in_process_oldest_age_seconds for
+// every route with a prompt still IN_PROCESS (a payer who left a hosted
+// page, or a webhook that never came), and 0 for a route that had one at
+// the previous run and has none now. Prompts that went IN_PROCESS before
+// the lookback are not counted.
+func (r *Reconciler) recordInProcessAge(ctx context.Context) {
+	global := tenancy.WithSystemPrincipal(ctx, tenancy.SystemPrincipal{
+		ServiceName: r.cfg.ServiceName, Reason: reasonReconcile, AllowGlobal: true,
+	})
+	now := r.cfg.Clock()
+	oldest, err := r.statuses.OldestInProcessPrompts(global, now.Add(-r.cfg.Lookback))
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("could not read the oldest in-process prompts")
+		return
+	}
+	for route := range r.inProcessRoutes {
+		if _, ok := oldest[route]; !ok {
+			r.metrics.RecordPromptOldestInProcess(ctx, route, 0)
+			delete(r.inProcessRoutes, route)
+		}
+	}
+	for route, created := range oldest {
+		age := max(now.Sub(created), 0)
+		r.metrics.RecordPromptOldestInProcess(ctx, route, age)
+		r.inProcessRoutes[route] = true
+	}
 }
 
 // window is the span of successes a run checks.

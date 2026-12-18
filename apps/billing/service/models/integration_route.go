@@ -114,9 +114,35 @@ const (
 	SubDataProviderEventAt = "providerEventAt"
 	// SubDataLastProviderOrderID is the last provider charge recorded.
 	SubDataLastProviderOrderID = "lastProviderOrderId"
+	// SubDataLastBilledPeriodEnd / SubDataLastBilledAt identify the last
+	// provider charge recorded, so the two events Dodo sends for one renewal
+	// are billed once.
+	SubDataLastBilledPeriodEnd = "lastBilledPeriodEnd" // RFC3339
+	SubDataLastBilledAt        = "lastBilledAt"        // RFC3339
+	// The provider checkout a PENDING provider-managed subscription is being
+	// paid on (ProviderCheckout): a second payment attempt is shown this
+	// checkout instead of opening a second provider subscription.
+	SubDataProviderCheckoutID       = "providerCheckoutId"
+	SubDataProviderCheckoutURL      = "providerCheckoutUrl"
+	SubDataProviderCheckoutOpenedAt = "providerCheckoutOpenedAt" // RFC3339
+	SubDataProviderCheckoutPromptID = "providerCheckoutPromptId"
+	// SubDataProviderCheckoutLinkedPrompts lists the other prompts shown the
+	// checkout; they are settled when the subscription activates.
+	SubDataProviderCheckoutLinkedPrompts = "providerCheckoutLinkedPrompts"
 	// SubDataCheckoutSessionRef links the hosted checkout that opened the
 	// subscription (provider-managed plans have no signup invoice).
 	SubDataCheckoutSessionRef = "checkoutSessionRef"
+	// SubDataCancelRequestedAt is when billing asked the provider to cancel
+	// at period end (RFC3339). Reconciliation re-sends a lost cancel only
+	// when this is newer than the last provider event, so a later un-cancel
+	// at the provider is never overridden.
+	SubDataCancelRequestedAt = "cancelRequestedAt"
+	// SubDataProviderCancelAtPeriodEnd is the period-end cancel flag as the
+	// provider last reported it, and SubDataProviderCancelFlagAt the provider
+	// time it last changed (RFC3339). Unlike SubDataProviderEventAt, an event
+	// that leaves the flag alone does not move it.
+	SubDataProviderCancelAtPeriodEnd = "providerCancelAtPeriodEnd"
+	SubDataProviderCancelFlagAt      = "providerCancelFlagAt"
 )
 
 // Plan.Data keys that hand collection to a provider.

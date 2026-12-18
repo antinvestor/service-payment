@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,8 @@ type fakeWorkflowClient struct {
 	items    []*workflowv1.WorkflowDefinition
 	created  []*structpb.Struct
 	archived []string
+	// order records create and archive calls, in order.
+	order []string
 }
 
 func (f *fakeWorkflowClient) ListWorkflows(
@@ -57,8 +60,9 @@ func (f *fakeWorkflowClient) CreateWorkflow(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, req.GetDsl())
+	f.order = append(f.order, "create")
 	wf := &workflowv1.WorkflowDefinition{
-		Id:     "wf_new",
+		Id:     fmt.Sprintf("wf_%d", len(f.created)),
 		Name:   req.GetDsl().GetFields()["name"].GetStringValue(),
 		Status: workflowv1.WorkflowStatus_WORKFLOW_STATUS_ACTIVE,
 		Dsl:    req.GetDsl(),
@@ -79,6 +83,7 @@ func (f *fakeWorkflowClient) ArchiveWorkflow(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.archived = append(f.archived, req.GetId())
+	f.order = append(f.order, "archive")
 	for _, it := range f.items {
 		if it.GetId() == req.GetId() {
 			it.Status = workflowv1.WorkflowStatus_WORKFLOW_STATUS_ARCHIVED

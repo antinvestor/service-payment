@@ -32,6 +32,7 @@ import (
 	"github.com/rs/xid"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/antinvestor/service-payments/apps/default/service/events"
 	pmodels "github.com/antinvestor/service-payments/apps/default/service/models"
 	pawapayClient "github.com/antinvestor/service-payments/apps/integrations/pawapay/service/client"
 	"github.com/antinvestor/service-payments/pkg/collection"
@@ -361,4 +362,29 @@ func (s *postingSuite) TestRefund_QueuedRequestsAreSentAgainOnRetry() {
 		s.Nil(env.pawapay.Refund(id), "refund %s is not sent again", id)
 	}
 	s.Equal(1, env.pawapay.RefundRequestCount())
+}
+
+// TestRefund_OfASupersededPromptRefundsTheOpener: a prompt settled through
+// another prompt's checkout (two attempts, one charge) holds no money of its
+// own; a refund asked for it refunds the prompt that collected the charge.
+func (s *postingSuite) TestRefund_OfASupersededPromptRefundsTheOpener() {
+	env := s.startPawapayChain(chainPhone)
+	opener, depositID := s.paidPawapayPrompt(env)
+	_, superseded, _ := s.payWithPawapay(env, "1300", "KES")
+
+	caller := serviceCaller(env.payment.ctx, tenantA, partitionA)
+	st := &pmodels.Status{
+		EntityID: superseded, EntityType: "prompt",
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+		Extra: data.JSONMap{collection.ExtraFundsCollected: "false", collection.ExtraSupersededByPrompt: opener},
+	}
+	st.GenID(caller)
+	s.Require().NoError(env.payment.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+	s.awaitPromptStatus(env, superseded, commonv1.STATUS_SUCCESSFUL)
+
+	resp, err := s.refund(env, superseded, "two-sessions", nil, "")
+	s.Require().NoError(err)
+	s.Equal(collection.RefundID(opener, "two-sessions"), resp.GetRefundId(), "the refund is of the opener")
+	held := s.awaitProviderRefund(env, resp.GetRefundId())
+	s.Equal(depositID, held.DepositID, "the opener's deposit is refunded")
 }

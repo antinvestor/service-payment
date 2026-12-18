@@ -49,6 +49,14 @@ func (e *StatusSave) receivePrompt(ctx context.Context, status *models.Status) e
 		return nil
 	}
 
+	if opener := strings.TrimSpace(status.Extra.GetString(collection.ExtraSupersededByPrompt)); opener != "" {
+		// Another prompt's payment collected this charge: receiving it here
+		// too would route and report the money twice.
+		util.Log(ctx).WithField("prompt_id", status.EntityID).WithField("superseded_by_prompt", opener).
+			Info("prompt settled by another prompt's payment; no payment received for it")
+		return nil
+	}
+
 	prompt, err := e.promptRepo.GetByID(ctx, status.EntityID)
 	if err != nil {
 		return fmt.Errorf("load successful prompt %s: %w", status.EntityID, err)

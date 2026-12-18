@@ -47,6 +47,24 @@ abstract final class CollectionService {
     collectionv1collection.SyncProviderSubscriptionResponse.new,
   );
 
+  /// ProviderCheckout finds or records the open provider checkout of a
+  /// PENDING provider-managed subscription. Integration service accounts only.
+  static const providerCheckout = connect.Spec(
+    '/$name/ProviderCheckout',
+    connect.StreamType.unary,
+    collectionv1collection.ProviderCheckoutRequest.new,
+    collectionv1collection.ProviderCheckoutResponse.new,
+  );
+
+  /// ListProviderSubscriptions pages through a provider's subscriptions for
+  /// reconciliation. Integration service accounts only.
+  static const listProviderSubscriptions = connect.Spec(
+    '/$name/ListProviderSubscriptions',
+    connect.StreamType.unary,
+    collectionv1collection.ListProviderSubscriptionsRequest.new,
+    collectionv1collection.ListProviderSubscriptionsResponse.new,
+  );
+
   /// CancelSubscription cancels a subscription (and voids unpaid first invoices).
   static const cancelSubscription = connect.Spec(
     '/$name/CancelSubscription',

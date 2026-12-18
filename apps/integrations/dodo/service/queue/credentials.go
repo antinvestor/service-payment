@@ -27,9 +27,10 @@ import (
 	"github.com/antinvestor/service-payments/pkg/settingsclient"
 )
 
-// credentialResolver picks the Dodo credentials for a queue message:
-// a settings connection named in the headers, else header overrides, else
-// the service defaults.
+// credentialResolver picks the Dodo credentials for a queue message: a
+// settings connection named in the headers, else the service's own account.
+// A message can never carry a key or a mode itself: a claim copied into the
+// headers must not be able to point a checkout or a cancel at another account.
 type credentialResolver struct {
 	settingsCli settingsv1connect.SettingsServiceClient
 	cfg         *config.DodoConfig
@@ -48,10 +49,16 @@ func (r credentialResolver) resolve(ctx context.Context, headers map[string]stri
 	if connection := headers[config.HeaderConnectionCredentials]; connection != "" {
 		return r.fromSettings(ctx, connection)
 	}
+	return r.serviceCredentials()
+}
+
+// serviceCredentials returns the service's own Dodo account (DODO_API_KEY,
+// DODO_WEBHOOK_SECRET, DODO_ENVIRONMENT).
+func (r credentialResolver) serviceCredentials() (*client.DodoCredentials, error) {
 	creds := &client.DodoCredentials{
-		APIKey:        headerOrDefault(headers, config.HeaderAPIKey, r.cfg.APIKey),
-		WebhookSecret: headerOrDefault(headers, config.HeaderWebhookSecret, r.cfg.WebhookSecret),
-		Environment:   headerOrDefault(headers, config.HeaderEnvironment, r.cfg.Environment),
+		APIKey:        r.cfg.APIKey,
+		WebhookSecret: r.cfg.WebhookSecret,
+		Environment:   r.cfg.Environment,
 	}
 	if creds.APIKey == "" {
 		return nil, errors.New("missing required Dodo API key")
@@ -94,11 +101,4 @@ func (r credentialResolver) fromSettings(ctx context.Context, connection string)
 		return nil, errors.New("settings connection has no Dodo API key")
 	}
 	return creds, nil
-}
-
-func headerOrDefault(headers map[string]string, key, fallback string) string {
-	if v, ok := headers[key]; ok && v != "" {
-		return v
-	}
-	return fallback
 }

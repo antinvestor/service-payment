@@ -21,14 +21,20 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
-// Redact returns err for logging without Dodo's response body, which can
-// carry customer details: a Dodo answer becomes its status alone, and any
-// other error is returned as is.
+// Redact returns err without Dodo's response body, which can carry customer
+// details, for logging and for returning from a queue handler (frame logs a
+// returned error): a Dodo answer becomes "dodo api status N", still marked
+// outcome-unknown when it was; any other error is returned as is.
 func Redact(err error) error {
-	if status := RefusalStatus(err); status != 0 {
-		return fmt.Errorf("dodo api status %d", status)
+	status := RefusalStatus(err)
+	if status == 0 {
+		return err
 	}
-	return err
+	redacted := fmt.Errorf("dodo api status %d", status)
+	if collection.IsUncertain(err) {
+		return collection.Uncertain(redacted)
+	}
+	return redacted
 }
 
 // IsGone reports whether Dodo refused because the resource is unknown or

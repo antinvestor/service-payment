@@ -92,7 +92,7 @@ func (d *duplicateSubscriptions) handle(ctx context.Context, req *collectionv1.S
 	default:
 		logger.WithError(client.Redact(err)).Error("duplicate Dodo subscription: cancel not applied; asking Dodo to retry")
 		d.counters.DuplicateSubscription(ctx, "cancel_failed")
-		return err
+		return client.Redact(err)
 	}
 	if d.refunder == nil {
 		logger.WithField("external_order_id", req.GetExternalOrderId()).

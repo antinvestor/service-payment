@@ -144,7 +144,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	if err != nil {
 		logger.WithError(client.Redact(err)).Warn("open checkout check outcome unknown; redelivering")
 		h.metrics.QueueFailed(ctx, "prompt", "provider_error")
-		return err
+		return client.Redact(err)
 	}
 	if open.reuse != nil {
 		if !open.own {
@@ -172,9 +172,9 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		if collection.IsUncertain(err) {
 			// Dodo may have opened the session: redeliver; the idempotency
 			// key returns the same session on the next attempt.
-			logger.WithError(err).Warn("create checkout outcome unknown; redelivering")
+			logger.WithError(client.Redact(err)).Warn("create checkout outcome unknown; redelivering")
 			h.metrics.QueueFailed(ctx, "prompt", "provider_error")
-			return err
+			return client.Redact(err)
 		}
 		// The Dodo response body stays out of the payer-facing failure
 		// message; only the status code is logged (it can echo payer data).

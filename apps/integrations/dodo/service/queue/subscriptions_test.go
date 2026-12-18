@@ -54,6 +54,10 @@ func failureReasons(t *testing.T, reader *sdkmetric.ManualReader) []string {
 	return out
 }
 
+// dodoBody is a Dodo answer body carrying customer details: it must never
+// reach a log or a returned error (frame logs what a handler returns).
+const dodoBody = `{"message":"customer jane.doe@example.com has card 4242"}`
+
 const cancelSub1 = `{"provider":"dodo","command":"subscription.cancel","subscription_id":"b1","external_subscription_id":"sub_1"}`
 
 // Every cancel outcome is either redelivered or acknowledged with a reason;
@@ -68,19 +72,19 @@ func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 		redeliver bool
 		reason    string
 	}{
-		{name: "rate limited", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusTooManyRequests}),
+		{name: "rate limited", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusTooManyRequests, Body: dodoBody}),
 			redeliver: true, reason: "provider_error"},
-		{name: "timed out", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusRequestTimeout}),
+		{name: "timed out", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusRequestTimeout, Body: dodoBody}),
 			redeliver: true, reason: "provider_error"},
 		{name: "transport error", dodoErr: collection.Uncertain(errors.New("connection reset")),
 			redeliver: true, reason: "provider_error"},
-		{name: "authentication refused", dodoErr: &client.APIError{StatusCode: http.StatusUnauthorized},
+		{name: "authentication refused", dodoErr: &client.APIError{StatusCode: http.StatusUnauthorized, Body: dodoBody},
 			redeliver: true, reason: "provider_error"},
 		{name: "no credentials", cfg: &config.DodoConfig{Environment: "test_mode"},
 			redeliver: true, reason: "credentials_error"},
-		{name: "unknown at Dodo", dodoErr: &client.APIError{StatusCode: http.StatusNotFound}, reason: "already_cancelled"},
-		{name: "already cancelled", dodoErr: &client.APIError{StatusCode: http.StatusConflict}, reason: "already_cancelled"},
-		{name: "request refused", dodoErr: &client.APIError{StatusCode: http.StatusUnprocessableEntity}, reason: "rejected"},
+		{name: "unknown at Dodo", dodoErr: &client.APIError{StatusCode: http.StatusNotFound, Body: dodoBody}, reason: "already_cancelled"},
+		{name: "already cancelled", dodoErr: &client.APIError{StatusCode: http.StatusConflict, Body: dodoBody}, reason: "already_cancelled"},
+		{name: "request refused", dodoErr: &client.APIError{StatusCode: http.StatusUnprocessableEntity, Body: dodoBody}, reason: "rejected"},
 		{name: "no external id", payload: `{"provider":"dodo","command":"subscription.cancel","subscription_id":"b1"}`,
 			reason: "unmarshal_error"},
 		{name: "unknown command", payload: `{"provider":"dodo","command":"nope"}`, reason: "unmarshal_error"},
@@ -106,6 +110,10 @@ func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 
 			if tc.redeliver {
 				require.Error(t, err, "must be redelivered")
+				assert.NotContains(t, err.Error(), "jane.doe@example.com", "the returned error carries no Dodo body")
+				if collection.IsUncertain(tc.dodoErr) {
+					assert.True(t, collection.IsUncertain(err), "still marked outcome-unknown")
+				}
 			} else {
 				require.NoError(t, err, "must be acknowledged")
 			}
@@ -133,4 +141,18 @@ func TestSubscriptionCommand_Reconcile(t *testing.T) {
 
 	unconfigured := NewSubscriptionHandler(&fakeDodo{}, nil, testCfg())
 	require.NoError(t, unconfigured.Handle(context.Background(), nil, []byte(`{"provider":"dodo","command":"provider.reconcile"}`)))
+}
+
+// A prompt whose Dodo call has an unknown outcome is redelivered with an
+// error that carries Dodo's status, not its body.
+func TestPrompt_RedeliveryErrorCarriesNoDodoBody(t *testing.T) {
+	dodo := &fakeDodo{checkoutErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusTooManyRequests, Body: dodoBody})}
+	h := NewPromptHandler(&recordingEvents{}, dodo, nil, nil, testCfg())
+
+	err := h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"}))
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "jane.doe@example.com")
+	assert.Contains(t, err.Error(), "429")
+	assert.True(t, collection.IsUncertain(err))
 }

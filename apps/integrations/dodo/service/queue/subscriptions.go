@@ -121,7 +121,7 @@ func (h *subscriptionHandler) Handle(ctx context.Context, headers map[string]str
 			// refusal a configuration fix resolves: redeliver.
 			logger.WithError(client.Redact(err)).Warn("cancel not applied; redelivering")
 			h.metrics.QueueFailed(ctx, "subscription", "provider_error")
-			return err
+			return client.Redact(err)
 		}
 		logger.WithField("at_period_end", cmd.AtPeriodEnd).Info("subscription cancelled at Dodo")
 	default:
@@ -171,7 +171,7 @@ func (h *subscriptionHandler) runReconcile(ctx context.Context, logger *util.Log
 	if err := h.reconcile(ctx, window, cmd.Report); err != nil {
 		logger.WithError(client.Redact(err)).Warn("reconciliation pass failed; redelivering")
 		h.metrics.QueueFailed(ctx, "subscription", "reconcile_error")
-		return err
+		return client.Redact(err)
 	}
 	h.metrics.QueueProcessed(ctx, "subscription")
 	return nil

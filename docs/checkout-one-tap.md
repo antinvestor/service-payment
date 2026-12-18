@@ -180,6 +180,24 @@ automatic redirect back to the product is held while the offer is shown.
    saved here. The case is marked `needs_support`, and the payer is pointed
    to account settings.
 
+**Limits that a new code cannot reset.** The profile service counts wrong
+codes per verification, and every "Send a new code" creates a new
+verification. So checkout counts on the case itself, across the owner proof
+and the new number together, with conditional updates (no locks):
+
+- at most **3 codes sent** per case (claimed before the profile service is
+  called, so a failed send still counts);
+- at least **1 minute between codes** (`?e=wait` tells the payer to wait;
+  nothing is sent);
+- at most **5 codes checked** per case.
+
+Past either limit the case is closed as `abandoned` with a note for
+support, and the payer is told the change was not saved. The code sent
+automatically to the new number after a successful owner proof is not
+counted as a resend. On top of this, the save-flow posts are rate limited
+per session ref (10 a minute), never per client address: an address is
+cheap to rotate, a session is not.
+
 Every step updates the case's status:
 
 ```

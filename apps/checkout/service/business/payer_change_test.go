@@ -17,8 +17,10 @@ package business_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"testing"
+	"time"
 
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
 	"connectrpc.com/connect"
@@ -105,6 +107,28 @@ func (f *fakePayerChanges) Advance(_ context.Context, id, from, to string, field
 	return true, nil
 }
 
+func (f *fakePayerChanges) ClaimCodeSend(
+	_ context.Context, id, status string, maxSends int, now time.Time, wait time.Duration,
+) (bool, error) {
+	c, ok := f.byID[id]
+	if !ok || c.Status != status || c.CodeSends >= maxSends ||
+		(c.LastCodeSentAt != nil && c.LastCodeSentAt.After(now.Add(-wait))) {
+		return false, nil
+	}
+	c.CodeSends++
+	c.LastCodeSentAt = &now
+	return true, nil
+}
+
+func (f *fakePayerChanges) ClaimCodeCheck(_ context.Context, id, status string, maxChecks int) (bool, error) {
+	c, ok := f.byID[id]
+	if !ok || c.Status != status || c.CodeChecks >= maxChecks {
+		return false, nil
+	}
+	c.CodeChecks++
+	return true, nil
+}
+
 func (f *fakePayerChanges) only(t *testing.T) *models.PayerChange {
 	t.Helper()
 	require.Len(t, f.order, 1, "exactly one case")
@@ -142,7 +166,10 @@ func (p *verifyingProfile) CreateContactVerification(
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("down"))
 	}
 	p.codesSentTo = append(p.codesSentTo, req.GetContactId())
-	return &profilev1.CreateContactVerificationResponse{Id: "ver-" + req.GetContactId(), Success: true}, nil
+	// A new verification (with its own attempt count) per code, as the
+	// profile service does.
+	id := fmt.Sprintf("ver-%s-%d", req.GetContactId(), len(p.codesSentTo))
+	return &profilev1.CreateContactVerificationResponse{Id: id, Success: true}, nil
 }
 
 func (p *verifyingProfile) CheckVerification(
@@ -478,4 +505,90 @@ func mustSession(t *testing.T, b *business.CheckoutBusiness, ref string) *models
 	s, err := b.GetSessionByRef(context.Background(), ref)
 	require.NoError(t, err)
 	return s
+}
+
+// clockedSave is a completed session paid from a new number, with a
+// movable clock for the resend wait.
+func clockedSave(t *testing.T, profile *verifyingProfile) (*business.CheckoutBusiness, *fakePayerChanges, string, *time.Time) {
+	t.Helper()
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	return b.WithClock(func() time.Time { return now }), changes, ref, &now
+}
+
+// TestSavePayerChange_NewCodeDoesNotResetTheCheckLimit: asking for a new
+// owner code (a new verification on the profile service) keeps counting
+// the wrong codes of the case; the fifth wrong code closes it.
+func TestSavePayerChange_NewCodeDoesNotResetTheCheckLimit(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref, now := clockedSave(t, profile)
+
+	wrong := 0
+	for round := 0; round < 3; round++ {
+		_, err := b.StartPayerChangeSave(ctx, ref)
+		if err != nil {
+			require.ErrorIs(t, err, business.ErrSaveAttemptsUsed)
+			break
+		}
+		*now = now.Add(business.SaveResendWait)
+		for i := 0; i < 2 && wrong < 5; i++ {
+			_, err = b.ConfirmPayerChangeSave(ctx, ref, "0000")
+			wrong++
+			if wrong < 5 {
+				require.ErrorIs(t, err, business.ErrSaveCodeWrong, "wrong code %d", wrong)
+				continue
+			}
+			require.ErrorIs(t, err, business.ErrSaveAttemptsUsed, "the fifth wrong code over the case")
+		}
+		if wrong >= 5 {
+			break
+		}
+	}
+
+	assert.Equal(t, 5, wrong)
+	assert.Equal(t, models.PayerChangeAbandoned, changes.only(t).Status)
+	_, err := b.ConfirmPayerChangeSave(ctx, ref, "1234")
+	require.ErrorIs(t, err, business.ErrSaveUnavailable, "a closed case takes no more codes")
+	assert.Empty(t, profile.addedContacts)
+}
+
+// TestSavePayerChange_CodeSendsAreLimited: at most three codes per case,
+// then the case closes for support instead of sending a fourth.
+func TestSavePayerChange_CodeSendsAreLimited(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref, now := clockedSave(t, profile)
+
+	for i := 0; i < 3; i++ {
+		_, err := b.StartPayerChangeSave(ctx, ref)
+		require.NoError(t, err, "code %d", i+1)
+		*now = now.Add(business.SaveResendWait)
+	}
+	_, err := b.StartPayerChangeSave(ctx, ref)
+
+	require.ErrorIs(t, err, business.ErrSaveAttemptsUsed)
+	assert.Len(t, profile.codesSentTo, 3, "no fourth code is sent")
+	assert.Equal(t, models.PayerChangeAbandoned, changes.only(t).Status)
+}
+
+// TestSavePayerChange_ResendWaits: a second code within the wait is
+// refused without sending; after the wait it goes.
+func TestSavePayerChange_ResendWaits(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref, now := clockedSave(t, profile)
+
+	_, err := b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+	*now = now.Add(business.SaveResendWait - time.Second)
+	_, err = b.StartPayerChangeSave(ctx, ref)
+	require.ErrorIs(t, err, business.ErrSaveTooSoon)
+	assert.Len(t, profile.codesSentTo, 1)
+	assert.Equal(t, models.PayerChangeOwnerCodeSent, changes.only(t).Status, "waiting does not close the case")
+
+	*now = now.Add(time.Second)
+	_, err = b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+	assert.Len(t, profile.codesSentTo, 2)
 }

@@ -84,4 +84,12 @@ type PayerChangeRepository interface {
 	// only while it is still in from (compare-and-set). It reports whether
 	// it moved the case.
 	Advance(ctx context.Context, id, from, to string, fields map[string]any) (bool, error)
+	// ClaimCodeSend counts a code send at now on a case in status, only
+	// while it has sent fewer than maxSends codes and none within wait of
+	// now (conditional update). It reports whether the send may go ahead.
+	ClaimCodeSend(ctx context.Context, id, status string, maxSends int, now time.Time, wait time.Duration) (bool, error)
+	// ClaimCodeCheck counts a code check on a case in status, only while it
+	// has checked fewer than maxChecks codes. It reports whether the check
+	// may go ahead.
+	ClaimCodeCheck(ctx context.Context, id, status string, maxChecks int) (bool, error)
 }

@@ -137,7 +137,7 @@ type WebServer struct {
 	presentation business.PresentationResolver
 }
 
-// saveFlowPerMinute bounds code sends and checks per session and client.
+// saveFlowPerMinute bounds the save flow posts per session.
 const saveFlowPerMinute = 10
 
 // NewWebServer creates a WebServer with a real clock rate limiter.

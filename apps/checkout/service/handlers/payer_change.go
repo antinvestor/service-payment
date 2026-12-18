@@ -36,6 +36,7 @@ const (
 	saveDoneAttempts = "attempts"
 	saveErrWrong     = "wrong"
 	saveErrFailed    = "failed"
+	saveErrWait      = "wait"
 )
 
 // HandleContactStart sends the owner proof code (POST /c/{ref}/contact/start).
@@ -97,6 +98,8 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 		step.Error = T(data.Lang, "save_code_wrong")
 	case saveErrFailed:
 		step.Error = T(data.Lang, "save_failed")
+	case saveErrWait:
+		step.Error = T(data.Lang, "save_wait")
 	}
 	data.Save = step
 	s.renderPage(w, r, http.StatusOK, "verify", data)
@@ -112,7 +115,9 @@ func (s *WebServer) contactFormOK(w http.ResponseWriter, r *http.Request, ref st
 		renderError(w, http.StatusForbidden, "forbidden")
 		return false
 	}
-	if !s.saveLimiter.Allow(ref + "|" + clientIP(r)) {
+	// Keyed on the session alone: an address is easy to rotate, the
+	// session is not. The case itself also caps codes sent and checked.
+	if !s.saveLimiter.Allow(ref) {
 		renderError(w, http.StatusTooManyRequests, "too many requests")
 		return false
 	}
@@ -127,6 +132,8 @@ func (s *WebServer) redirectAfterSave(w http.ResponseWriter, r *http.Request, re
 		s.redirect(w, r, base)
 	case errors.Is(err, business.ErrSaveCodeWrong):
 		s.redirect(w, r, base+"?e="+saveErrWrong)
+	case errors.Is(err, business.ErrSaveTooSoon):
+		s.redirect(w, r, base+"?e="+saveErrWait)
 	case errors.Is(err, business.ErrSaveProfile):
 		s.redirect(w, r, base+"?e="+saveErrFailed)
 	case errors.Is(err, business.ErrSaveConflict):

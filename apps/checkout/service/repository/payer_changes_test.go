@@ -16,6 +16,7 @@ package repository_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
@@ -120,5 +121,65 @@ func (rs *RepositorySuite) TestPayerChange_ListFilters() {
 		one, err := repo.List(ctx, repository.PayerChangeFilter{ProfileID: profile, Limit: 1})
 		require.NoError(t, err)
 		assert.Len(t, one, 1)
+	})
+}
+
+// TestPayerChange_CodeSendsAreCountedAndSpaced: sends are refused within
+// the wait and past the limit, whatever verification each code belongs to.
+func (rs *RepositorySuite) TestPayerChange_CodeSendsAreCountedAndSpaced() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PayerChangeRepository
+		change, _, err := repo.Raise(ctx, newChange(util.RandomAlphaNumericString(32), "profile-3", "contact-s"))
+		require.NoError(t, err)
+		start := time.Now().UTC().Truncate(time.Second)
+
+		ok, err := repo.ClaimCodeSend(ctx, change.GetID(), models.PayerChangeOpen, 2, start, time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok, "the first code goes")
+
+		ok, err = repo.ClaimCodeSend(ctx, change.GetID(), models.PayerChangeOpen, 2, start.Add(30*time.Second), time.Minute)
+		require.NoError(t, err)
+		assert.False(t, ok, "a second code within the wait is refused")
+
+		ok, err = repo.ClaimCodeSend(ctx, change.GetID(), models.PayerChangeOpen, 2, start.Add(time.Minute), time.Minute)
+		require.NoError(t, err)
+		assert.True(t, ok, "after the wait the second code goes")
+
+		ok, err = repo.ClaimCodeSend(ctx, change.GetID(), models.PayerChangeOpen, 2, start.Add(time.Hour), time.Minute)
+		require.NoError(t, err)
+		assert.False(t, ok, "past the limit no code goes")
+
+		ok, err = repo.ClaimCodeSend(ctx, change.GetID(), models.PayerChangeConflict, 5, start.Add(2*time.Hour), time.Minute)
+		require.NoError(t, err)
+		assert.False(t, ok, "only a case in the given status")
+
+		got, err := repo.ListForSession(ctx, change.SessionRef)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, 2, got[0].CodeSends)
+	})
+}
+
+// TestPayerChange_CodeChecksAreCounted: checks stop at the limit.
+func (rs *RepositorySuite) TestPayerChange_CodeChecksAreCounted() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PayerChangeRepository
+		change, _, err := repo.Raise(ctx, newChange(util.RandomAlphaNumericString(32), "profile-4", "contact-c"))
+		require.NoError(t, err)
+
+		for i := 0; i < 3; i++ {
+			ok, claimErr := repo.ClaimCodeCheck(ctx, change.GetID(), models.PayerChangeOpen, 3)
+			require.NoError(t, claimErr)
+			require.True(t, ok, "check %d", i+1)
+		}
+		ok, err := repo.ClaimCodeCheck(ctx, change.GetID(), models.PayerChangeOpen, 3)
+		require.NoError(t, err)
+		assert.False(t, ok, "the fourth check is refused")
+
+		got, err := repo.ListForSession(ctx, change.SessionRef)
+		require.NoError(t, err)
+		assert.Equal(t, 3, got[0].CodeChecks)
 	})
 }

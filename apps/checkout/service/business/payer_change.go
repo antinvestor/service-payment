@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
 	"connectrpc.com/connect"
@@ -41,13 +42,24 @@ var (
 	ErrSaveCodeWrong = errors.New("the code is not right")
 	// ErrSaveAttemptsUsed: too many wrong codes; the case is closed.
 	ErrSaveAttemptsUsed = errors.New("too many wrong codes")
+	// ErrSaveTooSoon: a code was sent moments ago; the payer waits before
+	// asking for another.
+	ErrSaveTooSoon = errors.New("a code was sent moments ago")
 	// ErrSaveProfile: the profile service failed; the payer may retry.
 	ErrSaveProfile = errors.New("the profile service could not be reached")
 )
 
-// maxSaveCodeChecks matches the profile service's default verification
-// attempt limit: past it no code succeeds, so the case is closed.
-const maxSaveCodeChecks = 5
+// Limits on the save flow, counted over the whole case (owner proof and
+// new contact together) so asking for a new code never resets them: past
+// either the case is closed as abandoned and left for support.
+const (
+	// maxSaveCodeChecks also matches the profile service's per-verification
+	// attempt limit.
+	maxSaveCodeChecks = 5
+	maxSaveCodeSends  = 3
+	// SaveResendWait is the wait between two codes on one case.
+	SaveResendWait = time.Minute
+)
 
 // maxUserAgent is the stored user agent length (column size).
 const maxUserAgent = 255
@@ -208,6 +220,9 @@ func (b *CheckoutBusiness) StartPayerChangeSave(ctx context.Context, ref string)
 		b.closeChange(ctx, change, models.PayerChangeNeedsSupport, "no verified contact to confirm the account owner")
 		return nil, ErrSaveNeedsSupport
 	}
+	if claimErr := b.claimCodeSend(ctx, change); claimErr != nil {
+		return nil, claimErr
+	}
 	resp, err := b.profileCli.CreateContactVerification(ctx, &profilev1.CreateContactVerificationRequest{
 		ContactId: owner.ContactID,
 	})
@@ -276,6 +291,17 @@ func (b *CheckoutBusiness) ConfirmPayerChangeSave(ctx context.Context, ref, code
 // checkCode checks a code against a profile verification; a wrong code
 // past the attempt limit closes the case.
 func (b *CheckoutBusiness) checkCode(ctx context.Context, change *models.PayerChange, verificationID, code string) error {
+	claimed, err := b.payerChanges.ClaimCodeCheck(ctx, change.GetID(), change.Status, maxSaveCodeChecks)
+	if err != nil {
+		return fmt.Errorf("count a contact change code check: %w", err)
+	}
+	if !claimed {
+		if change.CodeChecks >= maxSaveCodeChecks {
+			b.closeChange(ctx, change, models.PayerChangeAbandoned, "wrong codes: attempts used up, review the change")
+			return ErrSaveAttemptsUsed
+		}
+		return ErrSaveUnavailable // moved on meanwhile (another tab)
+	}
 	resp, err := b.profileCli.CheckVerification(ctx, &profilev1.CheckVerificationRequest{Id: verificationID, Code: code})
 	if err != nil {
 		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not check a contact change code")
@@ -284,11 +310,29 @@ func (b *CheckoutBusiness) checkCode(ctx context.Context, change *models.PayerCh
 	if resp.GetSuccess() {
 		return nil
 	}
-	if int(resp.GetCheckAttempts()) >= maxSaveCodeChecks {
-		b.closeChange(ctx, change, models.PayerChangeAbandoned, "wrong codes: attempts used up")
+	if int(resp.GetCheckAttempts()) >= maxSaveCodeChecks || change.CodeChecks+1 >= maxSaveCodeChecks {
+		b.closeChange(ctx, change, models.PayerChangeAbandoned, "wrong codes: attempts used up, review the change")
 		return ErrSaveAttemptsUsed
 	}
 	return ErrSaveCodeWrong
+}
+
+// claimCodeSend counts a code about to be sent on the case: refused within
+// SaveResendWait of the last one, and past maxSaveCodeSends the case is
+// closed for support.
+func (b *CheckoutBusiness) claimCodeSend(ctx context.Context, change *models.PayerChange) error {
+	claimed, err := b.payerChanges.ClaimCodeSend(ctx, change.GetID(), change.Status, maxSaveCodeSends, b.now(), SaveResendWait)
+	if err != nil {
+		return fmt.Errorf("count a contact change code send: %w", err)
+	}
+	if claimed {
+		return nil
+	}
+	if change.CodeSends >= maxSaveCodeSends {
+		b.closeChange(ctx, change, models.PayerChangeAbandoned, "too many codes asked for, review the change")
+		return ErrSaveAttemptsUsed
+	}
+	return ErrSaveTooSoon
 }
 
 // linkChangedContact links the new contact to the profile once the owner

@@ -126,3 +126,39 @@ func (r *payerChangeRepository) Advance(
 	}
 	return res.RowsAffected == 1, nil
 }
+
+// ClaimCodeSend implements PayerChangeRepository.
+func (r *payerChangeRepository) ClaimCodeSend(
+	ctx context.Context, id, status string, maxSends int, now time.Time, wait time.Duration,
+) (bool, error) {
+	res := r.Pool().DB(ctx, false).
+		Table((&models.PayerChange{}).TableName()).
+		Where("id = ? AND status = ? AND deleted_at IS NULL AND code_sends < ?", id, status, maxSends).
+		Where("last_code_sent_at IS NULL OR last_code_sent_at <= ?", now.Add(-wait)).
+		Updates(map[string]any{
+			"code_sends":        gorm.Expr("code_sends + 1"),
+			"last_code_sent_at": now,
+			"modified_at":       now,
+			"version":           gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return false, fmt.Errorf("claim a payer change code send: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// ClaimCodeCheck implements PayerChangeRepository.
+func (r *payerChangeRepository) ClaimCodeCheck(ctx context.Context, id, status string, maxChecks int) (bool, error) {
+	res := r.Pool().DB(ctx, false).
+		Table((&models.PayerChange{}).TableName()).
+		Where("id = ? AND status = ? AND deleted_at IS NULL AND code_checks < ?", id, status, maxChecks).
+		Updates(map[string]any{
+			"code_checks": gorm.Expr("code_checks + 1"),
+			"modified_at": time.Now(),
+			"version":     gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return false, fmt.Errorf("claim a payer change code check: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}

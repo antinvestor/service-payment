@@ -205,6 +205,12 @@ type PayerChange struct {
 	OwnerMasked         string `gorm:"type:varchar(80)" json:"owner_masked"`
 	OwnerVerificationID string `gorm:"type:varchar(50)" json:"-"`
 	NewVerificationID   string `gorm:"type:varchar(50)" json:"-"`
+	// CodeSends and CodeChecks count every code sent and every code checked
+	// over the whole case (owner proof and new contact together), so a new
+	// code never resets the limit; LastCodeSentAt enforces the resend wait.
+	CodeSends      int        `gorm:"not null;default:0" json:"code_sends"`
+	CodeChecks     int        `gorm:"not null;default:0" json:"code_checks"`
+	LastCodeSentAt *time.Time `json:"last_code_sent_at,omitempty"`
 	// Note is the last outcome in words (for support).
 	Note string `gorm:"type:varchar(255)" json:"note"`
 }

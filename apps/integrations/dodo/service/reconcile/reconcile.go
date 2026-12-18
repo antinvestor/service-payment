@@ -51,6 +51,9 @@ const (
 	// settleGrace leaves a payment younger than this to its webhook, which
 	// normally lands within seconds: the pass only repairs what is overdue.
 	settleGrace = 30 * time.Minute
+	// checkoutLifetime is how long a Dodo checkout session can be paid; a
+	// little more is allowed before its prompts are closed.
+	checkoutLifetime = 24*time.Hour + time.Hour
 
 	defaultPageSize = 100
 	// defaultMaxPages bounds every list walk of one pass.
@@ -58,6 +61,7 @@ const (
 
 	kindPayment      = "payment"
 	kindSubscription = "subscription"
+	kindCheckout     = "checkout"
 )
 
 // EventApplier applies a Dodo event exactly as the webhook does.
@@ -89,6 +93,9 @@ type Summary struct {
 	Window        string    `json:"window"`
 	Payments      Counts    `json:"payments"`
 	Subscriptions Counts    `json:"subscriptions"`
+	// Checkouts are subscription checkouts past their lifetime: matched when
+	// their prompts are settled, recovered when abandoned prompts were failed.
+	Checkouts Counts `json:"checkouts"`
 	// Truncated is true when a list walk stopped at its page bound.
 	Truncated bool `json:"truncated"`
 }
@@ -172,7 +179,9 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (*Summary, error) {
 }
 
 func (r *Reconciler) record(ctx context.Context, sum *Summary, opts Options) {
-	for kind, c := range map[string]Counts{kindPayment: sum.Payments, kindSubscription: sum.Subscriptions} {
+	for kind, c := range map[string]Counts{
+		kindPayment: sum.Payments, kindSubscription: sum.Subscriptions, kindCheckout: sum.Checkouts,
+	} {
 		r.counters.Reconciled(ctx, kind, obs.OutcomeMatched, c.Matched)
 		r.counters.Reconciled(ctx, kind, obs.OutcomeMissing, c.Missing)
 		r.counters.Reconciled(ctx, kind, obs.OutcomeMismatched, c.Mismatched)
@@ -196,6 +205,9 @@ func (r *Reconciler) record(ctx context.Context, sum *Summary, opts Options) {
 		"subscriptions_mismatched": sum.Subscriptions.Mismatched,
 		"subscriptions_recovered":  sum.Subscriptions.Recovered,
 		"subscriptions_errors":     sum.Subscriptions.Errors,
+		"checkouts_matched":        sum.Checkouts.Matched,
+		"checkouts_recovered":      sum.Checkouts.Recovered,
+		"checkouts_errors":         sum.Checkouts.Errors,
 	}).Info(msg)
 }
 
@@ -376,6 +388,7 @@ func (r *Reconciler) reconcileBillingSubscriptions(
 			return known, false, fmt.Errorf("list billing provider subscriptions: %w", err)
 		}
 		for _, sub := range resp.GetData() {
+			r.closeAbandonedCheckout(ctx, opts, sub, &sum.Checkouts)
 			if ext := sub.GetExternalSubscriptionId(); ext != "" {
 				known[ext] = true
 				r.reconcileSubscription(ctx, sub, &sum.Subscriptions)
@@ -440,6 +453,78 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 	default:
 		c.Matched++
 	}
+}
+
+// closeAbandonedCheckout fails the prompts still waiting on a subscription
+// checkout that can no longer be paid: opened more than checkoutLifetime ago
+// (inside the window, so each is examined a bounded number of times), and
+// Dodo shows no payment for it (verified with a GET). A checkout with a
+// payment is left to the payment phase.
+func (r *Reconciler) closeAbandonedCheckout(
+	ctx context.Context, opts Options, sub *collectionv1.ProviderSubscription, c *Counts,
+) {
+	if r.paymentCli == nil || sub.GetCheckoutId() == "" || len(sub.GetCheckoutPromptIds()) == 0 {
+		return
+	}
+	if sub.GetState() != billingPending && sub.GetState() != billingCancelled {
+		return
+	}
+	opened := parseTime(sub.GetCheckoutOpenedAt())
+	now := r.now()
+	if opened.IsZero() || now.Sub(opened) < checkoutLifetime || now.Sub(opened) > checkoutLifetime+opts.Window {
+		return
+	}
+	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
+		WithField("checkout_id", sub.GetCheckoutId())
+	session, err := r.dodoCli.GetCheckoutSession(ctx, r.creds, sub.GetCheckoutId())
+	if err != nil && !client.IsNotFound(err) {
+		c.Errors++
+		logger.WithError(client.Redact(err)).Warn("reconcile: cannot read Dodo checkout session")
+		return
+	}
+	if session != nil && session.PaymentID != "" {
+		switch strings.ToLower(session.PaymentStatus) {
+		case "failed", "cancelled", "expired":
+		default:
+			c.Matched++ // paid or settling: the payment phase applies it
+			return
+		}
+	}
+	pctx := tenantContext(ctx, map[string]any{"metadata": map[string]any{
+		"tenant_id": sub.GetTenantId(), "partition_id": sub.GetPartitionId(),
+	}})
+	failed := 0
+	for _, promptID := range sub.GetCheckoutPromptIds() {
+		status, _, known, statusErr := r.promptStatus(pctx, promptID)
+		if statusErr != nil {
+			c.Errors++
+			logger.WithError(statusErr).WithField("prompt_id", promptID).Warn("reconcile: prompt status unreadable")
+			return
+		}
+		if !known || (status != commonv1.STATUS_IN_PROCESS && status != commonv1.STATUS_QUEUED) {
+			continue
+		}
+		extras, _ := structpb.NewStruct(map[string]any{
+			events.ExtraEntityType: events.EntityTypePrompt,
+			events.ExtraError:      "checkout expired without a payment",
+			"checkout_id":          sub.GetCheckoutId(),
+		})
+		if _, err = r.paymentCli.StatusUpdate(pctx, &commonv1.StatusUpdateRequest{
+			Id: promptID, State: events.StateFor(commonv1.STATUS_FAILED), Status: commonv1.STATUS_FAILED,
+			ExternalId: sub.GetCheckoutId(), Extras: extras,
+		}); err != nil {
+			c.Errors++
+			logger.WithError(err).WithField("prompt_id", promptID).Warn("reconcile: could not fail an abandoned prompt")
+			return
+		}
+		failed++
+		logger.WithField("prompt_id", promptID).Info("reconcile: failed a prompt whose Dodo checkout expired unpaid")
+	}
+	if failed > 0 {
+		c.Recovered++
+		return
+	}
+	c.Matched++
 }
 
 // providerFlagChangedAfterCancel reports whether Dodo changed its period-end

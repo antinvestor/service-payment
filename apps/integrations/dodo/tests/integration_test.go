@@ -15,6 +15,7 @@
 package tests
 
 import (
+	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -456,5 +457,61 @@ func (s *IntegrationSuite) TestHeldCharges_FailThePromptAndStaySettled() {
 		}
 		require.Equal(t, 1, e.payment.updatesFor(dupPrompt), "never held again")
 		require.Equal(t, 1, e.payment.updatesFor(latePrompt))
+	})
+}
+
+// TestReconcile_ClosesAbandonedCheckouts: the prompts of a subscription
+// checkout past its 24-hour lifetime with no payment at Dodo are failed, so
+// no payer's checkout stays processing; a checkout Dodo shows paid, and a
+// prompt already settled, are left alone.
+func (s *IntegrationSuite) TestReconcile_ClosesAbandonedCheckouts() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		dayAgo := time.Now().Add(-26 * time.Hour).UTC().Format(time.RFC3339)
+		openCheckout := func(sub *models.Subscription, checkoutID string, prompts ...string) {
+			for i, p := range prompts {
+				req := &collectionv1.ProviderCheckoutRequest{Provider: "dodo", SubscriptionId: sub.GetID(), PromptId: p}
+				if i == 0 {
+					req.CheckoutId, req.CheckoutUrl = checkoutID, "https://test.checkout.dodopayments.com/session/"+checkoutID
+				}
+				_, err := e.billingCli.ProviderCheckout(e.ctx, req)
+				require.NoError(t, err)
+			}
+			_, err := e.resources.SubscriptionBusiness.PatchSubscriptionData(e.ctx, sub.GetID(), map[string]any{
+				models.SubDataProviderCheckoutOpenedAt: dayAgo,
+			})
+			require.NoError(t, err)
+		}
+		newPrompt := func(st commonv1.STATUS) string {
+			id := "prompt-" + util.RandomAlphaNumericString(6)
+			e.payment.setStatus(id, st)
+			return id
+		}
+
+		abandoned := e.pendingSubscription(t)
+		opener, again, settled := newPrompt(commonv1.STATUS_IN_PROCESS), newPrompt(commonv1.STATUS_IN_PROCESS),
+			newPrompt(commonv1.STATUS_SUCCESSFUL)
+		openCheckout(abandoned, "cks_gone", opener, again, settled)
+		e.dodo.addCheckout(map[string]any{"id": "cks_gone", "payment_id": nil, "payment_status": nil})
+
+		paid := e.pendingSubscription(t)
+		paidPrompt := newPrompt(commonv1.STATUS_IN_PROCESS)
+		openCheckout(paid, "cks_paid", paidPrompt)
+		e.dodo.addCheckout(map[string]any{"id": "cks_paid", "payment_id": "pay_1", "payment_status": "succeeded"})
+
+		summary, err := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.Equal(t, commonv1.STATUS_FAILED, e.payment.statusOf(opener), "an abandoned checkout's prompts are failed")
+		require.Equal(t, commonv1.STATUS_FAILED, e.payment.statusOf(again))
+		require.Equal(t, commonv1.STATUS_SUCCESSFUL, e.payment.statusOf(settled))
+		require.Equal(t, commonv1.STATUS_IN_PROCESS, e.payment.statusOf(paidPrompt), "a paid checkout is left to the payment phase")
+		require.Equal(t, 1, summary.Checkouts.Recovered, "%+v", summary)
+		require.Equal(t, 1, summary.Checkouts.Matched, "%+v", summary)
+
+		again2, err := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.Zero(t, again2.Checkouts.Recovered, "%+v", again2)
+		require.Equal(t, 1, e.payment.updatesFor(opener))
 	})
 }

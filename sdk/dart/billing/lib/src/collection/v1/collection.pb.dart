@@ -1614,6 +1614,11 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     $core.String? cancelRequestedAt,
     $core.String? providerEventAt,
     $core.String? providerCancelFlagAt,
+    $core.String? checkoutId,
+    $core.String? checkoutOpenedAt,
+    $core.Iterable<$core.String>? checkoutPromptIds,
+    $core.String? tenantId,
+    $core.String? partitionId,
   }) {
     final result = ProviderSubscription._();
     if (subscriptionId != null) result.subscriptionId = subscriptionId;
@@ -1630,6 +1635,12 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     if (providerEventAt != null) result.providerEventAt = providerEventAt;
     if (providerCancelFlagAt != null)
       result.providerCancelFlagAt = providerCancelFlagAt;
+    if (checkoutId != null) result.checkoutId = checkoutId;
+    if (checkoutOpenedAt != null) result.checkoutOpenedAt = checkoutOpenedAt;
+    if (checkoutPromptIds != null)
+      result.checkoutPromptIds.addAll(checkoutPromptIds);
+    if (tenantId != null) result.tenantId = tenantId;
+    if (partitionId != null) result.partitionId = partitionId;
     return result;
   }
 
@@ -1658,6 +1669,11 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     ..aOS(10, _omitFieldNames ? '' : 'cancelRequestedAt')
     ..aOS(11, _omitFieldNames ? '' : 'providerEventAt')
     ..aOS(12, _omitFieldNames ? '' : 'providerCancelFlagAt')
+    ..aOS(13, _omitFieldNames ? '' : 'checkoutId')
+    ..aOS(14, _omitFieldNames ? '' : 'checkoutOpenedAt')
+    ..pPS(15, _omitFieldNames ? '' : 'checkoutPromptIds')
+    ..aOS(16, _omitFieldNames ? '' : 'tenantId')
+    ..aOS(17, _omitFieldNames ? '' : 'partitionId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1795,6 +1811,49 @@ class ProviderSubscription extends $pb.GeneratedMessage {
   $core.bool hasProviderCancelFlagAt() => $_has(11);
   @$pb.TagNumber(12)
   void clearProviderCancelFlagAt() => $_clearField(12);
+
+  /// The provider checkout last recorded on the subscription (empty when
+  /// none), when it was opened (RFC3339), and the prompts shown it: the one
+  /// that opened it first, then the others.
+  @$pb.TagNumber(13)
+  $core.String get checkoutId => $_getSZ(12);
+  @$pb.TagNumber(13)
+  set checkoutId($core.String value) => $_setString(12, value);
+  @$pb.TagNumber(13)
+  $core.bool hasCheckoutId() => $_has(12);
+  @$pb.TagNumber(13)
+  void clearCheckoutId() => $_clearField(13);
+
+  @$pb.TagNumber(14)
+  $core.String get checkoutOpenedAt => $_getSZ(13);
+  @$pb.TagNumber(14)
+  set checkoutOpenedAt($core.String value) => $_setString(13, value);
+  @$pb.TagNumber(14)
+  $core.bool hasCheckoutOpenedAt() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearCheckoutOpenedAt() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $pb.PbList<$core.String> get checkoutPromptIds => $_getList(14);
+
+  /// The subscription's tenancy, for calls made on its behalf.
+  @$pb.TagNumber(16)
+  $core.String get tenantId => $_getSZ(15);
+  @$pb.TagNumber(16)
+  set tenantId($core.String value) => $_setString(15, value);
+  @$pb.TagNumber(16)
+  $core.bool hasTenantId() => $_has(15);
+  @$pb.TagNumber(16)
+  void clearTenantId() => $_clearField(16);
+
+  @$pb.TagNumber(17)
+  $core.String get partitionId => $_getSZ(16);
+  @$pb.TagNumber(17)
+  set partitionId($core.String value) => $_setString(16, value);
+  @$pb.TagNumber(17)
+  $core.bool hasPartitionId() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearPartitionId() => $_clearField(17);
 }
 
 class ListProviderSubscriptionsResponse extends $pb.GeneratedMessage {

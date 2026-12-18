@@ -260,6 +260,15 @@ message ProviderSubscription {
   // RFC3339 provider time the provider's own period-end cancel flag last
   // changed; empty when never reported.
   string provider_cancel_flag_at = 12;
+  // The provider checkout last recorded on the subscription (empty when
+  // none), when it was opened (RFC3339), and the prompts shown it: the one
+  // that opened it first, then the others.
+  string checkout_id = 13;
+  string checkout_opened_at = 14;
+  repeated string checkout_prompt_ids = 15;
+  // The subscription's tenancy, for calls made on its behalf.
+  string tenant_id = 16;
+  string partition_id = 17;
 }
 
 message ListProviderSubscriptionsResponse {

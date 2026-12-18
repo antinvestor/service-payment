@@ -173,6 +173,12 @@ func (f *fakeDodo) addSubscription(sub map[string]any) {
 	f.subscriptions[sub["subscription_id"].(string)] = sub
 }
 
+func (f *fakeDodo) addCheckout(c map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkouts[c["id"].(string)] = c
+}
+
 func (f *fakeDodo) addPayment(p map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

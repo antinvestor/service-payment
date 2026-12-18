@@ -1193,8 +1193,17 @@ type ProviderSubscription struct {
 	// RFC3339 provider time the provider's own period-end cancel flag last
 	// changed; empty when never reported.
 	ProviderCancelFlagAt string `protobuf:"bytes,12,opt,name=provider_cancel_flag_at,json=providerCancelFlagAt,proto3" json:"provider_cancel_flag_at,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// The provider checkout last recorded on the subscription (empty when
+	// none), when it was opened (RFC3339), and the prompts shown it: the one
+	// that opened it first, then the others.
+	CheckoutId        string   `protobuf:"bytes,13,opt,name=checkout_id,json=checkoutId,proto3" json:"checkout_id,omitempty"`
+	CheckoutOpenedAt  string   `protobuf:"bytes,14,opt,name=checkout_opened_at,json=checkoutOpenedAt,proto3" json:"checkout_opened_at,omitempty"`
+	CheckoutPromptIds []string `protobuf:"bytes,15,rep,name=checkout_prompt_ids,json=checkoutPromptIds,proto3" json:"checkout_prompt_ids,omitempty"`
+	// The subscription's tenancy, for calls made on its behalf.
+	TenantId      string `protobuf:"bytes,16,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PartitionId   string `protobuf:"bytes,17,opt,name=partition_id,json=partitionId,proto3" json:"partition_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProviderSubscription) Reset() {
@@ -1307,6 +1316,41 @@ func (x *ProviderSubscription) GetProviderEventAt() string {
 func (x *ProviderSubscription) GetProviderCancelFlagAt() string {
 	if x != nil {
 		return x.ProviderCancelFlagAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCheckoutId() string {
+	if x != nil {
+		return x.CheckoutId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCheckoutOpenedAt() string {
+	if x != nil {
+		return x.CheckoutOpenedAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCheckoutPromptIds() []string {
+	if x != nil {
+		return x.CheckoutPromptIds
+	}
+	return nil
+}
+
+func (x *ProviderSubscription) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetPartitionId() string {
+	if x != nil {
+		return x.PartitionId
 	}
 	return ""
 }
@@ -1474,7 +1518,7 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05B\n" +
 	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\x12\x1f\n" +
 	"\vended_since\x18\x04 \x01(\tR\n" +
-	"endedSince\"\x85\x04\n" +
+	"endedSince\"\xc4\x05\n" +
 	"\x14ProviderSubscription\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x128\n" +
@@ -1489,7 +1533,13 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x13cancel_requested_at\x18\n" +
 	" \x01(\tR\x11cancelRequestedAt\x12*\n" +
 	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\x125\n" +
-	"\x17provider_cancel_flag_at\x18\f \x01(\tR\x14providerCancelFlagAt\"}\n" +
+	"\x17provider_cancel_flag_at\x18\f \x01(\tR\x14providerCancelFlagAt\x12\x1f\n" +
+	"\vcheckout_id\x18\r \x01(\tR\n" +
+	"checkoutId\x12,\n" +
+	"\x12checkout_opened_at\x18\x0e \x01(\tR\x10checkoutOpenedAt\x12.\n" +
+	"\x13checkout_prompt_ids\x18\x0f \x03(\tR\x11checkoutPromptIds\x12\x1b\n" +
+	"\ttenant_id\x18\x10 \x01(\tR\btenantId\x12!\n" +
+	"\fpartition_id\x18\x11 \x01(\tR\vpartitionId\"}\n" +
 	"!ListProviderSubscriptionsResponse\x127\n" +
 	"\x04data\x18\x01 \x03(\v2#.collection.v1.ProviderSubscriptionR\x04data\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +

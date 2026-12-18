@@ -549,6 +549,23 @@ const ProviderSubscription$json = {
       '5': 9,
       '10': 'providerCancelFlagAt'
     },
+    {'1': 'checkout_id', '3': 13, '4': 1, '5': 9, '10': 'checkoutId'},
+    {
+      '1': 'checkout_opened_at',
+      '3': 14,
+      '4': 1,
+      '5': 9,
+      '10': 'checkoutOpenedAt'
+    },
+    {
+      '1': 'checkout_prompt_ids',
+      '3': 15,
+      '4': 3,
+      '5': 9,
+      '10': 'checkoutPromptIds'
+    },
+    {'1': 'tenant_id', '3': 16, '4': 1, '5': 9, '10': 'tenantId'},
+    {'1': 'partition_id', '3': 17, '4': 1, '5': 9, '10': 'partitionId'},
   ],
 };
 
@@ -563,7 +580,10 @@ final $typed_data.Uint8List providerSubscriptionDescriptor = $convert.base64Deco
     'cHJvdmlkZXJfc3RhdHVzGAkgASgJUg5wcm92aWRlclN0YXR1cxIuChNjYW5jZWxfcmVxdWVzdG'
     'VkX2F0GAogASgJUhFjYW5jZWxSZXF1ZXN0ZWRBdBIqChFwcm92aWRlcl9ldmVudF9hdBgLIAEo'
     'CVIPcHJvdmlkZXJFdmVudEF0EjUKF3Byb3ZpZGVyX2NhbmNlbF9mbGFnX2F0GAwgASgJUhRwcm'
-    '92aWRlckNhbmNlbEZsYWdBdA==');
+    '92aWRlckNhbmNlbEZsYWdBdBIfCgtjaGVja291dF9pZBgNIAEoCVIKY2hlY2tvdXRJZBIsChJj'
+    'aGVja291dF9vcGVuZWRfYXQYDiABKAlSEGNoZWNrb3V0T3BlbmVkQXQSLgoTY2hlY2tvdXRfcH'
+    'JvbXB0X2lkcxgPIAMoCVIRY2hlY2tvdXRQcm9tcHRJZHMSGwoJdGVuYW50X2lkGBAgASgJUgh0'
+    'ZW5hbnRJZBIhCgxwYXJ0aXRpb25faWQYESABKAlSC3BhcnRpdGlvbklk');
 
 @$core.Deprecated('Use listProviderSubscriptionsResponseDescriptor instead')
 const ListProviderSubscriptionsResponse$json = {

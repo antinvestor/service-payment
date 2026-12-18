@@ -17,6 +17,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -176,6 +177,18 @@ func (s *CollectionServer) ListProviderSubscriptions(
 			CancelRequestedAt:      business.SubscriptionDataString(sub, models.SubDataCancelRequestedAt),
 			ProviderEventAt:        business.SubscriptionDataString(sub, models.SubDataProviderEventAt),
 			ProviderCancelFlagAt:   business.SubscriptionDataString(sub, models.SubDataProviderCancelFlagAt),
+			CheckoutId:             business.SubscriptionDataString(sub, models.SubDataProviderCheckoutID),
+			CheckoutOpenedAt:       business.SubscriptionDataString(sub, models.SubDataProviderCheckoutOpenedAt),
+			TenantId:               sub.TenantID,
+			PartitionId:            sub.PartitionID,
+		}
+		if opener := business.SubscriptionDataString(sub, models.SubDataProviderCheckoutPromptID); opener != "" {
+			item.CheckoutPromptIds = append(item.CheckoutPromptIds, opener)
+		}
+		for _, id := range business.LinkedCheckoutPrompts(sub) {
+			if id != "" && !slices.Contains(item.CheckoutPromptIds, id) {
+				item.CheckoutPromptIds = append(item.CheckoutPromptIds, id)
+			}
 		}
 		if sub.EndAt != nil {
 			item.CurrentPeriodEnd = sub.EndAt.UTC().Format(time.RFC3339)

@@ -263,6 +263,12 @@ const (
 // checkout session receipts what the payment took, not what the session
 // shows now (a retry at another amount overwrites the session's amount).
 const (
+	// ExtraRecordTenantID and ExtraRecordPartitionID are the tenant and
+	// partition owning the prompt or payment a status was asked for. The
+	// payment service sets them from the record itself on every answer;
+	// whatever a status was stored with under these keys is ignored.
+	ExtraRecordTenantID    = "record_tenant_id"
+	ExtraRecordPartitionID = "record_partition_id"
 	// ExtraPromptAmount is the prompt's amount, a major-units decimal.
 	ExtraPromptAmount = "prompt_amount"
 	// ExtraPromptCurrency is the prompt's ISO 4217 currency.

@@ -165,6 +165,26 @@ func (s *paymentTenancySuite) TestStatusAddsTheRefundSummary() {
 	s.Equal("6.00", byID["refund_2"][collection.ExtraRefundAmount])
 }
 
+// TestStatusNamesTheRecordsPartition: a prompt's status names the tenant and
+// partition owning the prompt, whatever was stored with the status.
+func (s *paymentTenancySuite) TestStatusNamesTheRecordsPartition() {
+	f := s.fixture()
+	owner := userCaller(f.ctx, tenantA, partitionA)
+	s.Require().NoError(f.pb.statusRepo.Create(owner, &models.Status{
+		EntityID: f.prompt.ID, EntityType: "prompt",
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_IN_PROCESS.Number()),
+		Extra: data.JSONMap{"kept": "yes", collection.ExtraRecordTenantID: "other", collection.ExtraRecordPartitionID: "other"},
+	}))
+	extras, err := structpb.NewStruct(map[string]any{"entity_type": "prompt"})
+	s.Require().NoError(err)
+	resp, err := f.pb.Status(owner, &commonv1.StatusRequest{Id: f.prompt.ID, Extras: extras})
+	s.Require().NoError(err)
+	got := resp.GetExtras().AsMap()
+	s.Equal(tenantA, got[collection.ExtraRecordTenantID])
+	s.Equal(partitionA, got[collection.ExtraRecordPartitionID])
+	s.Equal("yes", got["kept"])
+}
+
 // TestStatusOfAPromptWithNoAmountOrCurrency: a prompt saved without an
 // amount adds no prompt_amount, and one without a currency adds no
 // prompt_currency; the rest of the status is unchanged.

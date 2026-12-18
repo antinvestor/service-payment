@@ -51,7 +51,7 @@ func (s *stubPaymentClient) Status(
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "record not found")
 	}
-	return &commonv1.StatusResponse{Id: req.GetId(), Extras: extras.ToProtoStruct()}, nil
+	return &commonv1.StatusResponse{Id: req.GetId(), Extras: ownedBy(extras, recordOwner)}, nil
 }
 
 func (s *stubPaymentClient) StatusUpdate(

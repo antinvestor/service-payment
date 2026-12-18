@@ -30,6 +30,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/config"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/service/client"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3/cache"
 	"github.com/pitabwire/util"
 	"golang.org/x/time/rate"
@@ -161,6 +162,11 @@ func TenancyConnectionName(tenantID, partitionID string) string {
 // tenancy has no connection (or no settings service is configured) the
 // service's own account is used. A settings error other than not-found is
 // returned, never a silent fallback.
+//
+// Connections are read in the named partition. The caller decides nothing by
+// naming it: what a webhook says counts only once its signature verifies with
+// the key found there. A tenancy without a partition cannot name where its
+// tenant connection is kept, so that lookup names none.
 func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string) (*client.Credentials, error) {
 	if r.settingsCli == nil || tenantID == "" {
 		return r.Default()
@@ -170,8 +176,15 @@ func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string)
 		names = append(names, TenancyConnectionName(tenantID, partitionID))
 	}
 	names = append(names, TenancyConnectionName(tenantID, ""))
+	if owner := (settingsclient.Partition{TenantID: tenantID, PartitionID: partitionID}); owner.Valid() {
+		var err error
+		if ctx, err = owner.Context(ctx); err != nil {
+			return nil, err
+		}
+	}
 	for _, name := range names {
-		if known, _ := r.absent.Exists(ctx, name); known {
+		absentKey := partitionID + "|" + name
+		if known, _ := r.absent.Exists(ctx, absentKey); known {
 			continue
 		}
 		if !r.lookups.Allow() {
@@ -179,7 +192,7 @@ func (r *Resolver) ForTenancy(ctx context.Context, tenantID, partitionID string)
 		}
 		creds, err := r.FromConnection(ctx, name)
 		if isNotFound(err) {
-			if setErr := r.absent.Set(ctx, name, []byte{1}, absentTTL); setErr != nil {
+			if setErr := r.absent.Set(ctx, absentKey, []byte{1}, absentTTL); setErr != nil {
 				util.Log(ctx).WithError(setErr).Debug("could not remember a missing Paysafe connection")
 			}
 			continue

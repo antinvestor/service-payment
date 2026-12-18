@@ -24,7 +24,6 @@ import (
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
 	"connectrpc.com/connect/v2"
 	"github.com/pitabwire/frame/v3/cache"
-	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 
 	"github.com/antinvestor/service-payments/pkg/settingsclient"
@@ -137,13 +136,16 @@ func (p *PartitionMethods) Allowlist(ctx context.Context, tenantID, partitionID 
 func (p *PartitionMethods) fromSettings(
 	ctx context.Context, tenantID, partitionID string,
 ) (keys []string, found bool, err error) {
-	if p.settings == nil || strings.TrimSpace(partitionID) == "" {
+	owner := settingsclient.Partition{TenantID: strings.TrimSpace(tenantID), PartitionID: strings.TrimSpace(partitionID)}
+	if p.settings == nil || !owner.Valid() {
 		return nil, false, nil
 	}
 	// The setting is scoped to the partition: read it under that tenancy, not
 	// the reader's.
-	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID}
-	sctx := claims.ClaimsToContext(ctx)
+	sctx, err := owner.Context(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 	resp, err := p.settings.Get(sctx, &settingsv1.GetRequest{Key: &settingsv1.Setting{
 		Name:     partitionMethodsSettingName,
 		Object:   partitionMethodsSettingObject,

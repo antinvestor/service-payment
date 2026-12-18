@@ -62,19 +62,23 @@ func RefusalStatus(err error) int {
 	return 0
 }
 
-// IsNotFound reports whether Dodo answered 404.
 // isRetryLater reports a refusal that asks the caller to come back: 408
-// (request timeout) and 429 (rate limited, with Retry-After). Nothing was
-// applied, and the same request succeeds later, so it is redelivered like a
-// 5xx instead of being taken for a final refusal.
+// (request timeout), 429 (rate limited, with Retry-After) and 409 (a
+// conflict, such as a request with the same idempotency key still in
+// flight). The outcome is not known, so it is redelivered like a 5xx
+// instead of being taken for a final refusal.
 func isRetryLater(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+	switch status {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return true
+	default:
+		return false
+	}
 }
 
 // IsPermanentRefusal reports a Dodo answer that no retry can change: the
 // request is malformed (400), names something Dodo does not have (404, 410)
-// or conflicts with its current state (409, 422, e.g. a subscription that is
-// already cancelled). Authentication refusals (401, 403) are not permanent:
+// or is refused as invalid (422). A 409 is uncertain (isRetryLater). Authentication refusals (401, 403) are not permanent:
 // a rotated key is fixed by configuration, and the command must survive it.
 func IsPermanentRefusal(err error) bool {
 	var apiErr *APIError
@@ -82,14 +86,14 @@ func IsPermanentRefusal(err error) bool {
 		return false
 	}
 	switch apiErr.StatusCode {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone,
-		http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
 		return true
 	default:
 		return false
 	}
 }
 
+// IsNotFound reports whether Dodo answered 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound

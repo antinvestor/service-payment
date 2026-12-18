@@ -41,7 +41,7 @@ func TestRefusalClassification(t *testing.T) {
 		{http.StatusUnauthorized, false, false, false},
 		{http.StatusForbidden, false, false, false},
 		{http.StatusNotFound, false, true, true},
-		{http.StatusConflict, false, true, true},
+		{http.StatusConflict, true, false, false},
 		{http.StatusGone, false, true, true},
 		{http.StatusBadRequest, false, false, true},
 		{http.StatusUnprocessableEntity, false, false, true},

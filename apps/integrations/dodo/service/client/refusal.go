@@ -38,14 +38,14 @@ func Redact(err error) error {
 }
 
 // IsGone reports whether Dodo refused because the resource is unknown or
-// already in the asked-for end state (404, 409, 410): for a cancel, the
-// subscription is already cancelled or never existed, which is harmless.
+// gone (404, 410): for a cancel, the subscription is already cancelled or
+// never existed, which is harmless.
 func IsGone(err error) bool {
 	if collection.IsUncertain(err) {
 		return false
 	}
 	switch RefusalStatus(err) {
-	case http.StatusNotFound, http.StatusConflict, http.StatusGone:
+	case http.StatusNotFound, http.StatusGone:
 		return true
 	}
 	return false

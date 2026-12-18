@@ -143,7 +143,7 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 	paymentBusiness, err := business.NewPaymentBusiness(
 		ctx, workMan, qMan, cfg.InitiatePromptTopicName, cfg.PaymentLinkTopicName,
 		evtsMan, profileCli, tenancyCli, ledgerCli,
-		paymentRepo, statusRepo, costRepo, accountRepo, promptRepo, paymentLinkRepo,
+		paymentRepo, statusRepo, costRepo, accountRepo, promptRepo, paymentLinkRepo, routeRepo,
 	)
 	if err != nil {
 		util.Log(ctx).WithError(err).Fatal("could not initialize payment business")

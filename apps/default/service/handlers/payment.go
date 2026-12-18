@@ -219,3 +219,51 @@ func (ps *PaymentServer) Refund(
 	}
 	return response, nil
 }
+
+// ListRoutes lists the partition's payment routes.
+func (ps *PaymentServer) ListRoutes(
+	ctx context.Context,
+	req *paymentv1.ListRoutesRequest,
+) (*paymentv1.ListRoutesResponse, error) {
+	resp, err := ps.PaymentBusiness.ListRoutes(ctx, req)
+	if err != nil {
+		return nil, connecterr.From(err)
+	}
+	return resp, nil
+}
+
+// CreateRoute adds a route to the partition.
+func (ps *PaymentServer) CreateRoute(
+	ctx context.Context,
+	req *paymentv1.CreateRouteRequest,
+) (*paymentv1.CreateRouteResponse, error) {
+	resp, err := ps.PaymentBusiness.CreateRoute(ctx, req)
+	if err != nil {
+		return nil, connecterr.From(err)
+	}
+	return resp, nil
+}
+
+// UpdateRoute changes a route's mutable fields.
+func (ps *PaymentServer) UpdateRoute(
+	ctx context.Context,
+	req *paymentv1.UpdateRouteRequest,
+) (*paymentv1.UpdateRouteResponse, error) {
+	resp, err := ps.PaymentBusiness.UpdateRoute(ctx, req)
+	if err != nil {
+		return nil, connecterr.From(err)
+	}
+	return resp, nil
+}
+
+// DeleteRoute removes a route from the partition.
+func (ps *PaymentServer) DeleteRoute(
+	ctx context.Context,
+	req *paymentv1.DeleteRouteRequest,
+) (*paymentv1.DeleteRouteResponse, error) {
+	resp, err := ps.PaymentBusiness.DeleteRoute(ctx, req)
+	if err != nil {
+		return nil, connecterr.From(err)
+	}
+	return resp, nil
+}

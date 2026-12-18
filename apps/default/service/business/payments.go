@@ -68,6 +68,7 @@ func NewPaymentBusiness(
 	accountRepo repository.AccountRepository,
 	promptRepo repository.PromptRepository,
 	paymentLinkRepo repository.PaymentLinkRepository,
+	routeRepo repository.RouteRepository,
 ) (PaymentBusiness, error) {
 	return &paymentBusiness{
 		qMan:                 qMan,
@@ -83,6 +84,7 @@ func NewPaymentBusiness(
 		accountRepo:          accountRepo,
 		promptRepo:           promptRepo,
 		paymentLinkRepo:      paymentLinkRepo,
+		routeRepo:            routeRepo,
 		workMan:              workMan,
 		paymentMetrics:       metrics.NewPaymentMetrics(),
 		obs:                  metrics.NewMetrics(),
@@ -104,6 +106,7 @@ type paymentBusiness struct {
 	accountRepo          repository.AccountRepository
 	promptRepo           repository.PromptRepository
 	paymentLinkRepo      repository.PaymentLinkRepository
+	routeRepo            repository.RouteRepository
 	workMan              workerpool.Manager
 	paymentMetrics       *metrics.PaymentMetrics
 	obs                  *metrics.Metrics

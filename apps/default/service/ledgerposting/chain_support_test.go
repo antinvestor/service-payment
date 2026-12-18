@@ -201,7 +201,8 @@ func (s *postingSuite) startPaymentCore(
 
 	pb, err := business.NewPaymentBusiness(ctx, workMan, svc.QueueManager(), "", "", evtsMan, profiles, nil, l.client,
 		paymentRepo, statusRepo, costRepo, accountRepo,
-		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
+		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan),
+		prepository.NewRouteRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
 	pb = pb.WithPromptRoutes([]string{route}).WithRefundRoutes([]string{route})
 

@@ -16,10 +16,10 @@ buf.build/gen/go/antinvestor/notification/connectrpc/go/v2 v2.1.0-20261209161736
 buf.build/gen/go/antinvestor/notification/connectrpc/go/v2 v2.1.0-20261209161736-5ff61fb5fde9.1/go.mod h1:kdsJ6wxm0v1oxmNIkz+mRfyabbaDhdtfdpDhkQajJwk=
 buf.build/gen/go/antinvestor/notification/protocolbuffers/go v1.36.12-20261209161736-5ff61fb5fde9.2 h1:m6x1rVq/SPrS2dlqKXAO25ZXKf5JMAV4pIiVhN2WgqI=
 buf.build/gen/go/antinvestor/notification/protocolbuffers/go v1.36.12-20261209161736-5ff61fb5fde9.2/go.mod h1:AsYqTcsOrPEn60zWgzyN6aut6BTpI6gR3hS5djX6cAo=
-buf.build/gen/go/antinvestor/payment/connectrpc/go/v2 v2.1.0-20261210210056-3611cae6747e.1 h1:/GPcVX6s9A32QPr0PYw9lWV+GLMN9R+rssR42NqQ8uE=
-buf.build/gen/go/antinvestor/payment/connectrpc/go/v2 v2.1.0-20261210210056-3611cae6747e.1/go.mod h1:rQZqG+NzGweFytSyRwm7ypmbEfXmt/tkxkjqTyG4iJM=
-buf.build/gen/go/antinvestor/payment/protocolbuffers/go v1.36.12-20261210210056-3611cae6747e.2 h1:wIptamzkYoSOFmwwRfcvERFNvrzGgvnf5YDsDPbnbGY=
-buf.build/gen/go/antinvestor/payment/protocolbuffers/go v1.36.12-20261210210056-3611cae6747e.2/go.mod h1:sKcwnulsjJ8O5meKSO8ZGTtfOPsGsz8J9bYak2yaVGQ=
+buf.build/gen/go/antinvestor/payment/connectrpc/go/v2 v2.2.0-20261218074656-b9694652c0cd.1 h1:TrxwBxoeFQ4tXUtFTqD8SxYYk2lQffIkiIU7FL5OlbM=
+buf.build/gen/go/antinvestor/payment/connectrpc/go/v2 v2.2.0-20261218074656-b9694652c0cd.1/go.mod h1:nyj9ExZ+v8vORznqqsoAknreJIyCNhTrQ6rsnPCtQIo=
+buf.build/gen/go/antinvestor/payment/protocolbuffers/go v1.36.12-20261218074656-b9694652c0cd.2 h1:hvdG5EbdZfxaLK+HpZ+J1uf5ThIvNayzlEP52tsNAZ4=
+buf.build/gen/go/antinvestor/payment/protocolbuffers/go v1.36.12-20261218074656-b9694652c0cd.2/go.mod h1:lahHN92yvetNbi0Ou5pBSJhtSsHh5nqYE4S6wQmcwp4=
 buf.build/gen/go/antinvestor/profile/connectrpc/go/v2 v2.1.0-20261210210529-525c00d878aa.1 h1:LF59d9N6F5/S3E7gYoe+ZNZ1fMiuZwhrgdAw6dQJOyk=
 buf.build/gen/go/antinvestor/profile/connectrpc/go/v2 v2.1.0-20261210210529-525c00d878aa.1/go.mod h1:IvPLI9hZq4g5SIE8JK08D2Zb4SlMBw/efpMa7pv0K4c=
 buf.build/gen/go/antinvestor/profile/protocolbuffers/go v1.36.12-20261210210529-525c00d878aa.2 h1:j/w5Qk3s+7Y03GyHje207gXahFOKYmzxLrG1mIcpthM=

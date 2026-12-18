@@ -94,4 +94,11 @@ type RouteRepository interface {
 		routeType string,
 		partitionID string,
 	) ([]*models.Route, error)
+	ListByPartition(
+		ctx context.Context,
+		partitionID string,
+		query string,
+		offset int,
+		limit int,
+	) ([]*models.Route, error)
 }

@@ -470,7 +470,8 @@ func (s *postingSuite) startPayment(l *ledgerEnv) *paymentEnv {
 
 	pb, err := business.NewPaymentBusiness(ctx, workMan, nil, "", "", evtsMan, nil, nil, l.client,
 		paymentRepo, statusRepo, costRepo, accountRepo,
-		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
+		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan),
+		prepository.NewRouteRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
 	return &paymentEnv{ctx: ctx, pb: pb, evtsMan: evtsMan, payments: paymentRepo, prompts: promptRepo,
 		statuses: statusRepo, accounts: accountRepo}

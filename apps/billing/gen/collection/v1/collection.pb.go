@@ -828,9 +828,13 @@ type SyncProviderSubscriptionResponse struct {
 	SubscriptionId    string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
 	SubscriptionState string                 `protobuf:"bytes,2,opt,name=subscription_state,json=subscriptionState,proto3" json:"subscription_state,omitempty"`
 	// False when the event was ignored (stale, unknown subscription).
-	Applied       bool `protobuf:"varint,3,opt,name=applied,proto3" json:"applied,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Applied bool `protobuf:"varint,3,opt,name=applied,proto3" json:"applied,omitempty"`
+	// Prompts that were shown the subscription's open provider checkout
+	// (ProviderCheckout) besides the one that opened it. Once the
+	// subscription is active the integration settles them as well.
+	LinkedPromptIds []string `protobuf:"bytes,4,rep,name=linked_prompt_ids,json=linkedPromptIds,proto3" json:"linked_prompt_ids,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SyncProviderSubscriptionResponse) Reset() {
@@ -882,6 +886,416 @@ func (x *SyncProviderSubscriptionResponse) GetApplied() bool {
 		return x.Applied
 	}
 	return false
+}
+
+func (x *SyncProviderSubscriptionResponse) GetLinkedPromptIds() []string {
+	if x != nil {
+		return x.LinkedPromptIds
+	}
+	return nil
+}
+
+// ProviderCheckoutRequest finds or records the provider checkout a PENDING
+// provider-managed subscription is being paid on, so a second payment
+// attempt is shown the same checkout instead of opening a second provider
+// subscription.
+type ProviderCheckoutRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Payment route of the provider (dodo).
+	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	// Billing subscription id (the checkout metadata's subscription_id).
+	SubscriptionId string `protobuf:"bytes,2,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	// The payment prompt asking; it is linked to the checkout returned.
+	PromptId string `protobuf:"bytes,3,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	// Empty to look up only. Set to record a checkout the integration just
+	// opened: billing keeps it unless another one is already open, and
+	// returns the one it kept.
+	CheckoutId  string `protobuf:"bytes,4,opt,name=checkout_id,json=checkoutId,proto3" json:"checkout_id,omitempty"`
+	CheckoutUrl string `protobuf:"bytes,5,opt,name=checkout_url,json=checkoutUrl,proto3" json:"checkout_url,omitempty"`
+	// Set with checkout_id when the open checkout can no longer be paid (it
+	// failed or expired at the provider): the new checkout replaces it only
+	// while it is still the one recorded.
+	ReplaceCheckoutId string `protobuf:"bytes,6,opt,name=replace_checkout_id,json=replaceCheckoutId,proto3" json:"replace_checkout_id,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ProviderCheckoutRequest) Reset() {
+	*x = ProviderCheckoutRequest{}
+	mi := &file_collection_v1_collection_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProviderCheckoutRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProviderCheckoutRequest) ProtoMessage() {}
+
+func (x *ProviderCheckoutRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProviderCheckoutRequest.ProtoReflect.Descriptor instead.
+func (*ProviderCheckoutRequest) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ProviderCheckoutRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutRequest) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutRequest) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutRequest) GetCheckoutId() string {
+	if x != nil {
+		return x.CheckoutId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutRequest) GetCheckoutUrl() string {
+	if x != nil {
+		return x.CheckoutUrl
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutRequest) GetReplaceCheckoutId() string {
+	if x != nil {
+		return x.ReplaceCheckoutId
+	}
+	return ""
+}
+
+type ProviderCheckoutResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The open checkout, empty when none is open (lookup).
+	CheckoutId  string `protobuf:"bytes,1,opt,name=checkout_id,json=checkoutId,proto3" json:"checkout_id,omitempty"`
+	CheckoutUrl string `protobuf:"bytes,2,opt,name=checkout_url,json=checkoutUrl,proto3" json:"checkout_url,omitempty"`
+	// RFC3339 time the checkout was recorded.
+	OpenedAt string `protobuf:"bytes,3,opt,name=opened_at,json=openedAt,proto3" json:"opened_at,omitempty"`
+	// The prompt that opened it.
+	OpenedByPromptId string `protobuf:"bytes,4,opt,name=opened_by_prompt_id,json=openedByPromptId,proto3" json:"opened_by_prompt_id,omitempty"`
+	// False when the subscription no longer takes a checkout (not PENDING).
+	Open          bool `protobuf:"varint,5,opt,name=open,proto3" json:"open,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProviderCheckoutResponse) Reset() {
+	*x = ProviderCheckoutResponse{}
+	mi := &file_collection_v1_collection_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProviderCheckoutResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProviderCheckoutResponse) ProtoMessage() {}
+
+func (x *ProviderCheckoutResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProviderCheckoutResponse.ProtoReflect.Descriptor instead.
+func (*ProviderCheckoutResponse) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ProviderCheckoutResponse) GetCheckoutId() string {
+	if x != nil {
+		return x.CheckoutId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutResponse) GetCheckoutUrl() string {
+	if x != nil {
+		return x.CheckoutUrl
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutResponse) GetOpenedAt() string {
+	if x != nil {
+		return x.OpenedAt
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutResponse) GetOpenedByPromptId() string {
+	if x != nil {
+		return x.OpenedByPromptId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutResponse) GetOpen() bool {
+	if x != nil {
+		return x.Open
+	}
+	return false
+}
+
+// ListProviderSubscriptionsRequest pages through the subscriptions a
+// provider charges, for reconciliation against the provider.
+type ListProviderSubscriptionsRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Provider string                 `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	// Opaque cursor from the previous page; empty for the first.
+	Cursor string `protobuf:"bytes,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	// At most 200; 0 means 100.
+	Limit         int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListProviderSubscriptionsRequest) Reset() {
+	*x = ListProviderSubscriptionsRequest{}
+	mi := &file_collection_v1_collection_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListProviderSubscriptionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListProviderSubscriptionsRequest) ProtoMessage() {}
+
+func (x *ListProviderSubscriptionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListProviderSubscriptionsRequest.ProtoReflect.Descriptor instead.
+func (*ListProviderSubscriptionsRequest) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ListProviderSubscriptionsRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *ListProviderSubscriptionsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *ListProviderSubscriptionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ProviderSubscription struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	SubscriptionId         string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	State                  string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	ExternalSubscriptionId string                 `protobuf:"bytes,3,opt,name=external_subscription_id,json=externalSubscriptionId,proto3" json:"external_subscription_id,omitempty"`
+	CancelAtPeriodEnd      bool                   `protobuf:"varint,4,opt,name=cancel_at_period_end,json=cancelAtPeriodEnd,proto3" json:"cancel_at_period_end,omitempty"`
+	// RFC3339, empty when unknown.
+	CurrentPeriodEnd string `protobuf:"bytes,5,opt,name=current_period_end,json=currentPeriodEnd,proto3" json:"current_period_end,omitempty"`
+	CancelledAt      string `protobuf:"bytes,6,opt,name=cancelled_at,json=cancelledAt,proto3" json:"cancelled_at,omitempty"`
+	ProfileId        string `protobuf:"bytes,7,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
+	PlanId           string `protobuf:"bytes,8,opt,name=plan_id,json=planId,proto3" json:"plan_id,omitempty"`
+	ProviderStatus   string `protobuf:"bytes,9,opt,name=provider_status,json=providerStatus,proto3" json:"provider_status,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ProviderSubscription) Reset() {
+	*x = ProviderSubscription{}
+	mi := &file_collection_v1_collection_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProviderSubscription) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProviderSubscription) ProtoMessage() {}
+
+func (x *ProviderSubscription) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProviderSubscription.ProtoReflect.Descriptor instead.
+func (*ProviderSubscription) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ProviderSubscription) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetExternalSubscriptionId() string {
+	if x != nil {
+		return x.ExternalSubscriptionId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCancelAtPeriodEnd() bool {
+	if x != nil {
+		return x.CancelAtPeriodEnd
+	}
+	return false
+}
+
+func (x *ProviderSubscription) GetCurrentPeriodEnd() string {
+	if x != nil {
+		return x.CurrentPeriodEnd
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCancelledAt() string {
+	if x != nil {
+		return x.CancelledAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetProfileId() string {
+	if x != nil {
+		return x.ProfileId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetPlanId() string {
+	if x != nil {
+		return x.PlanId
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetProviderStatus() string {
+	if x != nil {
+		return x.ProviderStatus
+	}
+	return ""
+}
+
+type ListProviderSubscriptionsResponse struct {
+	state protoimpl.MessageState  `protogen:"open.v1"`
+	Data  []*ProviderSubscription `protobuf:"bytes,1,rep,name=data,proto3" json:"data,omitempty"`
+	// Empty on the last page.
+	NextCursor    string `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListProviderSubscriptionsResponse) Reset() {
+	*x = ListProviderSubscriptionsResponse{}
+	mi := &file_collection_v1_collection_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListProviderSubscriptionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListProviderSubscriptionsResponse) ProtoMessage() {}
+
+func (x *ListProviderSubscriptionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_collection_v1_collection_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListProviderSubscriptionsResponse.ProtoReflect.Descriptor instead.
+func (*ListProviderSubscriptionsResponse) Descriptor() ([]byte, []int) {
+	return file_collection_v1_collection_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ListProviderSubscriptionsResponse) GetData() []*ProviderSubscription {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *ListProviderSubscriptionsResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
 }
 
 var File_collection_v1_collection_proto protoreflect.FileDescriptor
@@ -963,11 +1377,47 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\bmetadata\x18\x10 \x03(\v2<.collection.v1.SyncProviderSubscriptionRequest.MetadataEntryR\bmetadata\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x94\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc0\x01\n" +
 	" SyncProviderSubscriptionResponse\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12-\n" +
 	"\x12subscription_state\x18\x02 \x01(\tR\x11subscriptionState\x12\x18\n" +
-	"\aapplied\x18\x03 \x01(\bR\aapplied2\xaa\x05\n" +
+	"\aapplied\x18\x03 \x01(\bR\aapplied\x12*\n" +
+	"\x11linked_prompt_ids\x18\x04 \x03(\tR\x0flinkedPromptIds\"\x8c\x02\n" +
+	"\x17ProviderCheckoutRequest\x12#\n" +
+	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bprovider\x122\n" +
+	"\x0fsubscription_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18(R\x0esubscriptionId\x12$\n" +
+	"\tprompt_id\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bpromptId\x12\x1f\n" +
+	"\vcheckout_id\x18\x04 \x01(\tR\n" +
+	"checkoutId\x12!\n" +
+	"\fcheckout_url\x18\x05 \x01(\tR\vcheckoutUrl\x12.\n" +
+	"\x13replace_checkout_id\x18\x06 \x01(\tR\x11replaceCheckoutId\"\xbe\x01\n" +
+	"\x18ProviderCheckoutResponse\x12\x1f\n" +
+	"\vcheckout_id\x18\x01 \x01(\tR\n" +
+	"checkoutId\x12!\n" +
+	"\fcheckout_url\x18\x02 \x01(\tR\vcheckoutUrl\x12\x1b\n" +
+	"\topened_at\x18\x03 \x01(\tR\bopenedAt\x12-\n" +
+	"\x13opened_by_prompt_id\x18\x04 \x01(\tR\x10openedByPromptId\x12\x12\n" +
+	"\x04open\x18\x05 \x01(\bR\x04open\"\x81\x01\n" +
+	" ListProviderSubscriptionsRequest\x12#\n" +
+	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bprovider\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12 \n" +
+	"\x05limit\x18\x03 \x01(\x05B\n" +
+	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\"\xf2\x02\n" +
+	"\x14ProviderSubscription\x12'\n" +
+	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x128\n" +
+	"\x18external_subscription_id\x18\x03 \x01(\tR\x16externalSubscriptionId\x12/\n" +
+	"\x14cancel_at_period_end\x18\x04 \x01(\bR\x11cancelAtPeriodEnd\x12,\n" +
+	"\x12current_period_end\x18\x05 \x01(\tR\x10currentPeriodEnd\x12!\n" +
+	"\fcancelled_at\x18\x06 \x01(\tR\vcancelledAt\x12\x1d\n" +
+	"\n" +
+	"profile_id\x18\a \x01(\tR\tprofileId\x12\x17\n" +
+	"\aplan_id\x18\b \x01(\tR\x06planId\x12'\n" +
+	"\x0fprovider_status\x18\t \x01(\tR\x0eproviderStatus\"}\n" +
+	"!ListProviderSubscriptionsResponse\x127\n" +
+	"\x04data\x18\x01 \x03(\v2#.collection.v1.ProviderSubscriptionR\x04data\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor2\xd5\a\n" +
 	"\x11CollectionService\x12t\n" +
 	"\x0eCollectPayment\x12$.collection.v1.CollectPaymentRequest\x1a%.collection.v1.CollectPaymentResponse\"\x15\x82\xb5\x18\x11\n" +
 	"\x0fpayment_collect\x12\x81\x01\n" +
@@ -976,6 +1426,10 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x0eConfirmPayment\x12$.collection.v1.ConfirmPaymentRequest\x1a%.collection.v1.ConfirmPaymentResponse\"\x15\x82\xb5\x18\x11\n" +
 	"\x0fpayment_collect\x12\x9d\x01\n" +
 	"\x18SyncProviderSubscription\x12..collection.v1.SyncProviderSubscriptionRequest\x1a/.collection.v1.SyncProviderSubscriptionResponse\" \x82\xb5\x18\x1c\n" +
+	"\x1aprovider_subscription_sync\x12\x85\x01\n" +
+	"\x10ProviderCheckout\x12&.collection.v1.ProviderCheckoutRequest\x1a'.collection.v1.ProviderCheckoutResponse\" \x82\xb5\x18\x1c\n" +
+	"\x1aprovider_subscription_sync\x12\xa0\x01\n" +
+	"\x19ListProviderSubscriptions\x12/.collection.v1.ListProviderSubscriptionsRequest\x1a0.collection.v1.ListProviderSubscriptionsResponse\" \x82\xb5\x18\x1c\n" +
 	"\x1aprovider_subscription_sync\x12\x84\x01\n" +
 	"\x12CancelSubscription\x12(.collection.v1.CancelSubscriptionRequest\x1a).collection.v1.CancelSubscriptionResponse\"\x19\x82\xb5\x18\x15\n" +
 	"\x13subscription_manageB\xce\x01\n" +
@@ -993,44 +1447,54 @@ func file_collection_v1_collection_proto_rawDescGZIP() []byte {
 	return file_collection_v1_collection_proto_rawDescData
 }
 
-var file_collection_v1_collection_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_collection_v1_collection_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_collection_v1_collection_proto_goTypes = []any{
-	(*CollectionResult)(nil),                 // 0: collection.v1.CollectionResult
-	(*CollectPaymentRequest)(nil),            // 1: collection.v1.CollectPaymentRequest
-	(*CollectPaymentResponse)(nil),           // 2: collection.v1.CollectPaymentResponse
-	(*StartSubscriptionRequest)(nil),         // 3: collection.v1.StartSubscriptionRequest
-	(*StartSubscriptionResponse)(nil),        // 4: collection.v1.StartSubscriptionResponse
-	(*ConfirmPaymentRequest)(nil),            // 5: collection.v1.ConfirmPaymentRequest
-	(*ConfirmPaymentResponse)(nil),           // 6: collection.v1.ConfirmPaymentResponse
-	(*CancelSubscriptionRequest)(nil),        // 7: collection.v1.CancelSubscriptionRequest
-	(*CancelSubscriptionResponse)(nil),       // 8: collection.v1.CancelSubscriptionResponse
-	(*SyncProviderSubscriptionRequest)(nil),  // 9: collection.v1.SyncProviderSubscriptionRequest
-	(*SyncProviderSubscriptionResponse)(nil), // 10: collection.v1.SyncProviderSubscriptionResponse
-	nil,                                      // 11: collection.v1.StartSubscriptionRequest.MetadataEntry
-	nil,                                      // 12: collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
-	(*v1.Money)(nil),                         // 13: common.v1.Money
+	(*CollectionResult)(nil),                  // 0: collection.v1.CollectionResult
+	(*CollectPaymentRequest)(nil),             // 1: collection.v1.CollectPaymentRequest
+	(*CollectPaymentResponse)(nil),            // 2: collection.v1.CollectPaymentResponse
+	(*StartSubscriptionRequest)(nil),          // 3: collection.v1.StartSubscriptionRequest
+	(*StartSubscriptionResponse)(nil),         // 4: collection.v1.StartSubscriptionResponse
+	(*ConfirmPaymentRequest)(nil),             // 5: collection.v1.ConfirmPaymentRequest
+	(*ConfirmPaymentResponse)(nil),            // 6: collection.v1.ConfirmPaymentResponse
+	(*CancelSubscriptionRequest)(nil),         // 7: collection.v1.CancelSubscriptionRequest
+	(*CancelSubscriptionResponse)(nil),        // 8: collection.v1.CancelSubscriptionResponse
+	(*SyncProviderSubscriptionRequest)(nil),   // 9: collection.v1.SyncProviderSubscriptionRequest
+	(*SyncProviderSubscriptionResponse)(nil),  // 10: collection.v1.SyncProviderSubscriptionResponse
+	(*ProviderCheckoutRequest)(nil),           // 11: collection.v1.ProviderCheckoutRequest
+	(*ProviderCheckoutResponse)(nil),          // 12: collection.v1.ProviderCheckoutResponse
+	(*ListProviderSubscriptionsRequest)(nil),  // 13: collection.v1.ListProviderSubscriptionsRequest
+	(*ProviderSubscription)(nil),              // 14: collection.v1.ProviderSubscription
+	(*ListProviderSubscriptionsResponse)(nil), // 15: collection.v1.ListProviderSubscriptionsResponse
+	nil,              // 16: collection.v1.StartSubscriptionRequest.MetadataEntry
+	nil,              // 17: collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
+	(*v1.Money)(nil), // 18: common.v1.Money
 }
 var file_collection_v1_collection_proto_depIdxs = []int32{
 	0,  // 0: collection.v1.CollectPaymentResponse.data:type_name -> collection.v1.CollectionResult
-	11, // 1: collection.v1.StartSubscriptionRequest.metadata:type_name -> collection.v1.StartSubscriptionRequest.MetadataEntry
+	16, // 1: collection.v1.StartSubscriptionRequest.metadata:type_name -> collection.v1.StartSubscriptionRequest.MetadataEntry
 	0,  // 2: collection.v1.StartSubscriptionResponse.data:type_name -> collection.v1.CollectionResult
-	13, // 3: collection.v1.SyncProviderSubscriptionRequest.amount:type_name -> common.v1.Money
-	12, // 4: collection.v1.SyncProviderSubscriptionRequest.metadata:type_name -> collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
-	1,  // 5: collection.v1.CollectionService.CollectPayment:input_type -> collection.v1.CollectPaymentRequest
-	3,  // 6: collection.v1.CollectionService.StartSubscription:input_type -> collection.v1.StartSubscriptionRequest
-	5,  // 7: collection.v1.CollectionService.ConfirmPayment:input_type -> collection.v1.ConfirmPaymentRequest
-	9,  // 8: collection.v1.CollectionService.SyncProviderSubscription:input_type -> collection.v1.SyncProviderSubscriptionRequest
-	7,  // 9: collection.v1.CollectionService.CancelSubscription:input_type -> collection.v1.CancelSubscriptionRequest
-	2,  // 10: collection.v1.CollectionService.CollectPayment:output_type -> collection.v1.CollectPaymentResponse
-	4,  // 11: collection.v1.CollectionService.StartSubscription:output_type -> collection.v1.StartSubscriptionResponse
-	6,  // 12: collection.v1.CollectionService.ConfirmPayment:output_type -> collection.v1.ConfirmPaymentResponse
-	10, // 13: collection.v1.CollectionService.SyncProviderSubscription:output_type -> collection.v1.SyncProviderSubscriptionResponse
-	8,  // 14: collection.v1.CollectionService.CancelSubscription:output_type -> collection.v1.CancelSubscriptionResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	18, // 3: collection.v1.SyncProviderSubscriptionRequest.amount:type_name -> common.v1.Money
+	17, // 4: collection.v1.SyncProviderSubscriptionRequest.metadata:type_name -> collection.v1.SyncProviderSubscriptionRequest.MetadataEntry
+	14, // 5: collection.v1.ListProviderSubscriptionsResponse.data:type_name -> collection.v1.ProviderSubscription
+	1,  // 6: collection.v1.CollectionService.CollectPayment:input_type -> collection.v1.CollectPaymentRequest
+	3,  // 7: collection.v1.CollectionService.StartSubscription:input_type -> collection.v1.StartSubscriptionRequest
+	5,  // 8: collection.v1.CollectionService.ConfirmPayment:input_type -> collection.v1.ConfirmPaymentRequest
+	9,  // 9: collection.v1.CollectionService.SyncProviderSubscription:input_type -> collection.v1.SyncProviderSubscriptionRequest
+	11, // 10: collection.v1.CollectionService.ProviderCheckout:input_type -> collection.v1.ProviderCheckoutRequest
+	13, // 11: collection.v1.CollectionService.ListProviderSubscriptions:input_type -> collection.v1.ListProviderSubscriptionsRequest
+	7,  // 12: collection.v1.CollectionService.CancelSubscription:input_type -> collection.v1.CancelSubscriptionRequest
+	2,  // 13: collection.v1.CollectionService.CollectPayment:output_type -> collection.v1.CollectPaymentResponse
+	4,  // 14: collection.v1.CollectionService.StartSubscription:output_type -> collection.v1.StartSubscriptionResponse
+	6,  // 15: collection.v1.CollectionService.ConfirmPayment:output_type -> collection.v1.ConfirmPaymentResponse
+	10, // 16: collection.v1.CollectionService.SyncProviderSubscription:output_type -> collection.v1.SyncProviderSubscriptionResponse
+	12, // 17: collection.v1.CollectionService.ProviderCheckout:output_type -> collection.v1.ProviderCheckoutResponse
+	15, // 18: collection.v1.CollectionService.ListProviderSubscriptions:output_type -> collection.v1.ListProviderSubscriptionsResponse
+	8,  // 19: collection.v1.CollectionService.CancelSubscription:output_type -> collection.v1.CancelSubscriptionResponse
+	13, // [13:20] is the sub-list for method output_type
+	6,  // [6:13] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_collection_v1_collection_proto_init() }
@@ -1044,7 +1508,7 @@ func file_collection_v1_collection_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_collection_v1_collection_proto_rawDesc), len(file_collection_v1_collection_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

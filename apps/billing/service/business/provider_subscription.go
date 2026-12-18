@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -139,6 +140,13 @@ type ProviderSubscriptionBusiness interface {
 	// Subscription and fans lifecycle events out. It is idempotent and
 	// ignores events older than the last one applied.
 	MirrorSubscriptionState(ctx context.Context, in MirrorInput) (*models.Subscription, error)
+
+	// ProviderCheckout finds or records the open provider checkout of a
+	// PENDING provider-managed subscription.
+	ProviderCheckout(ctx context.Context, in ProviderCheckoutInput) (*ProviderCheckout, error)
+
+	// ListProviderSubscriptions pages through a provider's subscriptions.
+	ListProviderSubscriptions(ctx context.Context, provider, cursor string, limit int) (*ProviderSubscriptionPage, error)
 }
 
 // ErrStaleProviderEvent marks an event older than the state already applied.
@@ -148,6 +156,22 @@ var ErrStaleProviderEvent = errors.New("provider event is older than the applied
 // billing subscription that belongs to another provider, product or
 // provider subscription: webhook metadata can never re-point a row.
 var ErrProviderSubscriptionMismatch = errors.New("provider event does not match the billing subscription it names")
+
+// ErrProviderSubscriptionDuplicate is the mismatch of a second provider
+// subscription for a billing subscription already bound to another one: the
+// payer completed two provider checkouts for one purchase. It wraps
+// ErrProviderSubscriptionMismatch; the integration cancels the duplicate.
+var ErrProviderSubscriptionDuplicate = fmt.Errorf(
+	"%w: the billing subscription is bound to another provider subscription", ErrProviderSubscriptionMismatch)
+
+// ErrConcurrentSubscriptionUpdate is returned when a subscription row kept
+// changing under a mirror for every attempt (version check lost each time).
+var ErrConcurrentSubscriptionUpdate = errors.New("subscription changed concurrently; retry")
+
+// maxVersionedUpdateAttempts bounds the read, apply, conditional-write loop
+// of a mirror. Dodo sends payment.succeeded, subscription.active and
+// subscription.updated within milliseconds, so a few writers can race.
+const maxVersionedUpdateAttempts = 6
 
 type providerSubscriptionBusiness struct {
 	workMan  workerpool.Manager
@@ -285,10 +309,60 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		return nil, ErrProviderMirrorProfileRequired
 	}
 
-	sub, err := b.findSubscriptionForMirror(ctx, in)
-	if err != nil {
-		return nil, err
+	var (
+		sub    *models.Subscription
+		events []string
+	)
+	for attempt := 1; ; attempt++ {
+		sub, err = b.findSubscriptionForMirror(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		var stale bool
+		events, stale = b.applyMirror(ctx, sub, in)
+		if stale {
+			return sub, ErrStaleProviderEvent
+		}
+		// Conditional on the version read: a concurrent webhook that wrote
+		// first makes this write miss, and the event is applied again on the
+		// row as it now is, so neither update overwrites the other.
+		affected, updateErr := b.subRepo.Update(ctx, sub)
+		if updateErr != nil {
+			return nil, updateErr
+		}
+		if affected == 1 {
+			break
+		}
+		b.obs.RecordProviderMirrorConflict(ctx)
+		if attempt >= maxVersionedUpdateAttempts {
+			return nil, ErrConcurrentSubscriptionUpdate
+		}
 	}
+	for _, evt := range events {
+		invoiceID := ""
+		if evt == models.SubscriptionEventBilled {
+			invoiceID = in.ExternalOrderID
+		}
+		_ = b.notifier.NotifyFromSubscription(ctx, evt, sub, invoiceID)
+	}
+
+	util.Log(ctx).
+		WithField("subscription_id", sub.GetID()).
+		WithField("provider", in.Provider).
+		WithField("event", in.Event).
+		WithField("provider_status", in.ProviderStatus).
+		WithField("billing_state", sub.State).
+		Info("provider subscription state mirrored")
+
+	return sub, nil
+}
+
+// applyMirror applies one provider event to sub in memory and returns the
+// lifecycle events to publish once it is stored; stale is true when the event
+// is older than the state already applied.
+func (b *providerSubscriptionBusiness) applyMirror(
+	ctx context.Context, sub *models.Subscription, in MirrorInput,
+) (events []string, stale bool) {
 	if sub.Data == nil {
 		sub.Data = make(map[string]any)
 	}
@@ -298,7 +372,7 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		if last := parseRFC3339(stringData(sub.Data, models.SubDataProviderEventAt)); !last.IsZero() && occurredAt.Before(last) {
 			util.Log(ctx).WithField("subscription_id", sub.GetID()).
 				WithField("event_at", in.OccurredAt).Debug("ignoring stale provider event")
-			return sub, ErrStaleProviderEvent
+			return nil, true
 		}
 	}
 
@@ -320,39 +394,18 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		sub.Data[models.SubDataCurrentPeriodEnd] = in.CurrentPeriodEnd
 	}
 
-	var events []string
 	switch in.Event {
 	case collection.SubscriptionEventBilled:
-		events = b.applyBilled(sub, in)
+		return b.applyBilled(sub, in), false
 	case collection.SubscriptionEventPaymentFailed:
-		events = []string{models.SubscriptionEventPaymentFailed}
+		return []string{models.SubscriptionEventPaymentFailed}, false
 	default:
 		events = b.applyProviderStatus(ctx, sub, in)
 		if !occurredAt.IsZero() {
 			sub.Data[models.SubDataProviderEventAt] = occurredAt.UTC().Format(time.RFC3339)
 		}
+		return events, false
 	}
-
-	if _, err = b.subRepo.Update(ctx, sub); err != nil {
-		return nil, err
-	}
-	for _, evt := range events {
-		invoiceID := ""
-		if evt == models.SubscriptionEventBilled {
-			invoiceID = in.ExternalOrderID
-		}
-		_ = b.notifier.NotifyFromSubscription(ctx, evt, sub, invoiceID)
-	}
-
-	util.Log(ctx).
-		WithField("subscription_id", sub.GetID()).
-		WithField("provider", in.Provider).
-		WithField("event", in.Event).
-		WithField("provider_status", in.ProviderStatus).
-		WithField("billing_state", sub.State).
-		Info("provider subscription state mirrored")
-
-	return sub, nil
 }
 
 // findSubscriptionForMirror resolves the billing subscription for an event.
@@ -415,7 +468,7 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 	}
 	if stored := ExternalSubscriptionID(sub); stored != "" &&
 		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID {
-		return ErrProviderSubscriptionMismatch
+		return ErrProviderSubscriptionDuplicate
 	}
 	if in.ExternalProductID != "" {
 		product := stringData(sub.Data, models.SubDataExternalProductID)
@@ -426,13 +479,39 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 	return nil
 }
 
-// applyBilled records a successful provider charge for a period.
+// applyBilled records a successful provider charge for a period. One
+// renewal reaches billing twice from Dodo: subscription.renewed (with the new
+// period, often without the payment id) and payment.succeeded (with the
+// payment id, without the period). Both are one charge, so a billed event is
+// a duplicate when it names the order already recorded, the period already
+// billed, or, when either side lacks an order id, arrives within the
+// duplicate window of the last billed event. A duplicate still fills in what
+// the first one lacked (order id, period end) but publishes nothing.
 func (b *providerSubscriptionBusiness) applyBilled(sub *models.Subscription, in MirrorInput) []string {
-	if in.ExternalOrderID != "" && stringData(sub.Data, models.SubDataLastProviderOrderID) == in.ExternalOrderID {
-		return nil // already recorded
+	occurredAt := parseRFC3339(in.OccurredAt)
+	if occurredAt.IsZero() {
+		occurredAt = time.Now()
 	}
+	duplicate := billedDuplicate(sub, in, occurredAt)
+
 	if in.ExternalOrderID != "" {
 		sub.Data[models.SubDataLastProviderOrderID] = in.ExternalOrderID
+	}
+	if pe := parseRFC3339(in.CurrentPeriodEnd); !pe.IsZero() {
+		sub.EndAt = &pe
+		sub.Data[models.SubDataLastBilledPeriodEnd] = pe.UTC().Format(time.RFC3339)
+	}
+	if duplicate {
+		return nil
+	}
+	sub.Data[models.SubDataLastBilledAt] = occurredAt.UTC().Format(time.RFC3339)
+	if in.CurrentPeriodEnd == "" {
+		// A billed event without a period starts a new one: a later event
+		// carrying the period end is matched to it by time, not by period.
+		delete(sub.Data, models.SubDataLastBilledPeriodEnd)
+	}
+	if in.ExternalOrderID == "" {
+		delete(sub.Data, models.SubDataLastProviderOrderID)
 	}
 	sub.Data[models.SubDataRenewAttemptCount] = 0
 	delete(sub.Data, models.SubDataProviderStatus)
@@ -443,10 +522,33 @@ func (b *providerSubscriptionBusiness) applyBilled(sub *models.Subscription, in 
 		events = append(events, models.SubscriptionEventActivated)
 		b.obs.RecordProviderStateActive(context.Background())
 	}
-	if pe := parseRFC3339(in.CurrentPeriodEnd); !pe.IsZero() {
-		sub.EndAt = &pe
-	}
 	return append(events, models.SubscriptionEventBilled)
+}
+
+// billedDuplicateWindow is how close two billed events without a common key
+// must be to count as one charge. Dodo sends both events of a renewal within
+// seconds, and redelivers a failed one for about 37 hours; the shortest plan
+// period billing sells through a provider is a month.
+const billedDuplicateWindow = 48 * time.Hour
+
+func billedDuplicate(sub *models.Subscription, in MirrorInput, occurredAt time.Time) bool {
+	lastOrder := stringData(sub.Data, models.SubDataLastProviderOrderID)
+	if in.ExternalOrderID != "" && lastOrder != "" {
+		return in.ExternalOrderID == lastOrder
+	}
+	lastPeriodEnd := parseRFC3339(stringData(sub.Data, models.SubDataLastBilledPeriodEnd))
+	if pe := parseRFC3339(in.CurrentPeriodEnd); !pe.IsZero() && !lastPeriodEnd.IsZero() {
+		return pe.Equal(lastPeriodEnd)
+	}
+	lastAt := parseRFC3339(stringData(sub.Data, models.SubDataLastBilledAt))
+	if lastAt.IsZero() {
+		return false
+	}
+	gap := occurredAt.Sub(lastAt)
+	if gap < 0 {
+		gap = -gap
+	}
+	return gap < billedDuplicateWindow
 }
 
 // applyProviderStatus maps the normalized provider status onto the billing

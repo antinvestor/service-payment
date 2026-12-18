@@ -1,0 +1,107 @@
+// Copyright 2023-2026 Ant Investor Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package handlers
+
+import (
+	"context"
+
+	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/obs"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
+	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/pitabwire/util"
+)
+
+// DuplicateSubscriptionRefunder refunds the charge of a duplicate Dodo
+// subscription once it has been cancelled. Refunds are wired separately
+// (Dodo refund support); until then a duplicate's charge is reported in the
+// log for a refund from the Dodo dashboard.
+type DuplicateSubscriptionRefunder interface {
+	RefundDuplicate(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error
+}
+
+// duplicateSubscriptions cancels a Dodo subscription billing refused as a
+// second one for a billing subscription already bound to another: the payer
+// completed two Dodo checkouts for one purchase.
+type duplicateSubscriptions struct {
+	dodoCli  client.DodoClient
+	creds    *client.DodoCredentials
+	refunder DuplicateSubscriptionRefunder
+	counters *obs.Counters
+}
+
+func newDuplicateSubscriptions(dodoCli client.DodoClient, cfg *config.DodoConfig) *duplicateSubscriptions {
+	return &duplicateSubscriptions{
+		dodoCli:  dodoCli,
+		creds:    &client.DodoCredentials{APIKey: cfg.APIKey, WebhookSecret: cfg.WebhookSecret, Environment: cfg.Environment},
+		counters: obs.New(),
+	}
+}
+
+// SetDuplicateRefunder installs the refund of duplicate subscriptions' charges.
+func (s *DodoWebhookServer) SetDuplicateRefunder(r DuplicateSubscriptionRefunder) {
+	s.duplicates.refunder = r
+}
+
+// handle cancels the duplicate at once and answers nil (200) once Dodo has
+// it cancelled or refuses for good; an uncertain cancel is returned so Dodo
+// redelivers the webhook and the cancel is tried again.
+func (d *duplicateSubscriptions) handle(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
+	logger := util.Log(ctx).
+		WithField("external_subscription_id", req.GetExternalSubscriptionId()).
+		WithField("subscription_id", req.GetSubscriptionId()).
+		WithField("event", req.GetEvent())
+	if req.GetExternalSubscriptionId() == "" || req.GetSubscriptionId() == "" {
+		// Not opened by one of our checkouts: nothing of ours to cancel.
+		logger.Warn("billing refused a Dodo subscription that names no billing subscription; acknowledged")
+		return nil
+	}
+	switch req.GetStatus() {
+	case collection.SubscriptionStatusCanceled, collection.SubscriptionStatusRevoked,
+		collection.SubscriptionStatusIncompleteExpired:
+		logger.Info("duplicate Dodo subscription already ended; acknowledged")
+		return nil
+	}
+	if d.creds.APIKey == "" {
+		logger.Error("duplicate Dodo subscription cannot be cancelled: DODO_API_KEY is not set")
+		d.counters.DuplicateSubscription(ctx, "cancel_failed")
+		return nil
+	}
+	err := queue.CancelAtDodo(ctx, d.dodoCli, d.creds, req.GetExternalSubscriptionId(), false)
+	switch {
+	case err == nil:
+		logger.Warn("duplicate Dodo subscription cancelled")
+		d.counters.DuplicateSubscription(ctx, "cancelled")
+	case client.IsPermanentRefusal(err):
+		logger.WithField("dodo_status", client.RefusalStatus(err)).Warn("duplicate Dodo subscription: cancel refused (already ended?); acknowledged")
+		d.counters.DuplicateSubscription(ctx, "cancel_refused")
+	default:
+		logger.WithError(client.Redact(err)).Error("duplicate Dodo subscription: cancel not applied; asking Dodo to retry")
+		d.counters.DuplicateSubscription(ctx, "cancel_failed")
+		return err
+	}
+	if d.refunder == nil {
+		logger.WithField("external_order_id", req.GetExternalOrderId()).
+			Warn("duplicate Dodo subscription charge needs a refund from the Dodo dashboard")
+		return nil
+	}
+	if refundErr := d.refunder.RefundDuplicate(ctx, req); refundErr != nil {
+		logger.WithError(refundErr).Error("duplicate Dodo subscription refund failed; asking Dodo to retry")
+		return refundErr
+	}
+	return nil
+}

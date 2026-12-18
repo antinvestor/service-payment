@@ -17,6 +17,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
@@ -78,11 +79,96 @@ func (s *CollectionServer) SyncProviderSubscription(
 		if errors.Is(err, business.ErrProviderSubscriptionNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
 		}
+		// A second provider subscription for a billing subscription already
+		// bound to one: the integration cancels it (AlreadyExists is the
+		// signal); any other mismatch is refused without a retry.
+		if errors.Is(err, business.ErrProviderSubscriptionDuplicate) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrProviderSubscriptionMismatch) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrConcurrentSubscriptionUpdate) {
+			return nil, connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
+		}
 		return nil, toConnectError(err)
 	}
 	return &collectionv1.SyncProviderSubscriptionResponse{
 		SubscriptionId: sub.GetID(), SubscriptionState: sub.State, Applied: true,
+		LinkedPromptIds: business.LinkedCheckoutPrompts(sub),
 	}, nil
+}
+
+// ProviderCheckout finds or records the open provider checkout of a PENDING
+// provider-managed subscription.
+func (s *CollectionServer) ProviderCheckout(
+	ctx context.Context,
+	req *collectionv1.ProviderCheckoutRequest,
+) (*collectionv1.ProviderCheckoutResponse, error) {
+	if s.Providers == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
+	}
+	out, err := s.Providers.ProviderCheckout(ctx, business.ProviderCheckoutInput{
+		Provider:          req.GetProvider(),
+		SubscriptionID:    req.GetSubscriptionId(),
+		PromptID:          req.GetPromptId(),
+		CheckoutID:        req.GetCheckoutId(),
+		CheckoutURL:       req.GetCheckoutUrl(),
+		ReplaceCheckoutID: req.GetReplaceCheckoutId(),
+	})
+	if err != nil {
+		if errors.Is(err, business.ErrProviderCheckoutInput) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrConcurrentSubscriptionUpdate) {
+			return nil, connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
+		}
+		return nil, toConnectError(err)
+	}
+	return &collectionv1.ProviderCheckoutResponse{
+		CheckoutId:       out.CheckoutID,
+		CheckoutUrl:      out.CheckoutURL,
+		OpenedAt:         out.OpenedAt,
+		OpenedByPromptId: out.OpenedByPromptID,
+		Open:             out.Open,
+	}, nil
+}
+
+// ListProviderSubscriptions pages through a provider's subscriptions.
+func (s *CollectionServer) ListProviderSubscriptions(
+	ctx context.Context,
+	req *collectionv1.ListProviderSubscriptionsRequest,
+) (*collectionv1.ListProviderSubscriptionsResponse, error) {
+	if s.Providers == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
+	}
+	page, err := s.Providers.ListProviderSubscriptions(ctx, req.GetProvider(), req.GetCursor(), int(req.GetLimit()))
+	if err != nil {
+		if errors.Is(err, business.ErrProviderCheckoutInput) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+		}
+		return nil, toConnectError(err)
+	}
+	resp := &collectionv1.ListProviderSubscriptionsResponse{NextCursor: page.NextCursor}
+	for _, sub := range page.Subscriptions {
+		item := &collectionv1.ProviderSubscription{
+			SubscriptionId:         sub.GetID(),
+			State:                  sub.State,
+			ExternalSubscriptionId: business.ExternalSubscriptionID(sub),
+			CancelAtPeriodEnd:      business.CancelAtPeriodEnd(sub),
+			ProfileId:              sub.ProfileID,
+			PlanId:                 sub.PlanID,
+			ProviderStatus:         business.ProviderStatus(sub),
+		}
+		if sub.EndAt != nil {
+			item.CurrentPeriodEnd = sub.EndAt.UTC().Format(time.RFC3339)
+		}
+		if sub.CancelledAt != nil {
+			item.CancelledAt = sub.CancelledAt.UTC().Format(time.RFC3339)
+		}
+		resp.Data = append(resp.Data, item)
+	}
+	return resp, nil
 }
 
 func (s *CollectionServer) CollectPayment(

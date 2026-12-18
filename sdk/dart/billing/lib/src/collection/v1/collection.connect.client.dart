@@ -85,6 +85,44 @@ extension type CollectionServiceClient (connect.Transport _transport) {
     );
   }
 
+  /// ProviderCheckout finds or records the open provider checkout of a
+  /// PENDING provider-managed subscription. Integration service accounts only.
+  Future<collectionv1collection.ProviderCheckoutResponse> providerCheckout(
+    collectionv1collection.ProviderCheckoutRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.CollectionService.providerCheckout,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
+  /// ListProviderSubscriptions pages through a provider's subscriptions for
+  /// reconciliation. Integration service accounts only.
+  Future<collectionv1collection.ListProviderSubscriptionsResponse> listProviderSubscriptions(
+    collectionv1collection.ListProviderSubscriptionsRequest input, {
+    connect.Headers? headers,
+    connect.AbortSignal? signal,
+    Function(connect.Headers)? onHeader,
+    Function(connect.Headers)? onTrailer,
+  }) {
+    return connect.Client(_transport).unary(
+      specs.CollectionService.listProviderSubscriptions,
+      input,
+      signal: signal,
+      headers: headers,
+      onHeader: onHeader,
+      onTrailer: onTrailer,
+    );
+  }
+
   /// CancelSubscription cancels a subscription (and voids unpaid first invoices).
   Future<collectionv1collection.CancelSubscriptionResponse> cancelSubscription(
     collectionv1collection.CancelSubscriptionRequest input, {

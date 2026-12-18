@@ -179,6 +179,76 @@ message SyncProviderSubscriptionResponse {
   string subscription_state = 2;
   // False when the event was ignored (stale, unknown subscription).
   bool applied = 3;
+  // Prompts that were shown the subscription's open provider checkout
+  // (ProviderCheckout) besides the one that opened it. Once the
+  // subscription is active the integration settles them as well.
+  repeated string linked_prompt_ids = 4;
+}
+
+// ProviderCheckoutRequest finds or records the provider checkout a PENDING
+// provider-managed subscription is being paid on, so a second payment
+// attempt is shown the same checkout instead of opening a second provider
+// subscription.
+message ProviderCheckoutRequest {
+  // Payment route of the provider (dodo).
+  string provider = 1 [(buf.validate.field).string.min_len = 1];
+  // Billing subscription id (the checkout metadata's subscription_id).
+  string subscription_id = 2 [
+    (buf.validate.field).string.min_len = 3,
+    (buf.validate.field).string.max_len = 40
+  ];
+  // The payment prompt asking; it is linked to the checkout returned.
+  string prompt_id = 3 [(buf.validate.field).string.min_len = 1];
+  // Empty to look up only. Set to record a checkout the integration just
+  // opened: billing keeps it unless another one is already open, and
+  // returns the one it kept.
+  string checkout_id = 4;
+  string checkout_url = 5;
+  // Set with checkout_id when the open checkout can no longer be paid (it
+  // failed or expired at the provider): the new checkout replaces it only
+  // while it is still the one recorded.
+  string replace_checkout_id = 6;
+}
+
+message ProviderCheckoutResponse {
+  // The open checkout, empty when none is open (lookup).
+  string checkout_id = 1;
+  string checkout_url = 2;
+  // RFC3339 time the checkout was recorded.
+  string opened_at = 3;
+  // The prompt that opened it.
+  string opened_by_prompt_id = 4;
+  // False when the subscription no longer takes a checkout (not PENDING).
+  bool open = 5;
+}
+
+// ListProviderSubscriptionsRequest pages through the subscriptions a
+// provider charges, for reconciliation against the provider.
+message ListProviderSubscriptionsRequest {
+  string provider = 1 [(buf.validate.field).string.min_len = 1];
+  // Opaque cursor from the previous page; empty for the first.
+  string cursor = 2;
+  // At most 200; 0 means 100.
+  int32 limit = 3 [(buf.validate.field).int32 = {gte: 0, lte: 200}];
+}
+
+message ProviderSubscription {
+  string subscription_id = 1;
+  string state = 2;
+  string external_subscription_id = 3;
+  bool cancel_at_period_end = 4;
+  // RFC3339, empty when unknown.
+  string current_period_end = 5;
+  string cancelled_at = 6;
+  string profile_id = 7;
+  string plan_id = 8;
+  string provider_status = 9;
+}
+
+message ListProviderSubscriptionsResponse {
+  repeated ProviderSubscription data = 1;
+  // Empty on the last page.
+  string next_cursor = 2;
 }
 
 service CollectionService {
@@ -214,6 +284,22 @@ service CollectionService {
       permissions: ["provider_subscription_sync"]
     };
   }
+  // ProviderCheckout finds or records the open provider checkout of a
+  // PENDING provider-managed subscription. Integration service accounts only.
+  rpc ProviderCheckout(ProviderCheckoutRequest) returns (ProviderCheckoutResponse) {
+    option (common.v1.method_permissions) = {
+      permissions: ["provider_subscription_sync"]
+    };
+  }
+
+  // ListProviderSubscriptions pages through a provider's subscriptions for
+  // reconciliation. Integration service accounts only.
+  rpc ListProviderSubscriptions(ListProviderSubscriptionsRequest) returns (ListProviderSubscriptionsResponse) {
+    option (common.v1.method_permissions) = {
+      permissions: ["provider_subscription_sync"]
+    };
+  }
+
   // CancelSubscription cancels a subscription (and voids unpaid first invoices).
   rpc CancelSubscription(CancelSubscriptionRequest) returns (CancelSubscriptionResponse) {
     option (common.v1.method_permissions) = {

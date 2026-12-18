@@ -36,7 +36,13 @@ type SubscriptionRepository interface {
 	// GetByExternalSubscriptionID finds the subscription a provider charges
 	// by the provider's subscription id. Returns apperrors.ErrSubscriptionNotFound.
 	GetByExternalSubscriptionID(ctx context.Context, provider, externalID string) (*models.Subscription, error)
+	// ListByProvider pages through the provider-managed subscriptions of a
+	// provider in id order, after the cursor id (empty for the first page).
+	ListByProvider(ctx context.Context, provider, afterID string, limit int) ([]*models.Subscription, error)
 }
+
+// DefaultProviderSubscriptionPage is ListByProvider's page size when none is asked.
+const DefaultProviderSubscriptionPage = 100
 
 type subscriptionRepository struct {
 	datastore.BaseRepository[*models.Subscription]
@@ -94,6 +100,27 @@ func (r *subscriptionRepository) GetByExternalSubscriptionID(
 		return nil, apperrors.ErrSubscriptionNotFound
 	}
 	return nil, apperrors.ErrSystemFailure.Override(result.Error)
+}
+
+func (r *subscriptionRepository) ListByProvider(
+	ctx context.Context, provider, afterID string, limit int,
+) ([]*models.Subscription, error) {
+	if provider == "" {
+		return nil, apperrors.ErrUnspecifiedID
+	}
+	if limit <= 0 {
+		limit = DefaultProviderSubscriptionPage
+	}
+	var list []*models.Subscription
+	q := r.Pool().DB(ctx, true).
+		Where("data->>'collectionMode' = ? AND data->>'paymentProvider' = ?", models.CollectionModeProvider, provider)
+	if afterID != "" {
+		q = q.Where("id > ?", afterID)
+	}
+	if result := q.Order("id ASC").Limit(limit).Find(&list); result.Error != nil {
+		return nil, apperrors.ErrSystemFailure.Override(result.Error)
+	}
+	return list, nil
 }
 
 func (r *subscriptionRepository) GetPendingByProfileAndPlan(

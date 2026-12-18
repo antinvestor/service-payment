@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -27,6 +28,8 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/handlers"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/reconcile"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
@@ -77,8 +80,19 @@ func main() {
 
 	webhookServer := handlers.NewDodoWebhookServer(paymentCli, billingCli, dodoCli, &cfg)
 	paymentWorker := queue.NewPaymentHandler(eventsMan)
-	promptWorker := queue.NewPromptHandler(eventsMan, dodoCli, settingsCli, paymentCli, &cfg)
-	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg)
+	promptWorker := queue.NewPromptHandler(eventsMan, dodoCli, settingsCli, paymentCli, &cfg, billingCli)
+	reconciler := reconcile.New(dodoCli,
+		&client.DodoCredentials{APIKey: cfg.APIKey, WebhookSecret: cfg.WebhookSecret, Environment: cfg.Environment},
+		paymentCli, billingCli, webhookServer)
+	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg,
+		func(ctx context.Context, window time.Duration, report bool) error {
+			_, runErr := reconciler.Run(ctx, reconcile.Options{Window: window, Report: report})
+			return runErr
+		})
+	if durErr := collection.CheckCommandQueueDurability(cfg.QueueSubscriptionURI); durErr != nil {
+		// Not fatal: the worker still runs, but commands can be lost.
+		logger.WithError(durErr).Error("QUEUE_DODO_SUBSCRIPTION_URI names a queue that can drop provider commands")
+	}
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),

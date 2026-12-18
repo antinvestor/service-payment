@@ -63,6 +63,33 @@ func RefusalStatus(err error) int {
 }
 
 // IsNotFound reports whether Dodo answered 404.
+// isRetryLater reports a refusal that asks the caller to come back: 408
+// (request timeout) and 429 (rate limited, with Retry-After). Nothing was
+// applied, and the same request succeeds later, so it is redelivered like a
+// 5xx instead of being taken for a final refusal.
+func isRetryLater(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+}
+
+// IsPermanentRefusal reports a Dodo answer that no retry can change: the
+// request is malformed (400), names something Dodo does not have (404, 410)
+// or conflicts with its current state (409, 422, e.g. a subscription that is
+// already cancelled). Authentication refusals (401, 403) are not permanent:
+// a rotated key is fixed by configuration, and the command must survive it.
+func IsPermanentRefusal(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || collection.IsUncertain(err) {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone,
+		http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
@@ -110,6 +137,9 @@ func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, pat
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if key := idempotencyKeyFrom(ctx); key != "" && method != http.MethodGet {
+		req.Header.Set(headerIdempotencyKey, key)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return collection.Uncertain(fmt.Errorf("dodo %s %s: %w", method, path, err))
@@ -121,7 +151,7 @@ func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, pat
 	}
 	util.Log(ctx).WithFields(map[string]any{"method": method, "path": path, "status": resp.StatusCode}).
 		Debug("dodo response")
-	if resp.StatusCode >= http.StatusInternalServerError {
+	if resp.StatusCode >= http.StatusInternalServerError || isRetryLater(resp.StatusCode) {
 		return collection.Uncertain(&APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {

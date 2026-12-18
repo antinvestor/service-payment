@@ -136,14 +136,11 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
     $core.String? invoiceId,
     $core.String? returnUrl,
     $core.Iterable<$core.String>? methods,
-    $core.Iterable<CheckoutAlternative>? checkoutAlternatives,
   }) {
     final result = CollectPaymentRequest._();
     if (invoiceId != null) result.invoiceId = invoiceId;
     if (returnUrl != null) result.returnUrl = returnUrl;
     if (methods != null) result.methods.addAll(methods);
-    if (checkoutAlternatives != null)
-      result.checkoutAlternatives.addAll(checkoutAlternatives);
     return result;
   }
 
@@ -163,8 +160,6 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
     ..aOS(1, _omitFieldNames ? '' : 'invoiceId')
     ..aOS(2, _omitFieldNames ? '' : 'returnUrl')
     ..pPS(3, _omitFieldNames ? '' : 'methods')
-    ..pPM<CheckoutAlternative>(4, _omitFieldNames ? '' : 'checkoutAlternatives',
-        subBuilder: CheckoutAlternative.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -214,97 +209,6 @@ class CollectPaymentRequest extends $pb.GeneratedMessage {
   /// available for the invoice currency on the hosted checkout page.
   @$pb.TagNumber(3)
   $pb.PbList<$core.String> get methods => $_getList(2);
-
-  /// Optional other ways the product takes this payment, shown on checkout
-  /// when the session's methods cannot (e.g. card in USD for a KES invoice).
-  @$pb.TagNumber(4)
-  $pb.PbList<CheckoutAlternative> get checkoutAlternatives => $_getList(3);
-}
-
-/// CheckoutAlternative is a product page that takes a payment another way.
-class CheckoutAlternative extends $pb.GeneratedMessage {
-  factory CheckoutAlternative({
-    $core.String? methodType,
-    $core.String? label,
-    $core.String? url,
-  }) {
-    final result = CheckoutAlternative._();
-    if (methodType != null) result.methodType = methodType;
-    if (label != null) result.label = label;
-    if (url != null) result.url = url;
-    return result;
-  }
-
-  CheckoutAlternative._();
-
-  factory CheckoutAlternative.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CheckoutAlternative()..mergeFromBuffer(data, registry);
-  factory CheckoutAlternative.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CheckoutAlternative()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'CheckoutAlternative',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
-      createEmptyInstance: CheckoutAlternative.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'methodType')
-    ..aOS(2, _omitFieldNames ? '' : 'label')
-    ..aOS(3, _omitFieldNames ? '' : 'url')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CheckoutAlternative clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CheckoutAlternative copyWith(void Function(CheckoutAlternative) updates) =>
-      super.copyWith((message) => updates(message as CheckoutAlternative))
-          as CheckoutAlternative;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core
-      .Deprecated('Use CheckoutAlternative() / CheckoutAlternative.new instead')
-  static CheckoutAlternative create() => CheckoutAlternative._();
-  static $pb.GeneratedMessage $_createMessage() => CheckoutAlternative._();
-  @$core.override
-  CheckoutAlternative createEmptyInstance() => CheckoutAlternative._();
-  @$core.pragma('dart2js:noInline')
-  static CheckoutAlternative getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<CheckoutAlternative>(
-          CheckoutAlternative.$_createMessage);
-  static CheckoutAlternative? _defaultInstance;
-
-  /// Instrument class offered there (card, mobile_money, ...).
-  @$pb.TagNumber(1)
-  $core.String get methodType => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set methodType($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasMethodType() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearMethodType() => $_clearField(1);
-
-  /// Payer-facing label, e.g. "Pay by card in USD (US$10)".
-  @$pb.TagNumber(2)
-  $core.String get label => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set label($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasLabel() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearLabel() => $_clearField(2);
-
-  /// Absolute http(s) URL of the product page that opens that payment.
-  @$pb.TagNumber(3)
-  $core.String get url => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set url($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasUrl() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearUrl() => $_clearField(3);
 }
 
 class CollectPaymentResponse extends $pb.GeneratedMessage {
@@ -384,7 +288,6 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
     $core.String? externalEntityType,
     $core.String? integrationRouteId,
     $core.Iterable<$core.MapEntry<$core.String, $core.String>>? metadata,
-    $core.Iterable<CheckoutAlternative>? checkoutAlternatives,
   }) {
     final result = StartSubscriptionRequest._();
     if (profileId != null) result.profileId = profileId;
@@ -400,8 +303,6 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
     if (integrationRouteId != null)
       result.integrationRouteId = integrationRouteId;
     if (metadata != null) result.metadata.addEntries(metadata);
-    if (checkoutAlternatives != null)
-      result.checkoutAlternatives.addAll(checkoutAlternatives);
     return result;
   }
 
@@ -433,9 +334,6 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
         keyFieldType: $pb.PbFieldType.OS,
         valueFieldType: $pb.PbFieldType.OS,
         packageName: const $pb.PackageName('collection.v1'))
-    ..pPM<CheckoutAlternative>(
-        12, _omitFieldNames ? '' : 'checkoutAlternatives',
-        subBuilder: CheckoutAlternative.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -563,11 +461,6 @@ class StartSubscriptionRequest extends $pb.GeneratedMessage {
   /// forwarded on lifecycle events (keys reserved by billing are ignored).
   @$pb.TagNumber(11)
   $pb.PbMap<$core.String, $core.String> get metadata => $_getMap(10);
-
-  /// Optional other ways the product takes the first payment (see
-  /// CollectPaymentRequest.checkout_alternatives).
-  @$pb.TagNumber(12)
-  $pb.PbList<CheckoutAlternative> get checkoutAlternatives => $_getList(11);
 }
 
 class StartSubscriptionResponse extends $pb.GeneratedMessage {
@@ -1223,11 +1116,13 @@ class SyncProviderSubscriptionResponse extends $pb.GeneratedMessage {
     $core.String? subscriptionId,
     $core.String? subscriptionState,
     $core.bool? applied,
+    $core.Iterable<$core.String>? linkedPromptIds,
   }) {
     final result = SyncProviderSubscriptionResponse._();
     if (subscriptionId != null) result.subscriptionId = subscriptionId;
     if (subscriptionState != null) result.subscriptionState = subscriptionState;
     if (applied != null) result.applied = applied;
+    if (linkedPromptIds != null) result.linkedPromptIds.addAll(linkedPromptIds);
     return result;
   }
 
@@ -1248,6 +1143,7 @@ class SyncProviderSubscriptionResponse extends $pb.GeneratedMessage {
     ..aOS(1, _omitFieldNames ? '' : 'subscriptionId')
     ..aOS(2, _omitFieldNames ? '' : 'subscriptionState')
     ..aOB(3, _omitFieldNames ? '' : 'applied')
+    ..pPS(4, _omitFieldNames ? '' : 'linkedPromptIds')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1305,6 +1201,576 @@ class SyncProviderSubscriptionResponse extends $pb.GeneratedMessage {
   $core.bool hasApplied() => $_has(2);
   @$pb.TagNumber(3)
   void clearApplied() => $_clearField(3);
+
+  /// Prompts that were shown the subscription's open provider checkout
+  /// (ProviderCheckout) besides the one that opened it. Once the
+  /// subscription is active the integration settles them as well.
+  @$pb.TagNumber(4)
+  $pb.PbList<$core.String> get linkedPromptIds => $_getList(3);
+}
+
+/// ProviderCheckoutRequest finds or records the provider checkout a PENDING
+/// provider-managed subscription is being paid on, so a second payment
+/// attempt is shown the same checkout instead of opening a second provider
+/// subscription.
+class ProviderCheckoutRequest extends $pb.GeneratedMessage {
+  factory ProviderCheckoutRequest({
+    $core.String? provider,
+    $core.String? subscriptionId,
+    $core.String? promptId,
+    $core.String? checkoutId,
+    $core.String? checkoutUrl,
+    $core.String? replaceCheckoutId,
+  }) {
+    final result = ProviderCheckoutRequest._();
+    if (provider != null) result.provider = provider;
+    if (subscriptionId != null) result.subscriptionId = subscriptionId;
+    if (promptId != null) result.promptId = promptId;
+    if (checkoutId != null) result.checkoutId = checkoutId;
+    if (checkoutUrl != null) result.checkoutUrl = checkoutUrl;
+    if (replaceCheckoutId != null) result.replaceCheckoutId = replaceCheckoutId;
+    return result;
+  }
+
+  ProviderCheckoutRequest._();
+
+  factory ProviderCheckoutRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderCheckoutRequest()..mergeFromBuffer(data, registry);
+  factory ProviderCheckoutRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderCheckoutRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ProviderCheckoutRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: ProviderCheckoutRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'provider')
+    ..aOS(2, _omitFieldNames ? '' : 'subscriptionId')
+    ..aOS(3, _omitFieldNames ? '' : 'promptId')
+    ..aOS(4, _omitFieldNames ? '' : 'checkoutId')
+    ..aOS(5, _omitFieldNames ? '' : 'checkoutUrl')
+    ..aOS(6, _omitFieldNames ? '' : 'replaceCheckoutId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderCheckoutRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderCheckoutRequest copyWith(
+          void Function(ProviderCheckoutRequest) updates) =>
+      super.copyWith((message) => updates(message as ProviderCheckoutRequest))
+          as ProviderCheckoutRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use ProviderCheckoutRequest() / ProviderCheckoutRequest.new instead')
+  static ProviderCheckoutRequest create() => ProviderCheckoutRequest._();
+  static $pb.GeneratedMessage $_createMessage() => ProviderCheckoutRequest._();
+  @$core.override
+  ProviderCheckoutRequest createEmptyInstance() => ProviderCheckoutRequest._();
+  @$core.pragma('dart2js:noInline')
+  static ProviderCheckoutRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ProviderCheckoutRequest>(
+          ProviderCheckoutRequest.$_createMessage);
+  static ProviderCheckoutRequest? _defaultInstance;
+
+  /// Payment route of the provider (dodo).
+  @$pb.TagNumber(1)
+  $core.String get provider => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set provider($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasProvider() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearProvider() => $_clearField(1);
+
+  /// Billing subscription id (the checkout metadata's subscription_id).
+  @$pb.TagNumber(2)
+  $core.String get subscriptionId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set subscriptionId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasSubscriptionId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearSubscriptionId() => $_clearField(2);
+
+  /// The payment prompt asking; it is linked to the checkout returned.
+  @$pb.TagNumber(3)
+  $core.String get promptId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set promptId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasPromptId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearPromptId() => $_clearField(3);
+
+  /// Empty to look up only. Set to record a checkout the integration just
+  /// opened: billing keeps it unless another one is already open, and
+  /// returns the one it kept.
+  @$pb.TagNumber(4)
+  $core.String get checkoutId => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set checkoutId($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasCheckoutId() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearCheckoutId() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $core.String get checkoutUrl => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set checkoutUrl($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasCheckoutUrl() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearCheckoutUrl() => $_clearField(5);
+
+  /// Set with checkout_id when the open checkout can no longer be paid (it
+  /// failed or expired at the provider): the new checkout replaces it only
+  /// while it is still the one recorded.
+  @$pb.TagNumber(6)
+  $core.String get replaceCheckoutId => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set replaceCheckoutId($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasReplaceCheckoutId() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearReplaceCheckoutId() => $_clearField(6);
+}
+
+class ProviderCheckoutResponse extends $pb.GeneratedMessage {
+  factory ProviderCheckoutResponse({
+    $core.String? checkoutId,
+    $core.String? checkoutUrl,
+    $core.String? openedAt,
+    $core.String? openedByPromptId,
+    $core.bool? open,
+  }) {
+    final result = ProviderCheckoutResponse._();
+    if (checkoutId != null) result.checkoutId = checkoutId;
+    if (checkoutUrl != null) result.checkoutUrl = checkoutUrl;
+    if (openedAt != null) result.openedAt = openedAt;
+    if (openedByPromptId != null) result.openedByPromptId = openedByPromptId;
+    if (open != null) result.open = open;
+    return result;
+  }
+
+  ProviderCheckoutResponse._();
+
+  factory ProviderCheckoutResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderCheckoutResponse()..mergeFromBuffer(data, registry);
+  factory ProviderCheckoutResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderCheckoutResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ProviderCheckoutResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: ProviderCheckoutResponse.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'checkoutId')
+    ..aOS(2, _omitFieldNames ? '' : 'checkoutUrl')
+    ..aOS(3, _omitFieldNames ? '' : 'openedAt')
+    ..aOS(4, _omitFieldNames ? '' : 'openedByPromptId')
+    ..aOB(5, _omitFieldNames ? '' : 'open')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderCheckoutResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderCheckoutResponse copyWith(
+          void Function(ProviderCheckoutResponse) updates) =>
+      super.copyWith((message) => updates(message as ProviderCheckoutResponse))
+          as ProviderCheckoutResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use ProviderCheckoutResponse() / ProviderCheckoutResponse.new instead')
+  static ProviderCheckoutResponse create() => ProviderCheckoutResponse._();
+  static $pb.GeneratedMessage $_createMessage() => ProviderCheckoutResponse._();
+  @$core.override
+  ProviderCheckoutResponse createEmptyInstance() =>
+      ProviderCheckoutResponse._();
+  @$core.pragma('dart2js:noInline')
+  static ProviderCheckoutResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ProviderCheckoutResponse>(
+          ProviderCheckoutResponse.$_createMessage);
+  static ProviderCheckoutResponse? _defaultInstance;
+
+  /// The open checkout, empty when none is open (lookup).
+  @$pb.TagNumber(1)
+  $core.String get checkoutId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set checkoutId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasCheckoutId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearCheckoutId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get checkoutUrl => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set checkoutUrl($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasCheckoutUrl() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearCheckoutUrl() => $_clearField(2);
+
+  /// RFC3339 time the checkout was recorded.
+  @$pb.TagNumber(3)
+  $core.String get openedAt => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set openedAt($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasOpenedAt() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearOpenedAt() => $_clearField(3);
+
+  /// The prompt that opened it.
+  @$pb.TagNumber(4)
+  $core.String get openedByPromptId => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set openedByPromptId($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasOpenedByPromptId() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearOpenedByPromptId() => $_clearField(4);
+
+  /// False when the subscription no longer takes a checkout (not PENDING).
+  @$pb.TagNumber(5)
+  $core.bool get open => $_getBF(4);
+  @$pb.TagNumber(5)
+  set open($core.bool value) => $_setBool(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasOpen() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearOpen() => $_clearField(5);
+}
+
+/// ListProviderSubscriptionsRequest pages through the subscriptions a
+/// provider charges, for reconciliation against the provider.
+class ListProviderSubscriptionsRequest extends $pb.GeneratedMessage {
+  factory ListProviderSubscriptionsRequest({
+    $core.String? provider,
+    $core.String? cursor,
+    $core.int? limit,
+  }) {
+    final result = ListProviderSubscriptionsRequest._();
+    if (provider != null) result.provider = provider;
+    if (cursor != null) result.cursor = cursor;
+    if (limit != null) result.limit = limit;
+    return result;
+  }
+
+  ListProviderSubscriptionsRequest._();
+
+  factory ListProviderSubscriptionsRequest.fromBuffer(
+          $core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ListProviderSubscriptionsRequest()..mergeFromBuffer(data, registry);
+  factory ListProviderSubscriptionsRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ListProviderSubscriptionsRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ListProviderSubscriptionsRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: ListProviderSubscriptionsRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'provider')
+    ..aOS(2, _omitFieldNames ? '' : 'cursor')
+    ..aI(3, _omitFieldNames ? '' : 'limit')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListProviderSubscriptionsRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListProviderSubscriptionsRequest copyWith(
+          void Function(ListProviderSubscriptionsRequest) updates) =>
+      super.copyWith(
+              (message) => updates(message as ListProviderSubscriptionsRequest))
+          as ListProviderSubscriptionsRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use ListProviderSubscriptionsRequest() / ListProviderSubscriptionsRequest.new instead')
+  static ListProviderSubscriptionsRequest create() =>
+      ListProviderSubscriptionsRequest._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      ListProviderSubscriptionsRequest._();
+  @$core.override
+  ListProviderSubscriptionsRequest createEmptyInstance() =>
+      ListProviderSubscriptionsRequest._();
+  @$core.pragma('dart2js:noInline')
+  static ListProviderSubscriptionsRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ListProviderSubscriptionsRequest>(
+          ListProviderSubscriptionsRequest.$_createMessage);
+  static ListProviderSubscriptionsRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get provider => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set provider($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasProvider() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearProvider() => $_clearField(1);
+
+  /// Opaque cursor from the previous page; empty for the first.
+  @$pb.TagNumber(2)
+  $core.String get cursor => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set cursor($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasCursor() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearCursor() => $_clearField(2);
+
+  /// At most 200; 0 means 100.
+  @$pb.TagNumber(3)
+  $core.int get limit => $_getIZ(2);
+  @$pb.TagNumber(3)
+  set limit($core.int value) => $_setSignedInt32(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasLimit() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearLimit() => $_clearField(3);
+}
+
+class ProviderSubscription extends $pb.GeneratedMessage {
+  factory ProviderSubscription({
+    $core.String? subscriptionId,
+    $core.String? state,
+    $core.String? externalSubscriptionId,
+    $core.bool? cancelAtPeriodEnd,
+    $core.String? currentPeriodEnd,
+    $core.String? cancelledAt,
+    $core.String? profileId,
+    $core.String? planId,
+    $core.String? providerStatus,
+  }) {
+    final result = ProviderSubscription._();
+    if (subscriptionId != null) result.subscriptionId = subscriptionId;
+    if (state != null) result.state = state;
+    if (externalSubscriptionId != null)
+      result.externalSubscriptionId = externalSubscriptionId;
+    if (cancelAtPeriodEnd != null) result.cancelAtPeriodEnd = cancelAtPeriodEnd;
+    if (currentPeriodEnd != null) result.currentPeriodEnd = currentPeriodEnd;
+    if (cancelledAt != null) result.cancelledAt = cancelledAt;
+    if (profileId != null) result.profileId = profileId;
+    if (planId != null) result.planId = planId;
+    if (providerStatus != null) result.providerStatus = providerStatus;
+    return result;
+  }
+
+  ProviderSubscription._();
+
+  factory ProviderSubscription.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderSubscription()..mergeFromBuffer(data, registry);
+  factory ProviderSubscription.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ProviderSubscription()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ProviderSubscription',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: ProviderSubscription.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'subscriptionId')
+    ..aOS(2, _omitFieldNames ? '' : 'state')
+    ..aOS(3, _omitFieldNames ? '' : 'externalSubscriptionId')
+    ..aOB(4, _omitFieldNames ? '' : 'cancelAtPeriodEnd')
+    ..aOS(5, _omitFieldNames ? '' : 'currentPeriodEnd')
+    ..aOS(6, _omitFieldNames ? '' : 'cancelledAt')
+    ..aOS(7, _omitFieldNames ? '' : 'profileId')
+    ..aOS(8, _omitFieldNames ? '' : 'planId')
+    ..aOS(9, _omitFieldNames ? '' : 'providerStatus')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderSubscription clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ProviderSubscription copyWith(void Function(ProviderSubscription) updates) =>
+      super.copyWith((message) => updates(message as ProviderSubscription))
+          as ProviderSubscription;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use ProviderSubscription() / ProviderSubscription.new instead')
+  static ProviderSubscription create() => ProviderSubscription._();
+  static $pb.GeneratedMessage $_createMessage() => ProviderSubscription._();
+  @$core.override
+  ProviderSubscription createEmptyInstance() => ProviderSubscription._();
+  @$core.pragma('dart2js:noInline')
+  static ProviderSubscription getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ProviderSubscription>(
+          ProviderSubscription.$_createMessage);
+  static ProviderSubscription? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get subscriptionId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set subscriptionId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSubscriptionId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSubscriptionId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get state => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set state($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasState() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearState() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get externalSubscriptionId => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set externalSubscriptionId($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasExternalSubscriptionId() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearExternalSubscriptionId() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.bool get cancelAtPeriodEnd => $_getBF(3);
+  @$pb.TagNumber(4)
+  set cancelAtPeriodEnd($core.bool value) => $_setBool(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasCancelAtPeriodEnd() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearCancelAtPeriodEnd() => $_clearField(4);
+
+  /// RFC3339, empty when unknown.
+  @$pb.TagNumber(5)
+  $core.String get currentPeriodEnd => $_getSZ(4);
+  @$pb.TagNumber(5)
+  set currentPeriodEnd($core.String value) => $_setString(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasCurrentPeriodEnd() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearCurrentPeriodEnd() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.String get cancelledAt => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set cancelledAt($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasCancelledAt() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearCancelledAt() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.String get profileId => $_getSZ(6);
+  @$pb.TagNumber(7)
+  set profileId($core.String value) => $_setString(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasProfileId() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearProfileId() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.String get planId => $_getSZ(7);
+  @$pb.TagNumber(8)
+  set planId($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasPlanId() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearPlanId() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.String get providerStatus => $_getSZ(8);
+  @$pb.TagNumber(9)
+  set providerStatus($core.String value) => $_setString(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasProviderStatus() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearProviderStatus() => $_clearField(9);
+}
+
+class ListProviderSubscriptionsResponse extends $pb.GeneratedMessage {
+  factory ListProviderSubscriptionsResponse({
+    $core.Iterable<ProviderSubscription>? data,
+    $core.String? nextCursor,
+  }) {
+    final result = ListProviderSubscriptionsResponse._();
+    if (data != null) result.data.addAll(data);
+    if (nextCursor != null) result.nextCursor = nextCursor;
+    return result;
+  }
+
+  ListProviderSubscriptionsResponse._();
+
+  factory ListProviderSubscriptionsResponse.fromBuffer(
+          $core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ListProviderSubscriptionsResponse()..mergeFromBuffer(data, registry);
+  factory ListProviderSubscriptionsResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      ListProviderSubscriptionsResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ListProviderSubscriptionsResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'collection.v1'),
+      createEmptyInstance: ListProviderSubscriptionsResponse.$_createMessage)
+    ..pPM<ProviderSubscription>(1, _omitFieldNames ? '' : 'data',
+        subBuilder: ProviderSubscription.$_createMessage)
+    ..aOS(2, _omitFieldNames ? '' : 'nextCursor')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListProviderSubscriptionsResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListProviderSubscriptionsResponse copyWith(
+          void Function(ListProviderSubscriptionsResponse) updates) =>
+      super.copyWith((message) =>
+              updates(message as ListProviderSubscriptionsResponse))
+          as ListProviderSubscriptionsResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use ListProviderSubscriptionsResponse() / ListProviderSubscriptionsResponse.new instead')
+  static ListProviderSubscriptionsResponse create() =>
+      ListProviderSubscriptionsResponse._();
+  static $pb.GeneratedMessage $_createMessage() =>
+      ListProviderSubscriptionsResponse._();
+  @$core.override
+  ListProviderSubscriptionsResponse createEmptyInstance() =>
+      ListProviderSubscriptionsResponse._();
+  @$core.pragma('dart2js:noInline')
+  static ListProviderSubscriptionsResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ListProviderSubscriptionsResponse>(
+          ListProviderSubscriptionsResponse.$_createMessage);
+  static ListProviderSubscriptionsResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $pb.PbList<ProviderSubscription> get data => $_getList(0);
+
+  /// Empty on the last page.
+  @$pb.TagNumber(2)
+  $core.String get nextCursor => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set nextCursor($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasNextCursor() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearNextCursor() => $_clearField(2);
 }
 
 class CollectionServiceApi {
@@ -1344,6 +1810,24 @@ class CollectionServiceApi {
           'SyncProviderSubscription',
           request,
           SyncProviderSubscriptionResponse());
+
+  /// ProviderCheckout finds or records the open provider checkout of a
+  /// PENDING provider-managed subscription. Integration service accounts only.
+  $async.Future<ProviderCheckoutResponse> providerCheckout(
+          $pb.ClientContext? ctx, ProviderCheckoutRequest request) =>
+      _client.invoke<ProviderCheckoutResponse>(ctx, 'CollectionService',
+          'ProviderCheckout', request, ProviderCheckoutResponse());
+
+  /// ListProviderSubscriptions pages through a provider's subscriptions for
+  /// reconciliation. Integration service accounts only.
+  $async.Future<ListProviderSubscriptionsResponse> listProviderSubscriptions(
+          $pb.ClientContext? ctx, ListProviderSubscriptionsRequest request) =>
+      _client.invoke<ListProviderSubscriptionsResponse>(
+          ctx,
+          'CollectionService',
+          'ListProviderSubscriptions',
+          request,
+          ListProviderSubscriptionsResponse());
 
   /// CancelSubscription cancels a subscription (and voids unpaid first invoices).
   $async.Future<CancelSubscriptionResponse> cancelSubscription(

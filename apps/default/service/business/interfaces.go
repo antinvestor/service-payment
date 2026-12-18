@@ -36,6 +36,11 @@ type PaymentBusiness interface {
 	// Refund asks the integration that collected a settled prompt to return
 	// part or all of it (see collection.RefundRequest).
 	Refund(ctx context.Context, req *paymentv1.RefundRequest) (*paymentv1.RefundResponse, error)
+	// Routes administers the partition's payment routes.
+	ListRoutes(ctx context.Context, req *paymentv1.ListRoutesRequest) (*paymentv1.ListRoutesResponse, error)
+	CreateRoute(ctx context.Context, req *paymentv1.CreateRouteRequest) (*paymentv1.CreateRouteResponse, error)
+	UpdateRoute(ctx context.Context, req *paymentv1.UpdateRouteRequest) (*paymentv1.UpdateRouteResponse, error)
+	DeleteRoute(ctx context.Context, req *paymentv1.DeleteRouteRequest) (*paymentv1.DeleteRouteResponse, error)
 	// WithPromptRoutes declares the routes with a dedicated prompt queue;
 	// prompts on other routes are refused. Empty = any route (default topic).
 	WithPromptRoutes(routes []string) PaymentBusiness

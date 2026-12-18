@@ -16,6 +16,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/datastore"
@@ -56,6 +57,31 @@ func (rr *routeRepository) GetByModeTypeAndPartitionID(
 	err := rr.Pool().DB(ctx, true).Find(&routes,
 		"partition_id = ? AND ( route_type = ? OR route_type = ? ) AND (mode = ? OR ( mode = ?))",
 		partitionID, "any", routeType, mode, models.RouteModeTransceive).Error
+	if err != nil {
+		return nil, err
+	}
+	return routes, nil
+}
+
+// ListByPartition pages a partition's routes, optionally filtered by name,
+// type or URI.
+func (rr *routeRepository) ListByPartition(
+	ctx context.Context,
+	partitionID string,
+	query string,
+	offset int,
+	limit int,
+) ([]*models.Route, error) {
+	var routes []*models.Route
+	db := rr.Pool().DB(ctx, true).Where("partition_id = ?", partitionID)
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + q + "%"
+		db = db.Where("name ILIKE ? OR route_type ILIKE ? OR uri ILIKE ?", like, like, like)
+	}
+	if limit <= 0 {
+		limit = 25
+	}
+	err := db.Offset(offset).Limit(limit).Order("created_at DESC").Find(&routes).Error
 	if err != nil {
 		return nil, err
 	}

@@ -30,6 +30,9 @@ import (
 var _ paymentv1connect.PaymentServiceClient = (*stubPaymentClient)(nil)
 
 type stubPaymentClient struct {
+	// Embedded so the stub keeps satisfying the generated interface when
+	// RPCs are added; only StatusUpdate is exercised.
+	paymentv1connect.PaymentServiceClient
 	statusUpdateErr error
 	calls           int
 }

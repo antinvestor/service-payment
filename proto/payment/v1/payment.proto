@@ -236,6 +236,68 @@ message CreatePaymentLinkResponse {
   common.v1.StatusResponse data = 1; // Status response with link
 }
 
+// PaymentRoute is one routing entry of a partition: the queue URI a payment
+// of a given type and direction is published to.
+message PaymentRoute {
+  string id = 1; // Route id
+  string name = 2; // Short name, e.g. "dodo-card"
+  string description = 3; // What the route carries
+  string route_type = 4; // email, sms, card, any, ...
+  string mode = 5; // tx, rx or trx
+  string uri = 6; // Queue URI the route publishes to
+  string counter_id = 7; // Counter the route settles to
+  string partition_id = 8; // Owning partition
+}
+
+// ListRoutesRequest lists the partition's routes.
+message ListRoutesRequest {
+  string query = 1; // Optional filter on name, type or URI
+  int32 page = 2; // Page number, from 1
+  int32 count = 3; // Page size, default 25
+}
+
+// ListRoutesResponse is one page of routes.
+message ListRoutesResponse {
+  repeated PaymentRoute data = 1;
+}
+
+// CreateRouteRequest adds a route to the partition.
+message CreateRouteRequest {
+  string name = 1; // Short name, unique per partition and type
+  string description = 2; // What the route carries
+  string route_type = 3; // email, sms, card, any, ...
+  string mode = 4; // tx, rx or trx
+  string uri = 5; // Queue URI the route publishes to
+  string counter_id = 6; // Counter the route settles to
+}
+
+// CreateRouteResponse returns the created route.
+message CreateRouteResponse {
+  PaymentRoute data = 1;
+}
+
+// UpdateRouteRequest changes the mutable fields of a route.
+message UpdateRouteRequest {
+  string id = 1; // Route to change
+  string name = 2;
+  string description = 3;
+  string uri = 4;
+  string counter_id = 5;
+}
+
+// UpdateRouteResponse returns the updated route.
+message UpdateRouteResponse {
+  PaymentRoute data = 1;
+}
+
+// DeleteRouteRequest removes a route.
+message DeleteRouteRequest {
+  string id = 1;
+}
+
+// DeleteRouteResponse is empty.
+message DeleteRouteResponse {}
+
 // RefundRequest asks to return money from a settled prompt to the payer,
 // through the provider that collected it. Part of the payment may be
 // returned, and a payment may be refunded several times until nothing is
@@ -305,7 +367,9 @@ service PaymentService {
       "prompt_initiate",
       "payment_link_create",
       "reconcile",
-      "payment_refund"
+      "payment_refund",
+      "route_view",
+      "route_manage"
     ]
     role_bindings: [
       {
@@ -320,7 +384,9 @@ service PaymentService {
           "prompt_initiate",
           "payment_link_create",
           "reconcile",
-          "payment_refund"
+          "payment_refund",
+          "route_manage",
+          "route_view"
         ]
       },
       {
@@ -335,7 +401,9 @@ service PaymentService {
           "prompt_initiate",
           "payment_link_create",
           "reconcile",
-          "payment_refund"
+          "payment_refund",
+          "route_manage",
+          "route_view"
         ]
       },
       {
@@ -347,21 +415,24 @@ service PaymentService {
           "payment_status_view",
           "payment_release",
           "prompt_initiate",
-          "payment_link_create"
+          "payment_link_create",
+          "route_view"
         ]
       },
       {
         role: ROLE_VIEWER
         permissions: [
           "payment_search",
-          "payment_status_view"
+          "payment_status_view",
+          "route_view"
         ]
       },
       {
         role: ROLE_MEMBER
         permissions: [
           "payment_search",
-          "payment_status_view"
+          "payment_status_view",
+          "route_view"
         ]
       },
       {
@@ -376,7 +447,9 @@ service PaymentService {
           "prompt_initiate",
           "payment_link_create",
           "reconcile",
-          "payment_refund"
+          "payment_refund",
+          "route_manage",
+          "route_view"
         ]
       }
     ]
@@ -522,6 +595,61 @@ service PaymentService {
       summary: "Refund a payment"
       description: "Returns part or all of a settled prompt's payment to the payer through the provider that collected it. Idempotent on the caller's reference; the amount may not exceed what is still refundable. Once the provider settles it, the refund is listed on the prompt's status (refunds extra) and reversed in the ledger."
       tags: "Payments"
+    };
+  }
+
+  // ListRoutes lists the partition's payment routes.
+  rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_permissions) = {
+      permissions: ["route_view"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "listRoutes"
+      summary: "List payment routes"
+      description: "Lists the routes that decide where a partition's payments, prompts and refunds are published."
+      tags: "Routes"
+    };
+  }
+
+  // CreateRoute adds a route to the partition.
+  rpc CreateRoute(CreateRouteRequest) returns (CreateRouteResponse) {
+    option (common.v1.method_permissions) = {
+      permissions: ["route_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "createRoute"
+      summary: "Create a payment route"
+      description: "Adds a route (type, direction, queue URI, counter) to the caller's partition."
+      tags: "Routes"
+    };
+  }
+
+  // UpdateRoute changes a route's name, description, URI or counter.
+  rpc UpdateRoute(UpdateRouteRequest) returns (UpdateRouteResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["route_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "updateRoute"
+      summary: "Update a payment route"
+      description: "Changes the mutable fields of one route in the caller's partition."
+      tags: "Routes"
+    };
+  }
+
+  // DeleteRoute removes a route from the partition.
+  rpc DeleteRoute(DeleteRouteRequest) returns (DeleteRouteResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (common.v1.method_permissions) = {
+      permissions: ["route_manage"]
+    };
+    option (gnostic.openapi.v3.operation) = {
+      operation_id: "deleteRoute"
+      summary: "Delete a payment route"
+      description: "Removes one route from the caller's partition."
+      tags: "Routes"
     };
   }
 }

@@ -304,7 +304,8 @@ func (s *paysafeSuite) startPayment(l *ledgerEnv) *paymentEnv {
 	q := &publishedPrompts{}
 	pb, err := pbusiness.NewPaymentBusiness(ctx, workMan, q, "initiate.prompt", "", evtsMan, nil, nil, l.client,
 		paymentRepo, statusRepo, costRepo, accountRepo,
-		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan))
+		promptRepo, prepository.NewPaymentLinkRepository(ctx, dbPool, workMan),
+		prepository.NewRouteRepository(ctx, dbPool, workMan))
 	s.Require().NoError(err)
 
 	server := connect.NewServer(asServiceAccount())

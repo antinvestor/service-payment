@@ -165,6 +165,19 @@ type Route struct {
 	URI         string `gorm:"type:varchar(255)"`
 }
 
+func (r *Route) ToAPI() *paymentv1.PaymentRoute {
+	return &paymentv1.PaymentRoute{
+		Id:          r.ID,
+		Name:        r.Name,
+		Description: r.Description,
+		RouteType:   r.RouteType,
+		Mode:        r.Mode,
+		Uri:         r.URI,
+		CounterId:   r.CounterID,
+		PartitionId: r.PartitionID,
+	}
+}
+
 type Account struct {
 	data.BaseModel
 	AccountNumber string `gorm:"type:varchar(50)"`

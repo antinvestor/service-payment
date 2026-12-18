@@ -24,8 +24,13 @@ url, etype, prompt = sys.argv[1], sys.argv[2], sys.argv[3]
 amount = int(sys.argv[4]) if len(sys.argv) > 4 else 1000
 currency = sys.argv[5] if len(sys.argv) > 5 else "USD"
 
-host = (urllib.parse.urlsplit(url).hostname or "").lower()
-allowed = {h.strip().lower() for h in os.environ.get("DODO_E2E_ALLOWED_HOSTS", "").split(",") if h.strip()}
+# Compare hosts in one canonical form: lowercase, no trailing dot ("api.stawi.org." is the same host in DNS).
+def canon(h):
+    return h.strip().lower().rstrip(".")
+host = canon(urllib.parse.urlsplit(url).hostname or "")
+if not host.isascii():
+    sys.exit("refusing %r: non-ASCII host (look-alike dots or IDN); use the ASCII name" % host)
+allowed = {canon(h) for h in os.environ.get("DODO_E2E_ALLOWED_HOSTS", "").split(",") if h.strip()}
 local = host in ("localhost", "127.0.0.1", "::1") and os.environ.get("DODO_E2E_NON_PROD") == "1"
 if host == "stawi.org" or host.endswith(".stawi.org"):
     sys.exit("refusing %r: the stawi.org zone is production, even if allow-listed" % host)

@@ -37,12 +37,30 @@ import (
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 type fakePaymentClient struct {
 	paymentv1connect.PaymentServiceClient
 	statusReqs []*commonv1.StatusUpdateRequest
 	err        error
+	// prompt is what a Status read reports (UNKNOWN: no status yet).
+	prompt    commonv1.STATUS
+	statusErr error
+	reads     int
+}
+
+func (f *fakePaymentClient) Status(_ context.Context, _ *commonv1.StatusRequest) (*commonv1.StatusResponse, error) {
+	f.reads++
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	if f.prompt == commonv1.STATUS_UNKNOWN {
+		return nil, connect.NewError(connect.CodeNotFound, "no status")
+	}
+	return &commonv1.StatusResponse{Status: f.prompt}, nil
 }
 
 func (f *fakePaymentClient) StatusUpdate(
@@ -232,25 +250,34 @@ func TestPaymentSucceeded_HeldChargesFailTheirPrompt(t *testing.T) {
 	cases := []struct {
 		name    string
 		billing *fakeBillingClient
-		status  commonv1.STATUS // 0: no prompt update
+		pay     *fakePaymentClient // nil: the prompt has no status yet
+		status  commonv1.STATUS    // 0: no prompt update
 		held    string
 		code    int
 	}{
-		{"live on another Dodo subscription: held", bound("sub_1", "ACTIVE"), commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
-		{"suspended on another: held", bound("sub_1", "SUSPENDED"), commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
-		{"billing subscription cancelled: held", bound("sub_2", "CANCELLED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
-		{"cancelled while pending: held", bound("", "CANCELLED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
-		{"expired: held", bound("sub_1", "EXPIRED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
-		{"pending on another (it never went live): settled", bound("sub_1", "PENDING"), commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
-		{"bound to this one: settled", bound("sub_2", "ACTIVE"), commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+		{"live on another Dodo subscription: held", bound("sub_1", "ACTIVE"), nil, commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
+		{"suspended on another: held", bound("sub_1", "SUSPENDED"), nil, commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
+		{"cancelled, bound to this one (its own first charge): settled", bound("sub_2", "CANCELLED"), nil, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+		{"cancelled while pending: held", bound("", "CANCELLED"), nil, commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"cancelled on another: held", bound("sub_1", "CANCELLED"), nil, commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"expired: held", bound("sub_1", "EXPIRED"), nil, commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"ended, prompt already settled (a redelivery): settled", bound("", "CANCELLED"),
+			&fakePaymentClient{prompt: commonv1.STATUS_SUCCESSFUL}, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+		{"ended, prompt unreadable: retried", bound("", "CANCELLED"),
+			&fakePaymentClient{statusErr: connect.NewError(connect.CodeUnavailable, "down")}, 0, "", http.StatusInternalServerError},
+		{"pending on another (it never went live): settled", bound("sub_1", "PENDING"), nil, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+		{"bound to this one: settled", bound("sub_2", "ACTIVE"), nil, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
 		{"unknown at billing: settled",
-			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeNotFound, "nope")}, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeNotFound, "nope")}, nil, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
 		{"billing unavailable: retried",
-			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeUnavailable, "down")}, 0, "", http.StatusInternalServerError},
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeUnavailable, "down")}, nil, 0, "", http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pay := &fakePaymentClient{}
+			pay := tc.pay
+			if pay == nil {
+				pay = &fakePaymentClient{}
+			}
 			rr := postWebhook(t, newWebhookServer(pay, tc.billing, signup()))
 			require.Equal(t, tc.code, rr.Code)
 			require.Len(t, tc.billing.lookups, 1)
@@ -270,6 +297,87 @@ func TestPaymentSucceeded_HeldChargesFailTheirPrompt(t *testing.T) {
 			}
 			assert.Equal(t, tc.held, extras[collection.ExtraChargeHeld])
 			assert.Contains(t, extras["error"], "refund pending")
+		})
+	}
+}
+
+// heldCharges sums dodo_held_charges_total over its reasons.
+func heldCharges(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var total int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "dodo_held_charges_total" {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range sum.DataPoints {
+				total += dp.Value
+			}
+		}
+	}
+	return total
+}
+
+type recordingRefunder struct {
+	reqs []*collectionv1.SyncProviderSubscriptionRequest
+}
+
+func (r *recordingRefunder) RefundDuplicate(_ context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
+	r.reqs = append(r.reqs, req)
+	return nil
+}
+
+// The first charge of a subscription that went active and was cancelled at
+// once is the subscription's own: a late or redelivered payment.succeeded
+// settles the prompt and is neither held, counted nor refunded.
+func TestPaymentSucceeded_AfterActivateAndCancel_IsKept(t *testing.T) {
+	event := func() *client.WebhookEvent {
+		return paymentEvent("payment.succeeded", "pay_2", "new", "sub_2", map[string]any{
+			"prompt_id": "prompt-2", "subscription_id": "bsub-1",
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		bound  string
+		prompt commonv1.STATUS
+		held   bool
+	}{
+		{"first delivery after the cancel", "sub_2", commonv1.STATUS_UNKNOWN, false},
+		{"redelivery after the cancel", "sub_2", commonv1.STATUS_SUCCESSFUL, false},
+		{"redelivery, binding not reported", "", commonv1.STATUS_SUCCESSFUL, false},
+		// Control: an ended subscription that never bound this charge holds it.
+		{"never bound, prompt unsettled: held", "", commonv1.STATUS_UNKNOWN, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := sdkmetric.NewManualReader()
+			prev := otel.GetMeterProvider()
+			otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+			t.Cleanup(func() { otel.SetMeterProvider(prev) })
+			pay := &fakePaymentClient{prompt: tc.prompt}
+			bill := &fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{
+				ExternalSubscriptionId: tc.bound, SubscriptionState: "CANCELLED",
+			}}
+			srv := newWebhookServer(pay, bill, event())
+			refunds := &recordingRefunder{}
+			srv.SetDuplicateRefunder(refunds)
+
+			rr := postWebhook(t, srv)
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.NotNil(t, pay.last())
+			if tc.held {
+				assert.Equal(t, commonv1.STATUS_FAILED, pay.last().GetStatus())
+				assert.Len(t, refunds.reqs, 1)
+				assert.Equal(t, int64(1), heldCharges(t, reader))
+				return
+			}
+			assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
+			assert.NotContains(t, pay.last().GetExtras().AsMap(), collection.ExtraChargeHeld)
+			assert.Empty(t, refunds.reqs, "the subscription's own charge is never refunded")
+			assert.Zero(t, heldCharges(t, reader), "not counted as held")
 		})
 	}
 }

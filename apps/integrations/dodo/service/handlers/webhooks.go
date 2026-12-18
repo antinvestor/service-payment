@@ -238,7 +238,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	}
 	if status == commonv1.STATUS_SUCCESSFUL && subID != "" {
 		billingSubID := metadata[collection.ExtraSubscriptionID]
-		reason, err := s.duplicates.holdReason(ctx, s.billingCli, billingSubID, promptID, subID)
+		reason, err := s.duplicates.holdReason(ctx, s.billingCli, s.paymentCli, billingSubID, promptID, subID)
 		if err != nil {
 			return err
 		}

@@ -18,7 +18,10 @@ import (
 	"context"
 	"strings"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
@@ -27,6 +30,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/obs"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
 	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/pitabwire/util"
 )
 
@@ -70,9 +74,13 @@ const (
 // holdReason reports why the first charge of Dodo subscription subID is not
 // kept, or "": billing's subscription is live on another Dodo subscription
 // (a duplicate), or it already ended (cancelled, also while still pending,
-// or expired). A billing error is returned so Dodo redelivers.
+// or expired) without this charge being its own. The bound subscription's
+// own charge, or one whose prompt already settled SUCCESSFUL (a redelivery
+// after the subscription was activated and then cancelled), is kept. A
+// billing or payment error is returned so Dodo redelivers.
 func (d *duplicateSubscriptions) holdReason(
 	ctx context.Context, billingCli collectionv1connect.CollectionServiceClient,
+	paymentCli paymentv1connect.PaymentServiceClient,
 	billingSubID, promptID, subID string,
 ) (string, error) {
 	if billingCli == nil || billingSubID == "" {
@@ -87,14 +95,44 @@ func (d *duplicateSubscriptions) holdReason(
 		}
 		return "", err
 	}
+	bound := found.GetExternalSubscriptionId()
 	if endedBillingState(found.GetSubscriptionState()) {
+		if bound != "" && bound == subID {
+			return "", nil
+		}
+		settled, sErr := promptSucceeded(ctx, paymentCli, promptID)
+		if sErr != nil {
+			return "", sErr
+		}
+		if settled {
+			return "", nil
+		}
 		return heldEnded, nil
 	}
-	bound := found.GetExternalSubscriptionId()
 	if bound != "" && bound != subID && liveBillingState(found.GetSubscriptionState()) {
 		return heldDuplicate, nil
 	}
 	return "", nil
+}
+
+// promptSucceeded reports whether our prompt already settled SUCCESSFUL. A
+// prompt with no status yet is not settled.
+func promptSucceeded(ctx context.Context, paymentCli paymentv1connect.PaymentServiceClient, promptID string) (bool, error) {
+	if paymentCli == nil || promptID == "" {
+		return false, nil
+	}
+	extras, err := structpb.NewStruct(map[string]any{events.ExtraEntityType: events.EntityTypePrompt})
+	if err != nil {
+		return false, err
+	}
+	resp, err := paymentCli.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: extras})
+	if err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return resp.GetStatus() == commonv1.STATUS_SUCCESSFUL, nil
 }
 
 // held records a held charge: counted, logged, and refunded once the

@@ -445,3 +445,40 @@ func TestHandleWebhook_RealSignature(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 	})
 }
+
+// ─── the outcome the Info line reports is what actually happened ─────────────
+
+func TestWebhook_OutcomeReflectsWhatHappened(t *testing.T) {
+	cases := []struct {
+		name    string
+		event   *client.WebhookEvent
+		billing *fakeBillingClient // nil: no billing client
+		want    string
+	}{
+		{"settles the prompt", paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "p1"}), nil, "prompt_updated"},
+		{"payment without our prompt id", paymentEvent("payment.succeeded", "pay_2", "", "", map[string]any{}), nil, "no_prompt_id"},
+		{"unhandled payment type", paymentEvent("payment.dispute", "pay_3", "", "", map[string]any{"prompt_id": "p1"}), nil, "ignored_payment_type"},
+		{"unhandled event family", &client.WebhookEvent{Type: "refund.succeeded", Data: map[string]any{}}, nil, "ignored_event_type"},
+		{"renewal mirrored", paymentEvent("payment.succeeded", "pay_4", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{}, "billing_mirrored"},
+		{"subscription without billing client", subEvent("subscription.on_hold", "sub_4", "on_hold", false, map[string]any{}), nil, "billing_not_configured"},
+		{"subscription unknown at billing", subEvent("subscription.updated", "sub_3", "active", false, map[string]any{}),
+			&fakeBillingClient{err: connect.NewError(connect.CodeNotFound, "nope")}, "billing_subscription_not_found"},
+		{"activation mirrored and prompt settled", subEvent("subscription.active", "sub_5", "active", false, map[string]any{"prompt_id": "p2"}),
+			&fakeBillingClient{}, "billing_mirrored+prompt_updated"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			cfg := &config.DodoConfig{WebhookSecret: "test-secret"}
+			var billing collectionv1connect.CollectionServiceClient
+			if tc.billing != nil {
+				billing = tc.billing
+			}
+			srv := handlers.NewDodoWebhookServer(&fakePaymentClient{}, billing, &fakeDodoClient{event: tc.event}, cfg).
+				WithOutcomeObserver(func(o string) { got = append(got, o) })
+			rr := postWebhook(t, srv)
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.Equal(t, []string{tc.want}, got)
+		})
+	}
+}

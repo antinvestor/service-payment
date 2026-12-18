@@ -16,7 +16,6 @@ package queue
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -90,7 +89,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	if err != nil {
 		logger.WithError(err).Error("failed to resolve credentials")
 		h.metrics.QueueFailed(ctx, "prompt", "credentials_error")
-		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, err.Error(), nil)
+		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, payerMessage(), nil)
 	}
 
 	extras := extraStrings(prompt.GetExtra())
@@ -99,7 +98,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		logger.Error("prompt carries no product_id; Dodo charges catalog products only")
 		h.metrics.QueueFailed(ctx, "prompt", "rejected")
 		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID,
-			"Dodo needs product_id: the plan's Dodo product", nil)
+			payerMessage(), nil)
 	}
 
 	metadata := map[string]string{"prompt_id": promptID}
@@ -136,7 +135,13 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		if collection.IsUncertain(err) {
 			// Dodo may have opened the session: redeliver, the status
 			// lookup above then finds it on the next attempt.
-			logger.WithError(err).Warn("create checkout outcome unknown; redelivering")
+			// A 5xx body can echo payer data: log the status only (transport errors carry none).
+			if status := client.RefusalStatus(err); status != 0 {
+				logger = logger.WithField("dodo_status", status)
+			} else {
+				logger = logger.WithError(err)
+			}
+			logger.Warn("create checkout outcome unknown; redelivering")
 			h.metrics.QueueFailed(ctx, "prompt", "provider_error")
 			return err
 		}
@@ -145,7 +150,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		refusal := client.RefusalStatus(err)
 		logger.WithField("dodo_status", refusal).Warn("create checkout refused by Dodo")
 		h.metrics.QueueFailed(ctx, "prompt", "provider_error")
-		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, payerMessage(refusal), nil)
+		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, payerMessage(), nil)
 	}
 
 	logger.WithField("checkout_id", resp.SessionID).WithField("outcome", "created").
@@ -202,11 +207,8 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// payerMessage is the failure text a payer may see; it never carries Dodo's
-// response body.
-func payerMessage(status int) string {
-	if status == 0 {
-		return "Card payment could not be started. Please try again or use another method."
-	}
-	return fmt.Sprintf("Card payment could not be started (provider status %d). Please try again or use another method.", status)
+// payerMessage is the only failure text a payer sees for a Dodo problem: it carries no Dodo response body, status
+// code or internal error (those stay in the server log).
+func payerMessage() string {
+	return "Card payment could not be started. Please try again or use another method."
 }

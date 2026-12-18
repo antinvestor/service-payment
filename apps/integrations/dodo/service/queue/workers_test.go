@@ -195,12 +195,14 @@ func TestPrompt_UncertainErrorRedelivers_RejectionFails(t *testing.T) {
 	assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
 	reason := ev.emitted[0].GetExtras().GetFields()["error"].GetStringValue()
 	assert.NotContains(t, reason, "bad product", "Dodo's response body must not reach the payer")
-	assert.Contains(t, reason, "422")
+	assert.Equal(t, payerMessage(), reason)
 }
 
-func TestPayerMessage(t *testing.T) {
-	assert.NotContains(t, payerMessage(0), "status")
-	assert.Contains(t, payerMessage(401), "401")
+func TestPayerMessage_IsGeneric(t *testing.T) {
+	msg := payerMessage()
+	for _, leak := range []string{"401", "403", "status", "settings", "Dodo", "product_id"} {
+		assert.NotContains(t, msg, leak)
+	}
 }
 
 func TestPrompt_MissingAPIKeyFails(t *testing.T) {

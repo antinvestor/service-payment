@@ -214,11 +214,13 @@ type fakePayment struct {
 	mu      sync.Mutex
 	status  map[string]commonv1.STATUS
 	updates []*commonv1.StatusUpdateRequest
+	// unreadable prompts answer Status with Unavailable.
+	unreadable map[string]bool
 }
 
 func newFakePayment(t *testing.T) (*fakePayment, paymentv1connect.PaymentServiceClient) {
 	t.Helper()
-	f := &fakePayment{status: map[string]commonv1.STATUS{}}
+	f := &fakePayment{status: map[string]commonv1.STATUS{}, unreadable: map[string]bool{}}
 	server := connect.NewServer()
 	paymentv1connect.RegisterPaymentServiceHandler(server, f)
 	mux := http.NewServeMux()
@@ -231,6 +233,9 @@ func newFakePayment(t *testing.T) (*fakePayment, paymentv1connect.PaymentService
 func (f *fakePayment) Status(_ context.Context, req *commonv1.StatusRequest) (*commonv1.StatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreadable[req.GetId()] {
+		return nil, connect.NewError(connect.CodeUnavailable, "payment service unavailable")
+	}
 	st, ok := f.status[req.GetId()]
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "no such prompt")
@@ -252,6 +257,24 @@ func (f *fakePayment) setStatus(id string, st commonv1.STATUS) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.status[id] = st
+}
+
+func (f *fakePayment) setUnreadable(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unreadable[id] = true
+}
+
+func (f *fakePayment) updatesFor(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, u := range f.updates {
+		if u.GetId() == id {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakePayment) statusOf(id string) commonv1.STATUS {

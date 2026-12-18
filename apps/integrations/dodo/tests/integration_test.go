@@ -270,3 +270,117 @@ func (s *IntegrationSuite) TestReconcile_RecoversMissedWebhooks() {
 		require.Zero(t, again.Subscriptions.Missing+again.Subscriptions.Mismatched, "%+v", again)
 	})
 }
+
+func (e *env) reconciler(srv *handlers.DodoWebhookServer) *reconcile.Reconciler {
+	return reconcile.New(e.dodoCli, &client.DodoCredentials{APIKey: e.cfg.APIKey, Environment: e.cfg.Environment},
+		e.paymentCli, e.billingCli, srv)
+}
+
+// afterASecond lets RFC3339 (second) event times move on.
+func afterASecond() { time.Sleep(1100 * time.Millisecond) }
+
+// TestReconcile_PeriodEndCancelResentOnlyWhenNewer: a period-end cancel
+// billing asked for after Dodo's last event was lost and is sent again; one
+// the customer undid at Dodo later (that webhook lost) is not: billing
+// follows Dodo instead.
+func (s *IntegrationSuite) TestReconcile_PeriodEndCancelResentOnlyWhenNewer() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		requestCancel := func(sub *models.Subscription) {
+			_, err := e.resources.SubscriptionBusiness.PatchSubscriptionData(e.ctx, sub.GetID(), map[string]any{
+				models.SubDataCancelAtPeriodEnd: true,
+				models.SubDataCancelRequestedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			require.NoError(t, err)
+		}
+
+		lost := e.pendingSubscription(t)
+		lostDodo := "sub_" + util.RandomAlphaNumericString(6)
+		e.activate(t, srv, lost, lostDodo)
+
+		resumed := e.pendingSubscription(t)
+		resumedDodo := "sub_" + util.RandomAlphaNumericString(6)
+		e.activate(t, srv, resumed, resumedDodo)
+		afterASecond()
+		requestCancel(lost)
+		requestCancel(resumed)
+		afterASecond()
+		// Dodo confirms the resumed one's cancel, then the customer resumes
+		// at Dodo and that webhook is lost.
+		d := e.dodo.subscription(resumedDodo)
+		d["cancel_at_next_billing_date"] = true
+		e.dodo.addSubscription(d)
+		require.Equal(t, http.StatusOK, webhook(t, srv, "subscription.updated", d))
+		d = e.dodo.subscription(resumedDodo)
+		d["cancel_at_next_billing_date"] = false
+		e.dodo.addSubscription(d)
+		afterASecond()
+
+		summary, err := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+
+		require.Equal(t, true, e.dodo.subscription(lostDodo)["cancel_at_next_billing_date"], "the lost cancel is sent again")
+		require.Empty(t, e.dodo.callsTo(http.MethodPatch, "/subscriptions/"+resumedDodo),
+			"a cancel the customer undid at Dodo is never sent again")
+		got := e.subscription(t, resumed.GetID())
+		require.NotEqual(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "billing follows Dodo's newer state")
+		require.Equal(t, models.SubscriptionStateActive, got.State)
+		require.Equal(t, 2, summary.Subscriptions.Recovered, "%+v", summary)
+	})
+}
+
+// TestReconcile_TruncatedBillingWalkSkipsTheDodoSidePhase: when the walk of
+// billing's subscriptions stops at its bound, a Dodo subscription billing
+// knows could look unknown, so the Dodo-side phase is skipped.
+func (s *IntegrationSuite) TestReconcile_TruncatedBillingWalkSkipsTheDodoSidePhase() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		// Billing holds three Dodo subscriptions (one page of one is a
+		// truncated walk); Dodo has one active subscription, so its own list
+		// fits the bound.
+		e.pendingSubscription(t)
+		e.pendingSubscription(t)
+		pending := e.pendingSubscription(t)
+		e.dodo.addSubscription(dodoSubscription("sub_"+util.RandomAlphaNumericString(6), "active", pending.GetID(), ""))
+
+		summary, err := e.reconciler(srv).WithPageBounds(1, 1).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.True(t, summary.Truncated)
+		require.Zero(t, summary.Subscriptions.Missing, "%+v", summary)
+		require.Equal(t, models.SubscriptionStatePending, e.subscription(t, pending.GetID()).State)
+
+		full, err := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.False(t, full.Truncated)
+		require.Equal(t, models.SubscriptionStateActive, e.subscription(t, pending.GetID()).State,
+			"a complete walk recovers the missed activation")
+	})
+}
+
+// TestReconcile_UnreadablePromptIsAnErrorNotMissing: a prompt whose status
+// cannot be read is counted as an error and left alone, not applied and
+// reported missing on every pass.
+func (s *IntegrationSuite) TestReconcile_UnreadablePromptIsAnErrorNotMissing() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		promptID := "prompt-" + util.RandomAlphaNumericString(6)
+		e.payment.setStatus(promptID, commonv1.STATUS_IN_PROCESS)
+		e.payment.setUnreadable(promptID)
+		e.dodo.addPayment(map[string]any{
+			"payload_type": "Payment", "payment_id": "pay_" + util.RandomAlphaNumericString(6),
+			"status": "succeeded", "total_amount": float64(1900), "currency": "USD",
+			"customer":   map[string]any{"customer_id": "cus_1"},
+			"created_at": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+			"metadata":   map[string]any{"prompt_id": promptID},
+		})
+
+		summary, err := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.Payments.Errors, "%+v", summary)
+		require.Zero(t, summary.Payments.Missing+summary.Payments.Recovered, "%+v", summary)
+		require.Zero(t, e.payment.updatesFor(promptID))
+	})
+}

@@ -48,7 +48,9 @@ func TestSyncProviderReconcileSchedules_IsIdempotent(t *testing.T) {
 
 	require.NoError(t, business.SyncProviderReconcileSchedules(ctx, wf, "http://billing.elsewhere", []string{"dodo"}))
 	require.Len(t, wf.created, 4, "both schedules are created again")
-	require.NotEmpty(t, wf.archived, "the schedules aimed at the old URL are archived")
+	require.Equal(t, []string{"wf_1", "wf_2"}, wf.archived, "the schedules aimed at the old URL are archived")
+	require.Equal(t, []string{"create", "create", "create", "archive", "create", "archive"}, wf.order,
+		"each replacement is created before the schedule it replaces is archived")
 	moved := business.ProviderReconcileURL("http://billing.elsewhere", "dodo")
 	requireServiceAuthStep(t, wf.created[2], moved)
 	requireServiceAuthStep(t, wf.created[3], moved)

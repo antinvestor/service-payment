@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"time"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -33,6 +32,7 @@ import (
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/pitabwire/frame/v3"
 	"github.com/pitabwire/frame/v3/config"
+	"github.com/pitabwire/frame/v3/workerpool"
 	"github.com/pitabwire/util"
 )
 
@@ -84,11 +84,16 @@ func main() {
 	reconciler := reconcile.New(dodoCli,
 		&client.DodoCredentials{APIKey: cfg.APIKey, WebhookSecret: cfg.WebhookSecret, Environment: cfg.Environment},
 		paymentCli, billingCli, webhookServer)
-	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg,
-		func(ctx context.Context, window time.Duration, report bool) error {
-			_, runErr := reconciler.Run(ctx, reconcile.Options{Window: window, Report: report})
-			return runErr
-		})
+	// Passes run on the managed worker pool under the service context: the
+	// command is acknowledged once the pass is handed over.
+	reconcileRunner := reconcile.NewRunner(reconciler, func(job func(context.Context)) error {
+		return workerpool.SubmitJob(ctx, svc.WorkManager(),
+			workerpool.NewJob(func(jobCtx context.Context, _ workerpool.JobResultPipe[any]) error {
+				job(jobCtx)
+				return nil
+			}))
+	})
+	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg, reconcileRunner.Trigger)
 	if durErr := collection.CheckCommandQueueDurability(cfg.QueueSubscriptionURI); durErr != nil {
 		// Not fatal: the worker still runs, but commands can be lost.
 		logger.WithError(durErr).Error("QUEUE_DODO_SUBSCRIPTION_URI names a queue that can drop provider commands")

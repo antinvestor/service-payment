@@ -43,12 +43,13 @@ type ProviderReconcileSchedule struct {
 
 // ProviderReconcileSchedules are the schedules registered for every provider
 // with a command queue: an hourly pass over the last 72 hours (Dodo
-// redelivers a webhook for about 37), and a daily report over 7 days.
-// Minutes avoid the top of the hour, when most schedules fire.
+// redelivers a webhook for about 37), and a daily report over 7 days that
+// takes the 04:23 slot of the hourly one, so passes are always an hour
+// apart. Minutes avoid the top of the hour, when most schedules fire.
 func ProviderReconcileSchedules(provider string) []ProviderReconcileSchedule {
 	return []ProviderReconcileSchedule{
-		{Name: "billing.provider." + provider + ".reconcile.hourly", Cron: "23 * * * *", Window: "72h"},
-		{Name: "billing.provider." + provider + ".reconcile.daily", Cron: "41 4 * * *", Window: "168h", Report: true},
+		{Name: "billing.provider." + provider + ".reconcile.hourly", Cron: "23 0-3,5-23 * * *", Window: "72h"},
+		{Name: "billing.provider." + provider + ".reconcile.daily", Cron: "23 4 * * *", Window: "168h", Report: true},
 	}
 }
 
@@ -66,8 +67,9 @@ func ProviderReconcileCommand(provider, window string, report bool) collection.P
 
 // SyncProviderReconcileSchedules creates or replaces the reconciliation
 // workflows of every provider, idempotently: an active workflow with the same
-// schedule and target is left alone; one that differs is archived and
-// created again. Runs in the setup Job only.
+// schedule and target is left alone; otherwise the new one is created and
+// activated first, and only then are the old ones archived, so a failed sync
+// never leaves a provider without a schedule. Runs in the setup Job only.
 func SyncProviderReconcileSchedules(
 	ctx context.Context, client WorkflowClient, billingBaseURL string, providers []string,
 ) error {
@@ -95,6 +97,7 @@ func ensureReconcileWorkflow(ctx context.Context, client WorkflowClient, sched P
 	if err != nil {
 		return fmt.Errorf("reconcile schedule list %s: %w", sched.Name, err)
 	}
+	var stale []string
 	for _, it := range resp.GetItems() {
 		if it.GetName() != sched.Name || it.GetStatus() == workflowv1.WorkflowStatus_WORKFLOW_STATUS_ARCHIVED {
 			continue
@@ -103,16 +106,23 @@ func ensureReconcileWorkflow(ctx context.Context, client WorkflowClient, sched P
 			util.Log(ctx).WithField("workflow", sched.Name).Debug("reconcile schedule unchanged")
 			return nil
 		}
-		if _, err = client.ArchiveWorkflow(ctx, &workflowv1.ArchiveWorkflowRequest{Id: it.GetId()}); err != nil {
-			return fmt.Errorf("reconcile schedule archive %s: %w", sched.Name, err)
-		}
+		stale = append(stale, it.GetId())
 	}
 	created, err := client.CreateWorkflow(ctx, &workflowv1.CreateWorkflowRequest{Dsl: dsl})
 	if err != nil {
 		return fmt.Errorf("reconcile schedule create %s: %w", sched.Name, err)
 	}
-	if err = activateWorkflow(ctx, client, sched.Name, created.GetWorkflow().GetId()); err != nil {
+	newID := created.GetWorkflow().GetId()
+	if err = activateWorkflow(ctx, client, sched.Name, newID); err != nil {
 		return err
+	}
+	for _, id := range stale {
+		if id == newID {
+			continue
+		}
+		if _, err = client.ArchiveWorkflow(ctx, &workflowv1.ArchiveWorkflowRequest{Id: id}); err != nil {
+			return fmt.Errorf("reconcile schedule archive %s: %w", sched.Name, err)
+		}
 	}
 	util.Log(ctx).WithField("workflow", sched.Name).WithField("cron", sched.Cron).Info("reconcile schedule registered")
 	return nil

@@ -42,6 +42,7 @@ type Counters struct {
 	duplicateSubscriptions telemetry.Counter
 	cancelsRefused         telemetry.Counter
 	reconciled             telemetry.Counter
+	reconcilePasses        telemetry.Counter
 }
 
 // New constructs the counters; the OTel SDK deduplicates instruments by name,
@@ -49,14 +50,16 @@ type Counters struct {
 func New() *Counters {
 	bm := telemetry.NewBusinessMetrics(pkgName)
 	return &Counters{
-		checkoutsReused: bm.Counter(pkgName+"/checkouts_reused_total",
+		checkoutsReused: bm.Counter("dodo_checkouts_reused_total",
 			"Payment attempts shown the Dodo checkout already open for their billing subscription"),
-		duplicateSubscriptions: bm.Counter(pkgName+"/duplicate_subscriptions_total",
-			"Dodo subscriptions found duplicating one billing already binds, by outcome (cancelled, cancel_failed)"),
-		cancelsRefused: bm.Counter(pkgName+"/cancels_refused_total",
+		duplicateSubscriptions: bm.Counter("dodo_duplicate_subscriptions_total",
+			"Dodo subscriptions found duplicating one billing already binds, by outcome (cancelled, cancel_refused, cancel_failed, payment_held)"),
+		cancelsRefused: bm.Counter("dodo_cancels_refused_total",
 			"Cancel commands Dodo refused permanently and that were dropped"),
-		reconciled: bm.Counter(pkgName+"/reconciled_total",
+		reconciled: bm.Counter("dodo_reconciled_total",
 			"Records compared with Dodo by the reconciliation job, by kind and outcome"),
+		reconcilePasses: bm.Counter("dodo_reconcile_passes_total",
+			"Reconciliation commands by outcome: ok, error, skipped_running, coalesced"),
 	}
 }
 
@@ -85,5 +88,20 @@ func (c *Counters) CancelRefused(ctx context.Context) {
 func (c *Counters) Reconciled(ctx context.Context, kind, outcome string, n int) {
 	if c != nil && n > 0 {
 		c.reconciled.Add(ctx, int64(n), attribute.String("kind", kind), attribute.String("outcome", outcome))
+	}
+}
+
+// Reconcile pass outcomes.
+const (
+	PassOK             = "ok"
+	PassError          = "error"
+	PassSkippedRunning = "skipped_running"
+	PassCoalesced      = "coalesced"
+)
+
+// ReconcilePass counts a reconciliation command by outcome.
+func (c *Counters) ReconcilePass(ctx context.Context, outcome string) {
+	if c != nil {
+		c.reconcilePasses.Add(ctx, 1, attribute.String("outcome", outcome))
 	}
 }

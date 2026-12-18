@@ -39,6 +39,8 @@ func TestCheckCommandQueueDurability(t *testing.T) {
 		{"just under a day", base + "&stream_max_age=23h59m", false},
 		{"core NATS", "nats://nats:4222?subject=svc.commands.dodo.subscriptions", false},
 		{"unreadable age", base + "&stream_max_age=forever", false},
+		{"one hour over TLS", "tls://nats:4222?jetstream=true&stream_name=svc_rails&stream_max_age=3600000000000", false},
+		{"seven days over TLS", "tls://nats:4222?jetstream=true&stream_name=svc_commands&stream_max_age=168h", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

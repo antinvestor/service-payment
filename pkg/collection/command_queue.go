@@ -34,12 +34,14 @@ const CommandQueueMinRetention = 24 * time.Hour
 var ErrCommandQueueNotDurable = errors.New("provider command queue is not durable")
 
 // CheckCommandQueueDurability reports whether a provider command queue URI
-// keeps a command long enough: a NATS JetStream URI whose stream_max_age is
+// keeps a command long enough: a NATS JetStream URI (nats://, nats+...,
+// tls://) whose stream_max_age is
 // set (0 means unlimited) must be at least CommandQueueMinRetention. Other
 // schemes (mem:// in tests and local runs) are accepted.
 func CheckCommandQueueDurability(rawURI string) error {
 	rawURI = strings.TrimSpace(rawURI)
-	if !strings.HasPrefix(rawURI, "nats://") && !strings.HasPrefix(rawURI, "nats+") {
+	if !strings.HasPrefix(rawURI, "nats://") && !strings.HasPrefix(rawURI, "nats+") &&
+		!strings.HasPrefix(rawURI, "tls://") {
 		return nil
 	}
 	_, query, _ := strings.Cut(rawURI, "?")

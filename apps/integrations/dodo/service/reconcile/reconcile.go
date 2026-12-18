@@ -28,12 +28,14 @@ import (
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
+	"connectrpc.com/connect/v2"
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/obs"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -50,9 +52,9 @@ const (
 	// normally lands within seconds: the pass only repairs what is overdue.
 	settleGrace = 30 * time.Minute
 
-	pageSize = 100
-	// maxPages bounds every list walk of one pass.
-	maxPages = 50
+	defaultPageSize = 100
+	// defaultMaxPages bounds every list walk of one pass.
+	defaultMaxPages = 50
 
 	kindPayment      = "payment"
 	kindSubscription = "subscription"
@@ -100,6 +102,8 @@ type Reconciler struct {
 	applier    EventApplier
 	counters   *obs.Counters
 	now        func() time.Time
+	pageSize   int
+	maxPages   int
 }
 
 // New builds a Reconciler on the service's own Dodo account. billingCli may
@@ -114,7 +118,19 @@ func New(
 	return &Reconciler{
 		dodoCli: dodoCli, creds: creds, paymentCli: paymentCli, billingCli: billingCli,
 		applier: applier, counters: obs.New(), now: time.Now,
+		pageSize: defaultPageSize, maxPages: defaultMaxPages,
 	}
+}
+
+// WithPageBounds sets the page size and the page bound of every list walk.
+func (r *Reconciler) WithPageBounds(pageSize, maxPages int) *Reconciler {
+	if pageSize > 0 {
+		r.pageSize = pageSize
+	}
+	if maxPages > 0 {
+		r.maxPages = maxPages
+	}
+	return r
 }
 
 // Run makes one pass: payments whose prompt never learned the outcome are
@@ -139,11 +155,15 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (*Summary, error) {
 		return sum, err
 	}
 	if r.billingCli != nil {
-		known, err := r.reconcileBillingSubscriptions(ctx, sum)
+		known, complete, err := r.reconcileBillingSubscriptions(ctx, opts, sum)
 		if err != nil {
 			return sum, err
 		}
-		if err = r.reconcileDodoSubscriptions(ctx, opts, known, sum); err != nil {
+		if !complete {
+			// Without every subscription billing knows, a known one would
+			// look unknown: the Dodo-side phase waits for a complete walk.
+			util.Log(ctx).Warn("reconcile: billing walk stopped at its page bound; Dodo-side subscription phase skipped")
+		} else if err = r.reconcileDodoSubscriptions(ctx, opts, known, sum); err != nil {
 			return sum, err
 		}
 	}
@@ -187,27 +207,28 @@ func (r *Reconciler) record(ctx context.Context, sum *Summary, opts Options) {
 // are compared through the subscriptions.
 func (r *Reconciler) reconcilePayments(ctx context.Context, opts Options, sum *Summary) error {
 	now := r.now()
-	q := client.ListQuery{CreatedAtGte: now.Add(-opts.Window), CreatedAtLte: now.Add(-settleGrace), PageSize: pageSize}
+	q := client.ListQuery{CreatedAtGte: now.Add(-opts.Window), CreatedAtLte: now.Add(-settleGrace), PageSize: r.pageSize}
 	for page := 0; ; page++ {
-		if page >= maxPages {
+		if page >= r.maxPages {
 			sum.Truncated = true
 			return nil
 		}
 		q.PageNumber = page
+		fetchedAt := r.now().UTC()
 		items, err := r.dodoCli.ListPayments(ctx, r.creds, q)
 		if err != nil {
 			return fmt.Errorf("list Dodo payments: %w", err)
 		}
 		for _, item := range items {
-			r.reconcilePayment(ctx, item, &sum.Payments)
+			r.reconcilePayment(ctx, item, fetchedAt, &sum.Payments)
 		}
-		if len(items) < pageSize {
+		if len(items) < r.pageSize {
 			return nil
 		}
 	}
 }
 
-func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, c *Counts) {
+func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, fetchedAt time.Time, c *Counts) {
 	paymentID := str(item, "payment_id")
 	if paymentID == "" || laterCharge(item) {
 		return
@@ -215,6 +236,7 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	payment := item
 	if _, ok := item["metadata"]; !ok {
 		// A list item without metadata: read the full payment.
+		fetchedAt = r.now().UTC()
 		full, err := r.dodoCli.GetPayment(ctx, r.creds, paymentID)
 		if err != nil {
 			c.Errors++
@@ -230,7 +252,13 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	}
 	logger := util.Log(ctx).WithField("payment_id", paymentID).WithField("prompt_id", promptID)
 
-	ours, known := r.promptStatus(ctx, promptID)
+	ours, known, err := r.promptStatus(tenantContext(ctx, payment), promptID)
+	if err != nil {
+		// Unreadable is not missing: counted as an error, tried next pass.
+		c.Errors++
+		logger.WithError(err).Warn("reconcile: prompt status unreadable")
+		return
+	}
 	want := commonv1.STATUS_SUCCESSFUL
 	if eventType != "payment.succeeded" {
 		want = commonv1.STATUS_FAILED
@@ -250,8 +278,8 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	default:
 		c.Missing++
 	}
-	err := r.applier.ApplyEvent(ctx, &client.WebhookEvent{
-		Type: eventType, Data: payment, Timestamp: r.now().UTC().Format(time.RFC3339),
+	err = r.applier.ApplyEvent(ctx, &client.WebhookEvent{
+		Type: eventType, Data: payment, Timestamp: fetchedAt.Format(time.RFC3339),
 		ID: "reconcile:" + paymentID,
 	})
 	if err != nil {
@@ -263,20 +291,35 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	logger.WithField("event_type", eventType).Info("reconcile: applied Dodo payment our records had missed")
 }
 
-// promptStatus reads our prompt's status; known is false when it cannot be
-// read (the event is then applied anyway: a settled status is final, so a
-// repeat is harmless).
-func (r *Reconciler) promptStatus(ctx context.Context, promptID string) (commonv1.STATUS, bool) {
+// promptStatus reads our prompt's status in the prompt's own partition.
+// known is false when the prompt has no status yet (the event is then
+// applied: a settled status is final, so a repeat is harmless); any other
+// failure is returned, so an unreadable prompt is not taken for a missing
+// one pass after pass.
+func (r *Reconciler) promptStatus(ctx context.Context, promptID string) (commonv1.STATUS, bool, error) {
 	if r.paymentCli == nil {
-		return commonv1.STATUS_UNKNOWN, false
+		return commonv1.STATUS_UNKNOWN, false, nil
 	}
 	extras, _ := structpb.NewStruct(map[string]any{events.ExtraEntityType: events.EntityTypePrompt})
 	resp, err := r.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: extras})
 	if err != nil {
-		util.Log(ctx).WithError(err).WithField("prompt_id", promptID).Debug("reconcile: prompt status unreadable")
-		return commonv1.STATUS_UNKNOWN, false
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			return commonv1.STATUS_UNKNOWN, false, nil
+		}
+		return commonv1.STATUS_UNKNOWN, false, err
 	}
-	return resp.GetStatus(), true
+	return resp.GetStatus(), true, nil
+}
+
+// tenantContext scopes ctx to the tenancy our checkout metadata names, as
+// the webhook does, so the prompt is read in its own partition.
+func tenantContext(ctx context.Context, obj map[string]any) context.Context {
+	tenantID, partitionID := metadataValue(obj, "tenant_id"), metadataValue(obj, "partition_id")
+	if tenantID == "" && partitionID == "" {
+		return ctx
+	}
+	claims := &security.AuthenticationClaims{TenantID: tenantID, PartitionID: partitionID}
+	return claims.ClaimsToContext(ctx)
 }
 
 func paymentEventType(status string) (string, bool) {
@@ -303,22 +346,26 @@ func laterCharge(payment map[string]any) bool {
 
 // ─── subscriptions ───────────────────────────────────────────────────────────
 
-// reconcileBillingSubscriptions compares every billing subscription Dodo
-// charges with Dodo's state. It returns the Dodo subscription ids billing
-// knows.
-func (r *Reconciler) reconcileBillingSubscriptions(ctx context.Context, sum *Summary) (map[string]bool, error) {
+// reconcileBillingSubscriptions compares the billing subscriptions Dodo
+// charges (live ones, and those that ended inside the window) with Dodo's
+// state. It returns the Dodo subscription ids billing knows, and whether the
+// walk covered them all.
+func (r *Reconciler) reconcileBillingSubscriptions(
+	ctx context.Context, opts Options, sum *Summary,
+) (map[string]bool, bool, error) {
 	known := map[string]bool{}
 	cursor := ""
+	endedSince := r.now().Add(-opts.Window).UTC().Format(time.RFC3339)
 	for page := 0; ; page++ {
-		if page >= maxPages {
+		if page >= r.maxPages {
 			sum.Truncated = true
-			return known, nil
+			return known, false, nil
 		}
 		resp, err := r.billingCli.ListProviderSubscriptions(ctx, &collectionv1.ListProviderSubscriptionsRequest{
-			Provider: providerName, Cursor: cursor, Limit: pageSize,
+			Provider: providerName, Cursor: cursor, Limit: int32(r.pageSize), EndedSince: endedSince,
 		})
 		if err != nil {
-			return known, fmt.Errorf("list billing provider subscriptions: %w", err)
+			return known, false, fmt.Errorf("list billing provider subscriptions: %w", err)
 		}
 		for _, sub := range resp.GetData() {
 			if ext := sub.GetExternalSubscriptionId(); ext != "" {
@@ -328,7 +375,7 @@ func (r *Reconciler) reconcileBillingSubscriptions(ctx context.Context, sum *Sum
 		}
 		cursor = resp.GetNextCursor()
 		if cursor == "" {
-			return known, nil
+			return known, true, nil
 		}
 	}
 }
@@ -345,6 +392,7 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 	extID := sub.GetExternalSubscriptionId()
 	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
 		WithField("external_subscription_id", extID)
+	fetchedAt := r.now().UTC()
 	dodoSub, err := r.dodoCli.GetSubscriptionData(ctx, r.creds, extID)
 	if err != nil {
 		if client.IsNotFound(err) {
@@ -367,14 +415,34 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 		r.resendCancel(ctx, logger, extID, false, c)
 	case sub.GetState() == billingActive && sub.GetCancelAtPeriodEnd() && dodoLive && !dodoCancelAtEnd:
 		c.Mismatched++
-		r.resendCancel(ctx, logger, extID, true, c)
+		if cancelRequestedAfterProvider(sub) {
+			// The customer's cancel is newer than anything Dodo reported:
+			// it was lost on the way.
+			r.resendCancel(ctx, logger, extID, true, c)
+			return
+		}
+		// Dodo's state is the newer one (the customer resumed at Dodo, or
+		// the cancel time is unknown): billing follows Dodo.
+		r.applySubscription(ctx, logger, false, dodoSub, fetchedAt, c)
 	case (sub.GetState() == billingActive || sub.GetState() == billingPending) && drifted(sub, dodoSub):
 		// A subscription webhook was lost: mirror Dodo's current state.
 		c.Mismatched++
-		r.applySubscription(ctx, logger, sub.GetState() == billingPending, dodoSub, c)
+		r.applySubscription(ctx, logger, sub.GetState() == billingPending, dodoSub, fetchedAt, c)
 	default:
 		c.Matched++
 	}
+}
+
+// cancelRequestedAfterProvider reports whether billing's period-end cancel
+// was asked after the last provider event billing applied. Unknown times
+// answer false: a resend must never override a newer customer resume.
+func cancelRequestedAfterProvider(sub *collectionv1.ProviderSubscription) bool {
+	requested := parseTime(sub.GetCancelRequestedAt())
+	if requested.IsZero() {
+		return false
+	}
+	providerAt := parseTime(sub.GetProviderEventAt())
+	return providerAt.IsZero() || requested.After(providerAt)
 }
 
 // drifted reports whether Dodo's state differs from what billing mirrored.
@@ -416,15 +484,18 @@ func (r *Reconciler) resendCancel(ctx context.Context, logger *util.LogEntry, ex
 		Warn("reconcile: Dodo still charged a subscription billing cancelled; cancel sent again")
 }
 
+// applySubscription mirrors Dodo's subscription object, read at fetchedAt,
+// through the webhook handler. The event carries the read time: the state
+// is Dodo's as of then, never older than what billing holds.
 func (r *Reconciler) applySubscription(
-	ctx context.Context, logger *util.LogEntry, activation bool, dodoSub map[string]any, c *Counts,
+	ctx context.Context, logger *util.LogEntry, activation bool, dodoSub map[string]any, fetchedAt time.Time, c *Counts,
 ) {
 	eventType := "subscription.updated"
 	if activation && strings.EqualFold(str(dodoSub, "status"), "active") {
 		eventType = "subscription.active" // also settles the prompts waiting on it
 	}
 	err := r.applier.ApplyEvent(ctx, &client.WebhookEvent{
-		Type: eventType, Data: dodoSub, Timestamp: r.now().UTC().Format(time.RFC3339),
+		Type: eventType, Data: dodoSub, Timestamp: fetchedAt.Format(time.RFC3339),
 		ID: "reconcile:" + str(dodoSub, "subscription_id"),
 	})
 	if err != nil {
@@ -442,10 +513,10 @@ func (r *Reconciler) applySubscription(
 func (r *Reconciler) reconcileDodoSubscriptions(ctx context.Context, opts Options, known map[string]bool, sum *Summary) error {
 	q := client.ListQuery{
 		CreatedAtGte: r.now().Add(-opts.Window), CreatedAtLte: r.now().Add(-settleGrace),
-		Status: "active", PageSize: pageSize,
+		Status: "active", PageSize: r.pageSize,
 	}
 	for page := 0; ; page++ {
-		if page >= maxPages {
+		if page >= r.maxPages {
 			sum.Truncated = true
 			return nil
 		}
@@ -462,9 +533,18 @@ func (r *Reconciler) reconcileDodoSubscriptions(ctx context.Context, opts Option
 			sum.Subscriptions.Missing++
 			logger := util.Log(ctx).WithField("external_subscription_id", extID).
 				WithField("subscription_id", metadataValue(item, collection.ExtraSubscriptionID))
-			r.applySubscription(ctx, logger, true, item, &sum.Subscriptions)
+			// The list item may lack fields (the period-end cancel flag):
+			// mirror the full object.
+			fetchedAt := r.now().UTC()
+			full, getErr := r.dodoCli.GetSubscriptionData(ctx, r.creds, extID)
+			if getErr != nil {
+				sum.Subscriptions.Errors++
+				logger.WithError(client.Redact(getErr)).Warn("reconcile: cannot read Dodo subscription")
+				continue
+			}
+			r.applySubscription(ctx, logger, true, full, fetchedAt, &sum.Subscriptions)
 		}
-		if len(items) < pageSize {
+		if len(items) < r.pageSize {
 			return nil
 		}
 	}

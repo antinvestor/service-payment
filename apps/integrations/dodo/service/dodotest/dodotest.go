@@ -43,11 +43,20 @@ type Server struct {
 	refunds       map[string]*client.Refund
 	lineItems     map[string]*client.LineItems
 	disputes      map[string]*client.Dispute
+	products      map[string]*client.Product
+	// byKey is the refund made under each Idempotency-Key.
+	byKey map[string]*client.Refund
+	// Fail answers requests whose "METHOD /first-segment" it names with
+	// that HTTP status (e.g. "GET /subscriptions": 503).
+	Fail map[string]int
 	// RefundStatus is the status a created refund gets (default succeeded).
 	RefundStatus string
 	// FailCreate answers POST /refunds with this HTTP status once, after
 	// recording the refund when CreateAnyway is set (a lost answer).
-	FailCreate   int
+	FailCreate int
+	// HideRefunds leaves refunds off GET /payments/{id}, as when Dodo's
+	// listing lags behind a refund just made.
+	HideRefunds  bool
 	CreateAnyway bool
 	created      []client.RefundRequest
 	requests     []string
@@ -62,6 +71,9 @@ func New() *Server {
 		refunds:       map[string]*client.Refund{},
 		lineItems:     map[string]*client.LineItems{},
 		disputes:      map[string]*client.Dispute{},
+		products:      map[string]*client.Product{},
+		byKey:         map[string]*client.Refund{},
+		Fail:          map[string]int{},
 		RefundStatus:  client.RefundStatusSucceeded,
 	}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -114,6 +126,21 @@ func (s *Server) AddSubscription(sub client.Subscription) {
 	defer s.mu.Unlock()
 	cp := sub
 	s.subscriptions[sub.SubscriptionID] = &cp
+}
+
+// AddProduct stores a product.
+func (s *Server) AddProduct(p client.Product) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := p
+	s.products[p.ProductID] = &cp
+}
+
+// FailWith makes requests to "METHOD /first-segment" answer status.
+func (s *Server) FailWith(route string, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Fail[route] = status
 }
 
 // AddDispute stores a dispute.
@@ -195,7 +222,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if status, ok := s.Fail[r.Method+" /"+parts[0]]; ok {
+		http.Error(w, `{"code":"FAILED"}`, status)
+		return
+	}
 	switch {
+	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "products":
+		writeFound(w, s.products[parts[1]])
 	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "payments":
 		subID := r.URL.Query().Get("subscription_id")
 		out := client.PaymentList{Items: []client.Payment{}}
@@ -206,7 +239,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, out)
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "payments":
-		writeFound(w, s.payments[parts[1]])
+		p := s.payments[parts[1]]
+		if p != nil && s.HideRefunds {
+			cp := *p
+			cp.Refunds = nil
+			p = &cp
+		}
+		writeFound(w, p)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "payments" && parts[2] == "line-items":
 		writeFound(w, s.lineItems[parts[1]])
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "subscriptions":
@@ -233,7 +272,13 @@ func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 		return
 	}
+	req.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	s.created = append(s.created, req)
+	if prior, seen := s.byKey[req.IdempotencyKey]; seen && req.IdempotencyKey != "" {
+		// Dodo answers a repeated key with the refund it already made.
+		writeJSON(w, prior)
+		return
+	}
 	amount := p.TotalAmount
 	partial := len(req.Items) > 0
 	if partial {
@@ -257,12 +302,20 @@ func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 		s.FailCreate = 0
 		if s.CreateAnyway {
 			s.storeRefund(refund)
+			s.remember(req.IdempotencyKey, refund)
 		}
 		http.Error(w, `{"code":"ERROR"}`, status)
 		return
 	}
 	s.storeRefund(refund)
+	s.remember(req.IdempotencyKey, refund)
 	writeJSON(w, refund)
+}
+
+func (s *Server) remember(key string, refund *client.Refund) {
+	if key != "" {
+		s.byKey[key] = refund
+	}
 }
 
 func writeFound[T any](w http.ResponseWriter, v *T) {

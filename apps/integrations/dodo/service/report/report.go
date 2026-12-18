@@ -37,6 +37,10 @@ const (
 	MetaPromptID       = "prompt_id"
 	MetaRefundAmount   = "refund_amount"
 	MetaRefundCurrency = "refund_currency"
+	// MetaRefundKind marks a refund that returns money no prompt recorded
+	// ("duplicate": a second subscription for one purchase); its webhook
+	// records nothing.
+	MetaRefundKind = "refund_kind"
 )
 
 // Checkout metadata keys: what the prompt asked for, so money Dodo returns
@@ -44,6 +48,7 @@ const (
 const (
 	MetaPromptAmount   = "prompt_amount"
 	MetaPromptCurrency = "prompt_currency"
+	MetaProductID      = "product_id"
 )
 
 // IsFirstCharge reports a payment that settles a prompt: a one-time payment
@@ -97,4 +102,47 @@ func Redact(err error) error {
 	answer := fmt.Sprintf("dodo answered HTTP %d", apiErr.StatusCode)
 	//nolint:err113 // a redacted copy of err; its cause is the Dodo answer
 	return errors.New(strings.Replace(err.Error(), apiErr.Error(), answer, 1))
+}
+
+// RefundedBefore is what Dodo had refunded of payment before the refund
+// dodoRefundID (in the payment's minor units, failed refunds left out):
+// the refunds listed ahead of it, or all others when it is not listed.
+func RefundedBefore(payment *client.Payment, dodoRefundID string) int64 {
+	var before, others int64
+	found := false
+	for _, r := range payment.Refunds {
+		if r.RefundID == dodoRefundID {
+			found = true
+			continue
+		}
+		if r.Amount == nil || strings.EqualFold(r.Status, client.RefundStatusFailed) {
+			continue
+		}
+		others += *r.Amount
+		if !found {
+			before += *r.Amount
+		}
+	}
+	if !found {
+		return others
+	}
+	return before
+}
+
+// Refunded is what Dodo has refunded of payment so far (succeeded refunds,
+// minor units of the payment's currency).
+func Refunded(payment *client.Payment) int64 {
+	var total int64
+	for _, r := range payment.Refunds {
+		if r.Amount != nil && strings.EqualFold(r.Status, client.RefundStatusSucceeded) {
+			total += *r.Amount
+		}
+	}
+	return total
+}
+
+// Outstanding is what Dodo has refunded or is refunding of payment (every
+// refund but failed ones, minor units).
+func Outstanding(payment *client.Payment) int64 {
+	return RefundedBefore(payment, "")
 }

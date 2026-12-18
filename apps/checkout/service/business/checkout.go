@@ -2131,7 +2131,7 @@ func ensureMetadata(meta data.JSONMap) data.JSONMap {
 // paidAmountMismatch compares the amount/currency a SUCCESSFUL prompt status
 // reports with the session. Providers record them under different keys:
 // M-Pesa "Amount" (callback) and "requested_amount", Dodo "Amount"/
-// "Currency" (its pre-tax price), MTN "amount"/"currency" (confirmed by its
+// "Currency" (the product's listed price), MTN "amount"/"currency" (confirmed by its
 // API), Airtel "requested_amount"/"requested_currency". Returns "" when they
 // match or nothing is reported.
 func paidAmountMismatch(session *models.CheckoutSession, extras *structpb.Struct) string {

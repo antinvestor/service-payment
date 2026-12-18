@@ -59,6 +59,21 @@ func RefusalStatus(err error) int {
 	return 0
 }
 
+// IsCredentialsError reports whether Dodo refused the API key (401 or
+// 403): a configuration problem, never the payer's.
+func IsCredentialsError(err error) bool {
+	status := RefusalStatus(err)
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+// CheckWebhookSecrets reports a webhook secret list that cannot verify
+// anything (empty, or a secret that does not decode), so it fails at
+// startup rather than on the first webhook.
+func CheckWebhookSecrets(secrets string) error {
+	_, err := webhookVerifiers(secrets)
+	return err
+}
+
 // IsNotFound reports whether Dodo answered 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
@@ -90,6 +105,13 @@ func NewClientWithHTTP(httpClient *http.Client) DodoClient {
 // outcome-unknown (collection.Uncertain) so workers redeliver instead of
 // failing a payment Dodo may have accepted.
 func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, path string, body any, out any) error {
+	return c.doWith(ctx, creds, method, path, nil, body, out)
+}
+
+// doWith is do with extra request headers.
+func (c *dodoClient) doWith(
+	ctx context.Context, creds *DodoCredentials, method, path string, headers map[string]string, body any, out any,
+) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -106,6 +128,9 @@ func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, pat
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -196,7 +221,7 @@ func (c *dodoClient) GetSubscription(
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_subscription")
 	defer func() { done(retErr) }()
 	var out Subscription
-	if err := c.do(ctx, creds, http.MethodGet, "/subscriptions/"+subscriptionID, nil, &out); err != nil {
+	if err := c.do(ctx, creds, http.MethodGet, "/subscriptions/"+url.PathEscape(subscriptionID), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -289,8 +314,27 @@ func (c *dodoClient) CreateRefund(
 	if strings.TrimSpace(req.PaymentID) == "" {
 		return nil, errors.New("dodo refund needs a payment id")
 	}
+	var headers map[string]string
+	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
+		headers = map[string]string{"Idempotency-Key": key}
+	}
 	var out Refund
-	if err := c.do(ctx, creds, http.MethodPost, "/refunds", req, &out); err != nil {
+	if err := c.doWith(ctx, creds, http.MethodPost, "/refunds", headers, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetProduct(
+	ctx context.Context,
+	creds *DodoCredentials,
+	productID string,
+) (_ *Product, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_product")
+	defer func() { done(retErr) }()
+	var out Product
+	if err := c.do(ctx, creds, http.MethodGet, "/products/"+url.PathEscape(productID), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -103,12 +103,15 @@ type Customer struct {
 
 // Subscription is the Dodo subscription object.
 type Subscription struct {
-	SubscriptionID          string         `json:"subscription_id"`
-	Status                  string         `json:"status"`
-	ProductID               string         `json:"product_id"`
-	Customer                Customer       `json:"customer"`
-	Currency                string         `json:"currency"`
+	SubscriptionID string   `json:"subscription_id"`
+	Status         string   `json:"status"`
+	ProductID      string   `json:"product_id"`
+	Customer       Customer `json:"customer"`
+	Currency       string   `json:"currency"`
+	// RecurringPreTaxAmount is the product's listed price, which includes
+	// tax when TaxInclusive is true (Dodo's naming notwithstanding).
 	RecurringPreTaxAmount   int64          `json:"recurring_pre_tax_amount"`
+	TaxInclusive            *bool          `json:"tax_inclusive"`
 	PreviousBillingDate     string         `json:"previous_billing_date"`
 	NextBillingDate         string         `json:"next_billing_date"`
 	CancelAtNextBillingDate bool           `json:"cancel_at_next_billing_date"`
@@ -136,7 +139,41 @@ type Payment struct {
 	Metadata           map[string]any  `json:"metadata"`
 	Refunds            []RefundSummary `json:"refunds"`
 	ServicePeriods     []ServicePeriod `json:"service_periods"`
+	ProductCart        []CartItem      `json:"product_cart"`
 	CreatedAt          string          `json:"created_at"`
+}
+
+// CartItem is one product of a one-time payment.
+type CartItem struct {
+	ProductID string `json:"product_id"`
+	Quantity  int64  `json:"quantity"`
+}
+
+// Product is the Dodo product object (GET /products/{id}): its listed price.
+type Product struct {
+	ProductID    string       `json:"product_id"`
+	TaxInclusive *bool        `json:"tax_inclusive"`
+	Price        ProductPrice `json:"price"`
+}
+
+// ProductPrice is a product's listed price, in the minor units of Currency.
+type ProductPrice struct {
+	Price        int64  `json:"price"`
+	Currency     string `json:"currency"`
+	TaxInclusive *bool  `json:"tax_inclusive"`
+}
+
+// IsTaxInclusive reports whether the listed price includes tax, and
+// whether Dodo said so at all.
+func (p *Product) IsTaxInclusive() (inclusive, known bool) {
+	switch {
+	case p.Price.TaxInclusive != nil:
+		return *p.Price.TaxInclusive, true
+	case p.TaxInclusive != nil:
+		return *p.TaxInclusive, true
+	default:
+		return false, false
+	}
 }
 
 // PaymentList is a page of GET /payments.
@@ -192,6 +229,10 @@ type RefundRequest struct {
 	Items     []RefundItem      `json:"items,omitempty"`
 	Reason    string            `json:"reason,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
+	// IdempotencyKey is sent as the Idempotency-Key header, not in the
+	// body: Dodo answers a repeated key with the refund it already made
+	// (keys are kept for 24 hours).
+	IdempotencyKey string `json:"-"`
 }
 
 // RefundItem refunds part of one line item. Amount is in the minor units

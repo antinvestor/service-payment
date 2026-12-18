@@ -103,7 +103,8 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 			"Dodo needs product_id: the plan's Dodo product", nil)
 	}
 
-	metadata := map[string]string{"prompt_id": promptID}
+	// The product lets the webhook read its listed price and tax mode.
+	metadata := map[string]string{"prompt_id": promptID, report.MetaProductID: productID}
 	for _, key := range []string{
 		collection.ExtraSessionRef, collection.ExtraSubscriptionID, collection.ExtraInvoiceID,
 		collection.ExtraOrderRef, collection.ExtraCustomerExternalID,

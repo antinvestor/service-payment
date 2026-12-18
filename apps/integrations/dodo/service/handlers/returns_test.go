@@ -15,6 +15,7 @@
 package handlers_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -239,6 +240,28 @@ func TestRefundWebhook_RecordsReturnedMoney(t *testing.T) {
 	}
 }
 
+// TestRefundWebhook_PartialRefundsAddUpToWhatWasPaid makes three partial
+// refunds on Dodo's dashboard that return the whole USD 11.60: reported one
+// by one they add up to the USD 10.00 the prompt collected, not a cent more
+// or less (each share is taken of the running total).
+func TestRefundWebhook_PartialRefundsAddUpToWhatWasPaid(t *testing.T) {
+	env := newReturnsEnv(t, testSecret)
+	env.api.AddPayment(signup())
+	var reported []string
+	for i, amount := range []int64{387, 387, 386} {
+		refund := client.Refund{
+			RefundID: fmt.Sprintf("ref_p%d", i), PaymentID: "pay_1", Status: "succeeded",
+			IsPartial: true, Amount: ptr(amount), Currency: "USD",
+		}
+		env.api.AddRefund(refund)
+		require.Equal(t, http.StatusOK, env.deliver(t, testSecret, "refund.succeeded", refund))
+	}
+	for _, r := range env.promptReports() {
+		reported = append(reported, r.GetExtras().AsMap()[collection.ExtraRefundAmount].(string))
+	}
+	assert.Equal(t, []string{"3.34", "3.33", "3.33"}, reported)
+}
+
 func TestRefundWebhook_Failures(t *testing.T) {
 	t.Run("failed refund the payment service asked for is reported failed", func(t *testing.T) {
 		env := newReturnsEnv(t, testSecret)
@@ -262,6 +285,18 @@ func TestRefundWebhook_Failures(t *testing.T) {
 		refund := client.Refund{RefundID: "ref_f2", PaymentID: "pay_1", Status: "failed"}
 		require.Equal(t, http.StatusOK, env.deliver(t, testSecret, "refund.failed", refund))
 		assert.Empty(t, env.pay.statusReqs)
+		assert.Empty(t, env.bill.syncReqs)
+	})
+	t.Run("refund of a duplicate subscription charge records nothing", func(t *testing.T) {
+		env := newReturnsEnv(t, testSecret)
+		env.api.AddPayment(signup())
+		refund := client.Refund{
+			RefundID: "ref_dup", PaymentID: "pay_1", Status: "succeeded", Amount: ptr(1160), Currency: "USD",
+			Metadata: map[string]any{"refund_kind": "duplicate", "prompt_id": "p-1"},
+		}
+		env.api.AddRefund(refund)
+		require.Equal(t, http.StatusOK, env.deliver(t, testSecret, "refund.succeeded", refund))
+		assert.Empty(t, env.pay.statusReqs, "the duplicate charge was never recorded on a prompt")
 		assert.Empty(t, env.bill.syncReqs)
 	})
 	t.Run("payment service outage asks Dodo to retry", func(t *testing.T) {
@@ -289,26 +324,30 @@ func TestDisputeWebhook(t *testing.T) {
 	}
 	cases := []struct {
 		event      string
+		payment    client.Payment
 		earlier    []client.Refund
-		wantAmount string // "" = nothing recorded
+		wantAccess string // billing dispute event sent ("" = none)
+		wantAmount string // chargeback recorded ("" = none)
 	}{
-		{event: "dispute.opened"},
-		{event: "dispute.challenged"},
-		{event: "dispute.won"},
-		{event: "dispute.cancelled"},
-		{event: "dispute.lost", wantAmount: "10.00"},
-		{event: "dispute.accepted", wantAmount: "10.00"},
-		{event: "dispute.expired", wantAmount: "10.00"},
+		{event: "dispute.opened", payment: signup(), wantAccess: collection.SubscriptionEventSuspended},
+		{event: "dispute.challenged", payment: signup(), wantAccess: collection.SubscriptionEventSuspended},
+		{event: "dispute.won", payment: signup(), wantAccess: collection.SubscriptionEventReinstated},
+		{event: "dispute.cancelled", payment: signup(), wantAccess: collection.SubscriptionEventReinstated},
+		{event: "dispute.opened", payment: oneTimeAs("pay_1")}, // no subscription to suspend
+		{event: "dispute.lost", payment: signup(), wantAmount: "10.00"},
+		{event: "dispute.accepted", payment: signup(), wantAmount: "10.00"},
+		{event: "dispute.expired", payment: signup(), wantAmount: "10.00"},
 		{
 			event:      "dispute.lost",
+			payment:    signup(),
 			earlier:    []client.Refund{{RefundID: "ref_h", PaymentID: "pay_1", Status: "succeeded", IsPartial: true, Amount: ptr(580), Currency: "USD"}},
 			wantAmount: "5.00",
 		},
 	}
 	for _, tc := range cases {
-		t.Run(tc.event+"/"+tc.wantAmount, func(t *testing.T) {
+		t.Run(tc.event+"/"+tc.wantAccess+tc.wantAmount, func(t *testing.T) {
 			env := newReturnsEnv(t, testSecret)
-			env.api.AddPayment(signup())
+			env.api.AddPayment(tc.payment)
 			for _, r := range tc.earlier {
 				env.api.AddRefund(r)
 			}
@@ -316,8 +355,18 @@ func TestDisputeWebhook(t *testing.T) {
 			require.Equal(t, http.StatusOK, env.deliver(t, testSecret, tc.event, dispute(tc.event[len("dispute."):])))
 
 			if tc.wantAmount == "" {
-				assert.Empty(t, env.pay.statusReqs)
-				assert.Empty(t, env.bill.syncReqs)
+				assert.Empty(t, env.pay.statusReqs, "access changes record no money")
+				if tc.wantAccess == "" {
+					assert.Empty(t, env.bill.syncReqs)
+					return
+				}
+				require.Len(t, env.bill.syncReqs, 1)
+				sync := env.bill.syncReqs[0]
+				assert.Equal(t, tc.wantAccess, sync.GetEvent())
+				assert.Equal(t, "pay_1", sync.GetExternalOrderId())
+				assert.Equal(t, "sub_1", sync.GetExternalSubscriptionId())
+				assert.Equal(t, "bsub-1", sync.GetSubscriptionId())
+				assert.Equal(t, "dis_1", sync.GetMetadata()[collection.ExtraDisputeID])
 				return
 			}
 			reports := env.promptReports()
@@ -331,53 +380,130 @@ func TestDisputeWebhook(t *testing.T) {
 			require.Len(t, syncs, 1, "a chargeback ends the period it paid for")
 			assert.Equal(t, "pay_1", syncs[0].GetExternalOrderId())
 			assert.Equal(t, collection.RefundReasonChargeback, syncs[0].GetMetadata()[collection.ExtraRefundReason])
+			assert.Equal(t, "dis_1", syncs[0].GetMetadata()[collection.ExtraRefundID], "billing closes the dispute it suspended")
 		})
 	}
 }
 
-func TestPaymentWebhook_ReportsPreTaxPriceInProductCurrency(t *testing.T) {
+// oneTimeAs is oneTime under another payment id.
+func oneTimeAs(id string) client.Payment {
+	p := oneTime()
+	p.PaymentID = id
+	return p
+}
+
+// TestPaymentWebhook_ReportsListedPriceInProductCurrency checks the amount
+// checkout compares with what it asked (USD 10.00): the product's listed
+// price, whether tax is added on top (16%: 11.60 charged) or included
+// (10.00 charged, 1.38 of it tax), in the product's currency.
+func TestPaymentWebhook_ReportsListedPriceInProductCurrency(t *testing.T) {
+	inclusive, exclusive := true, false
+	oneTime := func(id string, total, tax int, product string, meta map[string]any) map[string]any {
+		d := map[string]any{
+			"payment_id": id, "status": "succeeded", "total_amount": total, "tax": tax, "currency": "USD",
+			"settlement_currency": "USD", "settlement_amount": total, "settlement_tax": tax, "metadata": meta,
+		}
+		if product != "" {
+			d["product_cart"] = []any{map[string]any{"product_id": product, "quantity": 1}}
+		}
+		return d
+	}
+	firstCharge := func(id string, total, tax int, meta map[string]any) map[string]any {
+		return map[string]any{
+			"payment_id": id, "status": "succeeded", "total_amount": total, "tax": tax, "currency": "USD",
+			"charge_type": "new", "subscription_id": "sub_p", "metadata": meta,
+		}
+	}
+	asked := func(promptID string) map[string]any {
+		return map[string]any{"prompt_id": promptID, "prompt_amount": "10.00", "prompt_currency": "USD"}
+	}
 	cases := []struct {
 		name         string
 		event        string
 		data         map[string]any
+		setup        func(api *dodotest.Server)
+		wantCode     int
 		wantAmount   string
 		wantCurrency string
 	}{
 		{
-			name:  "one-time payment with tax added on top",
-			event: "payment.succeeded",
-			data: map[string]any{
-				"payment_id": "pay_t", "status": "succeeded", "total_amount": 1160, "tax": 160, "currency": "USD",
-				"settlement_currency": "USD", "settlement_amount": 1160, "settlement_tax": 160,
-				"metadata": map[string]any{"prompt_id": "p-t"},
-			},
+			name: "one-time, tax added on top", event: "payment.succeeded",
+			data:       oneTime("pay_ex", 1160, 160, "pdt_ex", map[string]any{"prompt_id": "p-ex"}),
 			wantAmount: "10.00", wantCurrency: "USD",
 		},
 		{
-			name:  "adaptive currency reads the settlement figures",
-			event: "payment.succeeded",
+			name: "one-time, tax included", event: "payment.succeeded",
+			data:       oneTime("pay_in", 1000, 138, "pdt_in", map[string]any{"prompt_id": "p-in"}),
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "one-time, product named by our metadata", event: "payment.succeeded",
+			data:       oneTime("pay_meta", 1000, 138, "", map[string]any{"prompt_id": "p-m", "product_id": "pdt_in"}),
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "one-time under adaptive currency reads the product currency's figures", event: "payment.succeeded",
 			data: map[string]any{
 				"payment_id": "pay_k", "status": "succeeded", "total_amount": 150000, "tax": 20000, "currency": "KES",
 				"settlement_currency": "USD", "settlement_amount": 1160, "settlement_tax": 160,
-				"metadata": map[string]any{"prompt_id": "p-k"},
+				"product_cart": []any{map[string]any{"product_id": "pdt_ex", "quantity": 1}},
+				"metadata":     map[string]any{"prompt_id": "p-k"},
 			},
 			wantAmount: "10.00", wantCurrency: "USD",
 		},
 		{
-			name:  "subscription first charge reports the subscription price",
-			event: "payment.succeeded",
-			data: map[string]any{
-				"payment_id": "pay_s", "status": "succeeded", "total_amount": 1160, "tax": 160, "currency": "USD",
-				"charge_type": "new", "subscription_id": "sub_p", "metadata": map[string]any{"prompt_id": "p-s"},
+			name: "one-time, product unreadable, tax included: the payload figure that was asked", event: "payment.succeeded",
+			data:       oneTime("pay_d1", 1000, 138, "pdt_in", asked("p-d1")),
+			setup:      func(api *dodotest.Server) { api.FailWith("GET /products", http.StatusServiceUnavailable) },
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "one-time, product unreadable, tax on top", event: "payment.succeeded",
+			data:       oneTime("pay_d2", 1160, 160, "pdt_ex", asked("p-d2")),
+			setup:      func(api *dodotest.Server) { api.FailWith("GET /products", http.StatusServiceUnavailable) },
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "one-time, API key refused: retried", event: "payment.succeeded",
+			data:     oneTime("pay_401", 1160, 160, "pdt_ex", asked("p-401")),
+			setup:    func(api *dodotest.Server) { api.FailWith("GET /products", http.StatusUnauthorized) },
+			wantCode: http.StatusInternalServerError,
+		},
+		{
+			name: "subscription first charge, tax on top", event: "payment.succeeded",
+			data: firstCharge("pay_s1", 1160, 160, map[string]any{"prompt_id": "p-s1"}),
+			setup: func(api *dodotest.Server) {
+				api.AddSubscription(client.Subscription{SubscriptionID: "sub_p", Currency: "USD", RecurringPreTaxAmount: 1000, TaxInclusive: &exclusive})
 			},
 			wantAmount: "10.00", wantCurrency: "USD",
 		},
 		{
-			name:  "subscription.active carries the price",
-			event: "subscription.active",
+			name: "subscription first charge, tax included", event: "payment.succeeded",
+			data: firstCharge("pay_s2", 1000, 138, map[string]any{"prompt_id": "p-s2"}),
+			setup: func(api *dodotest.Server) {
+				api.AddSubscription(client.Subscription{SubscriptionID: "sub_p", Currency: "USD", RecurringPreTaxAmount: 1000, TaxInclusive: &inclusive})
+			},
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "subscription unreadable: the charge is still recorded, from the payload", event: "payment.succeeded",
+			data:       firstCharge("pay_s3", 1000, 138, asked("p-s3")),
+			setup:      func(api *dodotest.Server) { api.FailWith("GET /subscriptions", http.StatusServiceUnavailable) },
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "subscription.active, tax on top", event: "subscription.active",
 			data: map[string]any{
-				"subscription_id": "sub_p", "status": "active", "recurring_pre_tax_amount": 1000, "currency": "USD",
-				"product_id": "pdt_1", "metadata": map[string]any{"prompt_id": "p-a"},
+				"subscription_id": "sub_p", "status": "active", "recurring_pre_tax_amount": 1000, "tax_inclusive": false,
+				"currency": "USD", "product_id": "pdt_1", "metadata": map[string]any{"prompt_id": "p-a1"},
+			},
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "subscription.active, tax included", event: "subscription.active",
+			data: map[string]any{
+				"subscription_id": "sub_p", "status": "active", "recurring_pre_tax_amount": 1000, "tax_inclusive": true,
+				"currency": "USD", "product_id": "pdt_1", "metadata": map[string]any{"prompt_id": "p-a2"},
 			},
 			wantAmount: "10.00", wantCurrency: "USD",
 		},
@@ -385,10 +511,19 @@ func TestPaymentWebhook_ReportsPreTaxPriceInProductCurrency(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newReturnsEnv(t, testSecret)
-			env.api.AddSubscription(client.Subscription{SubscriptionID: "sub_p", Currency: "USD", RecurringPreTaxAmount: 1000})
+			env.api.AddProduct(client.Product{ProductID: "pdt_ex", Price: client.ProductPrice{Price: 1000, Currency: "USD", TaxInclusive: &exclusive}})
+			env.api.AddProduct(client.Product{ProductID: "pdt_in", Price: client.ProductPrice{Price: 1000, Currency: "USD", TaxInclusive: &inclusive}})
+			if tc.setup != nil {
+				tc.setup(env.api)
+			}
 
-			require.Equal(t, http.StatusOK, env.deliver(t, testSecret, tc.event, tc.data))
-
+			code := env.deliver(t, testSecret, tc.event, tc.data)
+			if tc.wantCode != 0 {
+				require.Equal(t, tc.wantCode, code)
+				assert.Empty(t, env.promptReports(), "nothing is recorded until Dodo can be read")
+				return
+			}
+			require.Equal(t, http.StatusOK, code)
 			reports := env.promptReports()
 			require.Len(t, reports, 1)
 			x := reports[0].GetExtras().AsMap()

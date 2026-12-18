@@ -16,9 +16,12 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/pitabwire/frame/v3/config"
+
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 )
 
 const (
@@ -90,6 +93,14 @@ func (c *DodoConfig) Validate() error {
 	c.Environment = env
 	if strings.TrimSpace(strings.ReplaceAll(c.WebhookSecret, ",", "")) == "" {
 		return errors.New("DODO_WEBHOOK_SECRET is required: unsigned webhooks are never accepted")
+	}
+	if err := client.CheckWebhookSecrets(c.WebhookSecret); err != nil {
+		return fmt.Errorf("DODO_WEBHOOK_SECRET: %w", err)
+	}
+	if strings.TrimSpace(c.APIKey) == "" {
+		// The webhook reads payments, subscriptions, products and refunds
+		// back from Dodo, with this key: the platform's one Dodo account.
+		return errors.New("DODO_API_KEY is required: webhooks are confirmed against Dodo's API")
 	}
 	if env == EnvironmentLive && strings.HasPrefix(strings.TrimSpace(c.APIKey), "dodo_test_") {
 		return errors.New("DODO_API_KEY is a test key but DODO_ENVIRONMENT is live_mode")

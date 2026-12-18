@@ -15,6 +15,7 @@
 package amounts_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/amounts"
@@ -86,4 +87,27 @@ func TestShare(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// TestShareBetween_ConsecutivePartsAddUpExactly refunds a 10.00 prompt
+// charged 11.60 in three parts of Dodo's money: the reported shares add up
+// to the whole prompt, where rounding each part alone drifts by a cent.
+func TestShareBetween_ConsecutivePartsAddUpExactly(t *testing.T) {
+	const paid, total = int64(1000), int64(1160)
+	parts := []int64{387, 387, 386}
+	var before, sum, naive int64
+	for _, p := range parts {
+		got, err := amounts.ShareBetween(paid, before, before+p, total)
+		require.NoError(t, err)
+		sum += got
+		alone, err := amounts.Share(paid, fmt.Sprint(p), fmt.Sprint(total))
+		require.NoError(t, err)
+		naive += alone
+		before += p
+	}
+	require.Equal(t, paid, sum, "consecutive shares add up to what was paid")
+	require.NotEqual(t, paid, naive, "the fixture must show the drift ShareBetween removes")
+
+	_, err := amounts.ShareBetween(paid, 10, 5, total)
+	require.Error(t, err)
 }

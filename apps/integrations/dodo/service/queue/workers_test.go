@@ -134,6 +134,7 @@ func TestPrompt_OpensCheckoutFromPortableExtras(t *testing.T) {
 	assert.Equal(t, "p1", dodo.checkoutReq.Metadata["partition_id"])
 	assert.Equal(t, "10.00", dodo.checkoutReq.Metadata["prompt_amount"], "refunds are scaled by what the prompt asked")
 	assert.Equal(t, "USD", dodo.checkoutReq.Metadata["prompt_currency"])
+	assert.Equal(t, "pdt_1", dodo.checkoutReq.Metadata["product_id"], "one-time payments read the listed price from the product")
 	assert.Equal(t, "test_mode", dodo.checkoutCreds.Environment)
 
 	require.Len(t, ev.emitted, 1)

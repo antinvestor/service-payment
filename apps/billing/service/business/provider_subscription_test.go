@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -221,9 +222,15 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 // recordingNotifier keeps the lifecycle events a business sends.
 type recordingNotifier struct {
 	events []business.SubscriptionLifecycleEvent
+	// failNext makes the next Notify fail (the event is not sent).
+	failNext bool
 }
 
 func (r *recordingNotifier) Notify(_ context.Context, evt business.SubscriptionLifecycleEvent) error {
+	if r.failNext {
+		r.failNext = false
+		return errors.New("queue unavailable")
+	}
 	r.events = append(r.events, evt)
 	return nil
 }
@@ -293,6 +300,17 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefundedChargePublishesOncePerCh
 		_, err = providers.MirrorSubscriptionState(ctx, refund)
 		require.NoError(t, err)
 		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 2)
+
+		// A publish that fails is returned (the provider delivers the refund
+		// again) and the charge is not marked, so the next delivery sends it.
+		refund.ExternalOrderID = "pay_3"
+		notifier.failNext = true
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.Error(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 2)
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 3)
 
 		refund.ExternalOrderID = ""
 		_, err = providers.MirrorSubscriptionState(ctx, refund)
@@ -375,5 +393,81 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefusesEventsNamingOtherSubscrip
 			ProviderStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
 		})
 		require.ErrorIs(t, err, business.ErrProviderSubscriptionMismatch)
+	})
+}
+
+func (ts *ProviderSubscriptionSuite) TestMirror_DisputesSuspendAndReinstateOncePerDispute() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		notifier := &recordingNotifier{}
+		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+		_, err := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_d",
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour), OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		dispute := func(event, disputeID string) error {
+			_, mirrorErr := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+				Provider: "dodo", Event: event, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: "pay_1", DisputeID: disputeID,
+			})
+			return mirrorErr
+		}
+		count := func(event string) int { return len(notifier.named(event)) }
+
+		t.Run("opened then won: access withheld, then given back", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won"))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won")) // redelivered
+			require.Equal(t, 1, count(models.SubscriptionEventSuspended))
+			evt := notifier.named(models.SubscriptionEventSuspended)[0]
+			assert.Equal(t, "pay_1", evt.InvoiceID)
+			assert.Equal(t, "dsp_won", evt.Data["dispute_id"])
+			assert.Equal(t, "dispute", evt.Data["reason"])
+
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_won"))
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_won")) // redelivered
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won"))  // late, out of order
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
+			assert.Equal(t, 1, count(models.SubscriptionEventSuspended))
+		})
+
+		t.Run("opened then lost: refunded once, never reinstated", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_lost"))
+			refund := business.MirrorInput{
+				Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: "pay_lost", RefundReason: collection.RefundReasonChargeback, RefundID: "dsp_lost",
+			}
+			_, err := providers.MirrorSubscriptionState(ctx, refund)
+			require.NoError(t, err)
+			_, err = providers.MirrorSubscriptionState(ctx, refund)
+			require.NoError(t, err)
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_lost"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventRefunded))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated), "a lost dispute gives nothing back")
+		})
+
+		t.Run("won before opened arrives: nothing is withheld", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_early"))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_early"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
+		})
+
+		t.Run("a failed publish is retried by the provider", func(t *testing.T) {
+			notifier.failNext = true
+			require.Error(t, dispute(collection.SubscriptionEventSuspended, "dsp_retry"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_retry"))
+			assert.Equal(t, 3, count(models.SubscriptionEventSuspended))
+		})
+
+		t.Run("an event without its dispute is refused", func(t *testing.T) {
+			require.ErrorIs(t, dispute(collection.SubscriptionEventSuspended, ""), business.ErrProviderDisputeRequired)
+		})
 	})
 }

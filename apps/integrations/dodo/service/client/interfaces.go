@@ -48,6 +48,8 @@ type DodoClient interface {
 	CreateRefund(ctx context.Context, creds *DodoCredentials, req *RefundRequest) (*Refund, error)
 
 	// GetRefund reads one refund, with its metadata.
+	// GetProduct reads a product's listed price and tax mode.
+	GetProduct(ctx context.Context, creds *DodoCredentials, productID string) (*Product, error)
 	GetRefund(ctx context.Context, creds *DodoCredentials, refundID string) (*Refund, error)
 
 	// GetDispute reads one dispute, with its customer (dispute webhooks carry none).

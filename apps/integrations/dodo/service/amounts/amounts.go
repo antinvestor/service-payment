@@ -90,3 +90,23 @@ func Share(value int64, part, whole string) (int64, error) {
 	}
 	return rounded.Int64()
 }
+
+// ShareBetween is the share of value that the part of whole between before
+// and upto stands for: Share(upto) - Share(before). Shares of consecutive
+// parts computed this way add up to the share of their sum exactly, so
+// several partial refunds never drift from the whole by a rounding unit.
+func ShareBetween(value, before, upto, whole int64) (int64, error) {
+	if before < 0 || upto < before {
+		return 0, errors.New("share between needs 0 <= before <= upto")
+	}
+	w := fmt.Sprint(whole)
+	hi, err := Share(value, fmt.Sprint(upto), w)
+	if err != nil {
+		return 0, err
+	}
+	lo, err := Share(value, fmt.Sprint(before), w)
+	if err != nil {
+		return 0, err
+	}
+	return hi - lo, nil
+}

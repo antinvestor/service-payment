@@ -48,7 +48,20 @@ const (
 	// chargeback. Billing sends subscription.refunded once per charge, with
 	// the period it paid for; the product ends that period and cancels.
 	SubscriptionEventRefunded = "subscription.refunded"
+	// SubscriptionEventSuspended reports that a charge of the subscription
+	// (ExternalOrderId) is disputed (metadata dispute_id): billing sends
+	// subscription.suspended once per dispute and the product withholds
+	// access while it is open. Billing's own state does not change.
+	SubscriptionEventSuspended = "subscription.suspended"
+	// SubscriptionEventReinstated reports that a dispute (metadata
+	// dispute_id) closed in the merchant's favour: billing sends
+	// subscription.reinstated once, when the dispute had suspended access.
+	// A lost dispute is SubscriptionEventRefunded instead.
+	SubscriptionEventReinstated = "subscription.reinstated"
 )
+
+// ExtraDisputeID names the dispute in a provider event's metadata.
+const ExtraDisputeID = "dispute_id"
 
 // Provider command names billing sends to integration workers.
 const (

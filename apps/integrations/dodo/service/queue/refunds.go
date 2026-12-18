@@ -79,7 +79,12 @@ func NewRefundHandler(
 
 func (h *refundHandler) Handle(ctx context.Context, headers map[string]string, payload []byte) error {
 	// An error is logged and redelivered: it never carries Dodo's body.
-	return report.Redact(h.handle(ctx, headers, payload))
+	err := h.handle(ctx, headers, payload)
+	if client.IsCredentialsError(err) {
+		// Dodo refused the API key: redelivered until it is fixed.
+		h.metrics.QueueFailed(ctx, collection.EntityTypeRefund, reasonCredentialsError)
+	}
+	return report.Redact(err)
 }
 
 func (h *refundHandler) handle(ctx context.Context, headers map[string]string, payload []byte) error {
@@ -106,6 +111,7 @@ func (h *refundHandler) handle(ctx context.Context, headers map[string]string, p
 	if err != nil {
 		// Configuration, not the payer: redeliver until it is fixed.
 		logger.WithError(err).Error("failed to resolve credentials")
+		h.metrics.QueueFailed(ctx, collection.EntityTypeRefund, reasonCredentialsError)
 		return fmt.Errorf("refund %s credentials: %w", req.RefundID, err)
 	}
 
@@ -140,11 +146,14 @@ func (h *refundHandler) handle(ctx context.Context, headers map[string]string, p
 
 	refund, err := h.dodoCli.CreateRefund(ctx, creds, refundReq)
 	if err != nil {
-		if retriable(err) {
-			// Dodo may have made it: the next attempt lists the payment's
-			// refunds before asking again.
+		if retriable(err) || client.IsCredentialsError(err) {
+			// Dodo may have made it, or the API key is being fixed: the
+			// next attempt lists the payment's refunds before asking again,
+			// under the same idempotency key.
 			logger.WithError(report.Redact(err)).Warn("refund outcome unknown; redelivering")
-			h.metrics.QueueFailed(ctx, collection.EntityTypeRefund, "provider_error")
+			if !client.IsCredentialsError(err) {
+				h.metrics.QueueFailed(ctx, collection.EntityTypeRefund, "provider_error")
+			}
 			return fmt.Errorf("refund %s outcome unknown: %w", req.RefundID, err)
 		}
 		logger.WithError(report.Redact(err)).Warn("refund refused by Dodo")
@@ -153,6 +162,10 @@ func (h *refundHandler) handle(ctx context.Context, headers map[string]string, p
 	logger.WithField("dodo_refund_id", refund.RefundID).WithField("status", refund.Status).Info("refund requested at Dodo")
 	return h.settle(ctx, req, refund)
 }
+
+// reasonCredentialsError counts refunds redelivered because the API key
+// could not be resolved or Dodo refused it.
+const reasonCredentialsError = "credentials_error"
 
 // refundRefusal is a request Dodo can never execute: reported FAILED.
 type refundRefusal struct {
@@ -249,6 +262,9 @@ func (h *refundHandler) buildRefund(
 	out := &client.RefundRequest{
 		PaymentID: payment.PaymentID,
 		Reason:    strings.TrimSpace(req.Reason),
+		// Dodo answers a repeat of the key with the refund it already
+		// made, so concurrent deliveries of one request refund once.
+		IdempotencyKey: req.RefundID,
 		Metadata: map[string]string{
 			report.MetaRefundID:       req.RefundID,
 			report.MetaPromptID:       req.PromptID,
@@ -276,11 +292,17 @@ func (h *refundHandler) buildRefund(
 			"Dodo does not allow a partial refund of this payment; refund it in full"}, nil
 	}
 
-	var want int64
+	var want, refundable int64
+	for _, l := range lines.Items {
+		refundable += l.RefundableAmount
+	}
 	if req.Full {
-		// Everything left: what Dodo still holds refundable.
-		for _, l := range lines.Items {
-			want += l.RefundableAmount
+		// Everything left: what Dodo still holds refundable. Reported as
+		// what that returns of the prompt, which is less than asked when
+		// part was refunded on Dodo's dashboard and not reported yet.
+		want = refundable
+		if reported, ok := fullRemainder(req, payment, currency); ok {
+			out.Metadata[report.MetaRefundAmount] = reported
 		}
 	} else {
 		want, err = refundShare(req, payment)
@@ -291,6 +313,10 @@ func (h *refundHandler) buildRefund(
 	if want <= 0 {
 		return nil, &refundRefusal{refundFailExceeds, "nothing of the payment is left to refund at Dodo"}, nil
 	}
+	if want > refundable && want-refundable <= 1 {
+		// The last share, off by its rounding unit: what is left.
+		want = refundable
+	}
 	items, ok := allocate(lines.Items, want)
 	if !ok {
 		return nil, &refundRefusal{refundFailExceeds, fmt.Sprintf(
@@ -300,6 +326,31 @@ func (h *refundHandler) buildRefund(
 	out.Currency = currency
 	out.Items = items
 	return out, nil, nil
+}
+
+// fullRemainder is what a full refund returns of the prompt, in its
+// currency, when part of the payment was refunded before: what the prompt
+// collected less the share Dodo had refunded already.
+func fullRemainder(req collection.RefundRequest, payment *client.Payment, currency string) (string, bool) {
+	before := report.Outstanding(payment)
+	if before <= 0 || payment.TotalAmount <= 0 {
+		return "", false
+	}
+	if strings.TrimSpace(req.Paid) == "" {
+		if !strings.EqualFold(req.Currency, currency) {
+			return "", false
+		}
+		return amounts.FromMinor(payment.TotalAmount-before, currency), true
+	}
+	paid, err := amounts.ToMinor(req.Paid, req.Currency)
+	if err != nil {
+		return "", false
+	}
+	refunded, err := amounts.ShareBetween(paid, 0, before, payment.TotalAmount)
+	if err != nil || refunded >= paid {
+		return "", false
+	}
+	return amounts.FromMinor(paid-refunded, req.Currency), true
 }
 
 // refundShare is the request's share of what Dodo charged, in the minor
@@ -353,7 +404,7 @@ func (h *refundHandler) settle(ctx context.Context, req collection.RefundRequest
 	case client.RefundStatusSucceeded:
 		h.metrics.QueueProcessed(ctx, collection.EntityTypeRefund)
 		return h.emitter.Emit(ctx, events.EntityTypePrompt, req.PromptID, refund.RefundID, commonv1.STATUS_SUCCESSFUL,
-			report.Refund(req.RefundID, strings.TrimSpace(req.Amount), req.Currency,
+			report.Refund(req.RefundID, refundedAmount(req, refund), req.Currency,
 				collection.RefundReasonRefund, refund.RefundID))
 	case client.RefundStatusFailed:
 		return h.fail(ctx, req, refundFailFailed, firstNonEmpty(refund.Reason, "Dodo reported the refund failed"))
@@ -361,6 +412,16 @@ func (h *refundHandler) settle(ctx context.Context, req collection.RefundRequest
 		h.metrics.QueueProcessed(ctx, collection.EntityTypeRefund)
 		return nil
 	}
+}
+
+// refundedAmount is what the refund returned of the prompt: the amount its
+// metadata records (set when it differs from the request), else the
+// request's.
+func refundedAmount(req collection.RefundRequest, refund *client.Refund) string {
+	if amount := report.MetaString(refund.Metadata, report.MetaRefundAmount); amount != "" {
+		return amount
+	}
+	return strings.TrimSpace(req.Amount)
 }
 
 // fail reports the refund FAILED: nothing was returned, so the amount is

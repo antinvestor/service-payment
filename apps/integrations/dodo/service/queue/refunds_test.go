@@ -82,7 +82,8 @@ func TestRefundWorker_RefundsAtDodo(t *testing.T) {
 		req       collection.RefundRequest
 		status    string // status Dodo gives the new refund
 		wantItems []client.RefundItem
-		reported  bool // success reported now (else by the webhook)
+		reported  bool   // success reported now (else by the webhook)
+		returned  string // amount reported (default: the request's)
 	}{
 		{
 			name:     "full refund returns the whole payment",
@@ -103,6 +104,15 @@ func TestRefundWorker_RefundsAtDodo(t *testing.T) {
 			status:    client.RefundStatusSucceeded,
 			wantItems: []client.RefundItem{{ItemID: "pdt_1", Amount: 860, TaxInclusive: true}},
 			reported:  true,
+		},
+		{
+			name:      "full refund after a dashboard refund not reported yet reports what it returned",
+			earlier:   []client.Refund{{RefundID: "ref_d", PaymentID: "pay_1", Status: "succeeded", IsPartial: true, Amount: i64(300), Currency: "USD"}},
+			req:       refundReq("10", true, map[string]any{"payment_id": "pay_1"}),
+			status:    client.RefundStatusSucceeded,
+			wantItems: []client.RefundItem{{ItemID: "pdt_1", Amount: 860, TaxInclusive: true}},
+			reported:  true,
+			returned:  "7.41",
 		},
 		{
 			name:     "payment found from the subscription when the success recorded none",
@@ -130,9 +140,14 @@ func TestRefundWorker_RefundsAtDodo(t *testing.T) {
 			if len(tc.wantItems) > 0 {
 				assert.Equal(t, "USD", got.Currency, "partial amounts are in the currency the customer paid")
 			}
+			returned := tc.req.Amount
+			if tc.returned != "" {
+				returned = tc.returned
+			}
+			assert.Equal(t, "rf-1", got.IdempotencyKey, "the refund id keys the request at Dodo")
 			assert.Equal(t, "rf-1", got.Metadata["refund_id"])
 			assert.Equal(t, "p-1", got.Metadata["prompt_id"])
-			assert.Equal(t, tc.req.Amount, got.Metadata["refund_amount"])
+			assert.Equal(t, returned, got.Metadata["refund_amount"])
 			assert.Equal(t, "USD", got.Metadata["refund_currency"])
 			assert.Equal(t, "t1", got.Metadata["tenant_id"])
 			assert.Equal(t, "14-day guarantee", got.Reason)
@@ -145,7 +160,7 @@ func TestRefundWorker_RefundsAtDodo(t *testing.T) {
 			assert.Equal(t, "p-1", st.GetId())
 			assert.Equal(t, commonv1.STATUS_SUCCESSFUL, st.GetStatus())
 			assert.Equal(t, "rf-1", x[collection.ExtraRefundID])
-			assert.Equal(t, tc.req.Amount, x[collection.ExtraRefundAmount])
+			assert.Equal(t, returned, x[collection.ExtraRefundAmount])
 			assert.Equal(t, "USD", x[collection.ExtraRefundCurrency])
 			assert.Equal(t, collection.RefundReasonRefund, x[collection.ExtraRefundReason])
 		})
@@ -183,7 +198,32 @@ func TestRefundWorker_RetriesNeverRefundTwice(t *testing.T) {
 		st, _ := env.only(t)
 		assert.Equal(t, commonv1.STATUS_SUCCESSFUL, st.GetStatus())
 	})
-	for _, status := range []int{http.StatusTooManyRequests, http.StatusConflict, http.StatusRequestTimeout} {
+	t.Run("a concurrent delivery Dodo's listing does not show yet refunds once", func(t *testing.T) {
+		env := newRefundEnv(t)
+		env.api.AddPayment(paidSignup())
+		env.api.HideRefunds = true
+		req := refundReq("10", true, map[string]any{"payment_id": "pay_1"})
+
+		require.NoError(t, env.handle(t, req))
+		require.NoError(t, env.handle(t, req))
+
+		assert.Len(t, env.api.Created(), 2, "both deliveries asked Dodo")
+		assert.Len(t, env.api.Payment("pay_1").Refunds, 1, "Dodo made one refund: the idempotency key matched")
+	})
+	t.Run("the last share, a rounding unit over what is left, takes what is left", func(t *testing.T) {
+		env := newRefundEnv(t)
+		p := paidSignup()
+		p.TotalAmount, p.Tax = 1161, 161
+		env.api.AddPayment(p, client.LineItem{ItemsID: "pdt_1", Amount: 1000, Tax: 161, RefundableAmount: 1161})
+		env.api.AddRefund(client.Refund{RefundID: "ref_a", PaymentID: "pay_1", Status: "succeeded", IsPartial: true, Amount: i64(581), Currency: "USD"})
+
+		require.NoError(t, env.handle(t, refundReq("5", false, map[string]any{"payment_id": "pay_1"})))
+
+		created := env.api.Created()
+		require.Len(t, created, 1)
+		assert.Equal(t, []client.RefundItem{{ItemID: "pdt_1", Amount: 580, TaxInclusive: true}}, created[0].Items)
+	})
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusConflict, http.StatusRequestTimeout, http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(http.StatusText(status)+" is redelivered, not failed", func(t *testing.T) {
 			env := newRefundEnv(t)
 			env.api.AddPayment(paidSignup())

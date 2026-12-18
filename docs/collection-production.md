@@ -416,6 +416,8 @@ route messages to provider integrations.
 | `subscription.payment_failed` | A renewal attempt was not paid (`data.lastRenewError` says why) |
 | `subscription.past_due` | The period ended unpaid and the subscription is now `SUSPENDED`; or renewal attempts ran out |
 | `subscription.refunded` | The payment of a PAID subscription invoice was fully refunded (or charged back); once per invoice. For a provider-managed (Dodo) subscription: a provider payment was fully refunded or lost to a dispute, once per payment (`invoice_id` is the provider payment id) |
+| `subscription.suspended` | A provider charge of the subscription is disputed: once per dispute (`data.reason=dispute`, `data.dispute_id`; `invoice_id` is the charge). The product withholds access while it is open; billing's state does not change |
+| `subscription.reinstated` | A dispute that suspended access was won or withdrawn: once per dispute (same data). The product gives access back. A lost dispute is `subscription.refunded` |
 
 #### Suspension at period end
 

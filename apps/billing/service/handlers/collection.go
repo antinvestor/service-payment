@@ -72,6 +72,8 @@ func (s *CollectionServer) SyncProviderSubscription(
 		RefundedAmount:         refundedAmount(req),
 		RefundCurrency:         req.GetAmount().GetCurrencyCode(),
 		RefundReason:           req.GetMetadata()[collection.ExtraRefundReason],
+		RefundID:               req.GetMetadata()[collection.ExtraRefundID],
+		DisputeID:              req.GetMetadata()[collection.ExtraDisputeID],
 	})
 	if err != nil {
 		if errors.Is(err, business.ErrStaleProviderEvent) && sub != nil {
@@ -81,6 +83,9 @@ func (s *CollectionServer) SyncProviderSubscription(
 		}
 		if errors.Is(err, business.ErrProviderSubscriptionNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrProviderSubscriptionConflict) {
+			return nil, connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
 		}
 		return nil, toConnectError(err)
 	}

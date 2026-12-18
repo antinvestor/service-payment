@@ -29,6 +29,7 @@ import (
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/amounts"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/report"
 	"github.com/antinvestor/service-payments/pkg/collection"
@@ -221,9 +222,9 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		extras["checkout_id"] = sessionID
 	}
 	if status == commonv1.STATUS_SUCCESSFUL {
-		// The price Dodo charged before tax, in the product's currency; the
+		// The listed price Dodo charged, in the product's currency; the
 		// checkout session verifies it against what it asked for.
-		amount, currency, hasAmount, err := s.chargedPrice(ctx, event.Data, subID)
+		amount, currency, hasAmount, err := s.chargedPrice(ctx, event.Data, subID, metadata)
 		if err != nil {
 			return err
 		}
@@ -414,55 +415,141 @@ func normalizeSubscriptionStatus(status string) string {
 	}
 }
 
-// chargedPrice is the price a first charge paid before tax, in the
-// product's currency: for a subscription its recurring_pre_tax_amount (read
-// from Dodo, the payment does not carry it), else the payment's pre-tax
-// amount. A subscription that cannot be read is retried (Dodo redelivers).
+// chargedPrice is the listed price a first charge paid for, in the
+// product's currency, for checkout to compare with what it asked:
+//   - a subscription: its recurring_pre_tax_amount, which Dodo documents as
+//     the listed price (tax included when the product is tax inclusive),
+//     read from the subscription since the payment does not carry it;
+//   - a one-time payment: total_amount for a tax-inclusive product, else
+//     total_amount less tax, with the product's tax mode and currency read
+//     from the product (the payment's product_cart, else our metadata).
+//
+// When Dodo cannot be read (other than a refused API key, which is
+// retried and counted) the price is taken from the payload alone; see
+// payloadPrice. Recording the payment never waits on those reads.
 func (s *DodoWebhookServer) chargedPrice(
-	ctx context.Context, d map[string]any, subID string,
+	ctx context.Context, d map[string]any, subID string, metadata map[string]string,
 ) (*commonv1.Money, string, bool, error) {
-	if subID == "" {
-		amount, currency, ok := preTaxPaymentAmount(d)
-		return amount, currency, ok, nil
-	}
 	creds, err := s.apiCredentials()
 	if err != nil {
-		return nil, "", false, err
+		// Validate requires the key at startup; without one, the payload.
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
 	}
-	sub, err := s.dodoCli.GetSubscription(ctx, creds, subID)
+	if subID != "" {
+		sub, subErr := s.dodoCli.GetSubscription(ctx, creds, subID)
+		switch {
+		case subErr == nil && strings.TrimSpace(sub.Currency) != "":
+			currency := strings.ToUpper(strings.TrimSpace(sub.Currency))
+			return collection.FromMinorUnits(sub.RecurringPreTaxAmount, currency), currency, true, nil
+		case subErr != nil:
+			if err = s.priceReadFailed(ctx, "subscription "+subID, subErr); err != nil {
+				return nil, "", false, err
+			}
+		}
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+
+	productID := cartProduct(d, metadata)
+	if productID == "" {
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+	product, err := s.dodoCli.GetProduct(ctx, creds, productID)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("subscription %s price: %w", subID, report.Redact(err))
+		if err = s.priceReadFailed(ctx, "product "+productID, err); err != nil {
+			return nil, "", false, err
+		}
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
 	}
-	currency := strings.ToUpper(strings.TrimSpace(sub.Currency))
-	if currency == "" {
-		return nil, "", false, nil
+	inclusive, known := product.IsTaxInclusive()
+	if !known {
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
 	}
-	return collection.FromMinorUnits(sub.RecurringPreTaxAmount, currency), currency, true, nil
+	amount, currency, ok := listedPrice(d, strings.ToUpper(strings.TrimSpace(product.Price.Currency)), inclusive)
+	return amount, currency, ok, nil
 }
 
-// preTaxPaymentAmount is a payment's amount before tax in the product's
-// currency: settlement figures when Dodo charged the customer in another
-// currency (Adaptive Currency), else total_amount less tax.
-func preTaxPaymentAmount(d map[string]any) (*commonv1.Money, string, bool) {
-	currency := strings.ToUpper(getStringField(d, "currency"))
-	settlement := strings.ToUpper(getStringField(d, "settlement_currency"))
-	if settlement != "" && currency != "" && settlement != currency {
-		if minor, ok := getIntField(d, "settlement_amount"); ok {
-			tax, _ := getIntField(d, "settlement_tax")
-			return collection.FromMinorUnits(minor-tax, settlement), settlement, true
-		}
+// priceReadFailed decides what a failed price read does: a refused API key
+// is counted and returned (Dodo redelivers once the key is fixed); anything
+// else is logged and the payload price used.
+// reasonCredentialsError counts a webhook not applied because Dodo refused
+// the API key (webhook_callbacks_rejected_total{reason}).
+const reasonCredentialsError = "credentials_error"
+
+func (s *DodoWebhookServer) priceReadFailed(ctx context.Context, what string, err error) error {
+	if client.IsCredentialsError(err) {
+		s.metrics.WebhookRejected(ctx, providerName, reasonCredentialsError)
+		return fmt.Errorf("read %s: %w", what, report.Redact(err))
 	}
-	minor, ok := getIntField(d, "total_amount")
+	util.Log(ctx).WithError(report.Redact(err)).WithField("read", what).
+		Warn("listed price not read from Dodo; using the payment's own figures")
+	return nil
+}
+
+// listedPrice is a payment's listed price in productCurrency: the figures
+// in that currency (the charge's, or the settlement's under Adaptive
+// Currency), with tax kept for a tax-inclusive product and taken off
+// otherwise. A charge in neither currency is reported in its own, so
+// checkout sees the mismatch.
+func listedPrice(d map[string]any, productCurrency string, taxInclusive bool) (*commonv1.Money, string, bool) {
+	currency := strings.ToUpper(getStringField(d, "currency"))
+	totalKey, taxKey := "total_amount", "tax"
+	if productCurrency != "" && currency != productCurrency &&
+		strings.EqualFold(getStringField(d, "settlement_currency"), productCurrency) {
+		currency, totalKey, taxKey = productCurrency, "settlement_amount", "settlement_tax"
+	}
+	total, ok := getIntField(d, totalKey)
 	if !ok || currency == "" {
 		return nil, "", false
 	}
-	tax, _ := getIntField(d, "tax")
-	return collection.FromMinorUnits(minor-tax, currency), currency, true
+	if !taxInclusive {
+		tax, _ := getIntField(d, taxKey)
+		total -= tax
+	}
+	return collection.FromMinorUnits(total, currency), currency, true
 }
 
-// preTaxAmount is a payment's pre-tax amount in minor units and its
-// currency, as preTaxPaymentAmount reads it.
-func preTaxAmount(p *client.Payment) (int64, string) {
+// payloadPrice is the listed price from the payment alone, when its tax
+// mode is unknown: the price is either total_amount (tax inclusive) or
+// total_amount less tax (tax exclusive). The one equal to the amount the
+// prompt asked (checkout metadata) is reported, else total less tax, which
+// checkout then refuses as a mismatch.
+func payloadPrice(d map[string]any, metadata map[string]string) (*commonv1.Money, string, bool) {
+	exclusive, currency, ok := listedPrice(d, "", false)
+	if !ok {
+		return nil, "", false
+	}
+	total, _ := getIntField(d, "total_amount")
+	asked := strings.TrimSpace(metadata[report.MetaPromptAmount])
+	if asked != "" && strings.EqualFold(metadata[report.MetaPromptCurrency], currency) {
+		if want, err := amounts.ToMinor(asked, currency); err == nil && want == total {
+			return collection.FromMinorUnits(total, currency), currency, true
+		}
+	}
+	return exclusive, currency, true
+}
+
+// cartProduct is the product a one-time payment bought: its product_cart
+// (one product), else the product our checkout metadata names.
+func cartProduct(d map[string]any, metadata map[string]string) string {
+	if cart, ok := d["product_cart"].([]any); ok && len(cart) == 1 {
+		if item, isMap := cart[0].(map[string]any); isMap {
+			if id := getStringField(item, "product_id"); id != "" {
+				return id
+			}
+		}
+	}
+	return strings.TrimSpace(metadata[report.MetaProductID])
+}
+
+// legacyPaidAmount is what a first charge from before the checkout
+// metadata carried prompt_amount was reported as: its amount less tax, in
+// the settlement currency under Adaptive Currency.
+func legacyPaidAmount(p *client.Payment) (int64, string) {
 	currency := strings.ToUpper(strings.TrimSpace(p.Currency))
 	settlement := strings.ToUpper(strings.TrimSpace(p.SettlementCurrency))
 	if settlement != "" && currency != "" && settlement != currency {

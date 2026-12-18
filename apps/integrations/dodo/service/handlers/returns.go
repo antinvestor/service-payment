@@ -81,6 +81,12 @@ func (s *DodoWebhookServer) handleRefundEvent(ctx context.Context, event *client
 	logger := util.Log(ctx).WithField("dodo_refund_id", refund.RefundID).WithField("dodo_payment_id", refund.PaymentID)
 	ourID := report.MetaString(refund.Metadata, report.MetaRefundID)
 
+	if kind := report.MetaString(refund.Metadata, report.MetaRefundKind); kind != "" {
+		// Money no prompt recorded (a duplicate subscription's charge).
+		logger.WithField("refund_kind", kind).WithField("status", refund.Status).
+			Info("Dodo refund of an unrecorded charge; nothing to record")
+		return nil
+	}
 	switch event.Type {
 	case eventRefundFailed:
 		if ourID == "" {
@@ -114,11 +120,11 @@ func (s *DodoWebhookServer) handleRefundEvent(ctx context.Context, event *client
 	}
 }
 
-// handleDisputeEvent: a lost, accepted or expired dispute is a chargeback,
-// recorded as the full refund of what is left of the payment. Opened and
-// challenged disputes are logged for support (evidence is due by
-// respond_by); won and cancelled ones change nothing, as nothing was taken
-// away while the dispute was open.
+// handleDisputeEvent: an opened (or challenged) dispute of a subscription
+// charge withholds access through billing's subscription.suspended; a won
+// or cancelled one gives it back (subscription.reinstated). A lost,
+// accepted or expired dispute is a chargeback, recorded as the full refund
+// of what is left of the payment (subscription.refunded ends the period).
 func (s *DodoWebhookServer) handleDisputeEvent(ctx context.Context, event *client.WebhookEvent) error {
 	var dispute client.Dispute
 	if err := decodeData(event.Data, &dispute); err != nil {
@@ -133,11 +139,11 @@ func (s *DodoWebhookServer) handleDisputeEvent(ctx context.Context, event *clien
 	switch event.Type {
 	case eventDisputeOpened, eventDisputeChallenged:
 		logger.WithField("respond_by", dispute.RespondBy).
-			Warn("Dodo payment disputed: submit evidence on the Dodo dashboard before respond_by; access is unchanged until it is decided")
-		return nil
+			Warn("Dodo payment disputed: submit evidence on the Dodo dashboard before respond_by; access is withheld until it is decided")
+		return s.disputeAccess(ctx, dispute, collection.SubscriptionEventSuspended)
 	case eventDisputeWon, eventDisputeCancelled:
-		logger.Info("Dodo dispute closed in our favour; nothing was revoked, nothing to restore")
-		return nil
+		logger.Info("Dodo dispute closed in our favour; access is given back")
+		return s.disputeAccess(ctx, dispute, collection.SubscriptionEventReinstated)
 	case eventDisputeLost, eventDisputeAccepted, eventDisputeExpired:
 		if dispute.PaymentID == "" || dispute.DisputeID == "" {
 			logger.Warn("chargeback names no payment or dispute; nothing recorded")
@@ -155,6 +161,54 @@ func (s *DodoWebhookServer) handleDisputeEvent(ctx context.Context, event *clien
 	default:
 		return nil
 	}
+}
+
+// disputeAccess tells billing that a dispute of a subscription charge
+// withholds access (opened) or gives it back (won, withdrawn); billing
+// publishes each once per dispute. A one-time payment has no subscription
+// to suspend: the dispute is only logged until it is decided.
+func (s *DodoWebhookServer) disputeAccess(ctx context.Context, dispute client.Dispute, event string) error {
+	logger := util.Log(ctx).WithField("dodo_dispute_id", dispute.DisputeID).WithField("dodo_payment_id", dispute.PaymentID)
+	if dispute.PaymentID == "" || dispute.DisputeID == "" {
+		logger.Warn("dispute names no payment or dispute; nothing recorded")
+		s.metrics.WebhookRejected(ctx, providerName, "unmatched")
+		return nil
+	}
+	creds, err := s.apiCredentials()
+	if err != nil {
+		return err
+	}
+	payment, err := s.dodoCli.GetPayment(ctx, creds, dispute.PaymentID)
+	if err != nil {
+		if client.IsNotFound(err) {
+			logger.Warn("Dodo has no such payment; dispute not recorded")
+			s.metrics.WebhookRejected(ctx, providerName, "unmatched")
+			return nil
+		}
+		if client.IsCredentialsError(err) {
+			s.metrics.WebhookRejected(ctx, providerName, reasonCredentialsError)
+		}
+		return fmt.Errorf("payment %s: %w", dispute.PaymentID, report.Redact(err))
+	}
+	if payment.SubscriptionID == "" {
+		logger.Warn("disputed payment has no subscription; access is not changed until the dispute is decided")
+		return nil
+	}
+	metadata := metaStrings(payment.Metadata)
+	ctx = injectTenantContext(ctx, metadata)
+	return s.syncBilling(ctx, &collectionv1.SyncProviderSubscriptionRequest{
+		Provider:               providerName,
+		Event:                  event,
+		ExternalSubscriptionId: payment.SubscriptionID,
+		ExternalCustomerId:     payment.Customer.CustomerID,
+		ExternalOrderId:        payment.PaymentID,
+		SubscriptionId:         metadata[collection.ExtraSubscriptionID],
+		ProfileId:              metadata["profile_id"],
+		Metadata: map[string]string{
+			collection.ExtraDisputeID: dispute.DisputeID,
+			"dispute_status":          dispute.DisputeStatus,
+		},
+	})
 }
 
 // recordReturn reports returned money where it counts:
@@ -177,6 +231,9 @@ func (s *DodoWebhookServer) recordReturn(ctx context.Context, m returnedMoney) e
 			logger.Warn("Dodo has no such payment; returned money not recorded")
 			s.metrics.WebhookRejected(ctx, providerName, "unmatched")
 			return nil
+		}
+		if client.IsCredentialsError(err) {
+			s.metrics.WebhookRejected(ctx, providerName, reasonCredentialsError)
 		}
 		return fmt.Errorf("payment %s: %w", m.paymentID, report.Redact(err))
 	}
@@ -251,11 +308,15 @@ func (s *DodoWebhookServer) reportOnPrompt(
 }
 
 // promptShare is the amount to report on the prompt, in the prompt's
-// currency. A refund we asked for carries its own amount. Otherwise the
-// share of what the prompt collected (checkout metadata prompt_amount,
-// else Dodo's pre-tax amount) that Dodo returned of what it charged: all
-// of it for a full refund, the remainder after earlier refunds for a
-// chargeback. ok is false when nothing is left to report.
+// currency. A refund the worker made carries its own amount. Otherwise it
+// is the share of what the prompt collected (checkout metadata
+// prompt_amount, else the amount a first charge reported before it was
+// recorded) that Dodo returned of what it charged: all of it for a full
+// refund, the part between earlier refunds and this one for a partial one,
+// and the remainder after the refunds that succeeded for a chargeback.
+// Shares are taken of running totals, so partial refunds add up to the
+// whole without drifting by a cent; the payment service also never
+// reverses more than was paid. ok is false when nothing is left to report.
 func promptShare(m returnedMoney, payment *client.Payment) (amount, currency string, ok bool, err error) {
 	if m.ourAmount != "" && m.ourCurrency != "" {
 		return m.ourAmount, strings.ToUpper(m.ourCurrency), true, nil
@@ -268,8 +329,7 @@ func promptShare(m returnedMoney, payment *client.Payment) (amount, currency str
 			return "", "", false, fmt.Errorf("prompt amount of payment %s: %w", payment.PaymentID, err)
 		}
 	} else {
-		pre, preCurrency := preTaxAmount(payment)
-		paid, currency = pre, preCurrency
+		paid, currency = legacyPaidAmount(payment)
 	}
 	if paid <= 0 || payment.TotalAmount <= 0 || currency == "" {
 		return "", "", false, nil
@@ -278,21 +338,16 @@ func promptShare(m returnedMoney, payment *client.Payment) (amount, currency str
 	var minor int64
 	switch {
 	case m.reason == collection.RefundReasonChargeback:
-		minor = paid
-		for _, r := range payment.Refunds {
-			if !strings.EqualFold(r.Status, client.RefundStatusSucceeded) || r.Amount == nil {
-				continue
-			}
-			share, shareErr := amounts.Share(paid, fmt.Sprint(*r.Amount), fmt.Sprint(payment.TotalAmount))
-			if shareErr != nil {
-				return "", "", false, shareErr
-			}
-			minor -= share
+		refunded, shareErr := amounts.ShareBetween(paid, 0, report.Refunded(payment), payment.TotalAmount)
+		if shareErr != nil {
+			return "", "", false, shareErr
 		}
+		minor = paid - refunded
 	case !m.partial:
 		minor = paid
 	case m.dodoAmount != nil:
-		if minor, err = amounts.Share(paid, fmt.Sprint(*m.dodoAmount), fmt.Sprint(payment.TotalAmount)); err != nil {
+		before := report.RefundedBefore(payment, m.dodoID)
+		if minor, err = amounts.ShareBetween(paid, before, before+*m.dodoAmount, payment.TotalAmount); err != nil {
 			return "", "", false, err
 		}
 	default:
@@ -362,7 +417,10 @@ func (s *DodoWebhookServer) reportRefundFailed(ctx context.Context, refundID, pr
 }
 
 // apiCredentials are the platform Dodo credentials the webhook reads
-// payments with.
+// payments, subscriptions and products with. The webhook path serves one
+// Dodo account, the platform's (DODO_API_KEY, DODO_WEBHOOK_SECRET): the
+// per-message credential overrides the workers honour do not reach it, so
+// a partition on its own Dodo account needs its own deployment.
 func (s *DodoWebhookServer) apiCredentials() (*client.DodoCredentials, error) {
 	if s.apiCreds == nil || strings.TrimSpace(s.apiCreds.APIKey) == "" {
 		return nil, errors.New("DODO_API_KEY is not configured: payments, subscriptions and disputes cannot be read from Dodo")

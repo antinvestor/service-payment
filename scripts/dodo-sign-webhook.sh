@@ -10,7 +10,7 @@
 # Target guard (an allow-list; the test secret alone protects nothing: production runs Dodo test mode too):
 #   - the host must be in DODO_E2E_ALLOWED_HOSTS (comma separated, exact, case-insensitive), or be localhost, 127.0.0.1 or
 #     ::1 with DODO_E2E_NON_PROD=1. That flag is YOUR assertion that the port-forward or local pod is not production.
-#   - a host containing "prod" is always refused, as is any listed host that does.
+#   - a host containing "prod", and stawi.org or any *.stawi.org host, is always refused, even if listed. Redirects are not followed.
 # The secret is read from the environment only (never argv, never printed). A "whsec_" secret is base64-decoded, any
 # other value is used byte for byte, as the handler does. This records a real payment against the prompt id: use a test
 # prompt on the stack under test.
@@ -27,6 +27,8 @@ currency = sys.argv[5] if len(sys.argv) > 5 else "USD"
 host = (urllib.parse.urlsplit(url).hostname or "").lower()
 allowed = {h.strip().lower() for h in os.environ.get("DODO_E2E_ALLOWED_HOSTS", "").split(",") if h.strip()}
 local = host in ("localhost", "127.0.0.1", "::1") and os.environ.get("DODO_E2E_NON_PROD") == "1"
+if host == "stawi.org" or host.endswith(".stawi.org"):
+    sys.exit("refusing %r: the stawi.org zone is production, even if allow-listed" % host)
 if not host or "prod" in host or not (host in allowed or local):
     sys.exit("refusing %r: not an allowed non-production host (set DODO_E2E_ALLOWED_HOSTS, or DODO_E2E_NON_PROD=1 for localhost)" % host)
 
@@ -54,8 +56,12 @@ wid, ts = "msg_e2e_%d_%d" % (now, random.randrange(10**6)), str(now)
 sig = base64.b64encode(hmac.new(key, wid.encode() + b"." + ts.encode() + b"." + body, hashlib.sha256).digest()).decode()
 req = urllib.request.Request(url, data=body, method="POST", headers={
     "Content-Type": "application/json", "webhook-id": wid, "webhook-timestamp": ts, "webhook-signature": "v1," + sig})
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirect could carry the signed body to a host the guard never saw
+
 try:
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as r:
         print("HTTP", r.status)
 except urllib.error.HTTPError as e:
     print("HTTP", e.code)

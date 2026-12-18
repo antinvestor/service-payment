@@ -93,7 +93,9 @@ serves both one-time products and subscription products; the product decides.
 
 Per-message overrides: headers `X-DODO_API_KEY`, `X-DODO_WEBHOOK_SECRET`,
 `X-DODO_ENVIRONMENT`, or a settings connection named in
-`X-API_CONNECTION_CREDENTIALS` (object/module `dodo`).
+`X-API_CONNECTION_CREDENTIALS` (object/module/object id `dodo`). A connection is a
+secret setting, read with `ResolveSecret`; the service account holds
+`setting_secret_read` (service-authentication `20261218_01`).
 
 Product reference: the prompt must carry a `product_id` extra (checkout
 forwards the session's `product_id`, `productId` or `dodoProductId` metadata;

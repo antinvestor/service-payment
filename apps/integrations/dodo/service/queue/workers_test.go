@@ -193,6 +193,14 @@ func TestPrompt_UncertainErrorRedelivers_RejectionFails(t *testing.T) {
 	require.NoError(t, h.Handle(context.Background(), nil, promptPayload(t, map[string]any{collection.ExtraProductID: "pdt_1"})))
 	require.Len(t, ev.emitted, 1)
 	assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
+	reason := ev.emitted[0].GetExtras().GetFields()["error"].GetStringValue()
+	assert.NotContains(t, reason, "bad product", "Dodo's response body must not reach the payer")
+	assert.Contains(t, reason, "422")
+}
+
+func TestPayerMessage(t *testing.T) {
+	assert.NotContains(t, payerMessage(0), "status")
+	assert.Contains(t, payerMessage(401), "401")
 }
 
 func TestPrompt_MissingAPIKeyFails(t *testing.T) {

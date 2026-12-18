@@ -122,6 +122,9 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 
 	logger = logger.WithField("event_type", event.Type).WithField("webhook_id", event.ID)
 	logger.Debug("processing Dodo webhook event")
+	logger = logger.WithField("prompt_id", getMetadata(event.Data)["prompt_id"]).
+		WithField("subscription_id", getStringField(event.Data, "subscription_id"))
+	outcome := "applied"
 
 	var handleErr error
 	switch {
@@ -130,15 +133,17 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 	case strings.HasPrefix(event.Type, "subscription."):
 		handleErr = s.handleSubscriptionEvent(ctx, event)
 	default:
-		logger.Debug("unhandled event type, acknowledged")
+		outcome = "ignored_event_type"
 	}
 
 	if handleErr != nil {
-		logger.WithError(handleErr).Error("webhook not applied; asking Dodo to retry")
+		logger.WithError(handleErr).WithField("outcome", "retry_requested").
+			Error("webhook not applied; asking Dodo to retry")
 		s.metrics.WebhookRejected(ctx, providerName, "status_update_error")
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	logger.WithField("outcome", outcome).Info("Dodo webhook handled")
 	w.WriteHeader(http.StatusOK)
 }
 

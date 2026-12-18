@@ -83,6 +83,14 @@ func (f *fakeBillingClient) SyncProviderSubscription(
 type fakeDodoClient struct {
 	client.DodoClient
 	event *client.WebhookEvent
+	sub   *client.Subscription
+}
+
+func (f *fakeDodoClient) GetSubscription(_ context.Context, _ *client.DodoCredentials, id string) (*client.Subscription, error) {
+	if f.sub != nil {
+		return f.sub, nil
+	}
+	return &client.Subscription{SubscriptionID: id, Currency: "USD", RecurringPreTaxAmount: 1999}, nil
 }
 
 func (f *fakeDodoClient) VerifyWebhookSignature(_ []byte, _ map[string]string, _ string) (*client.WebhookEvent, error) {
@@ -90,7 +98,7 @@ func (f *fakeDodoClient) VerifyWebhookSignature(_ []byte, _ map[string]string, _
 }
 
 func newWebhookServer(paymentCli *fakePaymentClient, billingCli *fakeBillingClient, event *client.WebhookEvent) *handlers.DodoWebhookServer {
-	cfg := &config.DodoConfig{WebhookSecret: "test-secret"}
+	cfg := &config.DodoConfig{WebhookSecret: "test-secret", APIKey: "dodo_test_key", Environment: "test_mode"}
 	var billing collectionv1connect.CollectionServiceClient
 	if billingCli != nil {
 		billing = billingCli
@@ -192,6 +200,7 @@ func TestPaymentSucceeded_SubscriptionSignupSettlesPrompt(t *testing.T) {
 	require.NotNil(t, pay.last())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
 	assert.Equal(t, "sub_1", pay.last().GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
+	assert.Equal(t, "19.99", pay.last().GetExtras().AsMap()["Amount"], "the subscription's pre-tax price")
 }
 
 func TestPayment_StatusMapping(t *testing.T) {
@@ -383,7 +392,7 @@ func TestSubscriptionEvent_WithoutBillingClientIsAcknowledged(t *testing.T) {
 }
 
 func TestWebhook_UnknownTypeAcknowledged_PaymentServiceErrorRetries(t *testing.T) {
-	rr := postWebhook(t, newWebhookServer(&fakePaymentClient{}, nil, &client.WebhookEvent{Type: "refund.succeeded", Data: map[string]any{}}))
+	rr := postWebhook(t, newWebhookServer(&fakePaymentClient{}, nil, &client.WebhookEvent{Type: "license_key.created", Data: map[string]any{}}))
 	assert.Equal(t, http.StatusOK, rr.Code)
 
 	event := paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "prompt-c"})

@@ -114,6 +114,9 @@ const (
 	SubDataProviderEventAt = "providerEventAt"
 	// SubDataLastProviderOrderID is the last provider charge recorded.
 	SubDataLastProviderOrderID = "lastProviderOrderId"
+	// SubDataProviderRefundedOrders lists the provider charges whose full
+	// refund billing has published (subscription.refunded once per charge).
+	SubDataProviderRefundedOrders = "providerRefundedOrders"
 	// SubDataCheckoutSessionRef links the hosted checkout that opened the
 	// subscription (provider-managed plans have no signup invoice).
 	SubDataCheckoutSessionRef = "checkoutSessionRef"

@@ -218,6 +218,88 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 	})
 }
 
+// recordingNotifier keeps the lifecycle events a business sends.
+type recordingNotifier struct {
+	events []business.SubscriptionLifecycleEvent
+}
+
+func (r *recordingNotifier) Notify(_ context.Context, evt business.SubscriptionLifecycleEvent) error {
+	r.events = append(r.events, evt)
+	return nil
+}
+
+func (r *recordingNotifier) NotifyFromSubscription(_ context.Context, eventType string, sub *models.Subscription, invoiceID string) error {
+	r.events = append(r.events, business.EventFromSubscription(eventType, sub, invoiceID))
+	return nil
+}
+
+func (r *recordingNotifier) named(name string) []business.SubscriptionLifecycleEvent {
+	var out []business.SubscriptionLifecycleEvent
+	for _, e := range r.events {
+		if e.Event == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (ts *ProviderSubscriptionSuite) TestMirror_RefundedChargePublishesOncePerCharge() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		notifier := &recordingNotifier{}
+		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+
+		currentEnd := rfc3339In(30 * 24 * time.Hour)
+		_, err := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_r",
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: currentEnd, OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		refundedStart, refundedEnd := rfc3339In(-24*time.Hour), rfc3339In(29*24*time.Hour)
+		refund := business.MirrorInput{
+			Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_r",
+			ExternalOrderID: "pay_1", CurrentPeriodStart: refundedStart, CurrentPeriodEnd: refundedEnd,
+			RefundedAmount: "11.60", RefundCurrency: "USD", RefundReason: collection.RefundReasonChargeback,
+		}
+		sub, err := providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Equal(t, models.SubscriptionStateActive, sub.State, "billing only signals; the product ends the period")
+		assert.Equal(t, currentEnd, sub.Data[models.SubDataCurrentPeriodEnd], "a refunded charge never moves the current period")
+
+		refunded := notifier.named(models.SubscriptionEventRefunded)
+		require.Len(t, refunded, 1)
+		evt := refunded[0]
+		assert.Equal(t, sub.GetID(), evt.SubscriptionID)
+		assert.Equal(t, "pay_1", evt.InvoiceID, "the provider charge stands for the invoice")
+		assert.Equal(t, collection.RefundStateFull, evt.Data["refund_state"])
+		assert.Equal(t, "11.60", evt.Data["refunded_amount"])
+		assert.Equal(t, "USD", evt.Data["currency"])
+		assert.Equal(t, collection.RefundReasonChargeback, evt.Data["refund_reason"])
+		assert.Equal(t, refundedStart, evt.Data["period_start"])
+		assert.Equal(t, refundedEnd, evt.Data["period_end"])
+
+		// A redelivered webhook, or a refund and then a chargeback of the
+		// same charge, publishes nothing more.
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 1)
+
+		// Another charge is its own refund.
+		refund.ExternalOrderID = "pay_2"
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 2)
+
+		refund.ExternalOrderID = ""
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.ErrorIs(t, err, business.ErrProviderRefundOrderRequired)
+	})
+}
+
 func (ts *ProviderSubscriptionSuite) TestStart_ReusesPendingAndRefusesNonProviderPlan() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)

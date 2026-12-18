@@ -415,7 +415,7 @@ route messages to provider integrations.
 | `subscription.billed` | Linked invoice marked PAID (signup or renew) |
 | `subscription.payment_failed` | A renewal attempt was not paid (`data.lastRenewError` says why) |
 | `subscription.past_due` | The period ended unpaid and the subscription is now `SUSPENDED`; or renewal attempts ran out |
-| `subscription.refunded` | The payment of a PAID subscription invoice was fully refunded (or charged back); once per invoice |
+| `subscription.refunded` | The payment of a PAID subscription invoice was fully refunded (or charged back); once per invoice. For a provider-managed (Dodo) subscription: a provider payment was fully refunded or lost to a dispute, once per payment (`invoice_id` is the provider payment id) |
 
 #### Suspension at period end
 
@@ -552,7 +552,7 @@ reference, amount and currency must match).
 | mpesa | `MPESA_CALLBACK_ALLOWED_CIDRS`, `MPESA_TRUSTED_PROXY_HOPS`; per-record `cb_secret` on STK/B2C URLs (set by the workers) | Callbacks must come from Safaricom's ranges and carry the secret minted for that prompt/payout; C2B confirmations settle only with the allowlist configured, the paybill shortcode belonging to the connection that issued the prompt, and the amount matching; otherwise nothing is written (logged for reconciliation) |
 | mtn | `MTN_TARGET_ENVIRONMENT` | Market code sent as `X-Target-Environment` (`sandbox` outside production; required in production, e.g. `mtnuganda`) |
 | airtel | `AIRTEL_DISBURSEMENT_PIN`, `AIRTEL_PUBLIC_KEY` | Disbursements need the RSA-encrypted PIN; payouts fail with a clear reason when unset |
-| dodo | `DODO_API_KEY`, `DODO_WEBHOOK_SECRET` (required), `DODO_ENVIRONMENT` (`test_mode`/`live_mode`), `BILLING_SERVICE_URI`, `QUEUE_DODO_SUBSCRIPTION_URI`, headers `X-DODO_*` | See provider-subscriptions.md |
+| dodo | `DODO_API_KEY`, `DODO_WEBHOOK_SECRET` (required), `DODO_ENVIRONMENT` (`test_mode`/`live_mode`), `BILLING_SERVICE_URI`, `QUEUE_DODO_SUBSCRIPTION_URI`, `QUEUE_DODO_REFUND_URI` (the `dodo` entry of `REFUND_ROUTE_URIS`), headers `X-DODO_*` | See provider-subscriptions.md |
 
 ### Prompts no integration takes up
 

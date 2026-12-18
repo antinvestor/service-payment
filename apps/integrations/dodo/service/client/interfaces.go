@@ -33,8 +33,29 @@ type DodoClient interface {
 	// immediately (status=cancelled).
 	CancelSubscription(ctx context.Context, creds *DodoCredentials, subscriptionID string, atPeriodEnd bool) (*Subscription, error)
 
+	// GetPayment reads a payment: its amounts, metadata, refunds and the
+	// subscription period it paid for.
+	GetPayment(ctx context.Context, creds *DodoCredentials, paymentID string) (*Payment, error)
+
+	// ListSubscriptionPayments lists a subscription's succeeded payments.
+	ListSubscriptionPayments(ctx context.Context, creds *DodoCredentials, subscriptionID string) ([]Payment, error)
+
+	// GetPaymentLineItems reads a payment's refundable lines, amounts in
+	// currency (the currency the customer paid in).
+	GetPaymentLineItems(ctx context.Context, creds *DodoCredentials, paymentID, currency string) (*LineItems, error)
+
+	// CreateRefund refunds a payment, in full or (with items) in part.
+	CreateRefund(ctx context.Context, creds *DodoCredentials, req *RefundRequest) (*Refund, error)
+
+	// GetRefund reads one refund, with its metadata.
+	GetRefund(ctx context.Context, creds *DodoCredentials, refundID string) (*Refund, error)
+
+	// GetDispute reads one dispute, with its customer (dispute webhooks carry none).
+	GetDispute(ctx context.Context, creds *DodoCredentials, disputeID string) (*Dispute, error)
+
 	// VerifyWebhookSignature verifies a Standard Webhooks signature over the
 	// raw body and decodes the event. headers carry webhook-id,
-	// webhook-timestamp and webhook-signature (any case).
-	VerifyWebhookSignature(payload []byte, headers map[string]string, webhookSecret string) (*WebhookEvent, error)
+	// webhook-timestamp and webhook-signature (any case). webhookSecrets is
+	// one secret or a comma-separated list (rotation).
+	VerifyWebhookSignature(payload []byte, headers map[string]string, webhookSecrets string) (*WebhookEvent, error)
 }

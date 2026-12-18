@@ -79,6 +79,7 @@ func main() {
 	paymentWorker := queue.NewPaymentHandler(eventsMan)
 	promptWorker := queue.NewPromptHandler(eventsMan, dodoCli, settingsCli, paymentCli, &cfg)
 	subscriptionWorker := queue.NewSubscriptionHandler(dodoCli, settingsCli, &cfg)
+	refundWorker := queue.NewRefundHandler(eventsMan, dodoCli, settingsCli, &cfg)
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
@@ -86,6 +87,7 @@ func main() {
 		frame.WithRegisterSubscriber(cfg.QueuePaymentName, cfg.QueuePaymentURI, paymentWorker),
 		frame.WithRegisterSubscriber(cfg.QueuePromptName, cfg.QueuePromptURI, promptWorker),
 		frame.WithRegisterSubscriber(cfg.QueueSubscriptionName, cfg.QueueSubscriptionURI, subscriptionWorker),
+		frame.WithRegisterSubscriber(cfg.QueueRefundName, cfg.QueueRefundURI, refundWorker),
 	}
 
 	svc.Init(ctx, serviceOptions...)

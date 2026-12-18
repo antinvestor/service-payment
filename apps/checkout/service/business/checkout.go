@@ -1852,6 +1852,9 @@ func (b *CheckoutBusiness) RefreshStatus(
 		return session, nil
 	}
 	if currentMismatch {
+		// Counted here, once: the session fails and is not polled again.
+		route, _ := session.Metadata["_route"].(string)
+		b.obs.RecordPaidAmountMismatch(ctx, route)
 		session.Metadata = ensureMetadata(session.Metadata)
 		session.Metadata[metaAmountMismatchPrompt] = session.PromptID
 		noteAttemptFailure(session)
@@ -2127,12 +2130,13 @@ func ensureMetadata(meta data.JSONMap) data.JSONMap {
 
 // paidAmountMismatch compares the amount/currency a SUCCESSFUL prompt status
 // reports with the session. Providers record them under different keys:
-// M-Pesa "Amount" (callback) and "requested_amount", Dodo and MTN
-// "amount"/"currency" (confirmed by their APIs), Airtel "requested_amount"/
-// "requested_currency". Returns "" when they match or nothing is reported.
+// M-Pesa "Amount" (callback) and "requested_amount", Dodo "Amount"/
+// "Currency" (its pre-tax price), MTN "amount"/"currency" (confirmed by its
+// API), Airtel "requested_amount"/"requested_currency". Returns "" when they
+// match or nothing is reported.
 func paidAmountMismatch(session *models.CheckoutSession, extras *structpb.Struct) string {
 	fields := extras.GetFields()
-	if cur := firstStringField(fields, "currency", "requested_currency"); cur != "" &&
+	if cur := firstStringField(fields, "currency", "Currency", "requested_currency"); cur != "" &&
 		session.Currency != "" && !strings.EqualFold(cur, session.Currency) {
 		return fmt.Sprintf("paid currency %s, session currency %s", cur, session.Currency)
 	}

@@ -17,6 +17,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/report"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
@@ -60,7 +62,9 @@ type DodoWebhookServer struct {
 	billingCli    collectionv1connect.CollectionServiceClient
 	dodoCli       client.DodoClient
 	webhookSecret string
-	metrics       *integrationobs.Metrics
+	// apiCreds read payments, subscriptions and disputes the webhooks name.
+	apiCreds *client.DodoCredentials
+	metrics  *integrationobs.Metrics
 }
 
 // NewDodoWebhookServer creates a new webhook server. billingCli may be nil:
@@ -76,6 +80,7 @@ func NewDodoWebhookServer(
 		billingCli:    billingCli,
 		dodoCli:       dodoCli,
 		webhookSecret: cfg.WebhookSecret,
+		apiCreds:      &client.DodoCredentials{APIKey: cfg.APIKey, Environment: cfg.Environment},
 		metrics:       integrationobs.NewMetrics(providerName),
 	}
 }
@@ -132,6 +137,10 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 		handleErr = s.handlePaymentEvent(ctx, event)
 	case strings.HasPrefix(event.Type, "subscription."):
 		handleErr = s.handleSubscriptionEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "refund."):
+		handleErr = s.handleRefundEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "dispute."):
+		handleErr = s.handleDisputeEvent(ctx, event)
 	default:
 		outcome = "ignored_event_type"
 	}
@@ -158,7 +167,6 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	subID := getStringField(event.Data, "subscription_id")
 	chargeType := strings.ToLower(getStringField(event.Data, "charge_type"))
 	customer := getCustomer(event.Data)
-	amount, currency, hasAmount := paymentAmount(event.Data)
 
 	var status commonv1.STATUS
 	switch event.Type {
@@ -188,7 +196,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		switch status {
 		case commonv1.STATUS_SUCCESSFUL:
 			req.Event = collection.SubscriptionEventBilled
-			if hasAmount {
+			if amount, _, ok := paymentAmount(event.Data); ok {
 				req.Amount = amount
 			}
 		case commonv1.STATUS_FAILED:
@@ -213,7 +221,12 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		extras["checkout_id"] = sessionID
 	}
 	if status == commonv1.STATUS_SUCCESSFUL {
-		// The payment reports what it charged; the checkout session verifies it.
+		// The price Dodo charged before tax, in the product's currency; the
+		// checkout session verifies it against what it asked for.
+		amount, currency, hasAmount, err := s.chargedPrice(ctx, event.Data, subID)
+		if err != nil {
+			return err
+		}
 		if hasAmount {
 			extras["Amount"] = collection.DecimalString(amount)
 			extras["Currency"] = currency
@@ -321,13 +334,20 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 	// Activation also settles the prompt that opened it (idempotent).
 	if promptID := metadata["prompt_id"]; promptID != "" && event.Type == "subscription.active" &&
 		status == collection.SubscriptionStatusActive {
-		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+		extras := data.JSONMap{
 			extraEventType:                         event.Type,
 			"subscription_status":                  status,
 			collection.ExtraExternalSubscriptionID: subID,
 			collection.ExtraCustomerID:             customer.CustomerID,
 			"current_period_end":                   periodEnd,
-		})
+		}
+		// The subscription's price, so the checkout session is verified
+		// whichever of this and payment.succeeded arrives first.
+		if amt, currency, ok := subscriptionAmount(event.Data); ok {
+			extras["Amount"] = collection.DecimalString(amt)
+			extras["Currency"] = currency
+		}
+		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, extras)
 	}
 	return nil
 }
@@ -392,6 +412,63 @@ func normalizeSubscriptionStatus(status string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(status))
 	}
+}
+
+// chargedPrice is the price a first charge paid before tax, in the
+// product's currency: for a subscription its recurring_pre_tax_amount (read
+// from Dodo, the payment does not carry it), else the payment's pre-tax
+// amount. A subscription that cannot be read is retried (Dodo redelivers).
+func (s *DodoWebhookServer) chargedPrice(
+	ctx context.Context, d map[string]any, subID string,
+) (*commonv1.Money, string, bool, error) {
+	if subID == "" {
+		amount, currency, ok := preTaxPaymentAmount(d)
+		return amount, currency, ok, nil
+	}
+	creds, err := s.apiCredentials()
+	if err != nil {
+		return nil, "", false, err
+	}
+	sub, err := s.dodoCli.GetSubscription(ctx, creds, subID)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("subscription %s price: %w", subID, report.Redact(err))
+	}
+	currency := strings.ToUpper(strings.TrimSpace(sub.Currency))
+	if currency == "" {
+		return nil, "", false, nil
+	}
+	return collection.FromMinorUnits(sub.RecurringPreTaxAmount, currency), currency, true, nil
+}
+
+// preTaxPaymentAmount is a payment's amount before tax in the product's
+// currency: settlement figures when Dodo charged the customer in another
+// currency (Adaptive Currency), else total_amount less tax.
+func preTaxPaymentAmount(d map[string]any) (*commonv1.Money, string, bool) {
+	currency := strings.ToUpper(getStringField(d, "currency"))
+	settlement := strings.ToUpper(getStringField(d, "settlement_currency"))
+	if settlement != "" && currency != "" && settlement != currency {
+		if minor, ok := getIntField(d, "settlement_amount"); ok {
+			tax, _ := getIntField(d, "settlement_tax")
+			return collection.FromMinorUnits(minor-tax, settlement), settlement, true
+		}
+	}
+	minor, ok := getIntField(d, "total_amount")
+	if !ok || currency == "" {
+		return nil, "", false
+	}
+	tax, _ := getIntField(d, "tax")
+	return collection.FromMinorUnits(minor-tax, currency), currency, true
+}
+
+// preTaxAmount is a payment's pre-tax amount in minor units and its
+// currency, as preTaxPaymentAmount reads it.
+func preTaxAmount(p *client.Payment) (int64, string) {
+	currency := strings.ToUpper(strings.TrimSpace(p.Currency))
+	settlement := strings.ToUpper(strings.TrimSpace(p.SettlementCurrency))
+	if settlement != "" && currency != "" && settlement != currency {
+		return p.SettlementAmount - p.SettlementTax, settlement
+	}
+	return p.TotalAmount - p.Tax, currency
 }
 
 func paymentAmount(d map[string]any) (*commonv1.Money, string, bool) {

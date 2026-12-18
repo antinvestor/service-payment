@@ -43,6 +43,11 @@ const (
 	SubscriptionEventBilled = "subscription.billed"
 	// SubscriptionEventPaymentFailed reports a failed renewal charge.
 	SubscriptionEventPaymentFailed = "subscription.payment_failed"
+	// SubscriptionEventRefunded reports that one charge of the subscription
+	// (ExternalOrderId) was returned in full: a full refund or a lost
+	// chargeback. Billing sends subscription.refunded once per charge, with
+	// the period it paid for; the product ends that period and cancels.
+	SubscriptionEventRefunded = "subscription.refunded"
 )
 
 // Provider command names billing sends to integration workers.

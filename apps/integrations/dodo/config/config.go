@@ -50,7 +50,10 @@ type DodoConfig struct {
 
 	// Dodo API credentials (service defaults, overridable per message via headers
 	// or a settings connection).
-	APIKey        string `env:"DODO_API_KEY"`
+	APIKey string `env:"DODO_API_KEY"`
+	// WebhookSecret is the endpoint's signing secret, or a comma-separated
+	// list while it is rotated (new and old both verify until the old one
+	// is removed).
 	WebhookSecret string `env:"DODO_WEBHOOK_SECRET"`
 
 	// Environment: test_mode (default) or live_mode. A missing value never
@@ -70,6 +73,11 @@ type DodoConfig struct {
 	// (BILLING_PROVIDER_COMMAND_URIS["dodo"] must be this queue).
 	QueueSubscriptionName string `envDefault:"dodo.subscriptions.dequeue"       env:"QUEUE_DODO_SUBSCRIPTION_NAME"`
 	QueueSubscriptionURI  string `envDefault:"mem://dodo.subscriptions.dequeue" env:"QUEUE_DODO_SUBSCRIPTION_URI"`
+
+	// Queue configuration - refund requests from the payment service
+	// (REFUND_ROUTE_URIS["dodo"] there must be this queue).
+	QueueRefundName string `envDefault:"dodo.refunds.dequeue"       env:"QUEUE_DODO_REFUND_NAME"`
+	QueueRefundURI  string `envDefault:"mem://dodo.refunds.dequeue" env:"QUEUE_DODO_REFUND_URI"`
 }
 
 // Validate refuses a configuration that would accept forged webhooks or
@@ -80,7 +88,7 @@ func (c *DodoConfig) Validate() error {
 		return errors.New("DODO_ENVIRONMENT must be test_mode or live_mode")
 	}
 	c.Environment = env
-	if strings.TrimSpace(c.WebhookSecret) == "" {
+	if strings.TrimSpace(strings.ReplaceAll(c.WebhookSecret, ",", "")) == "" {
 		return errors.New("DODO_WEBHOOK_SECRET is required: unsigned webhooks are never accepted")
 	}
 	if env == EnvironmentLive && strings.HasPrefix(strings.TrimSpace(c.APIKey), "dodo_test_") {

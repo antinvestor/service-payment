@@ -25,6 +25,7 @@ import (
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/report"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
@@ -113,6 +114,12 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 	if profileID := firstNonEmpty(extras[collection.ExtraCustomerExternalID], prompt.GetSource().GetProfileId()); profileID != "" {
 		metadata["profile_id"] = profileID
+	}
+	// What the prompt asked: refunds and chargebacks Dodo reports are
+	// recorded as the same share of it.
+	if amount := prompt.GetAmount(); amount != nil && amount.GetCurrencyCode() != "" {
+		metadata[report.MetaPromptAmount] = collection.DecimalString(amount)
+		metadata[report.MetaPromptCurrency] = strings.ToUpper(amount.GetCurrencyCode())
 	}
 	// Tenant and partition round-trip through Dodo so webhooks can be scoped.
 	for _, key := range []string{"tenant_id", "partition_id"} {

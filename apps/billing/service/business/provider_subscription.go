@@ -123,8 +123,14 @@ type MirrorInput struct {
 	CancelAtPeriodEnd  bool
 	CurrentPeriodStart string // RFC3339 or empty
 	CurrentPeriodEnd   string // RFC3339 or empty
-	// ExternalOrderID identifies the charge for billed events.
+	// ExternalOrderID identifies the charge for billed and refunded events.
 	ExternalOrderID string
+	// RefundedAmount / RefundCurrency / RefundReason describe a refunded
+	// charge (collection.SubscriptionEventRefunded); its period comes in
+	// CurrentPeriodStart/End and never moves the subscription's own period.
+	RefundedAmount string
+	RefundCurrency string
+	RefundReason   string
 	// OccurredAt is the provider timestamp; stale events are ignored.
 	OccurredAt string
 }
@@ -269,8 +275,11 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 	ctx, span := b.obs.StartSpan(ctx, "MirrorSubscriptionState")
 	defer func() {
 		b.obs.EndSpan(ctx, span, err)
-		if err == nil {
+		switch {
+		case err == nil:
 			b.obs.RecordProviderSubscriptionMirrored(ctx)
+		case !errors.Is(err, ErrStaleProviderEvent):
+			b.obs.RecordProviderMirrorRefused(ctx, in.Provider, mirrorRefusalReason(err))
 		}
 	}()
 
@@ -283,6 +292,15 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 	if in.SubscriptionID == "" && in.ProviderSubscriptionID == "" &&
 		(in.ProfileID == "" || in.PlanID == "") {
 		return nil, ErrProviderMirrorProfileRequired
+	}
+	var refunded *refundedCharge
+	if in.Event == collection.SubscriptionEventRefunded {
+		if strings.TrimSpace(in.ExternalOrderID) == "" {
+			return nil, ErrProviderRefundOrderRequired
+		}
+		// The period is the refunded charge's, not the subscription's now.
+		refunded = &refundedCharge{periodStart: in.CurrentPeriodStart, periodEnd: in.CurrentPeriodEnd}
+		in.CurrentPeriodStart, in.CurrentPeriodEnd = "", ""
 	}
 
 	sub, err := b.findSubscriptionForMirror(ctx, in)
@@ -326,6 +344,12 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		events = b.applyBilled(sub, in)
 	case collection.SubscriptionEventPaymentFailed:
 		events = []string{models.SubscriptionEventPaymentFailed}
+	case collection.SubscriptionEventRefunded:
+		if !markRefundedOrder(sub, in.ExternalOrderID) {
+			util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("order_id", in.ExternalOrderID).
+				Debug("provider charge refund already published")
+			return sub, nil
+		}
 	default:
 		events = b.applyProviderStatus(ctx, sub, in)
 		if !occurredAt.IsZero() {
@@ -342,6 +366,9 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 			invoiceID = in.ExternalOrderID
 		}
 		_ = b.notifier.NotifyFromSubscription(ctx, evt, sub, invoiceID)
+	}
+	if refunded != nil {
+		b.notifyRefunded(ctx, sub, in, refunded)
 	}
 
 	util.Log(ctx).
@@ -424,6 +451,96 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 		}
 	}
 	return nil
+}
+
+// mirrorRefusalReason names why a provider event was not mirrored, as a
+// bounded metric label.
+func mirrorRefusalReason(err error) string {
+	switch {
+	case errors.Is(err, ErrProviderSubscriptionNotFound):
+		return "subscription_not_found"
+	case errors.Is(err, ErrProviderSubscriptionMismatch):
+		return "subscription_mismatch"
+	case errors.Is(err, ErrProviderMirrorStatusRequired),
+		errors.Is(err, ErrProviderMirrorProfileRequired),
+		errors.Is(err, ErrProviderRefundOrderRequired):
+		return "invalid_event"
+	default:
+		return "error"
+	}
+}
+
+// ErrProviderRefundOrderRequired: a refunded event must name the charge.
+var ErrProviderRefundOrderRequired = errors.New("a provider refund names the refunded charge (external_order_id)")
+
+// maxRefundedOrders bounds the refunded-charge list kept on a subscription.
+const maxRefundedOrders = 50
+
+// refundedCharge is the period a refunded provider charge paid for.
+type refundedCharge struct {
+	periodStart, periodEnd string
+}
+
+// markRefundedOrder records orderID as refunded; false when it already was.
+func markRefundedOrder(sub *models.Subscription, orderID string) bool {
+	var orders []any
+	switch v := sub.Data[models.SubDataProviderRefundedOrders].(type) {
+	case []any:
+		orders = v
+	case []string:
+		for _, o := range v {
+			orders = append(orders, o)
+		}
+	}
+	for _, o := range orders {
+		if s, _ := o.(string); s == orderID {
+			return false
+		}
+	}
+	orders = append(orders, orderID)
+	if len(orders) > maxRefundedOrders {
+		orders = orders[len(orders)-maxRefundedOrders:]
+	}
+	sub.Data[models.SubDataProviderRefundedOrders] = orders
+	return true
+}
+
+// notifyRefunded publishes subscription.refunded for one fully refunded
+// provider charge: the invoice id is the provider's charge id, and the data
+// carries the period it paid for, as for a refunded billing invoice.
+// Billing only signals; the product ends the period and cancels.
+func (b *providerSubscriptionBusiness) notifyRefunded(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, rc *refundedCharge,
+) {
+	evt := EventFromSubscription(models.SubscriptionEventRefunded, sub, in.ExternalOrderID)
+	evt.Data["refund_state"] = collection.RefundStateFull
+	evt.Data["refunded_amount"] = in.RefundedAmount
+	evt.Data["currency"] = firstNonBlank(in.RefundCurrency, sub.Currency)
+	if in.RefundReason != "" {
+		evt.Data["refund_reason"] = in.RefundReason
+	}
+	if rc.periodStart != "" {
+		evt.Data["period_start"] = rc.periodStart
+	}
+	if rc.periodEnd != "" {
+		evt.Data["period_end"] = rc.periodEnd
+	}
+	if err := b.notifier.Notify(ctx, evt); err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
+			Warn("subscription.refunded notify failed")
+		return
+	}
+	util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("order_id", in.ExternalOrderID).
+		WithField("reason", in.RefundReason).Info("provider charge fully refunded: subscription.refunded sent")
+}
+
+func firstNonBlank(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // applyBilled records a successful provider charge for a period.

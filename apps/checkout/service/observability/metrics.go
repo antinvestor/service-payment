@@ -58,6 +58,10 @@ type Metrics struct {
 	clueWritebackFailures telemetry.Counter
 	payerNameSignals      telemetry.Counter
 	payerNameFailures     telemetry.Counter
+
+	// paidAmountMismatches counts SUCCESSFUL payments whose amount or
+	// currency differs from the session's (the session is not completed).
+	paidAmountMismatches telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the checkout service.
@@ -124,6 +128,11 @@ func NewMetrics() *Metrics {
 		payerNameFailures: bm.Counter(
 			pkgName+"/payer_name/failures",
 			"Payer name signals that could not be recorded (best-effort, not fatal)",
+		),
+		// The name is fixed: alerts select it as is.
+		paidAmountMismatches: bm.Counter(
+			"checkout_paid_amount_mismatch_total",
+			"Payments reported SUCCESSFUL with another amount or currency than their session, by route",
 		),
 	}
 }
@@ -193,6 +202,19 @@ func (m *Metrics) RecordPayFailure(ctx context.Context, reason string) {
 		return
 	}
 	m.payFailures.Add(ctx, 1, attribute.String("reason", reason))
+}
+
+// RecordPaidAmountMismatch counts a payment reported SUCCESSFUL with another
+// amount or currency than its session. route is the payment route of the
+// attempt ("unknown" when none was recorded).
+func (m *Metrics) RecordPaidAmountMismatch(ctx context.Context, route string) {
+	if m == nil {
+		return
+	}
+	if route == "" {
+		route = "unknown"
+	}
+	m.paidAmountMismatches.Add(ctx, 1, attribute.String("route", route))
 }
 
 // RecordPayLatency records the Pay method duration in milliseconds.

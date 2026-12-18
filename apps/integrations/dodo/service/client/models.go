@@ -116,3 +116,117 @@ type Subscription struct {
 	CreatedAt               string         `json:"created_at"`
 	Metadata                map[string]any `json:"metadata"`
 }
+
+// Payment is the Dodo payment object (GET /payments/{id}): the fields the
+// refund and dispute paths read. Amounts are in the currency's minor units.
+type Payment struct {
+	PaymentID          string          `json:"payment_id"`
+	Status             string          `json:"status"`
+	TotalAmount        int64           `json:"total_amount"`
+	Tax                int64           `json:"tax"`
+	Currency           string          `json:"currency"`
+	SettlementAmount   int64           `json:"settlement_amount"`
+	SettlementTax      int64           `json:"settlement_tax"`
+	SettlementCurrency string          `json:"settlement_currency"`
+	ChargeType         string          `json:"charge_type"`
+	SubscriptionID     string          `json:"subscription_id"`
+	CheckoutSessionID  string          `json:"checkout_session_id"`
+	RefundStatus       string          `json:"refund_status"`
+	Customer           Customer        `json:"customer"`
+	Metadata           map[string]any  `json:"metadata"`
+	Refunds            []RefundSummary `json:"refunds"`
+	ServicePeriods     []ServicePeriod `json:"service_periods"`
+	CreatedAt          string          `json:"created_at"`
+}
+
+// PaymentList is a page of GET /payments.
+type PaymentList struct {
+	Items []Payment `json:"items"`
+}
+
+// ServicePeriod is the subscription period a payment pays for.
+type ServicePeriod struct {
+	SubscriptionID string `json:"subscription_id"`
+	StartsAt       string `json:"starts_at"`
+	EndsAt         string `json:"ends_at"`
+}
+
+// RefundSummary is a refund as a payment lists it (no metadata).
+type RefundSummary struct {
+	RefundID  string `json:"refund_id"`
+	PaymentID string `json:"payment_id"`
+	Status    string `json:"status"`
+	IsPartial bool   `json:"is_partial"`
+	Amount    *int64 `json:"amount"`
+	Currency  string `json:"currency"`
+}
+
+// Refund is the Dodo refund object (POST /refunds, GET /refunds/{id}, and
+// the data of refund.* webhooks).
+type Refund struct {
+	RefundID  string         `json:"refund_id"`
+	PaymentID string         `json:"payment_id"`
+	Status    string         `json:"status"`
+	IsPartial bool           `json:"is_partial"`
+	Amount    *int64         `json:"amount"`
+	Currency  string         `json:"currency"`
+	Reason    string         `json:"reason"`
+	Customer  Customer       `json:"customer"`
+	Metadata  map[string]any `json:"metadata"`
+	CreatedAt string         `json:"created_at"`
+}
+
+// Dodo refund statuses.
+const (
+	RefundStatusSucceeded = "succeeded"
+	RefundStatusFailed    = "failed"
+	RefundStatusPending   = "pending"
+	RefundStatusReview    = "review"
+)
+
+// RefundRequest is the body of POST /refunds. Without Items the whole
+// payment is refunded.
+type RefundRequest struct {
+	PaymentID string            `json:"payment_id"`
+	Currency  string            `json:"currency,omitempty"`
+	Items     []RefundItem      `json:"items,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+}
+
+// RefundItem refunds part of one line item. Amount is in the minor units
+// of RefundRequest.Currency (the currency the customer paid in).
+type RefundItem struct {
+	ItemID       string `json:"item_id"`
+	Amount       int64  `json:"amount"`
+	TaxInclusive bool   `json:"tax_inclusive"`
+}
+
+// LineItems is GET /payments/{id}/line-items.
+type LineItems struct {
+	Currency             string     `json:"currency"`
+	PartialRefundAllowed bool       `json:"partial_refund_allowed"`
+	Items                []LineItem `json:"items"`
+}
+
+// LineItem is one refundable line of a payment.
+type LineItem struct {
+	ItemsID          string `json:"items_id"`
+	Amount           int64  `json:"amount"`
+	Tax              int64  `json:"tax"`
+	RefundableAmount int64  `json:"refundable_amount"`
+}
+
+// Dispute is the Dodo dispute object (data of dispute.* webhooks, and
+// GET /disputes/{id}, which adds the customer).
+type Dispute struct {
+	DisputeID     string   `json:"dispute_id"`
+	PaymentID     string   `json:"payment_id"`
+	Amount        string   `json:"amount"`
+	Currency      string   `json:"currency"`
+	DisputeStatus string   `json:"dispute_status"`
+	DisputeStage  string   `json:"dispute_stage"`
+	RespondBy     string   `json:"respond_by"`
+	Customer      Customer `json:"customer"`
+	CreatedAt     string   `json:"created_at"`
+}

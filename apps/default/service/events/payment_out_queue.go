@@ -118,10 +118,11 @@ func (event *PaymentOutQueue) Execute(ctx context.Context, payload any) error {
 
 	// Publish the payment message for further processing. A route's publisher
 	// is registered the first time a payment uses it.
-	if err = ensureRoutePublisher(ctx, event.qMan, event.routeRepo, payment.RouteID); err != nil {
+	publisher, err := ensureRoutePublisher(ctx, event.qMan, event.routeRepo, models.RouteModeTransmit, payment)
+	if err != nil {
 		return err
 	}
-	err = event.qMan.Publish(ctx, payment.RouteID, binaryProto)
+	err = event.qMan.Publish(ctx, publisher, binaryProto)
 	if err != nil {
 		return err
 	}

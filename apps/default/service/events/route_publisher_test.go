@@ -15,6 +15,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +25,10 @@ import (
 	"github.com/pitabwire/frame/v3/queue"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/antinvestor/service-payments/apps/default/service/models"
+	"github.com/antinvestor/service-payments/apps/default/service/repository"
 )
 
 // fakePublishers mirrors Frame v3's queue manager: an unknown reference is
@@ -60,96 +63,106 @@ type fakePublisher struct {
 }
 
 type fakeRoutes struct {
-	routes  map[string]*models.Route
-	lookups int
-	err     error
+	routes map[string]*models.Route
+	err    error
 }
 
 func (f *fakeRoutes) GetByID(_ context.Context, id string) (*models.Route, error) {
-	f.lookups++
 	if f.err != nil {
 		return nil, f.err
 	}
 	r, ok := f.routes[id]
 	if !ok {
-		return nil, errors.New("record not found")
+		return nil, gorm.ErrRecordNotFound
 	}
 	return r, nil
 }
 
-func route(id, uri string) *models.Route {
-	r := &models.Route{BaseModel: data.BaseModel{ID: id}, URI: uri}
+const declaredURI = "nats://user:s3cret@queue:4222?subject=receipts"
+
+func declaredRoute(id string) *models.Route {
+	return &models.Route{
+		BaseModel: data.BaseModel{ID: id, TenantID: "t1", PartitionID: "p1"},
+		RouteType: models.RouteTypeAny, Mode: models.RouteModeReceive, URI: declaredURI,
+	}
+}
+
+func chosenRoute(id, destinationID string) *models.Route {
+	r := declaredRoute(id)
+	r.URI, r.CreatedBy, r.DestinationID = "", "admin", destinationID
 	return r
 }
 
 func TestEnsureRoutePublisher(t *testing.T) {
-	addErr := errors.New("open topic")
+	addErr := errors.New("open topic " + declaredURI)
 	repoErr := errors.New("db down")
+	authored := declaredRoute("own-uri")
+	authored.CreatedBy = "admin"
+	stored := map[string]*models.Route{
+		"declared": declaredRoute("declared"),
+		"chosen":   chosenRoute("chosen", "declared"),
+		"dangling": chosenRoute("dangling", "missing"),
+		"own-uri":  authored,
+	}
 	tests := []struct {
 		name        string
 		routeID     string
+		mode        string
+		partition   string
 		known       map[string]string
-		routes      map[string]*models.Route
 		repoErr     error
 		addErr      error
+		wantRef     string
 		wantErr     error
 		wantErrText string
 		wantAdded   []string
-		wantLookups int
 	}{
 		{
-			name:        "a route used for the first time gets its publisher at the route's uri",
-			routeID:     "rx-stawidev-sandbox",
-			known:       map[string]string{},
-			routes:      map[string]*models.Route{"rx-stawidev-sandbox": route("rx-stawidev-sandbox", "mem://payments.rx.stawidev")},
-			wantAdded:   []string{"rx-stawidev-sandbox=mem://payments.rx.stawidev"},
-			wantLookups: 1,
+			name: "a declared route gets its publisher at its uri", routeID: "declared",
+			wantRef: "declared", wantAdded: []string{"declared=" + declaredURI},
 		},
 		{
-			name:        "a publisher already registered is used as is, without reading the route",
-			routeID:     "rx-opportunities",
-			known:       map[string]string{"rx-opportunities": "nats://x"},
-			routes:      map[string]*models.Route{},
-			wantLookups: 0,
+			name: "a chosen route uses its destination's publisher", routeID: "chosen",
+			wantRef: "declared", wantAdded: []string{"declared=" + declaredURI},
 		},
 		{
-			name:        "an unknown route is an error, nothing registered",
-			routeID:     "rx-missing",
-			known:       map[string]string{},
-			routes:      map[string]*models.Route{},
-			wantErrText: "load route rx-missing",
-			wantLookups: 1,
+			name: "a publisher already registered is used as is", routeID: "chosen",
+			known: map[string]string{"declared": declaredURI}, wantRef: "declared",
 		},
 		{
-			name:        "a failed route read is returned for redelivery",
-			routeID:     "rx-stawidev-sandbox",
-			known:       map[string]string{},
-			repoErr:     repoErr,
-			wantErr:     repoErr,
-			wantLookups: 1,
+			name: "a refused route is refused though a publisher has its id", routeID: "own-uri",
+			known: map[string]string{"own-uri": "mem://elsewhere"}, wantErr: repository.ErrRouteRefused,
+		},
+		{name: "a destination that does not exist is refused", routeID: "dangling", wantErr: repository.ErrRouteRefused},
+		{
+			name: "another partition's route is refused", routeID: "declared", partition: "p2",
+			wantErr: repository.ErrRouteRefused,
 		},
 		{
-			name:        "a publisher that cannot be opened is returned for redelivery",
-			routeID:     "rx-stawidev-sandbox",
-			known:       map[string]string{},
-			routes:      map[string]*models.Route{"rx-stawidev-sandbox": route("rx-stawidev-sandbox", "mem://payments.rx.stawidev")},
-			addErr:      addErr,
-			wantErr:     addErr,
-			wantLookups: 1,
+			name: "the other direction is refused", routeID: "declared", mode: models.RouteModeTransmit,
+			wantErr: repository.ErrRouteRefused,
 		},
+		{name: "an unknown route is an error, nothing registered", routeID: "missing", wantErrText: "load route missing"},
+		{name: "a failed route read is returned for redelivery", routeID: "declared", repoErr: repoErr, wantErr: repoErr},
 		{
-			name:        "a payment without a route is an error",
-			routeID:     "",
-			known:       map[string]string{},
-			wantErrText: "no route id provided",
+			name: "a publisher that cannot be opened is returned for redelivery", routeID: "declared",
+			addErr: addErr, wantErr: addErr,
 		},
+		{name: "a payment without a route is an error", wantErrText: "no route id provided"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.known == nil {
+				tc.known = map[string]string{}
+			}
 			pubs := &fakePublishers{known: tc.known, addErr: tc.addErr}
-			routes := &fakeRoutes{routes: tc.routes, err: tc.repoErr}
+			payment := &models.Payment{
+				BaseModel: data.BaseModel{ID: "pay", TenantID: "t1", PartitionID: cmp.Or(tc.partition, "p1")},
+				RouteID:   tc.routeID,
+			}
 
-			err := ensureRoutePublisher(t.Context(), pubs, routes, tc.routeID)
+			ref, err := ensureRoutePublisher(t.Context(), pubs, &fakeRoutes{routes: stored, err: tc.repoErr},
+				cmp.Or(tc.mode, models.RouteModeReceive), payment)
 
 			switch {
 			case tc.wantErr != nil:
@@ -158,11 +171,12 @@ func TestEnsureRoutePublisher(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErrText)
 			default:
 				require.NoError(t, err)
-				_, getErr := pubs.GetPublisher(tc.routeID)
-				require.NoError(t, getErr, "the route's publisher is registered afterwards")
 			}
+			if err != nil {
+				assert.NotContains(t, err.Error(), "s3cret")
+			}
+			assert.Equal(t, tc.wantRef, ref)
 			assert.Equal(t, tc.wantAdded, pubs.added)
-			assert.Equal(t, tc.wantLookups, routes.lookups)
 		})
 	}
 }

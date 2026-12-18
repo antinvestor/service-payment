@@ -111,7 +111,10 @@ func (h *subscriptionHandler) Handle(ctx context.Context, headers map[string]str
 			if client.IsPermanentRefusal(err) {
 				// Dodo refused the request itself (400/422): no retry
 				// changes that and the customer may keep being charged.
-				// "rejected" is what DodoProviderCommandDropped alerts on.
+				// The DodoProviderCommandDropped alert proposed in
+				// deployment.manifests #293 (not merged yet) keys on the
+				// "rejected" reason; cancels_refused_total is the signal the
+				// DodoCancelRefused alert (deployment.manifests #299) watches.
 				logger.WithField("dodo_status", client.RefusalStatus(err)).Warn("cancel refused by Dodo; dropped")
 				h.metrics.QueueFailed(ctx, "subscription", "rejected")
 				h.counters.CancelRefused(ctx)

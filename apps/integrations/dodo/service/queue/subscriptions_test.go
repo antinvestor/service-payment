@@ -61,8 +61,8 @@ const dodoBody = `{"message":"customer jane.doe@example.com has card 4242"}`
 const cancelSub1 = `{"provider":"dodo","command":"subscription.cancel","subscription_id":"b1","external_subscription_id":"sub_1"}`
 
 // Every cancel outcome is either redelivered or acknowledged with a reason;
-// only a real drop is labelled rejected or credentials_error, the reasons
-// DodoProviderCommandDropped pages on.
+// only a real drop is labelled rejected (with cancels_refused_total), the
+// signal the drop alerts key on.
 func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 	cases := []struct {
 		name      string

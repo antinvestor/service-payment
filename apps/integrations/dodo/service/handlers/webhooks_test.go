@@ -71,6 +71,23 @@ type fakeBillingClient struct {
 	unapplied bool
 	// linked are the other prompts billing reports were shown the checkout.
 	linked []string
+	// bound is what a ProviderCheckout lookup reports (nil: nothing bound).
+	bound       *collectionv1.ProviderCheckoutResponse
+	checkoutErr error
+	lookups     []*collectionv1.ProviderCheckoutRequest
+}
+
+func (f *fakeBillingClient) ProviderCheckout(
+	_ context.Context, req *collectionv1.ProviderCheckoutRequest,
+) (*collectionv1.ProviderCheckoutResponse, error) {
+	f.lookups = append(f.lookups, req)
+	if f.checkoutErr != nil {
+		return nil, f.checkoutErr
+	}
+	if f.bound != nil {
+		return f.bound, nil
+	}
+	return &collectionv1.ProviderCheckoutResponse{SubscriptionState: "PENDING"}, nil
 }
 
 func (f *fakeBillingClient) SyncProviderSubscription(
@@ -198,6 +215,64 @@ func TestPaymentSucceeded_SubscriptionSignupSettlesPrompt(t *testing.T) {
 	require.NotNil(t, pay.last())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
 	assert.Equal(t, "sub_1", pay.last().GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
+}
+
+// The first charge of a second Dodo subscription for a billing subscription
+// already live on another is held: never settled as a payment.
+func TestPaymentSucceeded_DuplicateSubscriptionChargeIsHeld(t *testing.T) {
+	signup := func() *client.WebhookEvent {
+		return paymentEvent("payment.succeeded", "pay_2", "new", "sub_2", map[string]any{
+			"prompt_id": "prompt-2", "subscription_id": "bsub-1",
+		})
+	}
+	cases := []struct {
+		name    string
+		billing *fakeBillingClient
+		settled bool
+		code    int
+	}{
+		{"live on another Dodo subscription: held",
+			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_1", SubscriptionState: "ACTIVE"}},
+			false, http.StatusOK},
+		{"pending on another (it never went live): settled",
+			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_1", SubscriptionState: "PENDING"}},
+			true, http.StatusOK},
+		{"bound to this one: settled",
+			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_2", SubscriptionState: "ACTIVE"}},
+			true, http.StatusOK},
+		{"unknown at billing: settled",
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeNotFound, "nope")}, true, http.StatusOK},
+		{"billing unavailable: retried",
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeUnavailable, "down")}, false, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pay := &fakePaymentClient{}
+			rr := postWebhook(t, newWebhookServer(pay, tc.billing, signup()))
+			require.Equal(t, tc.code, rr.Code)
+			require.Len(t, tc.billing.lookups, 1)
+			assert.True(t, tc.billing.lookups[0].GetLookupOnly())
+			assert.Equal(t, "bsub-1", tc.billing.lookups[0].GetSubscriptionId())
+			if tc.settled {
+				require.NotNil(t, pay.last())
+				assert.Equal(t, "prompt-2", pay.last().GetId())
+			} else {
+				assert.Nil(t, pay.last())
+			}
+		})
+	}
+}
+
+// A duplicate Dodo subscription's activation never settles its prompt.
+func TestSubscriptionActive_DuplicateDoesNotSettlePrompt(t *testing.T) {
+	event := subEvent("subscription.active", "sub_2", "active", false, map[string]any{
+		"prompt_id": "prompt-2", "subscription_id": "bsub-1",
+	})
+	pay := &fakePaymentClient{}
+	bill := &fakeBillingClient{err: connect.NewError(connect.CodeAlreadyExists, "duplicate")}
+	rr := postWebhook(t, newWebhookServer(pay, bill, event))
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Nil(t, pay.last())
 }
 
 func TestPayment_StatusMapping(t *testing.T) {

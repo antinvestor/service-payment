@@ -16,8 +16,12 @@ package handlers
 
 import (
 	"context"
+	"strings"
+
+	"connectrpc.com/connect/v2"
 
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
+	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/obs"
@@ -55,6 +59,51 @@ func newDuplicateSubscriptions(dodoCli client.DodoClient, cfg *config.DodoConfig
 // SetDuplicateRefunder installs the refund of duplicate subscriptions' charges.
 func (s *DodoWebhookServer) SetDuplicateRefunder(r DuplicateSubscriptionRefunder) {
 	s.duplicates.refunder = r
+}
+
+// holdCharge reports whether the first charge of Dodo subscription subID
+// belongs to a duplicate: billing's subscription is live and bound to
+// another Dodo subscription. Such a charge is not settled as a payment (it
+// is refunded, not kept); a billing error is returned so Dodo redelivers.
+func (d *duplicateSubscriptions) holdCharge(
+	ctx context.Context, billingCli collectionv1connect.CollectionServiceClient,
+	billingSubID, promptID, subID, paymentID string,
+) (bool, error) {
+	if billingCli == nil || billingSubID == "" {
+		return false, nil
+	}
+	found, err := billingCli.ProviderCheckout(ctx, &collectionv1.ProviderCheckoutRequest{
+		Provider: providerName, SubscriptionId: billingSubID, PromptId: promptID, LookupOnly: true,
+	})
+	if err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	bound := found.GetExternalSubscriptionId()
+	if bound == "" || bound == subID || !liveBillingState(found.GetSubscriptionState()) {
+		return false, nil
+	}
+	util.Log(ctx).
+		WithField("subscription_id", billingSubID).
+		WithField("external_subscription_id", subID).
+		WithField("bound_external_subscription_id", bound).
+		WithField("payment_id", paymentID).
+		Warn("charge of a duplicate Dodo subscription held: not settled; it needs a refund from the Dodo dashboard")
+	d.counters.DuplicateSubscription(ctx, "payment_held")
+	return true, nil
+}
+
+// liveBillingState is a billing state whose bound provider subscription went
+// live (paid, or on hold awaiting a renewal).
+func liveBillingState(state string) bool {
+	switch strings.ToUpper(state) {
+	case "ACTIVE", "SUSPENDED":
+		return true
+	default:
+		return false
+	}
 }
 
 // handle cancels the duplicate at once and answers nil (200) once Dodo has

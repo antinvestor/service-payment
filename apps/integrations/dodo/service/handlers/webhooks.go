@@ -236,6 +236,16 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		recordOutcome(ctx, "no_prompt_id")
 		return nil
 	}
+	if status == commonv1.STATUS_SUCCESSFUL && subID != "" {
+		held, err := s.duplicates.holdCharge(ctx, s.billingCli, metadata[collection.ExtraSubscriptionID], promptID, subID, paymentID)
+		if err != nil {
+			return err
+		}
+		if held {
+			recordOutcome(ctx, "duplicate_payment_held")
+			return nil
+		}
+	}
 	extras := data.JSONMap{
 		extraEventType:   event.Type,
 		"payment_id":     paymentID,
@@ -327,6 +337,10 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 		Metadata:               metadata,
 	}
 	synced, err := s.syncBillingResp(ctx, req)
+	if errors.Is(err, errDuplicateHandled) {
+		// A duplicate's prompt is not settled: its charge is not ours to keep.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -404,8 +418,15 @@ func SupersededPromptExtras(opener string, base data.JSONMap) data.JSONMap {
 // (Dodo would otherwise retry for hours), anything else is retried.
 func (s *DodoWebhookServer) syncBilling(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
 	_, err := s.syncBillingResp(ctx, req)
+	if errors.Is(err, errDuplicateHandled) {
+		return nil
+	}
 	return err
 }
+
+// errDuplicateHandled is syncBillingResp's answer once a duplicate Dodo
+// subscription was cancelled: acknowledge, and settle nothing for it.
+var errDuplicateHandled = errors.New("duplicate Dodo subscription handled")
 
 // syncBillingResp is syncBilling returning billing's answer (nil when the
 // event was dropped). A duplicate Dodo subscription (AlreadyExists) is
@@ -431,7 +452,10 @@ func (s *DodoWebhookServer) syncBillingResp(
 		}
 		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeAlreadyExists {
 			recordOutcome(ctx, "duplicate_subscription_cancelled")
-			return nil, s.duplicates.handle(ctx, req)
+			if dupErr := s.duplicates.handle(ctx, req); dupErr != nil {
+				return nil, dupErr
+			}
+			return nil, errDuplicateHandled
 		}
 		return nil, err
 	}

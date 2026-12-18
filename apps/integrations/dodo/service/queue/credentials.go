@@ -24,6 +24,7 @@ import (
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 )
 
 // credentialResolver picks the Dodo credentials for a queue message:
@@ -32,6 +33,15 @@ import (
 type credentialResolver struct {
 	settingsCli settingsv1connect.SettingsServiceClient
 	cfg         *config.DodoConfig
+}
+
+// newCredentialResolver reads connections through ResolveSecret, as they are
+// secret settings. An account without setting_secret_read still reads one
+// that is not sealed. A nil settingsCli refuses named connections.
+func newCredentialResolver(
+	settingsCli settingsv1connect.SettingsServiceClient, cfg *config.DodoConfig,
+) credentialResolver {
+	return credentialResolver{settingsCli: settingsclient.ResolvingSecrets(settingsCli), cfg: cfg}
 }
 
 func (r credentialResolver) resolve(ctx context.Context, headers map[string]string) (*client.DodoCredentials, error) {
@@ -64,8 +74,12 @@ func (r credentialResolver) fromSettings(ctx context.Context, connection string)
 	if err != nil {
 		return nil, fmt.Errorf("settings lookup failed: %w", err)
 	}
+	value := settingResp.GetData().GetValue()
+	if value == "" {
+		return nil, errors.New("settings connection not found")
+	}
 	var credMap map[string]string
-	if err = json.Unmarshal([]byte(settingResp.GetData().GetValue()), &credMap); err != nil {
+	if err = json.Unmarshal([]byte(value), &credMap); err != nil {
 		return nil, fmt.Errorf("failed to parse settings credentials: %w", err)
 	}
 	creds := &client.DodoCredentials{

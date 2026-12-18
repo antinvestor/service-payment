@@ -41,7 +41,7 @@ func NewSubscriptionHandler(
 	cfg *config.DodoConfig,
 ) queue.SubscribeWorker {
 	return &subscriptionHandler{
-		credentialResolver: credentialResolver{settingsCli: settingsCli, cfg: cfg},
+		credentialResolver: newCredentialResolver(settingsCli, cfg),
 		dodoCli:            dodoCli,
 		metrics:            integrationobs.NewMetrics("dodo"),
 	}

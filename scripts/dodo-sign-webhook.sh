@@ -1,29 +1,63 @@
 #!/usr/bin/env bash
 # Sign and POST a synthetic Dodo webhook (Standard Webhooks: HMAC-SHA256 over "id.timestamp.body") to a Dodo
-# integration pod that runs with a TEST webhook secret. `dodo wh trigger` sends UNSIGNED payloads, which our handler
-# correctly answers 400; this script is the signed equivalent for a test-mode environment (never production).
+# integration pod of a NON-PRODUCTION stack that runs with a TEST webhook secret. `dodo wh trigger` sends UNSIGNED
+# payloads, which our handler correctly answers 400; this is the signed equivalent.
 #
 #   DODO_WEBHOOK_SECRET=whsec_... scripts/dodo-sign-webhook.sh <url> <event-type> <prompt-id> [amount-minor] [currency]
 #
-# Example (local pod on :8080):
-#   scripts/dodo-sign-webhook.sh http://localhost:8080/webhook/dodo payment.succeeded <prompt-id> 1000 USD
+# <event-type>: payment.succeeded|failed|cancelled|processing, or subscription.active|on_hold|cancelled|updated|renewed.
 #
-# The secret is read from the environment only and never printed. Refuses a url whose host is the production API host
-# unless DODO_ALLOW_PROD_HOST=1 (it would record a payment against a real prompt id).
+# Target guard (an allow-list; the test secret alone protects nothing: production runs Dodo test mode too):
+#   - the host must be in DODO_E2E_ALLOWED_HOSTS (comma separated, exact, case-insensitive), or be localhost, 127.0.0.1 or
+#     ::1 with DODO_E2E_NON_PROD=1. That flag is YOUR assertion that the port-forward or local pod is not production.
+#   - a host containing "prod" is always refused, as is any listed host that does.
+# The secret is read from the environment only (never argv, never printed). A "whsec_" secret is base64-decoded, any
+# other value is used byte for byte, as the handler does. This records a real payment against the prompt id: use a test
+# prompt on the stack under test.
 set -euo pipefail
-url="${1:?url}"; type="${2:?event type, e.g. payment.succeeded}"; prompt="${3:?prompt id}"
-amount="${4:-1000}"; currency="${5:-USD}"
-: "${DODO_WEBHOOK_SECRET:?set DODO_WEBHOOK_SECRET (the test-mode whsec_ secret of the pod under test)}"
-if [[ "$url" == *"api.stawi.org"* && "${DODO_ALLOW_PROD_HOST:-}" != 1 ]]; then
-  echo "refusing to post to the production API host" >&2; exit 2
-fi
-for t in openssl curl base64 xxd; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 2; }; done
+[[ $# -ge 3 ]] || { sed -n '2,17p' "$0" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "missing tool: python3" >&2; exit 2; }
+: "${DODO_WEBHOOK_SECRET:?set DODO_WEBHOOK_SECRET (the test-mode secret of the pod under test)}"
+exec python3 -I - "$@" <<'PY'
+import base64, hashlib, hmac, json, os, random, sys, time, urllib.error, urllib.parse, urllib.request
+url, etype, prompt = sys.argv[1], sys.argv[2], sys.argv[3]
+amount = int(sys.argv[4]) if len(sys.argv) > 4 else 1000
+currency = sys.argv[5] if len(sys.argv) > 5 else "USD"
 
-id="msg_e2e_$(date +%s)_$RANDOM"
-ts="$(date +%s)"
-body="$(printf '{"business_id":"bus_e2e","type":"%s","timestamp":"%s","data":{"payload_type":"Payment","payment_id":"pay_e2e_%s","status":"succeeded","total_amount":%s,"currency":"%s","metadata":{"prompt_id":"%s"},"customer":{"customer_id":"cus_e2e","email":"e2e@example.invalid","name":"E2E"}}}' \
-  "$type" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ts" "$amount" "$currency" "$prompt")"
-key_hex="$(printf '%s' "${DODO_WEBHOOK_SECRET#whsec_}" | base64 -d | xxd -p -c 256)"
-sig="$(printf '%s.%s.%s' "$id" "$ts" "$body" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$key_hex" -binary | base64)"
-curl -sS -o /dev/null -w "HTTP %{http_code}\n" -X POST "$url" -H 'Content-Type: application/json' \
-  -H "webhook-id: $id" -H "webhook-timestamp: $ts" -H "webhook-signature: v1,$sig" --data-binary "$body"
+host = (urllib.parse.urlsplit(url).hostname or "").lower()
+allowed = {h.strip().lower() for h in os.environ.get("DODO_E2E_ALLOWED_HOSTS", "").split(",") if h.strip()}
+local = host in ("localhost", "127.0.0.1", "::1") and os.environ.get("DODO_E2E_NON_PROD") == "1"
+if not host or "prod" in host or not (host in allowed or local):
+    sys.exit("refusing %r: not an allowed non-production host (set DODO_E2E_ALLOWED_HOSTS, or DODO_E2E_NON_PROD=1 for localhost)" % host)
+
+status = {"succeeded": "succeeded", "failed": "failed", "cancelled": "cancelled", "processing": "processing",
+          "active": "active", "on_hold": "on_hold", "updated": "active", "renewed": "active"}
+kind, _, name = etype.partition(".")
+if kind not in ("payment", "subscription") or name not in status:
+    sys.exit("unsupported event type %r" % etype)
+now = int(time.time())
+meta = {"prompt_id": prompt}
+cust = {"customer_id": "cus_e2e", "email": "e2e@example.invalid", "name": "E2E"}
+if kind == "payment":
+    data = {"payload_type": "Payment", "payment_id": "pay_e2e_%d" % now, "status": status[name],
+            "total_amount": amount, "currency": currency, "metadata": meta, "customer": cust}
+else:
+    data = {"payload_type": "Subscription", "subscription_id": "sub_e2e_%d" % now, "status": status[name],
+            "recurring_pre_tax_amount": amount, "currency": currency, "metadata": meta, "customer": cust}
+body = json.dumps({"business_id": "bus_e2e", "type": etype,
+                   "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "data": data},
+                  separators=(",", ":")).encode()
+
+secret = os.environ["DODO_WEBHOOK_SECRET"].strip()
+key = base64.b64decode(secret[len("whsec_"):]) if secret.startswith("whsec_") else secret.encode()
+wid, ts = "msg_e2e_%d_%d" % (now, random.randrange(10**6)), str(now)
+sig = base64.b64encode(hmac.new(key, wid.encode() + b"." + ts.encode() + b"." + body, hashlib.sha256).digest()).decode()
+req = urllib.request.Request(url, data=body, method="POST", headers={
+    "Content-Type": "application/json", "webhook-id": wid, "webhook-timestamp": ts, "webhook-signature": "v1," + sig})
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        print("HTTP", r.status)
+except urllib.error.HTTPError as e:
+    print("HTTP", e.code)
+    sys.exit(1)
+PY

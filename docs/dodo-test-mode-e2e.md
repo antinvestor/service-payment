@@ -49,12 +49,15 @@ Without a browser, steps 3-4 can be replaced by the signing script against the p
 from step 2:
 
 ```bash
-DODO_WEBHOOK_SECRET=whsec_... scripts/dodo-sign-webhook.sh \
-  http://<dodo-pod>/webhook/dodo payment.succeeded <prompt-id> 1000 USD
+DODO_WEBHOOK_SECRET=whsec_... DODO_E2E_ALLOWED_HOSTS=<staging-api-host> \
+  scripts/dodo-sign-webhook.sh https://<staging-api-host>/payment-dodo/webhook/dodo payment.succeeded <prompt-id> 1000 USD
 ```
 
-It prints only the HTTP status. The secret is read from the environment and never printed. It refuses the production
-API host. This path records a real payment against the prompt on the stack under test, so use a test prompt.
+Guard: the target host must be in `DODO_E2E_ALLOWED_HOSTS` (exact, case-insensitive), or be `localhost`/`127.0.0.1`/`::1`
+with `DODO_E2E_NON_PROD=1`; a host containing "prod" is always refused. Production runs Dodo test mode too, so the test
+secret does not protect it: the flag is your assertion that a local port-forward is not production (the script cannot
+tell). The secret is read from the environment only (never argv) and never printed; the script prints only the HTTP
+status. It records a real payment against the prompt id, so use a test prompt.
 
 ## Negative and edge cases to run in the same session
 

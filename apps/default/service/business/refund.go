@@ -105,6 +105,13 @@ func (pb *paymentBusiness) Refund(
 	if promptID == "" || reference == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "a refund names its prompt (id) and a reference")
 	}
+	if opener := pb.supersedingPrompt(ctx, promptID); opener != "" {
+		// Settled through another prompt's checkout: the money sits on the
+		// prompt whose payment collected it, so the refund is of that one.
+		util.Log(ctx).WithField("prompt_id", promptID).WithField("superseded_by_prompt", opener).
+			Info("refund of a superseded prompt applies to the prompt that collected the charge")
+		promptID = opener
+	}
 	logger := util.Log(ctx).WithField("prompt_id", promptID)
 
 	held, err := pb.refundableOf(ctx, promptID)
@@ -247,6 +254,23 @@ func sameRefund(record *models.Status, asked *decimalx.Decimal) error {
 				canonical(recorded)))
 	}
 	return nil
+}
+
+// supersedingPrompt returns the prompt whose payment collected promptID's
+// charge (collection.ExtraSupersededByPrompt on its success), or "".
+func (pb *paymentBusiness) supersedingPrompt(ctx context.Context, promptID string) string {
+	statuses, err := pb.statusRepo.ListByEntity(ctx, promptID, entityTypePrompt)
+	if err != nil {
+		return ""
+	}
+	for _, st := range statuses {
+		if st.Status == int32(commonv1.STATUS_SUCCESSFUL) {
+			if opener := strings.TrimSpace(st.Extra.GetString(collection.ExtraSupersededByPrompt)); opener != "" && opener != promptID {
+				return opener
+			}
+		}
+	}
+	return ""
 }
 
 // refundableOf loads a prompt the caller owns that settled and collected

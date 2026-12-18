@@ -56,11 +56,17 @@ type Server struct {
 	FailCreate int
 	// HideRefunds leaves refunds off GET /payments/{id}, as when Dodo's
 	// listing lags behind a refund just made.
-	HideRefunds  bool
-	CreateAnyway bool
-	created      []client.RefundRequest
-	requests     []string
-	seq          int
+	HideRefunds bool
+	// HideRefundsNext hides refunds from this many GET /payments/{id}
+	// answers only (a listing that catches up).
+	HideRefundsNext int
+	// ReuseConflict answers a repeated Idempotency-Key with 422
+	// IDEMPOTENCY_KEY_REUSED instead of the refund made under it.
+	ReuseConflict bool
+	CreateAnyway  bool
+	created       []client.RefundRequest
+	requests      []string
+	seq           int
 }
 
 // New starts a fake Dodo API.
@@ -240,7 +246,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, out)
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "payments":
 		p := s.payments[parts[1]]
-		if p != nil && s.HideRefunds {
+		hide := s.HideRefunds || s.HideRefundsNext > 0
+		if s.HideRefundsNext > 0 {
+			s.HideRefundsNext--
+		}
+		if p != nil && hide {
 			cp := *p
 			cp.Refunds = nil
 			p = &cp
@@ -275,6 +285,10 @@ func (s *Server) createRefund(w http.ResponseWriter, r *http.Request) {
 	req.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	s.created = append(s.created, req)
 	if prior, seen := s.byKey[req.IdempotencyKey]; seen && req.IdempotencyKey != "" {
+		if s.ReuseConflict {
+			http.Error(w, `{"code":"IDEMPOTENCY_KEY_REUSED","message":"key already used"}`, http.StatusUnprocessableEntity)
+			return
+		}
 		// Dodo answers a repeated key with the refund it already made.
 		writeJSON(w, prior)
 		return

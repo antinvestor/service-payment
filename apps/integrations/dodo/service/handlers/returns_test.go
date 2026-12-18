@@ -486,6 +486,22 @@ func TestPaymentWebhook_ReportsListedPriceInProductCurrency(t *testing.T) {
 			wantAmount: "10.00", wantCurrency: "USD",
 		},
 		{
+			name: "subscription priced otherwise than asked, the charge matches: the charge's figure", event: "payment.succeeded",
+			data: firstCharge("pay_s4", 1160, 160, asked("p-s4")),
+			setup: func(api *dodotest.Server) {
+				api.AddSubscription(client.Subscription{SubscriptionID: "sub_p", Currency: "USD", RecurringPreTaxAmount: 1200, TaxInclusive: &exclusive})
+			},
+			wantAmount: "10.00", wantCurrency: "USD",
+		},
+		{
+			name: "subscription and charge both differ from what was asked: the listed price, for checkout to refuse", event: "payment.succeeded",
+			data: firstCharge("pay_s5", 1392, 192, asked("p-s5")),
+			setup: func(api *dodotest.Server) {
+				api.AddSubscription(client.Subscription{SubscriptionID: "sub_p", Currency: "USD", RecurringPreTaxAmount: 1200, TaxInclusive: &exclusive})
+			},
+			wantAmount: "12.00", wantCurrency: "USD",
+		},
+		{
 			name: "subscription unreadable: the charge is still recorded, from the payload", event: "payment.succeeded",
 			data:       firstCharge("pay_s3", 1000, 138, asked("p-s3")),
 			setup:      func(api *dodotest.Server) { api.FailWith("GET /subscriptions", http.StatusServiceUnavailable) },

@@ -66,6 +66,28 @@ func IsCredentialsError(err error) bool {
 	return status == http.StatusUnauthorized || status == http.StatusForbidden
 }
 
+// IsIdempotencyKeyReused reports Dodo refusing a request because its
+// Idempotency-Key was used before (code IDEMPOTENCY_KEY_REUSED): the request
+// under that key already reached Dodo, so its result is looked up rather
+// than treated as a refusal.
+func IsIdempotencyKeyReused(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	var body struct {
+		Code      string `json:"code"`
+		ErrorCode string `json:"error_code"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &body) == nil &&
+		(strings.EqualFold(body.Code, idempotencyKeyReused) || strings.EqualFold(body.ErrorCode, idempotencyKeyReused)) {
+		return true
+	}
+	return strings.Contains(strings.ToUpper(apiErr.Body), idempotencyKeyReused)
+}
+
+const idempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
+
 // CheckWebhookSecrets reports a webhook secret list that cannot verify
 // anything (empty, or a secret that does not decode), so it fails at
 // startup rather than on the first webhook.

@@ -145,6 +145,11 @@ func (h *refundHandler) handle(ctx context.Context, headers map[string]string, p
 	}
 
 	refund, err := h.dodoCli.CreateRefund(ctx, creds, refundReq)
+	if err != nil && client.IsIdempotencyKeyReused(err) {
+		// A request under this refund's key already reached Dodo: settle
+		// the refund it made, or redeliver until Dodo lists it.
+		return h.settleReused(ctx, creds, req, payment.PaymentID)
+	}
 	if err != nil {
 		if retriable(err) || client.IsCredentialsError(err) {
 			// Dodo may have made it, or the API key is being fixed: the
@@ -162,6 +167,32 @@ func (h *refundHandler) handle(ctx context.Context, headers map[string]string, p
 	logger.WithField("dodo_refund_id", refund.RefundID).WithField("status", refund.Status).Info("refund requested at Dodo")
 	return h.settle(ctx, req, refund)
 }
+
+// settleReused settles the refund Dodo made under the request's
+// idempotency key, found by its refund_id metadata on the payment.
+func (h *refundHandler) settleReused(
+	ctx context.Context, creds *client.DodoCredentials, req collection.RefundRequest, paymentID string,
+) error {
+	payment, err := h.dodoCli.GetPayment(ctx, creds, paymentID)
+	if err != nil {
+		return fmt.Errorf("refund %s: payment %s: %w", req.RefundID, paymentID, report.Redact(err))
+	}
+	existing, err := h.existingRefund(ctx, creds, payment, req.RefundID)
+	if err != nil {
+		return fmt.Errorf("refund %s: list refunds of payment %s: %w", req.RefundID, paymentID, report.Redact(err))
+	}
+	if existing == nil {
+		h.metrics.QueueFailed(ctx, collection.EntityTypeRefund, "idempotency_pending")
+		return fmt.Errorf("refund %s: %w", req.RefundID, errReusedKeyNotListed)
+	}
+	util.Log(ctx).WithField("refund_id", req.RefundID).WithField("dodo_refund_id", existing.RefundID).
+		Info("refund already made at Dodo under its key; reporting its outcome")
+	return h.settle(ctx, req, existing)
+}
+
+// errReusedKeyNotListed: Dodo knows the key but does not list its refund
+// yet; the request is delivered again.
+var errReusedKeyNotListed = errors.New("dodo reports the idempotency key used, its refund is not listed yet")
 
 // reasonCredentialsError counts refunds redelivered because the API key
 // could not be resolved or Dodo refused it.

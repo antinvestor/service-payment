@@ -410,12 +410,20 @@ func (ts *ProviderSubscriptionSuite) TestMirror_DisputesSuspendAndReinstateOnceP
 		})
 		require.NoError(t, err)
 
-		dispute := func(event, disputeID string) error {
+		disputeOn := func(event, disputeID, orderID string) error {
 			_, mirrorErr := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
 				Provider: "dodo", Event: event, ProviderSubscriptionID: "psub_d",
-				ExternalOrderID: "pay_1", DisputeID: disputeID,
+				ExternalOrderID: orderID, DisputeID: disputeID,
 			})
 			return mirrorErr
+		}
+		dispute := func(event, disputeID string) error { return disputeOn(event, disputeID, "pay_1") }
+		refundOf := func(orderID, reason, refundID string) {
+			_, mirrorErr := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+				Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: orderID, RefundReason: reason, RefundID: refundID,
+			})
+			require.NoError(t, mirrorErr)
 		}
 		count := func(event string) int { return len(notifier.named(event)) }
 
@@ -464,6 +472,25 @@ func (ts *ProviderSubscriptionSuite) TestMirror_DisputesSuspendAndReinstateOnceP
 			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
 			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_retry"))
 			assert.Equal(t, 3, count(models.SubscriptionEventSuspended))
+		})
+
+		t.Run("opened, charge refunded, then won: nothing is given back", func(t *testing.T) {
+			require.NoError(t, disputeOn(collection.SubscriptionEventSuspended, "dsp_rw", "pay_rw"))
+			require.Equal(t, 4, count(models.SubscriptionEventSuspended))
+			refundOf("pay_rw", collection.RefundReasonRefund, "")
+			require.NoError(t, disputeOn(collection.SubscriptionEventReinstated, "dsp_rw", "pay_rw"))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated), "the refund took the access; a won dispute restores none")
+		})
+
+		t.Run("refunded, then lost, then a late opened: nothing is withheld again", func(t *testing.T) {
+			refundOf("pay_late", collection.RefundReasonRefund, "")
+			refunds := count(models.SubscriptionEventRefunded)
+			refundOf("pay_late", collection.RefundReasonChargeback, "dsp_late")
+			require.NoError(t, disputeOn(collection.SubscriptionEventSuspended, "dsp_late", "pay_late"))
+			require.NoError(t, disputeOn(collection.SubscriptionEventReinstated, "dsp_late", "pay_late"))
+			assert.Equal(t, refunds, count(models.SubscriptionEventRefunded))
+			assert.Equal(t, 4, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
 		})
 
 		t.Run("an event without its dispute is refused", func(t *testing.T) {

@@ -16,14 +16,21 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
+	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/report"
+	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/antinvestor/service-payments/pkg/events"
+	"github.com/antinvestor/service-payments/pkg/integrationobs"
 	"github.com/pitabwire/util"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // RefundReasonDuplicate is the reason a duplicate subscription's charge is
@@ -32,18 +39,38 @@ const RefundReasonDuplicate = "duplicate"
 
 // DuplicateRefunder refunds, in full, the charges of a duplicate Dodo
 // subscription (a second checkout for one purchase, cancelled by the
-// webhook). The money never settled a prompt, so the refund carries
-// report.MetaRefundKind=duplicate and its webhook records nothing.
+// webhook). Only a charge that did not settle the prompt is refunded, so the
+// refund carries report.MetaRefundKind=duplicate and its webhook records
+// nothing. The charge the prompt recorded is never refunded here: the
+// ledger holds it, so it is left for staff and counted.
 type DuplicateRefunder struct {
-	dodoCli client.DodoClient
-	creds   *client.DodoCredentials
+	dodoCli    client.DodoClient
+	paymentCli paymentv1connect.PaymentServiceClient
+	creds      *client.DodoCredentials
+	metrics    *integrationobs.Metrics
 }
 
-// NewDuplicateRefunder refunds with the platform Dodo account.
-func NewDuplicateRefunder(dodoCli client.DodoClient, cfg *config.DodoConfig) *DuplicateRefunder {
+// Queue failure kind and reasons of a duplicate charge left for staff.
+const (
+	kindDuplicateRefund   = "duplicate_refund"
+	reasonRecordedCharge  = "recorded_charge"
+	reasonUnknownSettling = "unknown_settling_charge"
+)
+
+// errPromptNotSettled: the prompt has no success yet, so which charge
+// settles it is not known; the webhook is delivered again later.
+var errPromptNotSettled = errors.New("prompt not settled yet; which charge it records is unknown")
+
+// NewDuplicateRefunder refunds with the platform Dodo account. paymentCli
+// reads which charge settled the prompt.
+func NewDuplicateRefunder(
+	dodoCli client.DodoClient, paymentCli paymentv1connect.PaymentServiceClient, cfg *config.DodoConfig,
+) *DuplicateRefunder {
 	return &DuplicateRefunder{
-		dodoCli: dodoCli,
-		creds:   &client.DodoCredentials{APIKey: cfg.APIKey, Environment: cfg.Environment},
+		dodoCli:    dodoCli,
+		paymentCli: paymentCli,
+		creds:      &client.DodoCredentials{APIKey: cfg.APIKey, Environment: cfg.Environment},
+		metrics:    integrationobs.NewMetrics(report.Provider),
 	}
 }
 
@@ -86,6 +113,16 @@ func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error
 		logger.WithField("refund_status", p.RefundStatus).Info("duplicate subscription charge not refunded here: unpaid or already refunded")
 		return nil
 	}
+	recorded, err := d.settledBy(ctx, p)
+	if err != nil {
+		return err
+	}
+	if recorded != "" {
+		logger.WithField("reason", recorded).
+			Error("duplicate subscription charge not refunded: it may be the charge the prompt recorded; review it on the Dodo dashboard")
+		d.metrics.QueueFailed(ctx, kindDuplicateRefund, recorded)
+		return nil
+	}
 	refund, err := d.dodoCli.CreateRefund(ctx, d.creds, &client.RefundRequest{
 		PaymentID:      p.PaymentID,
 		Reason:         "Duplicate subscription",
@@ -95,6 +132,10 @@ func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error
 			report.MetaPromptID:   report.MetaString(p.Metadata, report.MetaPromptID),
 		},
 	})
+	if err != nil && client.IsIdempotencyKeyReused(err) {
+		logger.Info("duplicate subscription charge refund already requested under its key")
+		return nil
+	}
 	if err != nil {
 		if retriable(err) || client.IsCredentialsError(err) {
 			return fmt.Errorf("refund duplicate charge %s: %w", p.PaymentID, report.Redact(err))
@@ -105,4 +146,44 @@ func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error
 	logger.WithField("dodo_refund_id", refund.RefundID).WithField("status", refund.Status).
 		Warn("duplicate subscription charge refunded in full")
 	return nil
+}
+
+// settledBy returns "" when p is certainly not the charge that settled its
+// prompt, else why it is not refunded (reasonRecordedCharge, or
+// reasonUnknownSettling when the prompt's latest status does not say which
+// charge settled it). A prompt not settled yet is errPromptNotSettled.
+func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment) (string, error) {
+	promptID := report.MetaString(p.Metadata, report.MetaPromptID)
+	if promptID == "" {
+		return "", nil // not opened by a prompt: no ledger record to protect
+	}
+	if d.paymentCli == nil {
+		return reasonUnknownSettling, nil
+	}
+	query, _ := structpb.NewStruct(map[string]any{events.ExtraEntityType: events.EntityTypePrompt})
+	st, err := d.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: query})
+	if err != nil {
+		return "", fmt.Errorf("status of prompt %s: %w", promptID, err)
+	}
+	if st.GetStatus() != commonv1.STATUS_SUCCESSFUL {
+		return "", fmt.Errorf("prompt %s: %w", promptID, errPromptNotSettled)
+	}
+	x := st.GetExtras().GetFields()
+	str := func(k string) string { return strings.TrimSpace(x[k].GetStringValue()) }
+	switch {
+	case str("refund_id") != "":
+		return reasonUnknownSettling, nil // a later refund report, not the success
+	case str("payment_id") != "":
+		if str("payment_id") == p.PaymentID {
+			return reasonRecordedCharge, nil
+		}
+		return "", nil
+	case str(collection.ExtraExternalSubscriptionID) != "":
+		if str(collection.ExtraExternalSubscriptionID) == p.SubscriptionID {
+			return reasonRecordedCharge, nil
+		}
+		return "", nil
+	default:
+		return reasonUnknownSettling, nil
+	}
 }

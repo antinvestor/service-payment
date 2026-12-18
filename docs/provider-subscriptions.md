@@ -119,7 +119,9 @@ price, in the product's currency, which checkout compares with the session
 amount. For a subscription it is the subscription's `recurring_pre_tax_amount`
 (Dodo's listed price: tax included when the product is tax inclusive), and
 `subscription.active` carries the same figure, so checkout verifies whichever
-event arrives first. For a one-time payment it is `total_amount` for a
+event arrives first. When that price differs from the checkout metadata
+`prompt_amount` but the payment's own figure (as for a payload price, below)
+equals it, the payment's figure is reported. For a one-time payment it is `total_amount` for a
 tax-inclusive product and `total_amount - tax` otherwise, read in the product's
 currency (the settlement figures under Adaptive Currency); the product comes
 from the payment's `product_cart`, else the checkout metadata `product_id`.
@@ -157,12 +159,30 @@ payment; a partial one is the same share of what the customer paid
 (tax included) spread over the payment's line items. Before each attempt it
 reads the payment's existing refunds and settles the one carrying the same
 `refund_id` metadata, and sends the refund id as Dodo's `Idempotency-Key`, so
-a redelivered or concurrent message never refunds twice. A 401/403 from Dodo
+a redelivered or concurrent message never refunds twice. If Dodo answers
+`IDEMPOTENCY_KEY_REUSED`, the worker reads the payment again and settles the
+refund carrying that `refund_id`; until Dodo lists it the message is
+redelivered (`reason="idempotency_pending"`). A 401/403 from Dodo
 is redelivered (`queue_messages_failed_total{kind="refund",
 reason="credentials_error"}`), never reported as a failed refund. A refund
 issued on Dodo's dashboard is recorded from its `refund.succeeded` webhook.
 Renewal payments are not on a prompt: only a full refund of one is reported,
 to billing.
+
+Duplicate subscriptions: a second Dodo subscription for one purchase has its
+charge refunded in full (`refund_kind=duplicate`, key `duplicate-<payment>`),
+and that refund's webhook records nothing. The charge that settled the prompt
+(the prompt's `payment_id`, or its `external_subscription_id` when activation
+settled it) is never refunded this way: it is logged and counted
+(`queue_messages_failed_total{kind="duplicate_refund",reason="recorded_charge"}`,
+or `unknown_settling_charge` when the prompt's latest status does not say)
+for staff to resolve on the Dodo dashboard. While the prompt is not settled
+the duplicate refund is retried.
+
+Refund reports are capped per prompt at what it collected. The cap reads,
+then writes; two reports for different refunds of one prompt arriving at
+once can both pass it, and the reconciler reports the result as
+`over_refunded`.
 
 Status mapping: `pending`→`incomplete`, `active`→`active`, `past_due` and
 `on_hold`→`past_due` (on_hold is recoverable; billing keeps the row and emits

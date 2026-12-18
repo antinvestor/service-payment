@@ -476,6 +476,16 @@ func (s *DodoWebhookServer) chargedPrice(
 		switch {
 		case subErr == nil && strings.TrimSpace(sub.Currency) != "":
 			currency := strings.ToUpper(strings.TrimSpace(sub.Currency))
+			if want, asked := askedMinor(metadata, currency); asked && want != sub.RecurringPreTaxAmount {
+				// The subscription's price differs from what the prompt
+				// asked (a plan priced tax-inclusive, or changed since):
+				// the payment's own figures decide before it is refused.
+				if amount, payCurrency, ok := payloadPrice(d, metadata); ok && payCurrency == currency {
+					if minor, mErr := collection.MinorUnits(amount); mErr == nil && minor == want {
+						return amount, payCurrency, true, nil
+					}
+				}
+			}
 			return collection.FromMinorUnits(sub.RecurringPreTaxAmount, currency), currency, true, nil
 		case subErr != nil:
 			if err = s.priceReadFailed(ctx, "subscription "+subID, subErr); err != nil {
@@ -553,17 +563,25 @@ func listedPrice(d map[string]any, productCurrency string, taxInclusive bool) (*
 // total_amount less tax (tax exclusive). The one equal to the amount the
 // prompt asked (checkout metadata) is reported, else total less tax, which
 // checkout then refuses as a mismatch.
+// askedMinor is what the prompt asked, in minor units, when the checkout
+// metadata carries it in currency.
+func askedMinor(metadata map[string]string, currency string) (int64, bool) {
+	asked := strings.TrimSpace(metadata[report.MetaPromptAmount])
+	if asked == "" || !strings.EqualFold(metadata[report.MetaPromptCurrency], currency) {
+		return 0, false
+	}
+	want, err := amounts.ToMinor(asked, currency)
+	return want, err == nil
+}
+
 func payloadPrice(d map[string]any, metadata map[string]string) (*commonv1.Money, string, bool) {
 	exclusive, currency, ok := listedPrice(d, "", false)
 	if !ok {
 		return nil, "", false
 	}
 	total, _ := getIntField(d, "total_amount")
-	asked := strings.TrimSpace(metadata[report.MetaPromptAmount])
-	if asked != "" && strings.EqualFold(metadata[report.MetaPromptCurrency], currency) {
-		if want, err := amounts.ToMinor(asked, currency); err == nil && want == total {
-			return collection.FromMinorUnits(total, currency), currency, true
-		}
+	if want, asked := askedMinor(metadata, currency); asked && want == total {
+		return collection.FromMinorUnits(total, currency), currency, true
 	}
 	return exclusive, currency, true
 }

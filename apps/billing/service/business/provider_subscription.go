@@ -362,10 +362,12 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 			util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("order_id", in.ExternalOrderID).
 				Debug("provider charge refund already published")
 			if in.RefundReason != collection.RefundReasonChargeback || in.RefundID == "" ||
-				!listHas(sub.Data, models.SubDataProviderOpenDisputes, in.RefundID) {
+				listHas(sub.Data, models.SubDataProviderClosedDisputes, in.RefundID) {
 				return sub, nil
 			}
-			closeDispute(sub, in.RefundID) // lost after a refund: closed, nothing published
+			// Lost after a refund: closed, nothing published, and a late
+			// opened event for it publishes nothing either.
+			closeDispute(sub, in.RefundID)
 			break
 		}
 		// Published before the charge is marked: a failed publish is
@@ -541,6 +543,14 @@ var ErrProviderDisputeRequired = errors.New("a provider dispute event names its 
 func disputeTransition(sub *models.Subscription, in MirrorInput) (bool, string) {
 	open := listHas(sub.Data, models.SubDataProviderOpenDisputes, in.DisputeID)
 	closed := listHas(sub.Data, models.SubDataProviderClosedDisputes, in.DisputeID)
+	if refundedOrderMarked(sub, in.ExternalOrderID) {
+		// The disputed charge is refunded already: its access went with the
+		// refund, so a dispute neither suspends nor restores it.
+		if in.Event == collection.SubscriptionEventSuspended || closed {
+			return false, ""
+		}
+		return false, models.SubscriptionEventReinstated // record it closed
+	}
 	switch in.Event {
 	case collection.SubscriptionEventSuspended:
 		if open || closed {

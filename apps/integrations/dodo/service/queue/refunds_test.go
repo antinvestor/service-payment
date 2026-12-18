@@ -210,6 +210,35 @@ func TestRefundWorker_RetriesNeverRefundTwice(t *testing.T) {
 		assert.Len(t, env.api.Created(), 2, "both deliveries asked Dodo")
 		assert.Len(t, env.api.Payment("pay_1").Refunds, 1, "Dodo made one refund: the idempotency key matched")
 	})
+	t.Run("a reused idempotency key settles the refund Dodo made, not FAILED", func(t *testing.T) {
+		env := newRefundEnv(t)
+		env.api.AddPayment(paidSignup())
+		env.api.ReuseConflict = true
+		req := refundReq("10", true, map[string]any{"payment_id": "pay_1"})
+		require.NoError(t, env.handle(t, req)) // made and settled
+		env.ev.emitted = nil
+		env.api.HideRefundsNext = 1 // the redelivery's first look misses it
+
+		require.NoError(t, env.handle(t, req))
+
+		assert.Len(t, env.api.Created(), 2)
+		assert.Len(t, env.api.Payment("pay_1").Refunds, 1)
+		st, x := env.only(t)
+		assert.Equal(t, commonv1.STATUS_SUCCESSFUL, st.GetStatus(), "settled with the refund made under the key")
+		assert.Equal(t, "rf-1", x[collection.ExtraRefundID])
+	})
+	t.Run("a reused key whose refund Dodo does not list yet is redelivered", func(t *testing.T) {
+		env := newRefundEnv(t)
+		env.api.AddPayment(paidSignup())
+		env.api.ReuseConflict = true
+		req := refundReq("10", true, map[string]any{"payment_id": "pay_1"})
+		require.NoError(t, env.handle(t, req))
+		env.ev.emitted = nil
+		env.api.HideRefunds = true
+
+		require.Error(t, env.handle(t, req))
+		assert.Empty(t, env.ev.emitted, "neither failed nor settled")
+	})
 	t.Run("the last share, a rounding unit over what is left, takes what is left", func(t *testing.T) {
 		env := newRefundEnv(t)
 		p := paidSignup()

@@ -191,7 +191,7 @@ func pendingSignedIn(ref string, contacts []any) *models.CheckoutSession {
 
 func TestPay_SignedInPayer_ContactChoices(t *testing.T) {
 	profileContacts := []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone"},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
 	}
 	tests := []struct {
 		name        string
@@ -273,7 +273,7 @@ func TestPay_EarlierAttemptContactIsNotCarriedOver(t *testing.T) {
 	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), &fakePaymentClient{},
 		&fakeProfileClient{createContactID: "standalone-1"})
 	s := pendingSignedIn("sess-stale", []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone"},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
 	})
 	s.Metadata = map[string]any{"_contact_id": "cid-1", "_phone_contact_id": "cid-1"}
 	sessionRepo.sessions[s.Ref] = s
@@ -373,7 +373,7 @@ func TestPay_OneOffKeepsSavedPhoneClueAndResolvesContactOnlyAfterPrompt(t *testi
 	profCli := &fakeProfileClient{createContactID: "standalone-1"}
 	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, profCli)
 	s := pendingSignedIn("sess-oneoff-clue", []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone"},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
 	})
 	s.Prefill["cluePhoneContactId"] = "cid-1"
 	sessionRepo.sessions[s.Ref] = s

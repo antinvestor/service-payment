@@ -207,6 +207,10 @@ type PayInput struct {
 	CustomerID      string
 	// Optional guest email when not on profile (card requires email for FW).
 	GuestEmail string
+	// ClientIP and UserAgent describe the request, for the support case a
+	// changed payer contact raises.
+	ClientIP  string
+	UserAgent string
 }
 
 // AuthorizeInput completes PIN / OTP / AVS on a processing charge.
@@ -252,6 +256,8 @@ type CheckoutBusiness struct {
 	// partitionMethods restricts methods per partition; the same allowlist
 	// the pay page applies, so Pay refuses what the page would not show.
 	partitionMethods PartitionMethodSource
+	// payerChanges stores the support cases of changed payer contacts.
+	payerChanges repository.PayerChangeRepository
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.
@@ -1286,8 +1292,14 @@ func (b *CheckoutBusiness) Pay(
 		// The number is used for this payment only; only the profile
 		// service's contact id for it is kept, for payer-name signals.
 		// Resolved once a prompt was really sent, never for refused input.
-		if oneOffID := b.oneOffContactID(ctx, resolved.Phone); oneOffID != "" {
+		oneOffID := b.oneOffContactID(ctx, resolved.Phone)
+		if oneOffID != "" {
 			session.Metadata[metaOneOffContactID] = oneOffID
+		}
+		if session.PayerProfileID != "" {
+			// A signed-in payer paying from a number that is not a
+			// verified contact of their profile: a support case.
+			b.raisePayerChange(ctx, session, method, resolved.Phone, oneOffID, in)
 		}
 	}
 
@@ -1692,6 +1704,11 @@ func resolveProfilePayContact(
 	if !ok {
 		return payContactResolved{}, ErrContactNotOnProfile
 	}
+	// Only verified contacts pay from the profile: an unverified (legacy)
+	// contact is typed as another number, which raises a support case.
+	if _, verified := FindVerifiedContact(session.Prefill, cid); !verified {
+		return payContactResolved{}, ErrContactNotOnProfile
+	}
 	if !MethodAllowedForContact(method, pc.Kind) {
 		return payContactResolved{}, ErrMethodNotAllowedForContact
 	}
@@ -1731,6 +1748,14 @@ func resolveOneOffPayContact(
 	phone := strings.TrimSpace(in.PhoneNumber)
 	if classifyContactDetail(phone) != contactKindPhone {
 		return payContactResolved{}, ErrContactRequired
+	}
+	// Typing one's own verified number is not a change: pay from that
+	// contact as if it had been chosen.
+	if own, isOwn := verifiedProfilePhone(session.Prefill, phone); isOwn {
+		return payContactResolved{
+			ContactID: own.ContactID, Phone: own.Detail, Kind: contactKindPhone,
+			Email: email, EmailContactID: emailContactID,
+		}, nil
 	}
 	return payContactResolved{
 		Phone: phone, Kind: contactKindPhone, OneOff: true,

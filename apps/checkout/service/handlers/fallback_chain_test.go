@@ -47,10 +47,10 @@ type chainCase struct {
 //
 //nolint:funlen // one table of payers and currencies
 func TestPayPage_FallbackChain(t *testing.T) {
-	ghana := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone"}
-	kenya := map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone"}
-	nigeria := map[string]any{"contactId": "c-ng", "msisdn": "2348031234567", "kind": "phone"}
-	southAfrica := map[string]any{"contactId": "c-za", "msisdn": "27821234567", "kind": "phone"}
+	ghana := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}
+	kenya := map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone", "verified": true}
+	nigeria := map[string]any{"contactId": "c-ng", "msisdn": "2348031234567", "kind": "phone", "verified": true}
+	southAfrica := map[string]any{"contactId": "c-za", "msisdn": "27821234567", "kind": "phone", "verified": true}
 	tests := []chainCase{
 		{
 			name: "pawaPay serves the number", currency: "GHS",
@@ -92,7 +92,7 @@ func TestPayPage_FallbackChain(t *testing.T) {
 			s.Prefill["contacts"] = tt.contacts
 			s.Prefill["clueContactId"] = tt.clueContact
 			s.Prefill["clueProvider"] = ""
-			body := h.page(t, s.Ref)
+			body := h.classicPage(t, s.Ref)
 
 			keys, checked := renderedMethods(body)
 			assert.Equal(t, tt.wantMethods, keys)
@@ -139,7 +139,7 @@ func TestPayPage_UnavailableRailLeadsToTheNextMethod(t *testing.T) {
 			s := h.addPendingSession("sess-failed-" + tt.code)
 			s.Currency, s.Amount = "GHS", "150"
 			s.Methods = map[string]any{"keys": []any{"mobile_money"}}
-			s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone"}}
+			s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}}
 			s.Prefill["clueContactId"] = "c-gh"
 			s.Prefill["clueProvider"] = ""
 			s.Status = models.SessionStatusFailed
@@ -150,7 +150,7 @@ func TestPayPage_UnavailableRailLeadsToTheNextMethod(t *testing.T) {
 			s.Metadata = data.JSONMap{"_method": "mobile_money", business.MetaFailureCode: tt.code,
 				"_contact_id": "c-gh", "_phone_contact_id": "c-gh", "product_id": "pdt_test"}
 
-			body := h.page(t, s.Ref)
+			body := h.classicPage(t, s.Ref)
 
 			require.Contains(t, body, `data-stage="failed"`, "the failed prompt is shown")
 			keys, checked := renderedMethods(body)

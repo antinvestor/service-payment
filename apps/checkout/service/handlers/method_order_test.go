@@ -57,6 +57,31 @@ var (
 )
 
 // renderedMethods reads the method chips in page order and the checked one.
+var (
+	oneTapLeadForm   = regexp.MustCompile(`(?s)class="paycard" data-onetap>.*?name="method" value="([^"]*)">\s*<input type="hidden" name="contact_id" value="([^"]*)">`)
+	oneTapOptionForm = regexp.MustCompile(`(?s)<li>\s*<form method="POST" action="[^"]*" data-onetap>.*?name="method" value="([^"]*)">\s*<input type="hidden" name="contact_id" value="([^"]*)">`)
+)
+
+// oneTapLead returns the method and contact the one-tap page's primary
+// button pays with ("" when the page is not one-tap).
+func oneTapLead(body string) (string, string) {
+	m := oneTapLeadForm.FindStringSubmatch(body)
+	if m == nil {
+		return "", ""
+	}
+	return m[1], m[2]
+}
+
+// oneTapAlternatives lists the one-tap rows under "Pay another way" as
+// method|contact.
+func oneTapAlternatives(body string) []string {
+	out := []string{}
+	for _, m := range oneTapOptionForm.FindAllStringSubmatch(body, -1) {
+		out = append(out, m[1]+"|"+m[2])
+	}
+	return out
+}
+
 func renderedMethods(body string) ([]string, string) {
 	var keys []string
 	checked := ""
@@ -84,10 +109,10 @@ func renderedMethods(body string) ([]string, string) {
 //
 //nolint:funlen // one table of payer contacts
 func TestPayPage_PayerContactDecidesTheDefaultMethod(t *testing.T) {
-	kenyanPhone := map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone"}
-	ghanaPhone := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone"}
-	usPhone := map[string]any{"contactId": "c-us", "msisdn": "14155550100", "kind": "phone"}
-	email := map[string]any{"contactId": "c-email", "detail": "wanjiru@example.com", "kind": "email"}
+	kenyanPhone := map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true}
+	ghanaPhone := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}
+	usPhone := map[string]any{"contactId": "c-us", "msisdn": "14155550100", "kind": "phone", "verified": true}
+	email := map[string]any{"contactId": "c-email", "detail": "wanjiru@example.com", "kind": "email", "verified": true}
 
 	tests := []struct {
 		name         string
@@ -141,7 +166,7 @@ func TestPayPage_PayerContactDecidesTheDefaultMethod(t *testing.T) {
 			s.Prefill["clueContactId"] = tt.clueContact
 			s.Prefill["clueProvider"] = tt.clueProvider
 
-			body := h.page(t, s.Ref)
+			body := h.classicPage(t, s.Ref)
 
 			keys, checked := renderedMethods(body)
 			assert.Equal(t, tt.wantMethods, keys, "methods in page order")

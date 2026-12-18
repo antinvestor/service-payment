@@ -1,0 +1,38 @@
+{{template "layout_top" .}}
+{{- with .Save}}
+    <section class="panel panel-result panel-verify" aria-labelledby="verify-title">
+      {{- if .Final}}
+      <div class="result-icon {{if .Success}}result-success{{else}}result-info{{end}}" aria-hidden="true">
+        {{- if .Success}}
+        <svg viewBox="0 0 52 52" width="56" height="56" focusable="false"><circle class="ring" cx="26" cy="26" r="24" fill="none" stroke-width="3"/><path class="tick" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="m15 27 7.5 7.5L38 19"/></svg>
+        {{- else}}{{template "icon_shield"}}{{end}}
+      </div>
+      <h1 id="verify-title" class="result-title" tabindex="-1">{{.Title}}</h1>
+      <p class="result-hint" role="status">{{.Hint}}</p>
+      <a class="btn btn-primary btn-block" href="/c/{{$.SessionRef}}?skip=1"><span class="btn-label">{{t $.Lang "save_back"}}</span></a>
+      {{- else}}
+      <div class="result-icon result-info" aria-hidden="true">{{template "icon_shield"}}</div>
+      <h1 id="verify-title" class="result-title">{{t $.Lang "save_code_title"}}</h1>
+      <p class="result-hint">{{if eq .Step "new"}}{{fill (t $.Lang "save_new_hint") "to" .To}}{{else}}{{fill (t $.Lang "save_owner_hint") "to" .To}}{{end}}</p>
+      {{- with .Error}}
+      <div class="banner error" role="alert" tabindex="-1" id="pay-error">{{template "icon_alert"}}<div><span class="banner-text">{{.}}</span></div></div>
+      {{- end}}
+      <form method="POST" action="/c/{{$.SessionRef}}/contact/confirm" class="code-form" data-onetap>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <div class="field">
+          <label for="code">{{t $.Lang "save_code_label"}}</label>
+          <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required autofocus class="code-input" spellcheck="false"{{if .Error}} aria-invalid="true" aria-describedby="pay-error"{{end}}>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block"><span class="btn-label">{{t $.Lang "save_confirm"}}</span></button>
+      </form>
+      {{- if eq .Step "owner"}}
+      <form method="POST" action="/c/{{$.SessionRef}}/contact/start" class="resend-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="link-button">{{t $.Lang "save_resend"}}</button>
+      </form>
+      {{- end}}
+      <p class="panel-foot"><a class="link-quiet" href="/c/{{$.SessionRef}}?skip=1">{{t $.Lang "save_skip"}}</a></p>
+      {{- end}}
+    </section>
+{{- end}}
+{{template "layout_bottom" .}}

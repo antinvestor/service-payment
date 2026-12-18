@@ -131,8 +131,14 @@ type WebServer struct {
 	partitions   business.PartitionAllowlists
 	cfg          *config.CheckoutConfig
 	spawnLimiter *rateLimiter
+	// saveLimiter bounds the save-a-changed-contact posts per session and
+	// client (each may send a code).
+	saveLimiter  *rateLimiter
 	presentation business.PresentationResolver
 }
+
+// saveFlowPerMinute bounds code sends and checks per session and client.
+const saveFlowPerMinute = 10
 
 // NewWebServer creates a WebServer with a real clock rate limiter.
 // partitions may be empty (no partition-level method filtering).
@@ -153,6 +159,7 @@ func NewWebServer(
 		partitions:   partitions,
 		cfg:          cfg,
 		spawnLimiter: newRateLimiter(cfg.LinkSpawnPerMinute, nil),
+		saveLimiter:  newRateLimiter(saveFlowPerMinute, nil),
 		presentation: business.StaticPresentation{Defaults: business.PresentationDefaultsFromConfig(cfg)},
 	}
 }
@@ -196,12 +203,18 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 	mux.HandleFunc("GET /c/{ref}/crypto", s.HandleCardCrypto)
 	mux.HandleFunc("POST /c/{ref}/authorize", s.HandleAuthorize)
 	mux.HandleFunc("POST /c/{ref}/resend", s.HandleResend)
+	// Saving a changed payer contact to the profile (verified flow).
+	mux.HandleFunc("GET /c/{ref}/contact", s.HandleContactPage)
+	mux.HandleFunc("POST /c/{ref}/contact/start", s.HandleContactStart)
+	mux.HandleFunc("POST /c/{ref}/contact/confirm", s.HandleContactConfirm)
 	mux.HandleFunc("GET /l/{ref}", s.HandleLink)
 	// Cluster product services create sessions here (token auth), then redirect
 	// the browser to pay.*/c/{ref} — never a provider-built payment link.
 	mux.HandleFunc("POST /internal/v1/sessions", s.HandleInternalCreateSession)
 	mux.HandleFunc("GET /internal/v1/sessions/{ref}", s.HandleInternalGetSession)
 	mux.HandleFunc("GET /internal/v1/sessions", s.HandleInternalGetSession)
+	// Support cases raised by changed payer contacts.
+	mux.HandleFunc("GET /internal/v1/payer-changes", s.HandleInternalPayerChanges)
 	return mux
 }
 
@@ -436,18 +449,16 @@ func (s *WebServer) guestHintsFromCookie(r *http.Request) business.GuestHints {
 	return hints
 }
 
-// buildMethods returns Link-style method choices for a session:
-// location + partition config + cached last-used preference.
-// contactPhones enables country phone rails (M-PESA/MoMo) when contacts
-// include MSISDNs — even if the session only requested card.
-// selectedContactKind filters further: email → card only; phone → card + MoMo.
-func (s *WebServer) buildMethods(
+// methodFilter is the Link-style method filter for a session: location +
+// partition config + cached last-used preference. contactPhones enables
+// country phone rails (M-PESA/MoMo) when contacts include MSISDNs — even if
+// the session only requested card.
+func (s *WebServer) methodFilter(
 	session *models.CheckoutSession,
 	r *http.Request,
 	cluePhone string,
 	contactPhones []string,
-	selectedContactKind string,
-) []MethodChoice {
+) business.MethodFilter {
 	clueKey := ""
 	phone := cluePhone
 	guestMethod := ""
@@ -498,7 +509,19 @@ func (s *WebServer) buildMethods(
 	filter.ClueMethod = clueKey
 	filter.GuestMethod = guestMethod
 	filter.Avoid = business.FailedRails(session)
+	return filter
+}
 
+// buildMethods returns the method choices of the classic pay form.
+// selectedContactKind filters further: email → card only; phone → card + MoMo.
+func (s *WebServer) buildMethods(
+	session *models.CheckoutSession,
+	r *http.Request,
+	cluePhone string,
+	contactPhones []string,
+	selectedContactKind string,
+) []MethodChoice {
+	filter := s.methodFilter(session, r, cluePhone, contactPhones)
 	resolved := s.registry.Resolve(filter)
 	if len(resolved.Available) == 0 {
 		return nil
@@ -617,10 +640,17 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 			data.RequireProfileContacts = true
 		}
 	}
+	if data.RequireProfileContacts {
+		// A signed-in payer pays only from verified profile contacts; an
+		// unverified (legacy) one is typed as another number instead.
+		data.Contacts, selectedKind = verifiedContactChoices(data.Contacts, selectedKind)
+		data.SelectedContactKind = selectedKind
+	}
 	// Free-text email/name only for guests without a profile (anti-forgery).
 	data.NeedEmail = !data.RequireProfileContacts && strings.TrimSpace(email) == ""
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
 	data.Methods = s.buildMethods(session, r, cluePhone, contactPhones, selectedKind)
+	data.OneTap = s.oneTapFor(session, r, &data, s.methodFilter(session, r, cluePhone, contactPhones))
 	data.AllMethodsFailed = allMethodsFailed(session, data.Methods)
 
 	// Choice-free checkout: one rail means there is nothing to choose. A card
@@ -795,8 +825,17 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 	switch session.Status {
 	case models.SessionStatusCompleted:
 		data := s.pageDataFor(session, r)
+		data.OneTap = nil
 		data.RedirectURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
 		data.ReturnURL = data.RedirectURL
+		if r.URL.Query().Get("skip") != "1" {
+			// A changed number the payer may save: the automatic return
+			// waits for their answer.
+			if change := s.business.PendingPayerChange(r.Context(), session); change != nil {
+				data.PayerChange = change
+				data.RedirectURL = ""
+			}
+		}
 		data.PaidAt = formatDate(session.ModifiedAt, data.Lang)
 		if data.Reference == "" {
 			data.Reference = shortRef(ref)
@@ -855,6 +894,7 @@ func (s *WebServer) renderPayAnother(w http.ResponseWriter, r *http.Request, ses
 		lastContactID, _ = session.Metadata["_contact_id"].(string)
 	}
 	applyAnother(&data, another, lastContactID)
+	applyAnotherOneTap(data.OneTap, another)
 	s.renderPage(w, r, http.StatusOK, "pay", data)
 }
 
@@ -1000,6 +1040,8 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		Email:           strings.TrimSpace(r.FormValue("email")),
 		GuestEmail:      strings.TrimSpace(r.FormValue("email")),
 		Name:            strings.TrimSpace(r.FormValue("name")),
+		ClientIP:        clientIP(r),
+		UserAgent:       r.UserAgent(),
 		PaymentMethodID: strings.TrimSpace(r.FormValue("payment_method_id")),
 		CustomerID:      strings.TrimSpace(r.FormValue("customer_id")),
 	}
@@ -1152,6 +1194,11 @@ func (s *WebServer) reRenderPayWithError(w http.ResponseWriter, r *http.Request,
 	}
 	data.FailureReason = T(data.Lang, msgKey)
 	data.FailureHint = ""
+	if r.FormValue("contact_id") == business.OneOffContactID {
+		// The typed number was refused: show its form again, open.
+		applyAnotherOneTap(data.OneTap, anotherNumber)
+		data.NumberInvalid = true
+	}
 	if msgKey == "fail_unavailable" && data.AllMethodsFailed {
 		data.FailureReason, data.FailureHint = allFailedCopy(data.Lang, data.Methods)
 	}
@@ -1370,4 +1417,26 @@ func (s *WebServer) HandleLink(w http.ResponseWriter, r *http.Request) {
 
 func isNotFoundErr(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+// verifiedContactChoices keeps the verified contacts of a signed-in payer.
+// When the selected contact was dropped, the first one left is selected.
+func verifiedContactChoices(contacts []ContactChoice, selectedKind string) ([]ContactChoice, string) {
+	out := make([]ContactChoice, 0, len(contacts))
+	selected := false
+	for _, c := range contacts {
+		if !c.Verified {
+			continue
+		}
+		selected = selected || c.Preferred
+		out = append(out, c)
+	}
+	if !selected {
+		selectedKind = ""
+		if len(out) > 0 {
+			out[0].Preferred = true
+			selectedKind = out[0].Kind
+		}
+	}
+	return out, selectedKind
 }

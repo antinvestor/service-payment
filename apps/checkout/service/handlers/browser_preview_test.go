@@ -225,8 +225,8 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 		s.Prefill = map[string]any{
 			"displayName": "Amina Wanjiru",
 			"contacts": []any{
-				map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone"},
-				map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email"},
+				map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true},
+				map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true},
 			},
 		}
 	}

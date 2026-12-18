@@ -166,6 +166,33 @@ type PageData struct {
 	Prompt *PromptPage
 	// OneOffSelected preselects the one-off number on the pay page.
 	OneOffSelected bool
+	// OneTap is the one-tap pay page (signed-in payers); nil renders the
+	// classic form.
+	OneTap *OneTapView
+	// NumberInvalid marks the typed number field invalid (it was refused).
+	NumberInvalid bool
+	// PayerChange is a changed contact the payer can save to their profile
+	// (receipt page) and Save the step of that flow.
+	PayerChange *business.PayerChangeView
+	Save        *SaveStep
+}
+
+// SaveStep is the code page of the verified flow saving a changed contact.
+type SaveStep struct {
+	// Step is "owner" (code sent to a verified profile contact), "new"
+	// (code sent to the new contact) or "done".
+	Step string
+	// To is where the code went, masked.
+	To string
+	// Error is the payer-facing problem with the last code, if any.
+	Error string
+	// Final: the flow is over (saved, or it cannot be done here);
+	// Success: the contact was saved.
+	Final   bool
+	Success bool
+	// Title / Hint describe a final outcome.
+	Title string
+	Hint  string
 }
 
 // HasPreferredContact reports whether a contact is preselected.
@@ -392,10 +419,48 @@ var translations = map[string]map[string]string{
 		"no_profile_contacts":  "Your profile has no phone or email yet. You can still pay by card, or with a mobile money number below.",
 		"profile_unavailable":  "We could not load your saved contacts just now. Reload the page to try again, or pay with a number below.",
 		"one_off_option":       "Use another number",
-		"one_off_hint":         "Used for this payment only. It is not saved to your profile; add it in your account settings to keep it.",
-		"contact_verified":     "Verified",
-		"cancel_return":        "Cancel and go back",
-		"cancelled_title":      "Payment cancelled — you can try again",
+		"one_off_hint":         "We'll ask you to confirm this number before it is added to your account. For your security, our support team is told about the change.",
+		// One-tap pay page
+		"change_number_label": "Pay from a different number",
+		"onetap_momo_hint":    "We'll send a payment request to this phone. Enter your PIN to approve.",
+		"onetap_card_label":   "Card",
+		"onetap_hosted_hint":  "You'll finish on the provider's secure page.",
+		"onetap_card_brands":  "Visa, Mastercard and more",
+		"onetap_receipt_to":   "Receipt to {email}",
+		"onetap_card_hint":    "You'll enter your card details on our payment partner's secure page.",
+		"onetap_number_label": "Mobile money number",
+		"onetap_number_hint":  "Use the number you'll pay from. We'll ask you to confirm it before it is added to your account, and our support team is told about the change.",
+		"onetap_other_number": "Pay from a different number",
+		"onetap_all_methods":  "See all payment options",
+		"onetap_trust_momo":   "Nothing is charged until you approve on your phone.",
+		"onetap_trust_card":   "Card details go straight to our payment partner, never to us.",
+		"onetap_none_title":   "This payment can't be taken online right now",
+		"onetap_none_hint":    "None of our payment methods can take this amount and currency at the moment. You have not been charged.",
+		"contact_support":     "Contact support",
+		// Saving a changed number (receipt page)
+		"save_title":          "Add {to} to your account?",
+		"save_hint":           "You paid from a number that isn't on your account yet. Confirm it's you and we'll add it, so next time it's filled in for you.",
+		"save_start":          "Add this number",
+		"save_skip":           "Not now",
+		"save_code_title":     "Enter your code",
+		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Enter it to confirm this change is yours.",
+		"save_new_hint":       "Last step: we sent a code to {to}. Enter it to finish adding the number.",
+		"save_code_label":     "Code",
+		"save_confirm":        "Confirm",
+		"save_resend":         "Send a new code",
+		"save_code_wrong":     "That code isn't right, or it has expired. Check it and try again.",
+		"save_attempts_used":  "Too many wrong codes. For your security this change was not saved; our support team has been told and you can add the number in your account settings.",
+		"save_conflict_title": "This number can't be added here",
+		"save_conflict_hint":  "It is already registered to another account. Our support team has been told. If you think this is a mistake, contact support.",
+		"save_support_title":  "We couldn't confirm this change here",
+		"save_support_hint":   "Your account has no confirmed email or phone to check this change with. Our support team has been told; you can also add the number in your account settings.",
+		"save_failed":         "We couldn't reach your account just now. Your payment is complete; please try again in a moment.",
+		"save_done_title":     "Number added",
+		"save_done_hint":      "{to} is now on your account and will be filled in next time.",
+		"save_back":           "Back to your receipt",
+		"contact_verified":    "Verified",
+		"cancel_return":       "Cancel and go back",
+		"cancelled_title":     "Payment cancelled — you can try again",
 		// Confirm page
 		"confirm_title":        "Confirm payment",
 		"waiting_title":        "Waiting for your approval",
@@ -587,7 +652,44 @@ var translations = map[string]map[string]string{
 		"no_profile_contacts":          "Votre profil n’a pas encore de téléphone ni d’e-mail. Vous pouvez payer par carte, ou avec un numéro mobile money ci-dessous.",
 		"profile_unavailable":          "Impossible de charger vos contacts pour le moment. Rechargez la page, ou payez avec un numéro ci-dessous.",
 		"one_off_option":               "Utiliser un autre numéro",
-		"one_off_hint":                 "Utilisé pour ce paiement uniquement. Il n’est pas enregistré dans votre profil ; ajoutez-le dans les paramètres de votre compte pour le garder.",
+		"one_off_hint":                 "Nous vous demanderons de confirmer ce numéro avant de l’ajouter à votre compte. Pour votre sécurité, notre équipe d’assistance est informée du changement.",
+		"change_number_label":          "Payer depuis un autre numéro",
+		"onetap_momo_hint":             "Nous enverrons une demande de paiement sur ce téléphone. Saisissez votre code PIN pour valider.",
+		"onetap_card_label":            "Carte",
+		"onetap_hosted_hint":           "Vous terminerez sur la page sécurisée du prestataire.",
+		"onetap_card_brands":           "Visa, Mastercard et autres",
+		"onetap_receipt_to":            "Reçu envoyé à {email}",
+		"onetap_card_hint":             "Vous saisirez votre carte sur la page sécurisée de notre partenaire de paiement.",
+		"onetap_number_label":          "Numéro mobile money",
+		"onetap_number_hint":           "Utilisez le numéro depuis lequel vous payez. Nous vous demanderons de le confirmer avant de l’ajouter à votre compte, et notre équipe d’assistance est informée du changement.",
+		"onetap_other_number":          "Payer depuis un autre numéro",
+		"onetap_all_methods":           "Voir tous les moyens de paiement",
+		"onetap_trust_momo":            "Rien n’est débité tant que vous n’avez pas validé sur votre téléphone.",
+		"onetap_trust_card":            "Vos données de carte vont directement à notre partenaire de paiement, jamais à nous.",
+		"onetap_none_title":            "Ce paiement ne peut pas être effectué en ligne pour le moment",
+		"onetap_none_hint":             "Aucun de nos moyens de paiement n’accepte ce montant et cette devise pour le moment. Aucun montant n’a été débité.",
+		"contact_support":              "Contacter l’assistance",
+		"save_title":                   "Ajouter {to} à votre compte ?",
+		"save_hint":                    "Vous avez payé depuis un numéro qui n’est pas encore sur votre compte. Confirmez que c’est bien vous et nous l’ajouterons, pour qu’il soit prérempli la prochaine fois.",
+		"save_start":                   "Ajouter ce numéro",
+		"save_skip":                    "Pas maintenant",
+		"save_continue":                "Saisir votre code",
+		"save_code_title":              "Saisissez votre code",
+		"save_owner_hint":              "Pour protéger votre compte, nous avons envoyé un code à {to}. Saisissez-le pour confirmer que ce changement vient de vous.",
+		"save_new_hint":                "Dernière étape : nous avons envoyé un code à {to}. Saisissez-le pour terminer l’ajout du numéro.",
+		"save_code_label":              "Code",
+		"save_confirm":                 "Confirmer",
+		"save_resend":                  "Envoyer un nouveau code",
+		"save_code_wrong":              "Ce code n’est pas correct ou a expiré. Vérifiez-le et réessayez.",
+		"save_attempts_used":           "Trop de codes erronés. Pour votre sécurité, ce changement n’a pas été enregistré ; notre équipe d’assistance est informée et vous pouvez ajouter le numéro dans les paramètres de votre compte.",
+		"save_conflict_title":          "Ce numéro ne peut pas être ajouté ici",
+		"save_conflict_hint":           "Il est déjà enregistré sur un autre compte. Notre équipe d’assistance est informée. Si vous pensez qu’il s’agit d’une erreur, contactez l’assistance.",
+		"save_support_title":           "Nous n’avons pas pu confirmer ce changement ici",
+		"save_support_hint":            "Votre compte n’a pas d’e-mail ni de téléphone confirmé pour vérifier ce changement. Notre équipe d’assistance est informée ; vous pouvez aussi ajouter le numéro dans les paramètres de votre compte.",
+		"save_failed":                  "Impossible de joindre votre compte pour le moment. Votre paiement est bien effectué ; réessayez dans un instant.",
+		"save_done_title":              "Numéro ajouté",
+		"save_done_hint":               "{to} est maintenant sur votre compte et sera prérempli la prochaine fois.",
+		"save_back":                    "Retour à votre reçu",
 		"contact_verified":             "Vérifié",
 		"cancel_return":                "Annuler et revenir",
 		"cancelled_title":              "Paiement annulé — vous pouvez réessayer",

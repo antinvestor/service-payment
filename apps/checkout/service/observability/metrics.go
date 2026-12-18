@@ -58,6 +58,9 @@ type Metrics struct {
 	clueWritebackFailures telemetry.Counter
 	payerNameSignals      telemetry.Counter
 	payerNameFailures     telemetry.Counter
+
+	// Payer change (support case) instruments.
+	payerChanges telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the checkout service.
@@ -124,6 +127,10 @@ func NewMetrics() *Metrics {
 		payerNameFailures: bm.Counter(
 			pkgName+"/payer_name/failures",
 			"Payer name signals that could not be recorded (best-effort, not fatal)",
+		),
+		payerChanges: bm.Counter(
+			pkgName+"/payer_changes",
+			"Payer contact change cases raised and their transitions, by status",
 		),
 	}
 }
@@ -257,4 +264,12 @@ func (m *Metrics) RecordPayerNameSignalFailure(ctx context.Context) {
 		return
 	}
 	m.payerNameFailures.Add(ctx, 1)
+}
+
+// RecordPayerChange counts a payer contact change case raised or moved to status.
+func (m *Metrics) RecordPayerChange(ctx context.Context, status string) {
+	if m == nil {
+		return
+	}
+	m.payerChanges.Add(ctx, 1, attribute.String("status", status))
 }

@@ -61,7 +61,7 @@ func ghanaSession(h *testHarness, ref string) *models.CheckoutSession {
 	s.Currency, s.Amount = "GHS", "150"
 	s.ReturnURL = "https://merchant.example.com/return"
 	s.Methods = map[string]any{"keys": []any{"mobile_money", "card"}}
-	s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone"}}
+	s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}}
 	s.Prefill["clueContactId"] = "c-gh"
 	s.Prefill["clueProvider"] = ""
 	return s
@@ -87,7 +87,7 @@ func attemptFails(t *testing.T, h *testHarness, s *models.CheckoutSession, metho
 	require.NoError(t, err)
 	h.payCli.statusResp = &commonv1.StatusResponse{Id: s.PromptID, Status: commonv1.STATUS_FAILED, Extras: extras}
 
-	body := h.page(t, s.Ref)
+	body := h.classicPage(t, s.Ref)
 
 	require.Equal(t, models.SessionStatusFailed, h.sessionRepo.sessions[s.Ref].Status, "the prompt's failure is recorded")
 	return body
@@ -100,7 +100,7 @@ func TestPayPage_EveryFailedRailStaysDemoted(t *testing.T) {
 	h := newHarnessWith(t, localCardRegistry(t))
 	s := ghanaSession(h, "sess-chain-demoted")
 
-	keys, checked := renderedMethods(h.page(t, s.Ref))
+	keys, checked := renderedMethods(h.classicPage(t, s.Ref))
 	require.Equal(t, []string{"mobile_money", "mobile_money_dodo", "card"}, keys, "the chain before any attempt")
 	require.Equal(t, "mobile_money", checked)
 
@@ -238,8 +238,12 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		body := rec.Body.String()
 		assert.Contains(t, body, "This payment method is unavailable right now")
-		keys, checked := renderedMethods(body)
-		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys)
+		method, contact := oneTapLead(body)
+		assert.Equal(t, "mobile_money_dodo", method, "pawaPay does not lead again")
+		assert.Equal(t, "c-gh", contact, "with the same verified phone")
+		assert.Equal(t, []string{"card|"}, oneTapAlternatives(body), "card is the other way to pay")
+		keys, checked := renderedMethods(h.classicPage(t, s.Ref))
+		assert.Equal(t, []string{"mobile_money_dodo", "card", "mobile_money"}, keys, "the full list keeps every method")
 		assert.Equal(t, "mobile_money_dodo", checked, "pawaPay is not preselected again")
 		stored := h.sessionRepo.sessions[s.Ref]
 		assert.Equal(t, []string{"mobile_money"}, business.FailedRails(stored))
@@ -282,8 +286,9 @@ func TestPay_RailRefusedAtSend(t *testing.T) {
 		rec := h.postPay(t, s.Ref, url.Values{"method": {"mobile_money"}, "contact_id": {"c-gh"}})
 
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
-		_, checked := renderedMethods(rec.Body.String())
-		assert.Equal(t, "mobile_money", checked)
+		method, contact := oneTapLead(rec.Body.String())
+		assert.Equal(t, "mobile_money", method, "the rail still leads")
+		assert.Equal(t, "c-gh", contact)
 		assert.Empty(t, business.FailedRails(h.sessionRepo.sessions[s.Ref]))
 	})
 }

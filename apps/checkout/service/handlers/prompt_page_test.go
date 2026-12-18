@@ -45,8 +45,8 @@ func (h *testHarness) addPhonePrompt(ref string, sentAgo time.Duration) *models.
 	s.LastAttemptAt = &sent
 	s.Attempts = 1
 	s.Prefill["contacts"] = []any{
-		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone"},
-		map[string]any{"contactId": "contact-2", "msisdn": "254733000111", "kind": "phone"},
+		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "contact-2", "msisdn": "254733000111", "kind": "phone", "verified": true},
 	}
 	s.Metadata = map[string]any{
 		"_method": "mpesa", "_route": "mpesa", "_prompt_to": "+254 7•• ••678",
@@ -251,13 +251,24 @@ func TestFailedPage_PhonePromptCard(t *testing.T) {
 
 			body := getPage(t, h, "/c/sess-fl").Body.String()
 
-			assert.Contains(t, body, `<div class="attempt" data-stage="failed">`)
+			// One tap: what happened, then the same phone one tap away,
+			// "Change" and "Pay another way".
+			assert.Contains(t, body, `<div class="attempt attempt-compact" data-stage="failed">`)
 			assert.Contains(t, body, `id="pay-error" role="alert" tabindex="-1"`)
 			assert.Contains(t, body, `<strong class="attempt-title">`+tt.title+`</strong>`)
 			assert.Contains(t, body, tt.hint)
-			assert.Contains(t, body, `action="/c/sess-fl/resend"`)
-			assert.Contains(t, body, `id="other-number" href="/c/sess-fl?another=number">`, "never disabled after a failure")
-			assert.Contains(t, body, `id="pay-form"`, "the full form stays for any other choice")
+			method, contact := oneTapLead(body)
+			assert.Equal(t, "mpesa", method)
+			assert.Equal(t, "contact-1", contact)
+			assert.Contains(t, body, "Try again")
+			assert.Contains(t, body, `href="/c/sess-fl?another=number" data-open-number`)
+
+			// The full list keeps the prompt's own actions.
+			classic := getPage(t, h, "/c/sess-fl?choose=1").Body.String()
+			assert.Contains(t, classic, `<div class="attempt" data-stage="failed">`)
+			assert.Contains(t, classic, `action="/c/sess-fl/resend"`)
+			assert.Contains(t, classic, `id="other-number" href="/c/sess-fl?another=number">`, "never disabled after a failure")
+			assert.Contains(t, classic, `id="pay-form"`, "the full form stays for any other choice")
 
 			rr := getPage(t, h, "/c/sess-fl/status")
 			var payload map[string]any
@@ -291,12 +302,12 @@ func TestPayAnother(t *testing.T) {
 	}{
 		{"prompt still live: keep waiting", 60 * time.Second, "number", "page-confirm", nil},
 		{
-			"another number: the next phone contact", 130 * time.Second, "number", "page-pay",
-			[]string{`value="contact-2" data-kind="phone" checked>`, `value="contact-1" data-kind="phone">`},
+			"another number: the other phone and the number form, open", 130 * time.Second, "number", "page-pay",
+			[]string{`<details class="another" id="another" open>`, `name="contact_id" value="contact-2">`, `id="other-number"`, `autofocus>`},
 		},
 		{
-			"another way: card", 130 * time.Second, "method", "page-pay",
-			[]string{`<input type="radio" name="method" value="card" required checked>`, `<input type="radio" name="method" value="mpesa" required>`},
+			"another way: the other ways open, card among them", 130 * time.Second, "method", "page-pay",
+			[]string{`<details class="another" id="another" open>`, `<input type="hidden" name="method" value="card">`},
 		},
 		{"unknown value is ignored", 130 * time.Second, "everything", "page-confirm", nil},
 	}
@@ -318,12 +329,17 @@ func TestPayAnother(t *testing.T) {
 func TestPayAnother_OneOffWhenNoOtherPhone(t *testing.T) {
 	h := newHarness(t)
 	s := h.addPhonePrompt("sess-oo", 130*time.Second)
-	s.Prefill["contacts"] = []any{map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone"}}
+	s.Prefill["contacts"] = []any{map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true}}
 
 	body := getPage(t, h, "/c/sess-oo?another=number").Body.String()
 
-	assert.Contains(t, body, `value="contact-1" data-kind="phone">`, "the number that failed is not preselected")
-	assert.Contains(t, body, `value="one_off" data-kind="phone" data-one-off="1" checked>`)
+	assert.Contains(t, body, `<details class="another" id="another" open>`)
+	assert.Contains(t, body, `id="other-number"`, "the number form is offered")
+	assert.Contains(t, body, `autofocus>`, "and focused")
+
+	classic := getPage(t, h, "/c/sess-oo?another=number&choose=1").Body.String()
+	assert.Contains(t, classic, `value="contact-1" data-kind="phone">`, "the number that failed is not preselected")
+	assert.Contains(t, classic, `value="one_off" data-kind="phone" data-one-off="1" checked>`)
 }
 
 func postResend(t *testing.T, h *testHarness, ref, csrf string, cookies ...*http.Cookie) *httptest.ResponseRecorder {

@@ -406,9 +406,30 @@ func (ts *ProviderSubscriptionSuite) TestMirror_EndedSubscriptionStaysEnded() {
 		_, err = resources.SubscriptionBusiness.CancelSubscription(ctx, subID)
 		require.NoError(t, err)
 
-		got, err := mirrorActive(ctx, t, resources, subID, "sub_live", false)
+		// A live provider status on an ended row is refused as a duplicate
+		// (the integration cancels it and refunds its charge); the row stays.
+		_, err = mirrorActive(ctx, t, resources, subID, "sub_live", false)
+		require.ErrorIs(t, err, business.ErrProviderSubscriptionDuplicate)
+		_, err = mirrorActive(ctx, t, resources, subID, "sub_other", false)
+		require.ErrorIs(t, err, business.ErrProviderSubscriptionDuplicate)
+		got, err := resources.SubscriptionRepo.GetByID(ctx, subID)
 		require.NoError(t, err)
 		assert.Equal(t, models.SubscriptionStateCancelled, got.State)
+
+		// An end-state event is still accepted (and changes nothing).
+		_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", Event: collection.SubscriptionEventUpdated, SubscriptionID: subID,
+			ProviderSubscriptionID: "sub_live", ProviderStatus: collection.SubscriptionStatusCanceled,
+			OccurredAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		require.NoError(t, err)
+
+		// Cancelled while still pending: an activation is a duplicate too.
+		_, pending := startPendingProviderSub(ctx, t, resources, util.IDString())
+		_, err = resources.SubscriptionBusiness.CancelPendingSubscription(ctx, pending.Subscription.GetID())
+		require.NoError(t, err)
+		_, err = mirrorActive(ctx, t, resources, pending.Subscription.GetID(), "sub_late", false)
+		require.ErrorIs(t, err, business.ErrProviderSubscriptionDuplicate)
 	})
 }
 

@@ -237,12 +237,30 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		return nil
 	}
 	if status == commonv1.STATUS_SUCCESSFUL && subID != "" {
-		held, err := s.duplicates.holdCharge(ctx, s.billingCli, metadata[collection.ExtraSubscriptionID], promptID, subID, paymentID)
+		billingSubID := metadata[collection.ExtraSubscriptionID]
+		reason, err := s.duplicates.holdReason(ctx, s.billingCli, billingSubID, promptID, subID)
 		if err != nil {
 			return err
 		}
-		if held {
-			recordOutcome(ctx, "duplicate_payment_held")
+		if reason != "" {
+			// Not kept: the prompt ends FAILED (refund pending) so the
+			// payer's checkout does not hang and no payment is received;
+			// then the charge is counted and refunded (a redelivery after a
+			// failed refund repeats the idempotent prompt update).
+			if err = s.updatePrompt(ctx, promptID, paymentID, commonv1.STATUS_FAILED, HeldChargeExtras(reason, data.JSONMap{
+				extraEventType:                         event.Type,
+				"payment_id":                           paymentID,
+				collection.ExtraExternalSubscriptionID: subID,
+			})); err != nil {
+				return err
+			}
+			if err = s.duplicates.held(ctx, reason, &collectionv1.SyncProviderSubscriptionRequest{
+				Provider: providerName, ExternalSubscriptionId: subID, ExternalOrderId: paymentID,
+				ExternalCustomerId: customer.CustomerID, SubscriptionId: billingSubID, Metadata: metadata,
+			}); err != nil {
+				return err
+			}
+			recordOutcome(ctx, "charge_held")
 			return nil
 		}
 	}
@@ -396,21 +414,30 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 	return nil
 }
 
-// ExtraSupersededByPrompt names, on a prompt settled through another
-// prompt's checkout, the prompt whose payment collected the money.
-const ExtraSupersededByPrompt = "superseded_by_prompt"
+// HeldChargeExtras are the failure extras of a prompt whose charge is held
+// (collection.ExtraChargeHeld): the payer was charged, the charge is
+// refunded, and reconciliation takes the failure as settled.
+func HeldChargeExtras(reason string, base data.JSONMap) data.JSONMap {
+	out := data.JSONMap{}
+	for k, v := range base {
+		out[k] = v
+	}
+	out[collection.ExtraChargeHeld] = reason
+	out[events.ExtraError] = "charge not kept (" + reason + "); refund pending"
+	return out
+}
 
 // SupersededPromptExtras are the success extras of a prompt that was shown
 // the checkout opener paid: the prompt settles, but it collected no money
-// of its own (collection.ExtraFundsCollected), so no second receipt is
-// posted for the one charge.
+// of its own, so no second payment or receipt is recorded for the one
+// charge (collection.ExtraSupersededByPrompt).
 func SupersededPromptExtras(opener string, base data.JSONMap) data.JSONMap {
 	out := data.JSONMap{}
 	for k, v := range base {
 		out[k] = v
 	}
 	out[collection.ExtraFundsCollected] = "false"
-	out[ExtraSupersededByPrompt] = opener
+	out[collection.ExtraSupersededByPrompt] = opener
 	return out
 }
 

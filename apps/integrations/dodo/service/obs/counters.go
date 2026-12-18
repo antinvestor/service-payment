@@ -43,6 +43,7 @@ type Counters struct {
 	cancelsRefused         telemetry.Counter
 	reconciled             telemetry.Counter
 	reconcilePasses        telemetry.Counter
+	heldCharges            telemetry.Counter
 }
 
 // New constructs the counters; the OTel SDK deduplicates instruments by name,
@@ -53,13 +54,15 @@ func New() *Counters {
 		checkoutsReused: bm.Counter("dodo_checkouts_reused_total",
 			"Payment attempts shown the Dodo checkout already open for their billing subscription"),
 		duplicateSubscriptions: bm.Counter("dodo_duplicate_subscriptions_total",
-			"Dodo subscriptions found duplicating one billing already binds, by outcome (cancelled, cancel_refused, cancel_failed, payment_held)"),
+			"Dodo subscriptions found duplicating one billing already binds or that went live on an ended one, by outcome (cancelled, cancel_refused, cancel_failed)"),
 		cancelsRefused: bm.Counter("dodo_cancels_refused_total",
 			"Cancel commands Dodo refused permanently and that were dropped"),
 		reconciled: bm.Counter("dodo_reconciled_total",
 			"Records compared with Dodo by the reconciliation job, by kind and outcome"),
 		reconcilePasses: bm.Counter("dodo_reconcile_passes_total",
 			"Reconciliation commands by outcome: ok, error, skipped_running, coalesced"),
+		heldCharges: bm.Counter("dodo_held_charges_total",
+			"Dodo charges not kept (refunded), by reason: duplicate, ended"),
 	}
 }
 
@@ -103,5 +106,12 @@ const (
 func (c *Counters) ReconcilePass(ctx context.Context, outcome string) {
 	if c != nil {
 		c.reconcilePasses.Add(ctx, 1, attribute.String("outcome", outcome))
+	}
+}
+
+// HeldCharge counts a Dodo charge that is not kept, by reason.
+func (c *Counters) HeldCharge(ctx context.Context, reason string) {
+	if c != nil {
+		c.heldCharges.Add(ctx, 1, attribute.String("reason", reason))
 	}
 }

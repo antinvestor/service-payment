@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"google.golang.org/protobuf/types/known/structpb"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,11 +217,12 @@ type fakePayment struct {
 	updates []*commonv1.StatusUpdateRequest
 	// unreadable prompts answer Status with Unavailable.
 	unreadable map[string]bool
+	extras     map[string]*structpb.Struct
 }
 
 func newFakePayment(t *testing.T) (*fakePayment, paymentv1connect.PaymentServiceClient) {
 	t.Helper()
-	f := &fakePayment{status: map[string]commonv1.STATUS{}, unreadable: map[string]bool{}}
+	f := &fakePayment{status: map[string]commonv1.STATUS{}, unreadable: map[string]bool{}, extras: map[string]*structpb.Struct{}}
 	server := connect.NewServer()
 	paymentv1connect.RegisterPaymentServiceHandler(server, f)
 	mux := http.NewServeMux()
@@ -240,7 +242,7 @@ func (f *fakePayment) Status(_ context.Context, req *commonv1.StatusRequest) (*c
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "no such prompt")
 	}
-	return &commonv1.StatusResponse{Id: req.GetId(), Status: st}, nil
+	return &commonv1.StatusResponse{Id: req.GetId(), Status: st, Extras: f.extras[req.GetId()]}, nil
 }
 
 func (f *fakePayment) StatusUpdate(_ context.Context, req *commonv1.StatusUpdateRequest) (*commonv1.StatusUpdateResponse, error) {
@@ -249,6 +251,7 @@ func (f *fakePayment) StatusUpdate(_ context.Context, req *commonv1.StatusUpdate
 	f.updates = append(f.updates, req)
 	if cur, ok := f.status[req.GetId()]; !ok || cur != commonv1.STATUS_SUCCESSFUL {
 		f.status[req.GetId()] = req.GetStatus()
+		f.extras[req.GetId()] = req.GetExtras()
 	}
 	return &commonv1.StatusUpdateResponse{}, nil
 }

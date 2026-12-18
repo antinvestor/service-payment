@@ -471,6 +471,14 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 	if p := SubscriptionProvider(sub); p != "" && in.Provider != "" && p != in.Provider {
 		return ErrProviderSubscriptionMismatch
 	}
+	if (sub.State == models.SubscriptionStateCancelled || sub.State == models.SubscriptionStateExpired) &&
+		providerStatusLive(in.ProviderStatus) && !olderThanApplied(sub, in) {
+		// A provider subscription going (or still) live on a subscription
+		// that already ended here, whether it ended normally or was cancelled
+		// while pending: nothing it charges is kept, so it is handled like a
+		// duplicate (cancelled at the provider, its charge refunded).
+		return ErrProviderSubscriptionDuplicate
+	}
 	if stored := ExternalSubscriptionID(sub); stored != "" &&
 		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID &&
 		sub.State != models.SubscriptionStatePending {
@@ -486,6 +494,25 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 		}
 	}
 	return nil
+}
+
+// olderThanApplied reports an event older than the last provider event the
+// row applied (a late delivery, handled as stale rather than as live).
+func olderThanApplied(sub *models.Subscription, in MirrorInput) bool {
+	occurredAt := parseRFC3339(in.OccurredAt)
+	last := parseRFC3339(stringData(sub.Data, models.SubDataProviderEventAt))
+	return !occurredAt.IsZero() && !last.IsZero() && occurredAt.Before(last)
+}
+
+// providerStatusLive is a provider status under which the provider charges.
+func providerStatusLive(status string) bool {
+	switch status {
+	case collection.SubscriptionStatusActive, collection.SubscriptionStatusTrialing,
+		collection.SubscriptionStatusPastDue:
+		return true
+	default:
+		return false
+	}
 }
 
 // applyBilled records a successful provider charge for a period. One

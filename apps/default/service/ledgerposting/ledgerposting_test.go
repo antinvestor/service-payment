@@ -585,8 +585,8 @@ func (s *postingSuite) TestSuccessfulPrompt_PostsAClearedReceipt() {
 }
 
 // One Dodo charge shown to two prompts (a reused checkout) posts one
-// receipt: the opener's. The superseded prompt settles with the extras the
-// Dodo webhook sends and records a payment that moved no money.
+// receipt and one payment: the opener's. The superseded prompt settles with
+// the extras the Dodo webhook sends and receives no payment of its own.
 func (s *postingSuite) TestSharedCheckout_OneChargePostsOneReceipt() {
 	l := s.startLedger()
 	env := s.startPayment(l)
@@ -622,13 +622,10 @@ func (s *postingSuite) TestSharedCheckout_OneChargePostsOneReceipt() {
 
 	s.requireStatus(l, opener.ID, ledgerv1.TransactionStatus_POSTED)
 	s.requireReceipt(l, tenantA, partitionA, opener.ID, "KES", amount)
-	s.Require().Eventually(func() bool {
-		got, err := env.payments.GetByID(owner, superseded.ID)
-		return err == nil && got != nil
-	}, 30*time.Second, 100*time.Millisecond, "the superseded prompt records its payment")
-	got, err := env.payments.GetByID(owner, superseded.ID)
-	s.Require().NoError(err)
-	s.Equal("false", got.Extra.GetString(collection.ExtraFundsCollected))
+	s.holds(func() bool {
+		_, getErr := env.payments.GetByID(owner, superseded.ID)
+		return getErr != nil
+	}, "no payment is received for the superseded prompt")
 	s.holds(func() bool {
 		_, getErr := l.txns.GetTransaction(l.inPartition(tenantA, partitionA), s.txID(partitionA, superseded.ID))
 		return getErr != nil

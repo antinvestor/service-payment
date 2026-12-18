@@ -217,33 +217,36 @@ func TestPaymentSucceeded_SubscriptionSignupSettlesPrompt(t *testing.T) {
 	assert.Equal(t, "sub_1", pay.last().GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
 }
 
-// The first charge of a second Dodo subscription for a billing subscription
-// already live on another is held: never settled as a payment.
-func TestPaymentSucceeded_DuplicateSubscriptionChargeIsHeld(t *testing.T) {
+// The first charge of a Dodo subscription whose billing subscription is live
+// on another Dodo subscription, or already ended, is held: the prompt ends
+// FAILED with the reason (refund pending), never settled as a payment.
+func TestPaymentSucceeded_HeldChargesFailTheirPrompt(t *testing.T) {
 	signup := func() *client.WebhookEvent {
 		return paymentEvent("payment.succeeded", "pay_2", "new", "sub_2", map[string]any{
 			"prompt_id": "prompt-2", "subscription_id": "bsub-1",
 		})
 	}
+	bound := func(ext, state string) *fakeBillingClient {
+		return &fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: ext, SubscriptionState: state}}
+	}
 	cases := []struct {
 		name    string
 		billing *fakeBillingClient
-		settled bool
+		status  commonv1.STATUS // 0: no prompt update
+		held    string
 		code    int
 	}{
-		{"live on another Dodo subscription: held",
-			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_1", SubscriptionState: "ACTIVE"}},
-			false, http.StatusOK},
-		{"pending on another (it never went live): settled",
-			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_1", SubscriptionState: "PENDING"}},
-			true, http.StatusOK},
-		{"bound to this one: settled",
-			&fakeBillingClient{bound: &collectionv1.ProviderCheckoutResponse{ExternalSubscriptionId: "sub_2", SubscriptionState: "ACTIVE"}},
-			true, http.StatusOK},
+		{"live on another Dodo subscription: held", bound("sub_1", "ACTIVE"), commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
+		{"suspended on another: held", bound("sub_1", "SUSPENDED"), commonv1.STATUS_FAILED, "duplicate", http.StatusOK},
+		{"billing subscription cancelled: held", bound("sub_2", "CANCELLED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"cancelled while pending: held", bound("", "CANCELLED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"expired: held", bound("sub_1", "EXPIRED"), commonv1.STATUS_FAILED, "ended", http.StatusOK},
+		{"pending on another (it never went live): settled", bound("sub_1", "PENDING"), commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
+		{"bound to this one: settled", bound("sub_2", "ACTIVE"), commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
 		{"unknown at billing: settled",
-			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeNotFound, "nope")}, true, http.StatusOK},
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeNotFound, "nope")}, commonv1.STATUS_SUCCESSFUL, "", http.StatusOK},
 		{"billing unavailable: retried",
-			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeUnavailable, "down")}, false, http.StatusInternalServerError},
+			&fakeBillingClient{checkoutErr: connect.NewError(connect.CodeUnavailable, "down")}, 0, "", http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,12 +256,20 @@ func TestPaymentSucceeded_DuplicateSubscriptionChargeIsHeld(t *testing.T) {
 			require.Len(t, tc.billing.lookups, 1)
 			assert.True(t, tc.billing.lookups[0].GetLookupOnly())
 			assert.Equal(t, "bsub-1", tc.billing.lookups[0].GetSubscriptionId())
-			if tc.settled {
-				require.NotNil(t, pay.last())
-				assert.Equal(t, "prompt-2", pay.last().GetId())
-			} else {
+			if tc.status == 0 {
 				assert.Nil(t, pay.last())
+				return
 			}
+			require.Len(t, pay.statusReqs, 1)
+			assert.Equal(t, "prompt-2", pay.last().GetId())
+			assert.Equal(t, tc.status, pay.last().GetStatus())
+			extras := pay.last().GetExtras().AsMap()
+			if tc.held == "" {
+				assert.NotContains(t, extras, collection.ExtraChargeHeld)
+				return
+			}
+			assert.Equal(t, tc.held, extras[collection.ExtraChargeHeld])
+			assert.Contains(t, extras["error"], "refund pending")
 		})
 	}
 }
@@ -402,7 +413,7 @@ func TestSubscriptionActive_LinkedPromptsSettleWithoutFunds(t *testing.T) {
 	assert.Equal(t, "prompt-0", linked.GetId())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, linked.GetStatus())
 	assert.Equal(t, "false", linked.GetExtras().AsMap()[collection.ExtraFundsCollected])
-	assert.Equal(t, "prompt-1", linked.GetExtras().AsMap()[handlers.ExtraSupersededByPrompt])
+	assert.Equal(t, "prompt-1", linked.GetExtras().AsMap()[collection.ExtraSupersededByPrompt])
 }
 
 func TestSubscriptionStatus_Normalisation(t *testing.T) {

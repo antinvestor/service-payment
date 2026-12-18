@@ -384,3 +384,60 @@ func (s *IntegrationSuite) TestReconcile_UnreadablePromptIsAnErrorNotMissing() {
 		require.Zero(t, e.payment.updatesFor(promptID))
 	})
 }
+
+// TestHeldCharges_FailThePromptAndStaySettled: a charge of a duplicate Dodo
+// subscription, and one on a billing subscription cancelled while pending,
+// fail their prompt (refund pending) through real billing; reconciliation
+// takes them as settled, pass after pass.
+func (s *IntegrationSuite) TestHeldCharges_FailThePromptAndStaySettled() {
+	s.WithTestDependencies(s.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		e := s.newEnv(t, dep)
+		srv := e.webhookServer()
+		hourAgo := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		charge := func(subID, billingSubID, promptID string) map[string]any {
+			p := map[string]any{
+				"payload_type": "Payment", "payment_id": "pay_" + util.RandomAlphaNumericString(6),
+				"status": "succeeded", "total_amount": float64(1999), "currency": "USD", "charge_type": "new",
+				"subscription_id": subID, "customer": map[string]any{"customer_id": "cus_1"}, "created_at": hourAgo,
+				"metadata": map[string]any{"prompt_id": promptID, "subscription_id": billingSubID},
+			}
+			e.dodo.addPayment(p)
+			return p
+		}
+
+		live := e.pendingSubscription(t)
+		e.activate(t, srv, live, "sub_"+util.RandomAlphaNumericString(6))
+		dupPrompt := "prompt-" + util.RandomAlphaNumericString(6)
+		e.payment.setStatus(dupPrompt, commonv1.STATUS_IN_PROCESS)
+		dupSub := "sub_" + util.RandomAlphaNumericString(6)
+		e.dodo.addSubscription(dodoSubscription(dupSub, "active", live.GetID(), dupPrompt))
+		require.Equal(t, http.StatusOK, webhook(t, srv, "payment.succeeded", charge(dupSub, live.GetID(), dupPrompt)))
+
+		ended := e.pendingSubscription(t)
+		_, err := e.resources.SubscriptionBusiness.CancelPendingSubscription(e.ctx, ended.GetID())
+		require.NoError(t, err)
+		lateSub := "sub_" + util.RandomAlphaNumericString(6)
+		latePrompt := "prompt-" + util.RandomAlphaNumericString(6)
+		e.payment.setStatus(latePrompt, commonv1.STATUS_IN_PROCESS)
+		late := dodoSubscription(lateSub, "active", ended.GetID(), latePrompt)
+		e.dodo.addSubscription(late)
+		require.Equal(t, http.StatusOK, webhook(t, srv, "subscription.active", late))
+		require.Equal(t, "cancelled", e.dodo.subscription(lateSub)["status"], "a subscription live on an ended one is cancelled")
+		require.Equal(t, http.StatusOK, webhook(t, srv, "payment.succeeded", charge(lateSub, ended.GetID(), latePrompt)))
+
+		for _, p := range []string{dupPrompt, latePrompt} {
+			require.Equal(t, commonv1.STATUS_FAILED, e.payment.statusOf(p), "a held charge fails its prompt")
+		}
+		require.Equal(t, models.SubscriptionStateCancelled, e.subscription(t, ended.GetID()).State)
+
+		for pass := range 2 {
+			summary, runErr := e.reconciler(srv).Run(e.ctx, reconcile.Options{Window: 72 * time.Hour})
+			require.NoError(t, runErr)
+			require.Equal(t, 2, summary.Payments.Matched, "pass %d: %+v", pass, summary)
+			require.Zero(t, summary.Payments.Missing+summary.Payments.Mismatched+summary.Payments.Recovered,
+				"pass %d: %+v", pass, summary)
+		}
+		require.Equal(t, 1, e.payment.updatesFor(dupPrompt), "never held again")
+		require.Equal(t, 1, e.payment.updatesFor(latePrompt))
+	})
+}

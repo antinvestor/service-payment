@@ -190,6 +190,18 @@ const (
 // Absent, a successful prompt collected its amount.
 const ExtraFundsCollected = "funds_collected"
 
+// ExtraSupersededByPrompt, on a successful prompt status, names the prompt
+// whose payment collected the money: the prompt was shown the same checkout
+// (one charge, several attempts). It settles without a payment of its own,
+// so the charge is received, routed and reported once.
+const ExtraSupersededByPrompt = "superseded_by_prompt"
+
+// ExtraChargeHeld, on a failed prompt status, says the provider charged the
+// payer but the charge is not kept (a duplicate subscription, or a billing
+// subscription that had already ended): it is refunded, never received.
+// The value is the reason (duplicate, ended).
+const ExtraChargeHeld = "charge_held"
+
 // Fee extras. A successful prompt or payout status carrying ExtraFeeAmount
 // reports a fee the provider took from money it holds for the partition
 // (only fees the partition bears: never one the payer paid on top). The

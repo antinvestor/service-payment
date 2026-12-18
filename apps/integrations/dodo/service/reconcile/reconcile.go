@@ -252,7 +252,7 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	}
 	logger := util.Log(ctx).WithField("payment_id", paymentID).WithField("prompt_id", promptID)
 
-	ours, known, err := r.promptStatus(tenantContext(ctx, payment), promptID)
+	ours, held, known, err := r.promptStatus(tenantContext(ctx, payment), promptID)
 	if err != nil {
 		// Unreadable is not missing: counted as an error, tried next pass.
 		c.Errors++
@@ -265,6 +265,11 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	}
 	switch {
 	case known && ours == want:
+		c.Matched++
+		return
+	case known && held && ours == commonv1.STATUS_FAILED && want == commonv1.STATUS_SUCCESSFUL:
+		// A charge we hold (duplicate, or an ended subscription): already
+		// settled as failed with a refund pending; nothing to repair.
 		c.Matched++
 		return
 	case known && ours == commonv1.STATUS_SUCCESSFUL && want == commonv1.STATUS_FAILED:
@@ -296,19 +301,22 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 // applied: a settled status is final, so a repeat is harmless); any other
 // failure is returned, so an unreadable prompt is not taken for a missing
 // one pass after pass.
-func (r *Reconciler) promptStatus(ctx context.Context, promptID string) (commonv1.STATUS, bool, error) {
+//
+// held reports a failure that records a held charge (collection.ExtraChargeHeld).
+func (r *Reconciler) promptStatus(ctx context.Context, promptID string) (commonv1.STATUS, bool, bool, error) {
 	if r.paymentCli == nil {
-		return commonv1.STATUS_UNKNOWN, false, nil
+		return commonv1.STATUS_UNKNOWN, false, false, nil
 	}
 	extras, _ := structpb.NewStruct(map[string]any{events.ExtraEntityType: events.EntityTypePrompt})
 	resp, err := r.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: promptID, Extras: extras})
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeNotFound {
-			return commonv1.STATUS_UNKNOWN, false, nil
+			return commonv1.STATUS_UNKNOWN, false, false, nil
 		}
-		return commonv1.STATUS_UNKNOWN, false, err
+		return commonv1.STATUS_UNKNOWN, false, false, err
 	}
-	return resp.GetStatus(), true, nil
+	held := resp.GetExtras().GetFields()[collection.ExtraChargeHeld].GetStringValue() != ""
+	return resp.GetStatus(), held, true, nil
 }
 
 // tenantContext scopes ctx to the tenancy our checkout metadata names, as

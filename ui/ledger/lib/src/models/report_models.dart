@@ -15,7 +15,8 @@
 // ignore_for_file: implementation_imports
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
 import 'package:antinvestor_api_common/antinvestor_api_common.dart';
-import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart' as ledger_money;
+import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart'
+    as ledger_money;
 import 'package:fixnum/fixnum.dart';
 
 /// The ledger API's Money as the platform's common Money (same fields).
@@ -214,7 +215,9 @@ AccountStatementReport buildAccountStatement({
           return a.transactedAt.compareTo(b.transactedAt);
         });
 
-  final currency = own.isNotEmpty ? commonMoney(own.first.amount).currencyCode : '';
+  final currency = own.isNotEmpty
+      ? commonMoney(own.first.amount).currencyCode
+      : '';
 
   TransactionEntry? lastBefore;
   final inPeriod = <TransactionEntry>[];
@@ -232,7 +235,9 @@ AccountStatementReport buildAccountStatement({
   final opening = lastBefore != null
       ? commonMoney(lastBefore.accBalance)
       : moneyZero(currency);
-  final closing = inPeriod.isNotEmpty ? commonMoney(inPeriod.last.accBalance) : opening;
+  final closing = inPeriod.isNotEmpty
+      ? commonMoney(inPeriod.last.accBalance)
+      : opening;
 
   var debits = moneyZero(currency);
   var credits = moneyZero(currency);

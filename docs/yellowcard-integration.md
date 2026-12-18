@@ -175,6 +175,7 @@ Create webhooks in the Treasury Portal (version **v2**) pointing at:
 Add `&connection=<name>` to select a settings-service credential set for
 multi-tenant deployments. A connection must name the tenancy that owns it
 (`X-YELLOWCARD_TENANT_ID`, `X-YELLOWCARD_PARTITION_ID` in its settings value):
+it is read in the partition owning the payment the event names (`sequenceId`),
 its webhooks are recorded only under that tenancy, a different
 `tenant_id`/`partition_id` on the URL is refused (403), a connection without
 one is refused (503), and an unknown connection never falls back to the

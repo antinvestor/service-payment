@@ -39,10 +39,12 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/pawapay/service/statement"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
+	"golang.org/x/time/rate"
 )
 
 // maxWebhookBody bounds a callback body; pawaPay callbacks are small JSON.
@@ -69,6 +71,8 @@ type PawapayWebhookServer struct {
 	pawapayCli    client.PawapayClient
 	credsResolver *credentials.Resolver
 	metrics       *integrationobs.Metrics
+	// lookups bounds the lookups callbacks naming a connection make.
+	lookups *rate.Limiter
 
 	// callbackBase is the public URL pawaPay calls (scheme, host and any
 	// path prefix the gateway strips); signed callbacks are verified
@@ -80,6 +84,17 @@ type PawapayWebhookServer struct {
 	lastBlocked   atomic.Pointer[string] // markets last reported as enabled but not allowed
 	now           func() time.Time
 }
+
+// Lookups a webhook naming a connection makes (the payment it names, then the
+// connection) are bounded, as they run before its signature is checked:
+// beyond them the webhook fails closed and the provider delivers it again.
+const (
+	connectionLookupsPerSecond = 5
+	connectionLookupBurst      = 20
+)
+
+// errLookupThrottled means too many connection lookups were asked for.
+var errLookupThrottled = errors.New("too many connection lookups; retry later")
 
 // WebhookOption configures the webhook server.
 type WebhookOption func(*PawapayWebhookServer)
@@ -112,6 +127,7 @@ func NewPawapayWebhookServer(
 		pawapayCli:    pawapayCli,
 		credsResolver: credsResolver,
 		metrics:       integrationobs.NewMetrics("pawapay"),
+		lookups:       rate.NewLimiter(connectionLookupsPerSecond, connectionLookupBurst),
 		publicKeys:    cache.NewGenericCache[string, string](cache.NewInMemoryCache(), nil),
 		confCache:     client.NewConfigurationCache(pawapayCli),
 		now:           time.Now,
@@ -158,6 +174,33 @@ type callbackNotification struct {
 	Metadata  map[string]any `json:"metadata"`
 	// signed is true when pawaPay's signature over this body verified.
 	signed bool
+	// record is the prompt or payment whose partition's own connection the
+	// callback is checked with; nil with the service's own account.
+	record *paymentRecord
+}
+
+// paymentRecord is a prompt or payment the payment service holds, and the
+// partition owning it.
+type paymentRecord struct {
+	id    string
+	owner settingsclient.Partition
+}
+
+// scope names the record's partition on ctx for the payment service, which
+// then finds the record only within it. A pawaPay record read with a
+// partition's own connection comes from that partition's pawaPay account, so
+// it can only speak for the record the connection was looked up for: one
+// naming another payment is refused (ok is false). Without a record (the
+// service's own account) ctx is returned as it is.
+func (p *paymentRecord) scope(ctx context.Context, paymentID string) (context.Context, bool) {
+	if p == nil {
+		return ctx, true
+	}
+	if paymentID != p.id {
+		return ctx, false
+	}
+	scoped, err := p.owner.Context(ctx)
+	return scoped, err == nil
 }
 
 // errPaymentNotFound indicates the payment a callback refers to is unknown to pawaPay.
@@ -271,7 +314,7 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 		// states. One the payment service asked for is reported failed, so
 		// the amount it held is refundable again.
 		logger.Info("refund did not complete; nothing returned to the payer")
-		if err = s.reportRefundFailed(r.Context(), refund); err != nil {
+		if err = s.reportRefundFailed(r.Context(), notification.record, refund); err != nil {
 			logger.WithError(err).Error("could not report the failed refund")
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -307,7 +350,13 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 
 	// Tenancy only from the verified records, never from the callback URL's
 	// query (unsigned); the payment service takes the prompt owner's anyway.
-	ctx := r.Context()
+	ctx, ok := notification.record.scope(r.Context(), promptID)
+	if !ok {
+		s.metrics.WebhookRejected(r.Context(), "refund", "tenancy_mismatch")
+		logger.Error("refund names another payment than its callback, rejecting")
+		http.Error(w, "tenant mismatch", http.StatusForbidden)
+		return
+	}
 	if tenantID := metadataString(metadata, "tenantId", ""); tenantID != "" {
 		claims := &security.AuthenticationClaims{
 			TenantID: tenantID, PartitionID: metadataString(metadata, "partitionId", ""),
@@ -341,9 +390,14 @@ func (s *PawapayWebhookServer) HandleRefundCallback(w http.ResponseWriter, r *ht
 // reportRefundFailed reports a failed refund the payment service asked
 // for (its metadata names the refund request) as FAILED on that request.
 // A refund raised elsewhere is only logged.
-func (s *PawapayWebhookServer) reportRefundFailed(ctx context.Context, refund *client.Refund) error {
+func (s *PawapayWebhookServer) reportRefundFailed(ctx context.Context, record *paymentRecord, refund *client.Refund) error {
 	refundID := metadataString(refund.Metadata, "refundId", "")
 	if refundID == "" {
+		return nil
+	}
+	ctx, ok := record.scope(ctx, metadataString(refund.Metadata, "paymentId", ""))
+	if !ok {
+		util.Log(ctx).WithField("refund_id", refundID).Error("failed refund names another payment than its callback; not recorded")
 		return nil
 	}
 	code, message := "", ""
@@ -498,7 +552,7 @@ func (s *PawapayWebhookServer) handleCallback(
 		return
 	}
 
-	s.processCallback(w, r, cb)
+	s.processCallback(w, r, notification.record, cb)
 }
 
 // acceptNotification decodes the untrusted callback body and resolves the
@@ -534,7 +588,7 @@ func (s *PawapayWebhookServer) acceptNotification(
 		return nil, nil, false
 	}
 
-	creds, err := s.resolveCredentials(r.Context(), notification.Metadata)
+	creds, err := s.resolveCredentials(r.Context(), kind, &notification)
 	if err != nil {
 		logger.WithError(err).Error("cannot resolve credentials to verify callback, rejecting")
 		s.metrics.WebhookRejected(r.Context(), kind, "verification_failed")
@@ -635,21 +689,61 @@ func (s *PawapayWebhookServer) publicKey(
 }
 
 // resolveCredentials picks the credentials used to verify a callback. The
-// connection hint from the body only selects which of our stored credential
-// sets to use; verification itself happens against the pawaPay API.
+// hints from the body (a connection and the payment it was made for) only
+// select which of our stored credential sets to use: the connection is read
+// in the partition the payment service has the payment under, and
+// verification itself happens against the pawaPay API.
 func (s *PawapayWebhookServer) resolveCredentials(
 	ctx context.Context,
-	metadata map[string]any,
+	kind string,
+	notification *callbackNotification,
 ) (*client.Credentials, error) {
-	if connectionHint := metadataString(metadata, "connection", ""); connectionHint != "" {
-		creds, err := s.credsResolver.FromConnection(ctx, connectionHint)
+	if connectionHint := metadataString(notification.Metadata, "connection", ""); connectionHint != "" {
+		creds, record, err := s.connectionCredentials(ctx, connectionHint, kind, notification.Metadata)
 		if err == nil {
+			notification.record = record
 			return creds, nil
+		}
+		if errors.Is(err, errLookupThrottled) {
+			return nil, err
 		}
 		util.Log(ctx).WithError(err).
 			Warn("connection hint lookup failed, falling back to default credentials")
 	}
 	return s.credsResolver.Default()
+}
+
+// connectionCredentials reads a connection in the partition owning the
+// payment the callback names.
+func (s *PawapayWebhookServer) connectionCredentials(
+	ctx context.Context, connection, kind string, metadata map[string]any,
+) (*client.Credentials, *paymentRecord, error) {
+	paymentID := metadataString(metadata, "paymentId", "")
+	if paymentID == "" {
+		return nil, nil, errors.New("the callback names no payment of ours")
+	}
+	if !s.lookups.Allow() {
+		return nil, nil, errLookupThrottled
+	}
+	entityType := events.EntityTypePrompt
+	if kind == "payout" {
+		entityType = events.EntityTypePayment
+	}
+	lookup := data.JSONMap{events.ExtraEntityType: metadataString(metadata, "entityType", entityType)}
+	status, err := s.paymentCli.Status(ctx, &commonv1.StatusRequest{Id: paymentID, Extras: lookup.ToProtoStruct()})
+	if err != nil {
+		return nil, nil, fmt.Errorf("look up payment %s: %w", paymentID, err)
+	}
+	record := &paymentRecord{id: paymentID, owner: settingsclient.RecordPartition(status)}
+	settingsCtx, err := record.owner.Context(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("payment %s: %w", paymentID, err)
+	}
+	creds, err := s.credsResolver.FromConnection(settingsCtx, connection)
+	if err != nil {
+		return nil, nil, err
+	}
+	return creds, record, nil
 }
 
 func notificationID(notification *callbackNotification, kind string) string {
@@ -683,7 +777,9 @@ func (s *PawapayWebhookServer) rejectUnknown(
 
 // processCallback translates a verified pawaPay payment record into a payment
 // status update.
-func (s *PawapayWebhookServer) processCallback(w http.ResponseWriter, r *http.Request, cb *callbackData) {
+func (s *PawapayWebhookServer) processCallback(
+	w http.ResponseWriter, r *http.Request, record *paymentRecord, cb *callbackData,
+) {
 	logger := util.Log(r.Context()).
 		WithField("type", "pawapay.webhook."+cb.kind).
 		WithField(cb.kind+"_id", cb.id)
@@ -692,6 +788,12 @@ func (s *PawapayWebhookServer) processCallback(w http.ResponseWriter, r *http.Re
 	ctx, ok := injectTenant(r, cb.metadata)
 	if !ok {
 		logger.Error("callback query tenant conflicts with verified payment tenant, rejecting")
+		http.Error(w, "tenant mismatch", http.StatusForbidden)
+		return
+	}
+	if ctx, ok = record.scope(ctx, metadataString(cb.metadata, "paymentId", "")); !ok {
+		s.metrics.WebhookRejected(r.Context(), cb.kind, "tenancy_mismatch")
+		logger.Error("pawaPay record names another payment than its callback, rejecting")
 		http.Error(w, "tenant mismatch", http.StatusForbidden)
 		return
 	}

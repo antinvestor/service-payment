@@ -56,15 +56,33 @@ func (rr *routeRepository) GetByModeTypeAndPartitionID(
 	var routes []*models.Route
 	err := rr.Pool().DB(ctx, true).Find(&routes,
 		"partition_id = ? AND ( route_type = ? OR route_type = ? ) AND (mode = ? OR ( mode = ?))",
-		partitionID, "any", routeType, mode, models.RouteModeTransceive).Error
+		partitionID, models.RouteTypeAny, routeType, mode, models.RouteModeTransceive).Error
 	if err != nil {
 		return nil, err
 	}
 	return routes, nil
 }
 
-// ListByPartition pages a partition's routes, optionally filtered by name,
-// type or URI.
+// ListDestinations lists the routes the deployment declared for a partition:
+// the destinations its administrators may route to.
+func (rr *routeRepository) ListDestinations(
+	ctx context.Context,
+	tenantID, partitionID string,
+) ([]*models.Route, error) {
+	var routes []*models.Route
+	err := rr.Pool().DB(ctx, true).
+		Where("tenant_id = ? AND partition_id = ?", tenantID, partitionID).
+		Where("COALESCE(destination_id, '') = '' AND COALESCE(created_by, '') = ''").
+		Order("id").Find(&routes).Error
+	if err != nil {
+		return nil, err
+	}
+	return routes, nil
+}
+
+// ListByPartition pages a partition's routes, optionally filtered by name or
+// type. The URI is not searchable: it may carry a credential, which matching
+// on it would disclose.
 func (rr *routeRepository) ListByPartition(
 	ctx context.Context,
 	partitionID string,
@@ -76,7 +94,7 @@ func (rr *routeRepository) ListByPartition(
 	db := rr.Pool().DB(ctx, true).Where("partition_id = ?", partitionID)
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + q + "%"
-		db = db.Where("name ILIKE ? OR route_type ILIKE ? OR uri ILIKE ?", like, like, like)
+		db = db.Where("name ILIKE ? OR route_type ILIKE ?", like, like)
 	}
 	if limit <= 0 {
 		limit = 25

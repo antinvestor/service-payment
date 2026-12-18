@@ -25,6 +25,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/config"
 	"github.com/antinvestor/service-payments/apps/integrations/paysafe/service/credentials"
+	"github.com/antinvestor/service-payments/pkg/settingsclient"
+	"github.com/antinvestor/service-payments/pkg/settingsclient/settingstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -194,4 +196,41 @@ func TestForTenancyLookupsAreRateLimited(t *testing.T) {
 	}
 	assert.Positive(t, throttled, "a burst of unsigned tenancy lookups is cut off")
 	assert.LessOrEqual(t, settings.calls, 40, "settings sees at most about the burst")
+}
+
+func TestForTenancyReadsTheTenancysPartition(t *testing.T) {
+	first := settingsclient.Partition{TenantID: "t1", PartitionID: "p1"}
+	second := settingsclient.Partition{TenantID: "t1", PartitionID: "p2"}
+	conn := func(key, partitionID string) string {
+		return `{"X-PAYSAFE_API_KEY":"` + key + `","X-PAYSAFE_TENANT_ID":"t1","X-PAYSAFE_PARTITION_ID":"` + partitionID + `"}`
+	}
+	settingstest.Modes(func(mode string, scoped bool) {
+		t.Run(mode, func(t *testing.T) {
+			settings := &settingstest.Fake{Scoped: scoped, Values: map[settingsclient.Partition]map[string]string{
+				second: {credentials.TenancyConnectionName("t1", "p2"): conn("key-p2", "p2")},
+			}}
+			r := credentials.NewResolver(settings, baseConfig())
+
+			creds, err := r.ForTenancy(t.Context(), "t1", "p1")
+			require.NoError(t, err)
+			assert.Equal(t, "key-env", creds.APIKey, "the first partition has no account of its own")
+			creds, err = r.ForTenancy(t.Context(), "t1", "p2")
+			require.NoError(t, err)
+			assert.Equal(t, "key-p2", creds.APIKey)
+			assert.Equal(t, []settingsclient.Partition{first, first, second}, settings.Named)
+		})
+	})
+
+	t.Run("a tenant connection missing in one partition is still read in another", func(t *testing.T) {
+		settings := &settingstest.Fake{Scoped: true, Values: map[settingsclient.Partition]map[string]string{
+			second: {credentials.TenancyConnectionName("t1", ""): conn("key-tenant", "")},
+		}}
+		r := credentials.NewResolver(settings, baseConfig())
+		creds, err := r.ForTenancy(t.Context(), "t1", "p1")
+		require.NoError(t, err)
+		assert.Equal(t, "key-env", creds.APIKey)
+		creds, err = r.ForTenancy(t.Context(), "t1", "p2")
+		require.NoError(t, err)
+		assert.Equal(t, "key-tenant", creds.APIKey)
+	})
 }

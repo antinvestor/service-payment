@@ -162,3 +162,27 @@ func partitionServer(
 	return handlers.NewPawapayWebhookServer(payments, provider, credentials.NewResolver(settings, &config.PawapayConfig{
 		APIToken: "env", Environment: "sandbox", SettingsIntegrationName: "Pawapay", SettingsIntegrationID: "Default"}))
 }
+
+// Callbacks naming a connection look the payment and the connection up before
+// they are verified, so a burst of them is cut off and fails closed: they are
+// not checked with the service's own account instead.
+func TestConnectionLookupsAreRateLimited(t *testing.T) {
+	part := settingsclient.Partition{TenantID: "t1", PartitionID: "p1"}
+	settings := &settingstest.Fake{Scoped: true, Values: map[settingsclient.Partition]map[string]string{
+		part: {"main": `{"X-PAWAPAY_API_TOKEN":"conn"}`}}}
+	payments := &recordingPayments{owners: map[string]settingsclient.Partition{"prompt-001": part}}
+	provider := &fakePawapayClient{deposit: verifiedDeposit(client.PaymentStatusCompleted)}
+	srv := partitionServer(payments, provider, settings)
+	body := `{"depositId":"8917c345-4791-4285-a416-62f24b6982db","metadata":{"connection":"main","paymentId":"prompt-001"}}`
+	throttled := 0
+	for range 100 {
+		provider.gotCreds = nil
+		code := postCallback(t, srv, "/webhook/pawapay/deposits", body).Code
+		if code == http.StatusServiceUnavailable {
+			throttled++
+			assert.Nil(t, provider.gotCreds, "a throttled callback is not checked with any account")
+		}
+	}
+	assert.Positive(t, throttled)
+	assert.LessOrEqual(t, payments.lookups, 30, "the payment service sees at most about the burst")
+}

@@ -157,3 +157,20 @@ func TestServiceAccountReadsNoSetting(t *testing.T) {
 	require.Len(t, payments.updates, 1)
 	assert.Nil(t, payments.named)
 }
+
+// Webhooks naming a connection look the payment and the connection up before
+// their signature is checked, so a burst of them is cut off and fails closed.
+func TestConnectionLookupsAreRateLimited(t *testing.T) {
+	part := settingsclient.Partition{TenantID: "tenant-a", PartitionID: "part-a"}
+	settings := &settingstest.Fake{Scoped: true}
+	payments := &recordingPayments{owners: map[string]settingsclient.Partition{"prompt-1": part}}
+	srv := partitionServer(payments, settings)
+	body := receiveEvent("RECEIVE.COMPLETE", "complete")
+	for range 100 {
+		require.Equal(t, http.StatusServiceUnavailable,
+			post(t, srv, "/webhook/yellowcard/receives?connection=main", body, signed(body)).Code)
+	}
+	assert.LessOrEqual(t, payments.lookups, 30, "the payment service sees at most about the burst")
+	assert.Len(t, settings.Named, payments.lookups, "every lookup that ran read the connection once")
+	assert.Empty(t, payments.updates)
+}

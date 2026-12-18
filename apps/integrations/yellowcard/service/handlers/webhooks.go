@@ -35,6 +35,7 @@ import (
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -61,7 +62,20 @@ type YellowcardWebhookServer struct {
 	ycCli         client.YellowcardClient
 	credsResolver *credentials.Resolver
 	metrics       *integrationobs.Metrics
+	// lookups bounds the lookups webhooks naming a connection make.
+	lookups *rate.Limiter
 }
+
+// Lookups a webhook naming a connection makes (the payment it names, then the
+// connection) are bounded, as they run before its signature is checked:
+// beyond them the webhook fails closed and the provider delivers it again.
+const (
+	connectionLookupsPerSecond = 5
+	connectionLookupBurst      = 20
+)
+
+// errLookupThrottled means too many connection lookups were asked for.
+var errLookupThrottled = errors.New("too many connection lookups; retry later")
 
 // NewYellowcardWebhookServer creates a new webhook server.
 func NewYellowcardWebhookServer(
@@ -74,6 +88,7 @@ func NewYellowcardWebhookServer(
 		ycCli:         ycCli,
 		credsResolver: credsResolver,
 		metrics:       integrationobs.NewMetrics(providerName),
+		lookups:       rate.NewLimiter(connectionLookupsPerSecond, connectionLookupBurst),
 	}
 }
 
@@ -241,6 +256,9 @@ func (s *YellowcardWebhookServer) resolveCredentials(
 ) (*client.Credentials, error) {
 	if connection == "" {
 		return s.credsResolver.Default()
+	}
+	if !s.lookups.Allow() {
+		return nil, errLookupThrottled
 	}
 	owner, err := s.recordOwner(ctx, kind, event)
 	if err != nil {

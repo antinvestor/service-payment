@@ -44,6 +44,7 @@ import (
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
+	"golang.org/x/time/rate"
 )
 
 // maxWebhookBody bounds a callback body; pawaPay callbacks are small JSON.
@@ -70,6 +71,8 @@ type PawapayWebhookServer struct {
 	pawapayCli    client.PawapayClient
 	credsResolver *credentials.Resolver
 	metrics       *integrationobs.Metrics
+	// lookups bounds the lookups callbacks naming a connection make.
+	lookups *rate.Limiter
 
 	// callbackBase is the public URL pawaPay calls (scheme, host and any
 	// path prefix the gateway strips); signed callbacks are verified
@@ -81,6 +84,17 @@ type PawapayWebhookServer struct {
 	lastBlocked   atomic.Pointer[string] // markets last reported as enabled but not allowed
 	now           func() time.Time
 }
+
+// Lookups a webhook naming a connection makes (the payment it names, then the
+// connection) are bounded, as they run before its signature is checked:
+// beyond them the webhook fails closed and the provider delivers it again.
+const (
+	connectionLookupsPerSecond = 5
+	connectionLookupBurst      = 20
+)
+
+// errLookupThrottled means too many connection lookups were asked for.
+var errLookupThrottled = errors.New("too many connection lookups; retry later")
 
 // WebhookOption configures the webhook server.
 type WebhookOption func(*PawapayWebhookServer)
@@ -113,6 +127,7 @@ func NewPawapayWebhookServer(
 		pawapayCli:    pawapayCli,
 		credsResolver: credsResolver,
 		metrics:       integrationobs.NewMetrics("pawapay"),
+		lookups:       rate.NewLimiter(connectionLookupsPerSecond, connectionLookupBurst),
 		publicKeys:    cache.NewGenericCache[string, string](cache.NewInMemoryCache(), nil),
 		confCache:     client.NewConfigurationCache(pawapayCli),
 		now:           time.Now,
@@ -689,6 +704,9 @@ func (s *PawapayWebhookServer) resolveCredentials(
 			notification.record = record
 			return creds, nil
 		}
+		if errors.Is(err, errLookupThrottled) {
+			return nil, err
+		}
 		util.Log(ctx).WithError(err).
 			Warn("connection hint lookup failed, falling back to default credentials")
 	}
@@ -703,6 +721,9 @@ func (s *PawapayWebhookServer) connectionCredentials(
 	paymentID := metadataString(metadata, "paymentId", "")
 	if paymentID == "" {
 		return nil, nil, errors.New("the callback names no payment of ours")
+	}
+	if !s.lookups.Allow() {
+		return nil, nil, errLookupThrottled
 	}
 	entityType := events.EntityTypePrompt
 	if kind == "payout" {

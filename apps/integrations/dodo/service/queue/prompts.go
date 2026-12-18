@@ -16,6 +16,7 @@ package queue
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -139,12 +140,16 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 			h.metrics.QueueFailed(ctx, "prompt", "provider_error")
 			return err
 		}
-		logger.WithError(err).Error("create checkout refused")
+		// The Dodo response body stays out of the payer-facing failure
+		// message; only the status code is logged (it can echo payer data).
+		refusal := client.RefusalStatus(err)
+		logger.WithField("dodo_status", refusal).Warn("create checkout refused by Dodo")
 		h.metrics.QueueFailed(ctx, "prompt", "provider_error")
-		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, err.Error(), nil)
+		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, payerMessage(refusal), nil)
 	}
 
-	logger.WithField("checkout_id", resp.SessionID).Debug("checkout session created")
+	logger.WithField("checkout_id", resp.SessionID).WithField("outcome", "created").
+		Info("Dodo checkout created")
 	err = h.emitter.Emit(ctx, events.EntityTypePrompt, promptID, resp.SessionID, commonv1.STATUS_IN_PROCESS, map[string]any{
 		ExtraCheckoutID:                resp.SessionID,
 		collection.ExtraCheckoutURL:    resp.CheckoutURL,
@@ -195,4 +200,13 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// payerMessage is the failure text a payer may see; it never carries Dodo's
+// response body.
+func payerMessage(status int) string {
+	if status == 0 {
+		return "Card payment could not be started. Please try again or use another method."
+	}
+	return fmt.Sprintf("Card payment could not be started (provider status %d). Please try again or use another method.", status)
 }

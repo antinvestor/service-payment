@@ -52,6 +52,16 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("dodo api status %d: %s", e.StatusCode, e.Body)
 }
 
+// RefusalStatus returns the HTTP status of a Dodo refusal, or 0 when err is
+// not an API answer. Callers use it to log and report without the body.
+func RefusalStatus(err error) int {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode
+	}
+	return 0
+}
+
 // IsNotFound reports whether Dodo answered 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError

@@ -16,7 +16,6 @@ package handlers_test
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +29,7 @@ import (
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	paymentv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
@@ -60,13 +60,15 @@ func TestBrowserPreview(t *testing.T) {
 	cfg.AttemptCooldownSeconds = 0
 	reg, err := business.ParseMethodRegistry(cfg.MethodsJSON)
 	require.NoError(t, err)
-	biz := business.NewCheckoutBusiness(cfg, reg, sessions, newFakeLinkRepo(), payments, &previewProfiles{}, nil).
-		WithClock(time.Now)
+	changes := &memPayerChanges{byID: map[string]*models.PayerChange{}}
+	biz := business.NewCheckoutBusiness(cfg, reg, sessions, newFakeLinkRepo(), payments, newPreviewProfiles(), nil).
+		WithClock(time.Now).WithPayerChanges(changes)
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithPresentation(previewPresentations())
 
 	seed := seedPreviewSessions(sessions, payments)
+	seedOneTapSessions(seed, sessions, changes)
 	for _, fn := range seed {
 		fn()
 	}
@@ -107,18 +109,67 @@ func TestBrowserPreview(t *testing.T) {
 	_ = server.Close()
 }
 
-// previewProfiles accepts the clue write-back of a completed payment and
-// knows no contacts.
-type previewProfiles struct{ fakeProfileClient }
+// previewProfiles accepts the clue write-back of a completed payment,
+// gives a typed number a contact id, and runs the verification flow with
+// the code 1234 for every contact.
+type previewProfiles struct {
+	fakeProfileClient
+	details map[string]string // contact id -> detail
+	sent    int
+}
+
+func newPreviewProfiles() *previewProfiles {
+	return &previewProfiles{details: map[string]string{}}
+}
 
 func (*previewProfiles) Update(context.Context, *profilev1.UpdateRequest) (*profilev1.UpdateResponse, error) {
 	return &profilev1.UpdateResponse{}, nil
 }
 
-func (*previewProfiles) CreateContact(
-	context.Context, *profilev1.CreateContactRequest,
+func (p *previewProfiles) CreateContact(
+	_ context.Context, req *profilev1.CreateContactRequest,
 ) (*profilev1.CreateContactResponse, error) {
-	return nil, errors.New("preview: no contacts")
+	id := "pv-contact-" + req.GetContact()
+	p.details[id] = req.GetContact()
+	return &profilev1.CreateContactResponse{Data: &profilev1.ContactObject{Id: id, Detail: req.GetContact()}}, nil
+}
+
+func (p *previewProfiles) CreateContactVerification(
+	context.Context, *profilev1.CreateContactVerificationRequest,
+) (*profilev1.CreateContactVerificationResponse, error) {
+	p.sent++
+	return &profilev1.CreateContactVerificationResponse{Id: "pv-ver-" + strconv.Itoa(p.sent), Success: true}, nil
+}
+
+func (*previewProfiles) CheckVerification(
+	_ context.Context, req *profilev1.CheckVerificationRequest,
+) (*profilev1.CheckVerificationResponse, error) {
+	return &profilev1.CheckVerificationResponse{Id: req.GetId(), CheckAttempts: 1, Success: req.GetCode() == "1234"}, nil
+}
+
+func (p *previewProfiles) GetContacts(
+	_ context.Context, req *profilev1.GetContactsRequest,
+) (*profilev1.GetContactsResponse, error) {
+	var out []*profilev1.ContactObject
+	for _, id := range req.GetIds() {
+		if d, ok := p.details[id]; ok {
+			out = append(out, &profilev1.ContactObject{Id: id, Detail: d})
+		}
+	}
+	return &profilev1.GetContactsResponse{Data: out}, nil
+}
+
+func (*previewProfiles) GetByContact(
+	context.Context, *profilev1.GetByContactRequest,
+) (*profilev1.GetByContactResponse, error) {
+	return nil, connect.NewError(connect.CodeNotFound, "preview: nobody has it")
+}
+
+func (p *previewProfiles) AddContact(
+	context.Context, *profilev1.AddContactRequest,
+) (*profilev1.AddContactResponse, error) {
+	p.sent++
+	return &profilev1.AddContactResponse{VerificationId: "pv-ver-" + strconv.Itoa(p.sent)}, nil
 }
 
 func previewPresentations() partitionPresentations {
@@ -356,5 +407,71 @@ func layawayPlan(s *models.CheckoutSession, overdue bool) {
 			map[string]any{"number": 3, "due_at": "2026-12-18T00:00:00+03:00", "amount": "3000", "status": third},
 			map[string]any{"number": 4, "due_at": "2026-12-25T00:00:00+03:00", "amount": "3000", "status": "upcoming"},
 		},
+	}
+}
+
+// seedOneTapSessions adds the one-tap paths (docs/checkout-one-tap.md
+// decision table) to the preview.
+func seedOneTapSessions(seeds map[string]func(), repo *fakeSessionRepo, changes *memPayerChanges) {
+	session := func(ref, currency, amount string, contacts []any) *models.CheckoutSession {
+		s := &models.CheckoutSession{
+			Ref: ref, Name: "Stawi Pro — monthly",
+			Description: "Job alerts on WhatsApp and SMS, CV review and priority matching.",
+			Amount:      amount, Currency: currency, AmountOption: models.AmountOptionFixed,
+			Status: models.SessionStatusPending, ReturnURL: "https://stawi.org/thanks", OrderRef: "INV-2041",
+			ExpiresAt: time.Now().Add(25 * time.Minute), PayerProfileID: "profile-1",
+			Prefill: map[string]any{"displayName": "Amina Wanjiru", "contacts": contacts},
+		}
+		s.ModifiedAt = time.Now()
+		repo.sessions[ref] = s
+		for id, c := range changes.byID { // a reset starts the session's cases afresh
+			if c.SessionRef == ref {
+				delete(changes.byID, id)
+			}
+		}
+		return s
+	}
+	phone := func(id, msisdn string, verified bool) map[string]any {
+		return map[string]any{"contactId": id, "msisdn": msisdn, "detail": msisdn, "kind": "phone", "verified": verified}
+	}
+	email := map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true}
+	mobileOnly := map[string]any{"keys": []any{"mpesa", "pawapay"}}
+
+	// Row 1: verified Kenyan phone (and email) → M-PESA prefilled.
+	seeds["ot-momo"] = func() { session("ot-momo", "KES", "1500.00", []any{phone("c-phone", "254712345678", true), email}) }
+	// Row 1, Uganda: verified Ugandan phone → pawaPay mobile money.
+	seeds["ot-ug"] = func() { session("ot-ug", "UGX", "55000", []any{phone("c-ug", "256772123321", true)}) }
+	// Two verified phones: the other one is a tap away.
+	seeds["ot-two-phones"] = func() {
+		session("ot-two-phones", "KES", "1500.00", []any{
+			phone("c-phone", "254712345678", true), phone("c-phone-2", "254733456789", true), email,
+		})
+	}
+	// Row 6: verified email only, card offered → card.
+	seeds["ot-card"] = func() { session("ot-card", "KES", "1500.00", []any{email}) }
+	// Row 7: verified email only, card off for the partition → type a number.
+	seeds["ot-card-off"] = func() {
+		session("ot-card-off", "KES", "1500.00", []any{email}).Methods = mobileOnly
+	}
+	// Row 8: only an unverified (legacy) phone, card off → type a number.
+	seeds["ot-unverified"] = func() {
+		session("ot-unverified", "KES", "1500.00", []any{phone("c-legacy", "254700000999", false)}).Methods = mobileOnly
+	}
+	// Row 9: nothing can take this currency → explained, never a dead end.
+	seeds["ot-none"] = func() {
+		session("ot-none", "USD", "20.00", []any{email}).Methods = mobileOnly
+	}
+	// The receipt after paying from a new number: the save offer.
+	seeds["ot-paid-new"] = func() {
+		s := session("ot-paid-new", "KES", "1500.00", []any{phone("c-phone", "254712345678", true), email})
+		s.Status = models.SessionStatusCompleted
+		s.ReturnURL = ""
+		s.Metadata = map[string]any{business.MetaOneOffContactID: "pv-contact-254799000111"}
+		c := &models.PayerChange{
+			SessionRef: s.Ref, ProfileID: "profile-1", NewContactID: "pv-contact-254799000111",
+			NewMasked: "+254 7•• ••111", PreviousMasked: "+254 7•• ••678", Status: models.PayerChangeOpen,
+		}
+		c.ID = "case-" + s.Ref
+		changes.byID[c.ID] = c
 	}
 }

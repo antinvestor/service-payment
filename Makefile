@@ -47,3 +47,7 @@ format: ## Format Go files (used by pre-commit hook)
 .PHONY: checkout-browser-test
 checkout-browser-test: ## Browser tests + screenshots of the hosted checkout (needs Node + Playwright)
 	node apps/checkout/tests/browser/checkout.browser.mjs
+
+.PHONY: checkout-onetap-browser-test
+checkout-onetap-browser-test: ## One-tap pay page walk: decision table, tap counts, keyboard, axe, screenshots (needs Node + Playwright)
+	node apps/checkout/tests/browser/onetap.browser.mjs

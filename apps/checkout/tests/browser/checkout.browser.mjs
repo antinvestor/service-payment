@@ -186,11 +186,13 @@ try {
     assert.match(await page.textContent('#pay-error'), /Payment declined/);
     assert.match(await page.textContent('#pay-error'), /mobile money provider declined/);
     assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'pay-error');
-    assert.equal(await page.isEnabled('#resend-btn'), true);
-    await page.click('#other-number');
-    await page.waitForURL(/another=number/);
-    assert.equal(await page.isChecked('input[name=contact_id][value=one_off]'), true);
-    assert.equal(await page.isVisible('#one-off-phone'), true);
+    // One-tap page (docs/checkout-one-tap.md): retry is the one button,
+    // another number opens in place.
+    assert.match(await page.textContent('.btn-pay'), /Try again/);
+    assert.equal(await page.isEnabled('.btn-pay'), true);
+    await page.click('[data-open-number]');
+    assert.equal(await page.evaluate(() => document.getElementById('another').open), true);
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'other-number');
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });

@@ -1093,6 +1093,40 @@ func normalizePhone(raw string) string {
 	return b.String()
 }
 
+// NormalizeTypedPhone turns a number a payer typed into international
+// digits for the rail that will collect it: "+254 712 345 678", "00254…"
+// and the local "0712 345 678" all become "254712345678". A local number
+// takes the rail's dialling prefix for the session currency (or its only
+// prefix); without one it is left as typed digits.
+func NormalizeTypedPhone(raw string, m Method, currency string) string {
+	digits := normalizePhone(raw)
+	if strings.HasPrefix(digits, "00") {
+		return strings.TrimPrefix(digits, "00")
+	}
+	if strings.HasPrefix(strings.TrimSpace(raw), "+") || !strings.HasPrefix(digits, "0") {
+		return digits
+	}
+	prefix := dialPrefixFor(m, currency)
+	if prefix == "" {
+		return digits
+	}
+	return prefix + strings.TrimLeft(digits, "0")
+}
+
+// dialPrefixFor is the dialling prefix a rail collects currency at: the
+// locality for the currency, else the rail's only configured prefix.
+func dialPrefixFor(m Method, currency string) string {
+	for _, l := range m.Localities {
+		if l.Prefix != "" && containsFold(l.Currencies, currency) {
+			return normalizePhone(l.Prefix)
+		}
+	}
+	if len(m.Prefixes) == 1 {
+		return normalizePhone(m.Prefixes[0])
+	}
+	return ""
+}
+
 // InferCountryFromPhone maps common E.164 prefixes to ISO alpha-2.
 func InferCountryFromPhone(phone string) string {
 	phone = normalizePhone(phone)

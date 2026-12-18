@@ -76,6 +76,49 @@
     });
   });
 
+  // One-tap page: every form (lead, alternatives, another number, code)
+  // is a plain POST. One submission per page view across all of them, so
+  // a double tap or a tap on a second option never starts two payments
+  // (the server also claims the attempt).
+  var oneTapForms = doc.querySelectorAll('form[data-onetap]');
+  function oneTapLock(locked, sentForm) {
+    Array.prototype.forEach.call(oneTapForms, function (f) {
+      var btn = f.querySelector('button[type="submit"]');
+      if (!btn) return;
+      if (locked && f === sentForm) { setBusy(btn, true); return; }
+      if (!locked) { setBusy(btn, false); return; }
+      btn.disabled = true;
+    });
+    body.classList.toggle('is-paying', locked);
+  }
+  Array.prototype.forEach.call(oneTapForms, function (f) {
+    f.addEventListener('submit', function (ev) {
+      if (body.dataset.sent === '1') { ev.preventDefault(); return; }
+      if (typeof f.checkValidity === 'function' && !f.checkValidity()) return;
+      body.dataset.sent = '1';
+      oneTapLock(true, f);
+    });
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted || !oneTapForms.length) return;
+    body.dataset.sent = '';
+    oneTapLock(false);
+  });
+
+  // "Change" on the lead number opens the other-number form in place
+  // (without JS it is a link that renders the page with it open).
+  Array.prototype.forEach.call(doc.querySelectorAll('[data-open-number]'), function (a) {
+    var another = $('another');
+    var input = $('other-number');
+    if (!another || !input) return;
+    a.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      another.open = true;
+      input.focus();
+      input.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    });
+  });
+
   // Copy buttons (bank transfer details).
   Array.prototype.forEach.call(doc.querySelectorAll('[data-copy]'), function (btn) {
     if (!navigator.clipboard) { btn.classList.add('hidden'); return; }

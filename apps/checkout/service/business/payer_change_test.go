@@ -23,10 +23,11 @@ import (
 	"time"
 
 	profilev1 "buf.build/gen/go/antinvestor/profile/protocolbuffers/go/profile/v1"
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,7 +164,7 @@ func (p *verifyingProfile) CreateContactVerification(
 	_ context.Context, req *profilev1.CreateContactVerificationRequest,
 ) (*profilev1.CreateContactVerificationResponse, error) {
 	if p.failVerify {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("down"))
+		return nil, connect.NewError(connect.CodeUnavailable, "down")
 	}
 	p.codesSentTo = append(p.codesSentTo, req.GetContactId())
 	// A new verification (with its own attempt count) per code, as the
@@ -199,7 +200,7 @@ func (p *verifyingProfile) GetByContact(
 	if owner, ok := p.owners[req.GetContact()]; ok {
 		return &profilev1.GetByContactResponse{Data: &profilev1.ProfileObject{Id: owner}}, nil
 	}
-	return nil, connect.NewError(connect.CodeNotFound, errors.New("no profile"))
+	return nil, connect.NewError(connect.CodeNotFound, "no profile")
 }
 
 func (p *verifyingProfile) AddContact(
@@ -414,7 +415,7 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			name:     "the profile service refuses the number as registered: conflict",
 			contacts: signedInContacts(),
 			setup: func(p *verifyingProfile) {
-				p.failAdd = connect.NewError(connect.CodeAlreadyExists, errors.New("taken"))
+				p.failAdd = connect.NewError(connect.CodeAlreadyExists, "taken")
 			},
 			codes: []string{"1234"}, wantErr: business.ErrSaveConflict,
 			wantStatus: models.PayerChangeConflict, wantSentTo: []string{"cid-email"},
@@ -591,4 +592,70 @@ func TestSavePayerChange_ResendWaits(t *testing.T) {
 	_, err = b.StartPayerChangeSave(ctx, ref)
 	require.NoError(t, err)
 	assert.Len(t, profile.codesSentTo, 2)
+}
+
+// TestPay_TypedNumberIsNormalisedForTheRail: a payer types the number the
+// way they know it; the case, the contact and the own-number check all
+// use international digits.
+func TestPay_TypedNumberIsNormalisedForTheRail(t *testing.T) {
+	tests := []struct {
+		name        string
+		typed       string
+		wantContact string // number sent to CreateContact ("" = none: own number)
+		wantCase    bool
+	}{
+		{name: "local with trunk zero", typed: "0799 000 111", wantContact: "254799000111", wantCase: true},
+		{name: "international with plus", typed: "+254 799-000-111", wantContact: "254799000111", wantCase: true},
+		{name: "international with 00", typed: "00254799000111", wantContact: "254799000111", wantCase: true},
+		{name: "own verified number typed locally is no change", typed: "0711 111 111"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := newVerifyingProfile()
+			b, sessions, payCli, changes := payerChangeBusiness(profile)
+			s := pendingSignedIn("sess-typed", signedInContacts())
+			sessions.sessions[s.Ref] = s
+
+			_, err := b.Pay(context.Background(), s.Ref, business.PayInput{
+				MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: tc.typed,
+			})
+
+			require.NoError(t, err)
+			require.NotNil(t, payCli.lastPrompt)
+			if tc.wantContact == "" {
+				assert.Empty(t, profile.createdContacts)
+				assert.Empty(t, changes.order, "paying from one's own number raises no case")
+				return
+			}
+			assert.Equal(t, []string{tc.wantContact}, profile.createdContacts)
+			assert.Equal(t, tc.wantCase, len(changes.order) == 1)
+			assert.Equal(t, "+254 7•• ••111", changes.only(t).NewMasked)
+		})
+	}
+}
+
+func TestNormalizeTypedPhone(t *testing.T) {
+	kenya := business.Method{Key: "mpesa", Prefixes: []string{"254"}}
+	multi := business.Method{Key: "multi", Prefixes: []string{"254", "256"}}
+	pawapay := business.Method{Key: "pawapay", Localities: []collection.Locality{
+		{Country: "KE", Prefix: "254", Currencies: []string{"KES"}},
+		{Country: "UG", Prefix: "256", Currencies: []string{"UGX"}},
+	}}
+	tests := []struct {
+		name, raw, currency string
+		m                   business.Method
+		want                string
+	}{
+		{"local number takes the rail prefix", "0712 345 678", "KES", kenya, "254712345678"},
+		{"plus kept as international", "+256 772 123 321", "KES", kenya, "256772123321"},
+		{"00 is international", "00254712345678", "KES", kenya, "254712345678"},
+		{"international digits unchanged", "254712345678", "KES", kenya, "254712345678"},
+		{"several prefixes: local left as digits", "0712345678", "KES", multi, "0712345678"},
+		{"locality for the session currency", "0772 123 321", "UGX", pawapay, "256772123321"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, business.NormalizeTypedPhone(tc.raw, tc.m, tc.currency))
+		})
+	}
 }

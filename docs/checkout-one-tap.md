@@ -65,6 +65,7 @@ number, and the payment counts as a changed number (section 4).
 | 1 | phone in a collected country, currency matches | mobile money rail serving it | **Mobile money, number prefilled** (masked) | 1 + approve on phone |
 | 2 | several such phones | — | the **last-used** phone a rail serves, else the first in profile order; others under "Pay another way" | 1 |
 | 3 | phone **and** email | mobile money + card | **Mobile money** (phone first in supported regions; card is the first alternative) | 1 |
+| 3b | phone served only by a provider-hosted (redirect) rail, e.g. a bank or wallet page | that rail | **That rail, number shown** ("You'll finish on the provider's secure page") | 1 + provider page |
 | 4 | phone, but its country/currency is not collected (e.g. +44 in KES) | card on | **Card** | 1 + provider page |
 | 5 | phone, unsupported, card **off** | mobile money for the currency exists | **Mobile money, enter a number** (typed = changed number) | type + 1 |
 | 6 | email only | card on | **Card** (email shown as the receipt address) | 1 + provider page |
@@ -90,6 +91,13 @@ How the operator is detected:
 - **A pre-tap operator name** ("Safaricom M-PESA") would need a
   `predict` endpoint on the pawaPay worker. That is a follow-up outside
   apps/checkout and is listed under owner decisions.
+
+**A typed number** is normalised for the rail before anything else sees it
+(`business.NormalizeTypedPhone`): `+254 712…`, `00254 712…` and the local
+`0712…` all become `254712…`, using the rail's dialling prefix for the
+session currency. So the own-number check, the case and the contact the
+profile service creates all use international digits. (Guests' typed
+numbers are passed on as before; see owner decisions.)
 
 **Amount or currency the operator does not take:**
 
@@ -275,7 +283,7 @@ decision.
 | Verified-only contacts for prefill decisions | `headline.go` (`HeadlineContactsFromPrefill`) |
 | Changed number record + verified save flow | `business/payer_change.go`, `models` `PayerChange`, `repository/payer_changes.go` |
 | Page data / handlers | `handlers/onetap.go`, `handlers/payer_change.go`, `handlers/web.go` (`pageDataFor`, `HandlePay`) |
-| Templates | `web/templates/pay.html` (one-tap block), `done.html` (save offer), `verify.html` |
+| Templates | `web/templates/onetap.html` (used by `pay.html`), `done.html` (save offer), `verify.html` |
 | Styles / script | `web/static/checkout.css`, `web/static/checkout.js` |
 | Browser walk + screenshots | `apps/checkout/tests/browser/onetap.browser.mjs` |
 
@@ -301,6 +309,40 @@ These are listed with a recommendation each.
    - Today: the admin list endpoint plus audit logs.
 5. **Pre-tap operator name.** This needs a `predict` endpoint on the
    pawaPay worker, outside apps/checkout.
-6. **Card is off for Stawi CV** until live Dodo keys exist.
-   - Email-only Stawi CV payers land on "enter a mobile money number".
-   - Turn card on once live keys exist.
+6. **Card is off for Stawi CV** until Dodo is configured live.
+   - Email-only Stawi CV payers land on "enter a mobile money number"
+     (row 7). Once card is turned on for the partition they get row 6
+     (card, one tap) with no code change.
+7. **Guests, variable amounts (layaway) and embedded card forms keep the
+   classic form.**
+   - Recommended: keep it. There is no verified profile to prefill from,
+     or the payer must type an amount or card anyway.
+8. **The platform `AddContact` links the new number before its own code
+   is confirmed** (the profile service's platform-service path), but only
+   after the owner proved the change with a code sent to a contact the
+   profile already verified. The case shows `linked_unverified` until the
+   second code is entered.
+   - Recommended: accept, or ask the profile service for a
+     "link on verification" mode for platform callers.
+9. **Guest typed numbers** are not normalised (a local `07…` reaches the
+   payment service as typed), as before this change.
+   - Recommended: apply `NormalizeTypedPhone` to guests too, in a follow-up.
+
+## 8. Proof
+
+**Taps on the two headline paths** (counted by the browser walk, phone and
+desktop):
+
+| Path | Taps on our page | Then |
+|---|---|---|
+| Verified phone → mobile money | **1** (Pay) | approve with the PIN on the phone |
+| Verified email → card | **1** (Pay) | card details on the card partner's page |
+
+**Browser walk** (`make checkout-onetap-browser-test`): every row of the
+decision table on a Pixel 5 and a 1280 px desktop; failure and one-tap
+retry; "Pay another way"; the changed number through payment, receipt offer,
+wrong code, resend wait, owner code, new number code and "Number added";
+expired; already paid; dark mode. A keyboard-only walk reaches every
+control with a visible focus ring and pays with Enter alone; axe-core
+(WCAG 2 A/AA + best practice) reports no violations on the one-tap pages,
+the number form, the "nothing can take this" page and the approve page.

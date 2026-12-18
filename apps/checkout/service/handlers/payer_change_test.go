@@ -41,6 +41,18 @@ type memPayerChanges struct {
 	byID map[string]*models.PayerChange
 }
 
+func (m *memPayerChanges) Raise(_ context.Context, c *models.PayerChange) (*models.PayerChange, bool, error) {
+	for _, e := range m.byID {
+		if e.SessionRef == c.SessionRef && e.NewContactID == c.NewContactID {
+			return e, false, nil
+		}
+	}
+	c.ID = fmt.Sprintf("case-%d", len(m.byID)+1)
+	cp := *c
+	m.byID[c.ID] = &cp
+	return &cp, true, nil
+}
+
 func (m *memPayerChanges) ListForSession(_ context.Context, ref string) ([]*models.PayerChange, error) {
 	var out []*models.PayerChange
 	for _, c := range m.byID {
@@ -73,6 +85,8 @@ func (m *memPayerChanges) Advance(_ context.Context, id, from, to string, fields
 			c.OwnerMasked = s
 		case "owner_verification_id":
 			c.OwnerVerificationID = s
+		case "new_verification_id":
+			c.NewVerificationID = s
 		case "note":
 			c.Note = s
 		}

@@ -122,3 +122,17 @@ func TestThemePath_PrimaryOnlyPartitionGetsATheme(t *testing.T) {
 	assert.Contains(t, themePath(p), "/theme/ffd000ffd000.css?v=")
 	assert.Empty(t, themePath(business.Presentation{Primary: "#0f8534"}), "house colours need no theme")
 }
+
+// TestTranslations_EveryLanguageHasEveryKey: a key missing in one language
+// shows the English text (or the bare key) to that payer.
+func TestTranslations_EveryLanguageHasEveryKey(t *testing.T) {
+	for lang, m := range translations {
+		for other, om := range translations {
+			for key := range om {
+				if _, ok := m[key]; !ok {
+					t.Errorf("%s has %q but %s does not", other, key, lang)
+				}
+			}
+		}
+	}
+}

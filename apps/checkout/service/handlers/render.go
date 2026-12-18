@@ -442,6 +442,7 @@ var translations = map[string]map[string]string{
 		"save_hint":           "You paid from a number that isn't on your account yet. Confirm it's you and we'll add it, so next time it's filled in for you.",
 		"save_start":          "Add this number",
 		"save_skip":           "Not now",
+		"save_continue":       "Enter your code",
 		"save_code_title":     "Enter your code",
 		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Enter it to confirm this change is yours.",
 		"save_new_hint":       "Last step: we sent a code to {to}. Enter it to finish adding the number.",

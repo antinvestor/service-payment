@@ -1745,10 +1745,10 @@ func resolveOneOffPayContact(
 	if !chosen && prefillHasContacts(session.Prefill) {
 		return payContactResolved{}, ErrContactRequired
 	}
-	phone := strings.TrimSpace(in.PhoneNumber)
-	if classifyContactDetail(phone) != contactKindPhone {
+	if classifyContactDetail(strings.TrimSpace(in.PhoneNumber)) != contactKindPhone {
 		return payContactResolved{}, ErrContactRequired
 	}
+	phone := NormalizeTypedPhone(in.PhoneNumber, method, session.Currency)
 	// Typing one's own verified number is not a change: pay from that
 	// contact as if it had been chosen.
 	if own, isOwn := verifiedProfilePhone(session.Prefill, phone); isOwn {

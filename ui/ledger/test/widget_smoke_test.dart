@@ -1,7 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
-import 'package:antinvestor_api_common/antinvestor_api_common.dart';
-import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart' as ledger_money;
+import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart'
+    as ledger_money;
 import 'package:antinvestor_ui_ledger/antinvestor_ui_ledger.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/material.dart';

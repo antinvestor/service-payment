@@ -425,6 +425,7 @@ const ProviderCheckoutRequest$json = {
       '5': 9,
       '10': 'replaceCheckoutId'
     },
+    {'1': 'lookup_only', '3': 7, '4': 1, '5': 8, '10': 'lookupOnly'},
   ],
 };
 
@@ -434,7 +435,8 @@ final $typed_data.Uint8List providerCheckoutRequestDescriptor = $convert.base64D
     'JvdmlkZXISMgoPc3Vic2NyaXB0aW9uX2lkGAIgASgJQgm6SAZyBBADGChSDnN1YnNjcmlwdGlv'
     'bklkEiQKCXByb21wdF9pZBgDIAEoCUIHukgEcgIQAVIIcHJvbXB0SWQSHwoLY2hlY2tvdXRfaW'
     'QYBCABKAlSCmNoZWNrb3V0SWQSIQoMY2hlY2tvdXRfdXJsGAUgASgJUgtjaGVja291dFVybBIu'
-    'ChNyZXBsYWNlX2NoZWNrb3V0X2lkGAYgASgJUhFyZXBsYWNlQ2hlY2tvdXRJZA==');
+    'ChNyZXBsYWNlX2NoZWNrb3V0X2lkGAYgASgJUhFyZXBsYWNlQ2hlY2tvdXRJZBIfCgtsb29rdX'
+    'Bfb25seRgHIAEoCFIKbG9va3VwT25seQ==');
 
 @$core.Deprecated('Use providerCheckoutResponseDescriptor instead')
 const ProviderCheckoutResponse$json = {
@@ -451,6 +453,20 @@ const ProviderCheckoutResponse$json = {
       '10': 'openedByPromptId'
     },
     {'1': 'open', '3': 5, '4': 1, '5': 8, '10': 'open'},
+    {
+      '1': 'external_subscription_id',
+      '3': 6,
+      '4': 1,
+      '5': 9,
+      '10': 'externalSubscriptionId'
+    },
+    {
+      '1': 'subscription_state',
+      '3': 7,
+      '4': 1,
+      '5': 9,
+      '10': 'subscriptionState'
+    },
   ],
 };
 
@@ -459,7 +475,9 @@ final $typed_data.Uint8List providerCheckoutResponseDescriptor = $convert.base64
     'ChhQcm92aWRlckNoZWNrb3V0UmVzcG9uc2USHwoLY2hlY2tvdXRfaWQYASABKAlSCmNoZWNrb3'
     'V0SWQSIQoMY2hlY2tvdXRfdXJsGAIgASgJUgtjaGVja291dFVybBIbCglvcGVuZWRfYXQYAyAB'
     'KAlSCG9wZW5lZEF0Ei0KE29wZW5lZF9ieV9wcm9tcHRfaWQYBCABKAlSEG9wZW5lZEJ5UHJvbX'
-    'B0SWQSEgoEb3BlbhgFIAEoCFIEb3Blbg==');
+    'B0SWQSEgoEb3BlbhgFIAEoCFIEb3BlbhI4ChhleHRlcm5hbF9zdWJzY3JpcHRpb25faWQYBiAB'
+    'KAlSFmV4dGVybmFsU3Vic2NyaXB0aW9uSWQSLQoSc3Vic2NyaXB0aW9uX3N0YXRlGAcgASgJUh'
+    'FzdWJzY3JpcHRpb25TdGF0ZQ==');
 
 @$core.Deprecated('Use listProviderSubscriptionsRequestDescriptor instead')
 const ListProviderSubscriptionsRequest$json = {
@@ -468,6 +486,7 @@ const ListProviderSubscriptionsRequest$json = {
     {'1': 'provider', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'provider'},
     {'1': 'cursor', '3': 2, '4': 1, '5': 9, '10': 'cursor'},
     {'1': 'limit', '3': 3, '4': 1, '5': 5, '8': {}, '10': 'limit'},
+    {'1': 'ended_since', '3': 4, '4': 1, '5': 9, '10': 'endedSince'},
   ],
 };
 
@@ -476,7 +495,7 @@ final $typed_data.Uint8List listProviderSubscriptionsRequestDescriptor =
     $convert.base64Decode(
         'CiBMaXN0UHJvdmlkZXJTdWJzY3JpcHRpb25zUmVxdWVzdBIjCghwcm92aWRlchgBIAEoCUIHuk'
         'gEcgIQAVIIcHJvdmlkZXISFgoGY3Vyc29yGAIgASgJUgZjdXJzb3ISIAoFbGltaXQYAyABKAVC'
-        'CrpIBxoFGMgBKABSBWxpbWl0');
+        'CrpIBxoFGMgBKABSBWxpbWl0Eh8KC2VuZGVkX3NpbmNlGAQgASgJUgplbmRlZFNpbmNl');
 
 @$core.Deprecated('Use providerSubscriptionDescriptor instead')
 const ProviderSubscription$json = {
@@ -509,6 +528,27 @@ const ProviderSubscription$json = {
     {'1': 'profile_id', '3': 7, '4': 1, '5': 9, '10': 'profileId'},
     {'1': 'plan_id', '3': 8, '4': 1, '5': 9, '10': 'planId'},
     {'1': 'provider_status', '3': 9, '4': 1, '5': 9, '10': 'providerStatus'},
+    {
+      '1': 'cancel_requested_at',
+      '3': 10,
+      '4': 1,
+      '5': 9,
+      '10': 'cancelRequestedAt'
+    },
+    {
+      '1': 'provider_event_at',
+      '3': 11,
+      '4': 1,
+      '5': 9,
+      '10': 'providerEventAt'
+    },
+    {
+      '1': 'access_suspended_reason',
+      '3': 12,
+      '4': 1,
+      '5': 9,
+      '10': 'accessSuspendedReason'
+    },
   ],
 };
 
@@ -520,7 +560,10 @@ final $typed_data.Uint8List providerSubscriptionDescriptor = $convert.base64Deco
     'QYBCABKAhSEWNhbmNlbEF0UGVyaW9kRW5kEiwKEmN1cnJlbnRfcGVyaW9kX2VuZBgFIAEoCVIQ'
     'Y3VycmVudFBlcmlvZEVuZBIhCgxjYW5jZWxsZWRfYXQYBiABKAlSC2NhbmNlbGxlZEF0Eh0KCn'
     'Byb2ZpbGVfaWQYByABKAlSCXByb2ZpbGVJZBIXCgdwbGFuX2lkGAggASgJUgZwbGFuSWQSJwoP'
-    'cHJvdmlkZXJfc3RhdHVzGAkgASgJUg5wcm92aWRlclN0YXR1cw==');
+    'cHJvdmlkZXJfc3RhdHVzGAkgASgJUg5wcm92aWRlclN0YXR1cxIuChNjYW5jZWxfcmVxdWVzdG'
+    'VkX2F0GAogASgJUhFjYW5jZWxSZXF1ZXN0ZWRBdBIqChFwcm92aWRlcl9ldmVudF9hdBgLIAEo'
+    'CVIPcHJvdmlkZXJFdmVudEF0EjYKF2FjY2Vzc19zdXNwZW5kZWRfcmVhc29uGAwgASgJUhVhY2'
+    'Nlc3NTdXNwZW5kZWRSZWFzb24=');
 
 @$core.Deprecated('Use listProviderSubscriptionsResponseDescriptor instead')
 const ListProviderSubscriptionsResponse$json = {

@@ -208,6 +208,9 @@ message ProviderCheckoutRequest {
   // failed or expired at the provider): the new checkout replaces it only
   // while it is still the one recorded.
   string replace_checkout_id = 6;
+  // True to read the subscription's checkout and binding without linking
+  // prompt_id or recording anything.
+  bool lookup_only = 7;
 }
 
 message ProviderCheckoutResponse {
@@ -220,6 +223,10 @@ message ProviderCheckoutResponse {
   string opened_by_prompt_id = 4;
   // False when the subscription no longer takes a checkout (not PENDING).
   bool open = 5;
+  // The provider subscription the billing subscription is bound to (empty
+  // while none is) and the billing subscription's state.
+  string external_subscription_id = 6;
+  string subscription_state = 7;
 }
 
 // ListProviderSubscriptionsRequest pages through the subscriptions a
@@ -230,6 +237,9 @@ message ListProviderSubscriptionsRequest {
   string cursor = 2;
   // At most 200; 0 means 100.
   int32 limit = 3 [(buf.validate.field).int32 = {gte: 0, lte: 200}];
+  // RFC3339. When set, CANCELLED and EXPIRED subscriptions last changed
+  // before it are left out.
+  string ended_since = 4;
 }
 
 message ProviderSubscription {
@@ -243,6 +253,12 @@ message ProviderSubscription {
   string profile_id = 7;
   string plan_id = 8;
   string provider_status = 9;
+  // RFC3339: when billing asked the provider to cancel at period end, and
+  // the provider time of the last provider status event applied.
+  string cancel_requested_at = 10;
+  string provider_event_at = 11;
+  // Non-empty while paid access is suspended (e.g. dispute_open).
+  string access_suspended_reason = 12;
 }
 
 message ListProviderSubscriptionsResponse {

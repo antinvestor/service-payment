@@ -132,6 +132,18 @@ const (
 	// SubDataCheckoutSessionRef links the hosted checkout that opened the
 	// subscription (provider-managed plans have no signup invoice).
 	SubDataCheckoutSessionRef = "checkoutSessionRef"
+	// SubDataCancelRequestedAt is when billing asked the provider to cancel
+	// at period end (RFC3339). Reconciliation re-sends a lost cancel only
+	// when this is newer than the last provider event, so a later un-cancel
+	// at the provider is never overridden.
+	SubDataCancelRequestedAt = "cancelRequestedAt"
+	// SubDataAccessSuspendedReason, when set, withholds paid access on an
+	// ACTIVE provider-managed row (e.g. "dispute_open" while a chargeback is
+	// open); SubDataAccessSuspendedAt is when (RFC3339). The row stays ACTIVE
+	// so nothing is cancelled at the provider. Only the signal that set it
+	// clears it: provider status mirroring and reconciliation never touch it.
+	SubDataAccessSuspendedReason = "accessSuspendedReason"
+	SubDataAccessSuspendedAt     = "accessSuspendedAt"
 )
 
 // Plan.Data keys that hand collection to a provider.

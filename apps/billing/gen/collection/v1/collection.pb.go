@@ -916,8 +916,11 @@ type ProviderCheckoutRequest struct {
 	// failed or expired at the provider): the new checkout replaces it only
 	// while it is still the one recorded.
 	ReplaceCheckoutId string `protobuf:"bytes,6,opt,name=replace_checkout_id,json=replaceCheckoutId,proto3" json:"replace_checkout_id,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// True to read the subscription's checkout and binding without linking
+	// prompt_id or recording anything.
+	LookupOnly    bool `protobuf:"varint,7,opt,name=lookup_only,json=lookupOnly,proto3" json:"lookup_only,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProviderCheckoutRequest) Reset() {
@@ -992,6 +995,13 @@ func (x *ProviderCheckoutRequest) GetReplaceCheckoutId() string {
 	return ""
 }
 
+func (x *ProviderCheckoutRequest) GetLookupOnly() bool {
+	if x != nil {
+		return x.LookupOnly
+	}
+	return false
+}
+
 type ProviderCheckoutResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The open checkout, empty when none is open (lookup).
@@ -1002,9 +1012,13 @@ type ProviderCheckoutResponse struct {
 	// The prompt that opened it.
 	OpenedByPromptId string `protobuf:"bytes,4,opt,name=opened_by_prompt_id,json=openedByPromptId,proto3" json:"opened_by_prompt_id,omitempty"`
 	// False when the subscription no longer takes a checkout (not PENDING).
-	Open          bool `protobuf:"varint,5,opt,name=open,proto3" json:"open,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Open bool `protobuf:"varint,5,opt,name=open,proto3" json:"open,omitempty"`
+	// The provider subscription the billing subscription is bound to (empty
+	// while none is) and the billing subscription's state.
+	ExternalSubscriptionId string `protobuf:"bytes,6,opt,name=external_subscription_id,json=externalSubscriptionId,proto3" json:"external_subscription_id,omitempty"`
+	SubscriptionState      string `protobuf:"bytes,7,opt,name=subscription_state,json=subscriptionState,proto3" json:"subscription_state,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ProviderCheckoutResponse) Reset() {
@@ -1072,6 +1086,20 @@ func (x *ProviderCheckoutResponse) GetOpen() bool {
 	return false
 }
 
+func (x *ProviderCheckoutResponse) GetExternalSubscriptionId() string {
+	if x != nil {
+		return x.ExternalSubscriptionId
+	}
+	return ""
+}
+
+func (x *ProviderCheckoutResponse) GetSubscriptionState() string {
+	if x != nil {
+		return x.SubscriptionState
+	}
+	return ""
+}
+
 // ListProviderSubscriptionsRequest pages through the subscriptions a
 // provider charges, for reconciliation against the provider.
 type ListProviderSubscriptionsRequest struct {
@@ -1080,7 +1108,10 @@ type ListProviderSubscriptionsRequest struct {
 	// Opaque cursor from the previous page; empty for the first.
 	Cursor string `protobuf:"bytes,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	// At most 200; 0 means 100.
-	Limit         int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	// RFC3339. When set, CANCELLED and EXPIRED subscriptions last changed
+	// before it are left out.
+	EndedSince    string `protobuf:"bytes,4,opt,name=ended_since,json=endedSince,proto3" json:"ended_since,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1136,6 +1167,13 @@ func (x *ListProviderSubscriptionsRequest) GetLimit() int32 {
 	return 0
 }
 
+func (x *ListProviderSubscriptionsRequest) GetEndedSince() string {
+	if x != nil {
+		return x.EndedSince
+	}
+	return ""
+}
+
 type ProviderSubscription struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	SubscriptionId         string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
@@ -1148,8 +1186,14 @@ type ProviderSubscription struct {
 	ProfileId        string `protobuf:"bytes,7,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
 	PlanId           string `protobuf:"bytes,8,opt,name=plan_id,json=planId,proto3" json:"plan_id,omitempty"`
 	ProviderStatus   string `protobuf:"bytes,9,opt,name=provider_status,json=providerStatus,proto3" json:"provider_status,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// RFC3339: when billing asked the provider to cancel at period end, and
+	// the provider time of the last provider status event applied.
+	CancelRequestedAt string `protobuf:"bytes,10,opt,name=cancel_requested_at,json=cancelRequestedAt,proto3" json:"cancel_requested_at,omitempty"`
+	ProviderEventAt   string `protobuf:"bytes,11,opt,name=provider_event_at,json=providerEventAt,proto3" json:"provider_event_at,omitempty"`
+	// Non-empty while paid access is suspended (e.g. dispute_open).
+	AccessSuspendedReason string `protobuf:"bytes,12,opt,name=access_suspended_reason,json=accessSuspendedReason,proto3" json:"access_suspended_reason,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ProviderSubscription) Reset() {
@@ -1241,6 +1285,27 @@ func (x *ProviderSubscription) GetPlanId() string {
 func (x *ProviderSubscription) GetProviderStatus() string {
 	if x != nil {
 		return x.ProviderStatus
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetCancelRequestedAt() string {
+	if x != nil {
+		return x.CancelRequestedAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetProviderEventAt() string {
+	if x != nil {
+		return x.ProviderEventAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetAccessSuspendedReason() string {
+	if x != nil {
+		return x.AccessSuspendedReason
 	}
 	return ""
 }
@@ -1382,7 +1447,7 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12-\n" +
 	"\x12subscription_state\x18\x02 \x01(\tR\x11subscriptionState\x12\x18\n" +
 	"\aapplied\x18\x03 \x01(\bR\aapplied\x12*\n" +
-	"\x11linked_prompt_ids\x18\x04 \x03(\tR\x0flinkedPromptIds\"\x8c\x02\n" +
+	"\x11linked_prompt_ids\x18\x04 \x03(\tR\x0flinkedPromptIds\"\xad\x02\n" +
 	"\x17ProviderCheckoutRequest\x12#\n" +
 	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bprovider\x122\n" +
 	"\x0fsubscription_id\x18\x02 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18(R\x0esubscriptionId\x12$\n" +
@@ -1390,19 +1455,25 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\vcheckout_id\x18\x04 \x01(\tR\n" +
 	"checkoutId\x12!\n" +
 	"\fcheckout_url\x18\x05 \x01(\tR\vcheckoutUrl\x12.\n" +
-	"\x13replace_checkout_id\x18\x06 \x01(\tR\x11replaceCheckoutId\"\xbe\x01\n" +
+	"\x13replace_checkout_id\x18\x06 \x01(\tR\x11replaceCheckoutId\x12\x1f\n" +
+	"\vlookup_only\x18\a \x01(\bR\n" +
+	"lookupOnly\"\xa7\x02\n" +
 	"\x18ProviderCheckoutResponse\x12\x1f\n" +
 	"\vcheckout_id\x18\x01 \x01(\tR\n" +
 	"checkoutId\x12!\n" +
 	"\fcheckout_url\x18\x02 \x01(\tR\vcheckoutUrl\x12\x1b\n" +
 	"\topened_at\x18\x03 \x01(\tR\bopenedAt\x12-\n" +
 	"\x13opened_by_prompt_id\x18\x04 \x01(\tR\x10openedByPromptId\x12\x12\n" +
-	"\x04open\x18\x05 \x01(\bR\x04open\"\x81\x01\n" +
+	"\x04open\x18\x05 \x01(\bR\x04open\x128\n" +
+	"\x18external_subscription_id\x18\x06 \x01(\tR\x16externalSubscriptionId\x12-\n" +
+	"\x12subscription_state\x18\a \x01(\tR\x11subscriptionState\"\xa2\x01\n" +
 	" ListProviderSubscriptionsRequest\x12#\n" +
 	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bprovider\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12 \n" +
 	"\x05limit\x18\x03 \x01(\x05B\n" +
-	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\"\xf2\x02\n" +
+	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\x12\x1f\n" +
+	"\vended_since\x18\x04 \x01(\tR\n" +
+	"endedSince\"\x86\x04\n" +
 	"\x14ProviderSubscription\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x128\n" +
@@ -1413,7 +1484,11 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\n" +
 	"profile_id\x18\a \x01(\tR\tprofileId\x12\x17\n" +
 	"\aplan_id\x18\b \x01(\tR\x06planId\x12'\n" +
-	"\x0fprovider_status\x18\t \x01(\tR\x0eproviderStatus\"}\n" +
+	"\x0fprovider_status\x18\t \x01(\tR\x0eproviderStatus\x12.\n" +
+	"\x13cancel_requested_at\x18\n" +
+	" \x01(\tR\x11cancelRequestedAt\x12*\n" +
+	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\x126\n" +
+	"\x17access_suspended_reason\x18\f \x01(\tR\x15accessSuspendedReason\"}\n" +
 	"!ListProviderSubscriptionsResponse\x127\n" +
 	"\x04data\x18\x01 \x03(\v2#.collection.v1.ProviderSubscriptionR\x04data\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +

@@ -23,6 +23,7 @@ import (
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 )
 
 // CollectionServer implements the simplified CollectionService Connect RPC handler.
@@ -115,6 +116,7 @@ func (s *CollectionServer) ProviderCheckout(
 		CheckoutID:        req.GetCheckoutId(),
 		CheckoutURL:       req.GetCheckoutUrl(),
 		ReplaceCheckoutID: req.GetReplaceCheckoutId(),
+		LookupOnly:        req.GetLookupOnly(),
 	})
 	if err != nil {
 		if errors.Is(err, business.ErrProviderCheckoutInput) {
@@ -131,6 +133,9 @@ func (s *CollectionServer) ProviderCheckout(
 		OpenedAt:         out.OpenedAt,
 		OpenedByPromptId: out.OpenedByPromptID,
 		Open:             out.Open,
+
+		ExternalSubscriptionId: out.ExternalSubscriptionID,
+		SubscriptionState:      out.State,
 	}, nil
 }
 
@@ -142,7 +147,16 @@ func (s *CollectionServer) ListProviderSubscriptions(
 	if s.Providers == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
 	}
-	page, err := s.Providers.ListProviderSubscriptions(ctx, req.GetProvider(), req.GetCursor(), int(req.GetLimit()))
+	var endedSince time.Time
+	if raw := req.GetEndedSince(); raw != "" {
+		parsed, perr := time.Parse(time.RFC3339, raw)
+		if perr != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "ended_since must be RFC3339")
+		}
+		endedSince = parsed
+	}
+	page, err := s.Providers.ListProviderSubscriptions(
+		ctx, req.GetProvider(), req.GetCursor(), int(req.GetLimit()), endedSince)
 	if err != nil {
 		if errors.Is(err, business.ErrProviderCheckoutInput) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
@@ -159,6 +173,9 @@ func (s *CollectionServer) ListProviderSubscriptions(
 			ProfileId:              sub.ProfileID,
 			PlanId:                 sub.PlanID,
 			ProviderStatus:         business.ProviderStatus(sub),
+			CancelRequestedAt:      business.SubscriptionDataString(sub, models.SubDataCancelRequestedAt),
+			ProviderEventAt:        business.SubscriptionDataString(sub, models.SubDataProviderEventAt),
+			AccessSuspendedReason:  business.SubscriptionDataString(sub, models.SubDataAccessSuspendedReason),
 		}
 		if sub.EndAt != nil {
 			item.CurrentPeriodEnd = sub.EndAt.UTC().Format(time.RFC3339)

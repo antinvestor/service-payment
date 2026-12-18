@@ -146,7 +146,9 @@ type ProviderSubscriptionBusiness interface {
 	ProviderCheckout(ctx context.Context, in ProviderCheckoutInput) (*ProviderCheckout, error)
 
 	// ListProviderSubscriptions pages through a provider's subscriptions.
-	ListProviderSubscriptions(ctx context.Context, provider, cursor string, limit int) (*ProviderSubscriptionPage, error)
+	ListProviderSubscriptions(
+		ctx context.Context, provider, cursor string, limit int, endedSince time.Time,
+	) (*ProviderSubscriptionPage, error)
 }
 
 // ErrStaleProviderEvent marks an event older than the state already applied.
@@ -467,7 +469,11 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 		return ErrProviderSubscriptionMismatch
 	}
 	if stored := ExternalSubscriptionID(sub); stored != "" &&
-		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID {
+		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID &&
+		sub.State != models.SubscriptionStatePending {
+		// Bound to another provider subscription that went live (or ended):
+		// this one is a duplicate. While the row is still PENDING the bound
+		// one never went live, so the event rebinds the row instead.
 		return ErrProviderSubscriptionDuplicate
 	}
 	if in.ExternalProductID != "" {
@@ -569,6 +575,15 @@ func (b *providerSubscriptionBusiness) applyProviderStatus(
 	periodEnd := parseRFC3339(in.CurrentPeriodEnd)
 
 	var events []string
+	if before == models.SubscriptionStateCancelled || before == models.SubscriptionStateExpired {
+		// Terminal: a late or replayed provider event (or a reconciliation
+		// rebuilt from the provider) never brings an ended subscription back.
+		// The integration cancels a provider subscription still live for it.
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("state", before).
+			WithField("provider_status", in.ProviderStatus).
+			Info("provider event on an ended subscription; state left unchanged")
+		return nil
+	}
 	activate := func() {
 		if sub.State == models.SubscriptionStatePending {
 			sub.StartAt = now

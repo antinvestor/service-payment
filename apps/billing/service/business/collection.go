@@ -799,6 +799,9 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataProviderEventAt:        {},
 	models.SubDataLastProviderOrderID:    {},
 	models.SubDataCheckoutSessionRef:     {},
+	models.SubDataCancelRequestedAt:      {},
+	models.SubDataAccessSuspendedReason:  {},
+	models.SubDataAccessSuspendedAt:      {},
 }
 
 // buildSubscriptionData packs external-entity integration fields into Data.
@@ -1068,6 +1071,7 @@ func (b *collectionBusiness) CancelSubscription(
 		patched, pErr := b.subBiz.PatchSubscriptionData(ctx, subscriptionID, map[string]any{
 			models.SubDataCancelAtPeriodEnd: true,
 			models.SubDataCurrentPeriodEnd:  pe.UTC().Format(time.RFC3339),
+			models.SubDataCancelRequestedAt: time.Now().UTC().Format(time.RFC3339),
 		})
 		if pErr != nil {
 			return nil, pErr

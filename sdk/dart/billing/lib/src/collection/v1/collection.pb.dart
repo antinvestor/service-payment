@@ -1221,6 +1221,7 @@ class ProviderCheckoutRequest extends $pb.GeneratedMessage {
     $core.String? checkoutId,
     $core.String? checkoutUrl,
     $core.String? replaceCheckoutId,
+    $core.bool? lookupOnly,
   }) {
     final result = ProviderCheckoutRequest._();
     if (provider != null) result.provider = provider;
@@ -1229,6 +1230,7 @@ class ProviderCheckoutRequest extends $pb.GeneratedMessage {
     if (checkoutId != null) result.checkoutId = checkoutId;
     if (checkoutUrl != null) result.checkoutUrl = checkoutUrl;
     if (replaceCheckoutId != null) result.replaceCheckoutId = replaceCheckoutId;
+    if (lookupOnly != null) result.lookupOnly = lookupOnly;
     return result;
   }
 
@@ -1251,6 +1253,7 @@ class ProviderCheckoutRequest extends $pb.GeneratedMessage {
     ..aOS(4, _omitFieldNames ? '' : 'checkoutId')
     ..aOS(5, _omitFieldNames ? '' : 'checkoutUrl')
     ..aOS(6, _omitFieldNames ? '' : 'replaceCheckoutId')
+    ..aOB(7, _omitFieldNames ? '' : 'lookupOnly')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1339,6 +1342,17 @@ class ProviderCheckoutRequest extends $pb.GeneratedMessage {
   $core.bool hasReplaceCheckoutId() => $_has(5);
   @$pb.TagNumber(6)
   void clearReplaceCheckoutId() => $_clearField(6);
+
+  /// True to read the subscription's checkout and binding without linking
+  /// prompt_id or recording anything.
+  @$pb.TagNumber(7)
+  $core.bool get lookupOnly => $_getBF(6);
+  @$pb.TagNumber(7)
+  set lookupOnly($core.bool value) => $_setBool(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasLookupOnly() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearLookupOnly() => $_clearField(7);
 }
 
 class ProviderCheckoutResponse extends $pb.GeneratedMessage {
@@ -1348,6 +1362,8 @@ class ProviderCheckoutResponse extends $pb.GeneratedMessage {
     $core.String? openedAt,
     $core.String? openedByPromptId,
     $core.bool? open,
+    $core.String? externalSubscriptionId,
+    $core.String? subscriptionState,
   }) {
     final result = ProviderCheckoutResponse._();
     if (checkoutId != null) result.checkoutId = checkoutId;
@@ -1355,6 +1371,9 @@ class ProviderCheckoutResponse extends $pb.GeneratedMessage {
     if (openedAt != null) result.openedAt = openedAt;
     if (openedByPromptId != null) result.openedByPromptId = openedByPromptId;
     if (open != null) result.open = open;
+    if (externalSubscriptionId != null)
+      result.externalSubscriptionId = externalSubscriptionId;
+    if (subscriptionState != null) result.subscriptionState = subscriptionState;
     return result;
   }
 
@@ -1376,6 +1395,8 @@ class ProviderCheckoutResponse extends $pb.GeneratedMessage {
     ..aOS(3, _omitFieldNames ? '' : 'openedAt')
     ..aOS(4, _omitFieldNames ? '' : 'openedByPromptId')
     ..aOB(5, _omitFieldNames ? '' : 'open')
+    ..aOS(6, _omitFieldNames ? '' : 'externalSubscriptionId')
+    ..aOS(7, _omitFieldNames ? '' : 'subscriptionState')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1451,6 +1472,26 @@ class ProviderCheckoutResponse extends $pb.GeneratedMessage {
   $core.bool hasOpen() => $_has(4);
   @$pb.TagNumber(5)
   void clearOpen() => $_clearField(5);
+
+  /// The provider subscription the billing subscription is bound to (empty
+  /// while none is) and the billing subscription's state.
+  @$pb.TagNumber(6)
+  $core.String get externalSubscriptionId => $_getSZ(5);
+  @$pb.TagNumber(6)
+  set externalSubscriptionId($core.String value) => $_setString(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasExternalSubscriptionId() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearExternalSubscriptionId() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.String get subscriptionState => $_getSZ(6);
+  @$pb.TagNumber(7)
+  set subscriptionState($core.String value) => $_setString(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasSubscriptionState() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearSubscriptionState() => $_clearField(7);
 }
 
 /// ListProviderSubscriptionsRequest pages through the subscriptions a
@@ -1460,11 +1501,13 @@ class ListProviderSubscriptionsRequest extends $pb.GeneratedMessage {
     $core.String? provider,
     $core.String? cursor,
     $core.int? limit,
+    $core.String? endedSince,
   }) {
     final result = ListProviderSubscriptionsRequest._();
     if (provider != null) result.provider = provider;
     if (cursor != null) result.cursor = cursor;
     if (limit != null) result.limit = limit;
+    if (endedSince != null) result.endedSince = endedSince;
     return result;
   }
 
@@ -1485,6 +1528,7 @@ class ListProviderSubscriptionsRequest extends $pb.GeneratedMessage {
     ..aOS(1, _omitFieldNames ? '' : 'provider')
     ..aOS(2, _omitFieldNames ? '' : 'cursor')
     ..aI(3, _omitFieldNames ? '' : 'limit')
+    ..aOS(4, _omitFieldNames ? '' : 'endedSince')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1543,6 +1587,17 @@ class ListProviderSubscriptionsRequest extends $pb.GeneratedMessage {
   $core.bool hasLimit() => $_has(2);
   @$pb.TagNumber(3)
   void clearLimit() => $_clearField(3);
+
+  /// RFC3339. When set, CANCELLED and EXPIRED subscriptions last changed
+  /// before it are left out.
+  @$pb.TagNumber(4)
+  $core.String get endedSince => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set endedSince($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasEndedSince() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearEndedSince() => $_clearField(4);
 }
 
 class ProviderSubscription extends $pb.GeneratedMessage {
@@ -1556,6 +1611,9 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     $core.String? profileId,
     $core.String? planId,
     $core.String? providerStatus,
+    $core.String? cancelRequestedAt,
+    $core.String? providerEventAt,
+    $core.String? accessSuspendedReason,
   }) {
     final result = ProviderSubscription._();
     if (subscriptionId != null) result.subscriptionId = subscriptionId;
@@ -1568,6 +1626,10 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     if (profileId != null) result.profileId = profileId;
     if (planId != null) result.planId = planId;
     if (providerStatus != null) result.providerStatus = providerStatus;
+    if (cancelRequestedAt != null) result.cancelRequestedAt = cancelRequestedAt;
+    if (providerEventAt != null) result.providerEventAt = providerEventAt;
+    if (accessSuspendedReason != null)
+      result.accessSuspendedReason = accessSuspendedReason;
     return result;
   }
 
@@ -1593,6 +1655,9 @@ class ProviderSubscription extends $pb.GeneratedMessage {
     ..aOS(7, _omitFieldNames ? '' : 'profileId')
     ..aOS(8, _omitFieldNames ? '' : 'planId')
     ..aOS(9, _omitFieldNames ? '' : 'providerStatus')
+    ..aOS(10, _omitFieldNames ? '' : 'cancelRequestedAt')
+    ..aOS(11, _omitFieldNames ? '' : 'providerEventAt')
+    ..aOS(12, _omitFieldNames ? '' : 'accessSuspendedReason')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1699,6 +1764,36 @@ class ProviderSubscription extends $pb.GeneratedMessage {
   $core.bool hasProviderStatus() => $_has(8);
   @$pb.TagNumber(9)
   void clearProviderStatus() => $_clearField(9);
+
+  /// RFC3339: when billing asked the provider to cancel at period end, and
+  /// the provider time of the last provider status event applied.
+  @$pb.TagNumber(10)
+  $core.String get cancelRequestedAt => $_getSZ(9);
+  @$pb.TagNumber(10)
+  set cancelRequestedAt($core.String value) => $_setString(9, value);
+  @$pb.TagNumber(10)
+  $core.bool hasCancelRequestedAt() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearCancelRequestedAt() => $_clearField(10);
+
+  @$pb.TagNumber(11)
+  $core.String get providerEventAt => $_getSZ(10);
+  @$pb.TagNumber(11)
+  set providerEventAt($core.String value) => $_setString(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasProviderEventAt() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearProviderEventAt() => $_clearField(11);
+
+  /// Non-empty while paid access is suspended (e.g. dispute_open).
+  @$pb.TagNumber(12)
+  $core.String get accessSuspendedReason => $_getSZ(11);
+  @$pb.TagNumber(12)
+  set accessSuspendedReason($core.String value) => $_setString(11, value);
+  @$pb.TagNumber(12)
+  $core.bool hasAccessSuspendedReason() => $_has(11);
+  @$pb.TagNumber(12)
+  void clearAccessSuspendedReason() => $_clearField(12);
 }
 
 class ListProviderSubscriptionsResponse extends $pb.GeneratedMessage {

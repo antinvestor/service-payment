@@ -16,6 +16,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/apperrors"
@@ -38,7 +39,11 @@ type SubscriptionRepository interface {
 	GetByExternalSubscriptionID(ctx context.Context, provider, externalID string) (*models.Subscription, error)
 	// ListByProvider pages through the provider-managed subscriptions of a
 	// provider in id order, after the cursor id (empty for the first page).
-	ListByProvider(ctx context.Context, provider, afterID string, limit int) ([]*models.Subscription, error)
+	// A non-zero endedSince leaves out CANCELLED and EXPIRED rows last
+	// modified before it.
+	ListByProvider(
+		ctx context.Context, provider, afterID string, limit int, endedSince time.Time,
+	) ([]*models.Subscription, error)
 }
 
 // DefaultProviderSubscriptionPage is ListByProvider's page size when none is asked.
@@ -103,7 +108,7 @@ func (r *subscriptionRepository) GetByExternalSubscriptionID(
 }
 
 func (r *subscriptionRepository) ListByProvider(
-	ctx context.Context, provider, afterID string, limit int,
+	ctx context.Context, provider, afterID string, limit int, endedSince time.Time,
 ) ([]*models.Subscription, error) {
 	if provider == "" {
 		return nil, apperrors.ErrUnspecifiedID
@@ -114,6 +119,12 @@ func (r *subscriptionRepository) ListByProvider(
 	var list []*models.Subscription
 	q := r.Pool().DB(ctx, true).
 		Where("data->>'collectionMode' = ? AND data->>'paymentProvider' = ?", models.CollectionModeProvider, provider)
+	if !endedSince.IsZero() {
+		// Ended rows only while recent: an hourly pass need not read every
+		// subscription that ever ended.
+		q = q.Where("(state NOT IN ? OR modified_at >= ?)",
+			[]string{models.SubscriptionStateCancelled, models.SubscriptionStateExpired}, endedSince)
+	}
 	if afterID != "" {
 		q = q.Where("id > ?", afterID)
 	}

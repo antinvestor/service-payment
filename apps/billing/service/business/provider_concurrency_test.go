@@ -25,6 +25,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/apps/billing/service/repository"
+	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
@@ -334,7 +335,7 @@ func (ts *ProviderSubscriptionSuite) TestListProviderSubscriptions_PagesThroughA
 		got := map[string]bool{}
 		cursor, pages := "", 0
 		for {
-			page, err := resources.ProviderSubscriptionBusiness.ListProviderSubscriptions(ctx, "dodo", cursor, 2)
+			page, err := resources.ProviderSubscriptionBusiness.ListProviderSubscriptions(ctx, "dodo", cursor, 2, time.Time{})
 			require.NoError(t, err)
 			pages++
 			for _, s := range page.Subscriptions {
@@ -350,8 +351,112 @@ func (ts *ProviderSubscriptionSuite) TestListProviderSubscriptions_PagesThroughA
 		for id := range want {
 			assert.True(t, got[id], "subscription %s listed", id)
 		}
-		empty, err := resources.ProviderSubscriptionBusiness.ListProviderSubscriptions(ctx, "stripe", "", 10)
+		empty, err := resources.ProviderSubscriptionBusiness.ListProviderSubscriptions(ctx, "stripe", "", 10, time.Time{})
 		require.NoError(t, err)
 		assert.Empty(t, empty.Subscriptions)
+
+		// An ended row is listed only while it ended inside the window.
+		var ended string
+		for id := range want {
+			ended = id
+			break
+		}
+		_, err = mirrorActive(ctx, t, resources, ended, "sub_ended", false)
+		require.NoError(t, err)
+		_, err = resources.SubscriptionBusiness.CancelSubscription(ctx, ended)
+		require.NoError(t, err)
+		listed := func(since time.Time) bool {
+			page, lerr := resources.ProviderSubscriptionBusiness.ListProviderSubscriptions(ctx, "dodo", "", 200, since)
+			require.NoError(t, lerr)
+			for _, s := range page.Subscriptions {
+				if s.GetID() == ended {
+					return true
+				}
+			}
+			return false
+		}
+		assert.True(t, listed(time.Now().Add(-time.Hour)), "recently ended: listed")
+		assert.False(t, listed(time.Now().Add(time.Hour)), "ended before the window: left out")
+	})
+}
+
+// mirrorActive applies a provider "active" event for externalID to subID.
+func mirrorActive(
+	ctx context.Context, t *testing.T, resources *billingTests.ServiceResources, subID, externalID string, cancelAtEnd bool,
+) (*models.Subscription, error) {
+	t.Helper()
+	return resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+		Provider: "dodo", Event: collection.SubscriptionEventUpdated, SubscriptionID: subID,
+		ProviderSubscriptionID: externalID, ProviderStatus: collection.SubscriptionStatusActive,
+		CancelAtPeriodEnd: cancelAtEnd, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour),
+		OccurredAt: time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// An ended subscription is never brought back by a provider event, whether
+// late, replayed or rebuilt by reconciliation.
+func (ts *ProviderSubscriptionSuite) TestMirror_EndedSubscriptionStaysEnded() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		_, start := startPendingProviderSub(ctx, t, resources, util.IDString())
+		subID := start.Subscription.GetID()
+		_, err := mirrorActive(ctx, t, resources, subID, "sub_live", false)
+		require.NoError(t, err)
+		_, err = resources.SubscriptionBusiness.CancelSubscription(ctx, subID)
+		require.NoError(t, err)
+
+		got, err := mirrorActive(ctx, t, resources, subID, "sub_live", false)
+		require.NoError(t, err)
+		assert.Equal(t, models.SubscriptionStateCancelled, got.State)
+	})
+}
+
+// While the row is PENDING, an activation of another provider subscription
+// rebinds it (the bound one never went live); once ACTIVE, another one is a
+// duplicate.
+func (ts *ProviderSubscriptionSuite) TestMirror_PendingRowRebindsActiveRowRefusesDuplicate() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		_, start := startPendingProviderSub(ctx, t, resources, util.IDString())
+		subID := start.Subscription.GetID()
+		_, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", Event: collection.SubscriptionEventUpdated, SubscriptionID: subID,
+			ProviderSubscriptionID: "sub_abandoned", ProviderStatus: collection.SubscriptionStatusIncomplete,
+			OccurredAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		require.NoError(t, err)
+
+		got, err := mirrorActive(ctx, t, resources, subID, "sub_paid", false)
+		require.NoError(t, err)
+		assert.Equal(t, models.SubscriptionStateActive, got.State)
+		assert.Equal(t, "sub_paid", business.ExternalSubscriptionID(got))
+
+		_, err = mirrorActive(ctx, t, resources, subID, "sub_second", false)
+		require.ErrorIs(t, err, business.ErrProviderSubscriptionDuplicate)
+	})
+}
+
+// A suspension of paid access (a dispute) survives provider status
+// mirroring: only the signal that set it clears it.
+func (ts *ProviderSubscriptionSuite) TestMirror_KeepsAccessSuspension() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		_, start := startPendingProviderSub(ctx, t, resources, util.IDString())
+		subID := start.Subscription.GetID()
+		_, err := mirrorActive(ctx, t, resources, subID, "sub_disputed", false)
+		require.NoError(t, err)
+		_, err = resources.SubscriptionBusiness.PatchSubscriptionData(ctx, subID, map[string]any{
+			models.SubDataAccessSuspendedReason: "dispute_open",
+		})
+		require.NoError(t, err)
+
+		got, err := mirrorActive(ctx, t, resources, subID, "sub_disputed", true)
+		require.NoError(t, err)
+		assert.Equal(t, models.SubscriptionStateActive, got.State)
+		assert.Equal(t, "dispute_open", got.Data[models.SubDataAccessSuspendedReason])
+		assert.Equal(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "the provider's cancel flag is mirrored")
 	})
 }

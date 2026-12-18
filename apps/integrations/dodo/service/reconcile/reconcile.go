@@ -480,6 +480,12 @@ func (r *Reconciler) resendCancel(ctx context.Context, logger *util.LogEntry, ex
 	// not stand in for this one.
 	key := fmt.Sprintf("reconcile-cancel:%s:%s:%s", extID, mode, r.now().UTC().Format("2006010215"))
 	_, err := r.dodoCli.CancelSubscription(client.WithIdempotencyKey(ctx, key), r.creds, extID, atPeriodEnd)
+	err = client.ConfirmCancelled(ctx, r.dodoCli, r.creds, extID, atPeriodEnd, err)
+	if errors.Is(err, client.ErrAlreadyCancelled) {
+		c.Recovered++
+		logger.WithField("at_period_end", atPeriodEnd).Info("reconcile: Dodo already holds the subscription cancelled")
+		return
+	}
 	if err != nil {
 		c.Errors++
 		logger.WithError(client.Redact(err)).WithField("at_period_end", atPeriodEnd).

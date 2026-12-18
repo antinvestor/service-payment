@@ -17,6 +17,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -55,6 +56,15 @@ type fakeDodo struct {
 	}
 	cancelCreds *client.DodoCredentials
 	cancelErr   error
+	// sub is what GetSubscriptionData returns (nil: 404).
+	sub map[string]any
+}
+
+func (f *fakeDodo) GetSubscriptionData(_ context.Context, _ *client.DodoCredentials, _ string) (map[string]any, error) {
+	if f.sub == nil {
+		return nil, &client.APIError{StatusCode: http.StatusNotFound}
+	}
+	return f.sub, nil
 }
 
 func (f *fakeDodo) CreateCheckoutSession(_ context.Context, creds *client.DodoCredentials, req *client.CheckoutRequest) (*client.CheckoutResponse, error) {

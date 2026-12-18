@@ -170,6 +170,9 @@ func (d *duplicateSubscriptions) handle(ctx context.Context, req *collectionv1.S
 	case err == nil:
 		logger.Warn("duplicate Dodo subscription cancelled")
 		d.counters.DuplicateSubscription(ctx, "cancelled")
+	case client.IsGone(err):
+		logger.WithField("dodo_status", client.RefusalStatus(err)).Info("duplicate Dodo subscription already cancelled or unknown at Dodo; acknowledged")
+		d.counters.DuplicateSubscription(ctx, "already_cancelled")
 	case client.IsPermanentRefusal(err):
 		logger.WithField("dodo_status", client.RefusalStatus(err)).Warn("duplicate Dodo subscription: cancel refused (already ended?); acknowledged")
 		d.counters.DuplicateSubscription(ctx, "cancel_refused")

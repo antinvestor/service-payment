@@ -68,6 +68,7 @@ func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 		name      string
 		cfg       *config.DodoConfig
 		dodoErr   error
+		dodoSub   map[string]any
 		payload   string
 		redeliver bool
 		reason    string
@@ -86,7 +87,12 @@ func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 		{name: "already cancelled", dodoErr: &client.APIError{StatusCode: http.StatusGone, Body: dodoBody}, reason: "already_cancelled"},
 		{name: "conflict", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusConflict, Body: dodoBody}),
 			redeliver: true, reason: "provider_error"},
-		{name: "request refused", dodoErr: &client.APIError{StatusCode: http.StatusUnprocessableEntity, Body: dodoBody}, reason: "rejected"},
+		{name: "request refused", dodoErr: &client.APIError{StatusCode: http.StatusUnprocessableEntity, Body: dodoBody},
+			dodoSub: map[string]any{"status": "active"}, reason: "rejected"},
+		{name: "refused, already cancelled at Dodo", dodoErr: &client.APIError{StatusCode: http.StatusUnprocessableEntity, Body: dodoBody},
+			dodoSub: map[string]any{"status": "cancelled"}, reason: "already_cancelled"},
+		{name: "conflict, already cancelled at Dodo", dodoErr: collection.Uncertain(&client.APIError{StatusCode: http.StatusConflict, Body: dodoBody}),
+			dodoSub: map[string]any{"status": "cancelled"}, reason: "already_cancelled"},
 		{name: "no external id", payload: `{"provider":"dodo","command":"subscription.cancel","subscription_id":"b1"}`,
 			reason: "unmarshal_error"},
 		{name: "unknown command", payload: `{"provider":"dodo","command":"nope"}`, reason: "unmarshal_error"},
@@ -106,7 +112,7 @@ func TestSubscriptionCommand_CancelOutcomes(t *testing.T) {
 			if payload == "" {
 				payload = cancelSub1
 			}
-			h := NewSubscriptionHandler(&fakeDodo{cancelErr: tc.dodoErr}, nil, cfg)
+			h := NewSubscriptionHandler(&fakeDodo{cancelErr: tc.dodoErr, sub: tc.dodoSub}, nil, cfg)
 
 			err := h.Handle(context.Background(), nil, []byte(payload))
 

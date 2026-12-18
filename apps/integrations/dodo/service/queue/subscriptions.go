@@ -140,6 +140,8 @@ func (h *subscriptionHandler) Handle(ctx context.Context, headers map[string]str
 // CancelAtDodo cancels a Dodo subscription, at the next billing date or at
 // once. The idempotency key names the operation, so a redelivered command or
 // a transport retry inside Dodo's 24-hour key window repeats the first answer.
+// A refusal for a subscription Dodo already holds cancelled as asked comes
+// back as client.ErrAlreadyCancelled (client.IsGone).
 func CancelAtDodo(
 	ctx context.Context, dodoCli client.DodoClient, creds *client.DodoCredentials,
 	externalSubscriptionID string, atPeriodEnd bool,
@@ -150,7 +152,7 @@ func CancelAtDodo(
 	}
 	ctx = client.WithIdempotencyKey(ctx, "cancel:"+externalSubscriptionID+":"+mode)
 	_, err := dodoCli.CancelSubscription(ctx, creds, externalSubscriptionID, atPeriodEnd)
-	return err
+	return client.ConfirmCancelled(ctx, dodoCli, creds, externalSubscriptionID, atPeriodEnd, err)
 }
 
 // runReconcile runs one pass for billing's schedule. A pass that cannot list

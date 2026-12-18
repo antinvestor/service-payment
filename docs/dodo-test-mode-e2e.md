@@ -54,7 +54,7 @@ DODO_WEBHOOK_SECRET=whsec_... DODO_E2E_ALLOWED_HOSTS=<staging-api-host> \
 ```
 
 Guard: the target host must be in `DODO_E2E_ALLOWED_HOSTS` (exact, case-insensitive), or be `localhost`/`127.0.0.1`/`::1`
-with `DODO_E2E_NON_PROD=1`; a host containing "prod" is always refused. Production runs Dodo test mode too, so the test
+with `DODO_E2E_NON_PROD=1`; a host containing "prod", and `stawi.org` or any `*.stawi.org` host, is always refused even if listed, and redirects are not followed. Production runs Dodo test mode too, so the test
 secret does not protect it: the flag is your assertion that a local port-forward is not production (the script cannot
 tell). The secret is read from the environment only (never argv) and never printed; the script prints only the HTTP
 status. It records a real payment against the prompt id, so use a test prompt.

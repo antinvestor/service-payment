@@ -83,11 +83,7 @@ func MetaString(m map[string]any, key string) string {
 // Status is the HTTP status of a Dodo answer in err, or 0 when err is not
 // one. Logs and reports carry it instead of Dodo's response body.
 func Status(err error) int {
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode
-	}
-	return 0
+	return client.RefusalStatus(err)
 }
 
 // Redact replaces a Dodo answer in err by its status, so an error that is

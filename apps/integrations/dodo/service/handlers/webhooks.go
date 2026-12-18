@@ -146,7 +146,7 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 	}
 
 	if handleErr != nil {
-		logger.WithError(handleErr).WithField("outcome", "retry_requested").
+		logger.WithError(report.Redact(handleErr)).WithField("outcome", "retry_requested").
 			Error("webhook not applied; asking Dodo to retry")
 		s.metrics.WebhookRejected(ctx, providerName, "status_update_error")
 		http.Error(w, "internal error", http.StatusInternalServerError)

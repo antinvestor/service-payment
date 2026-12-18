@@ -67,8 +67,9 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 			t.Run(tc.name, func(t *testing.T) {
 				ch := newCheckoutTestHarnessWithRoutes(t, "pawapay,paysafe", localityCheckoutMethods)
 				ch.profiles.profile = &profilev1.ProfileObject{Contacts: []*profilev1.ContactObject{
-					{Id: "c-phone", Type: profilev1.ContactType_MSISDN, Detail: "254712345678"},
-					{Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com"},
+					// Verified: checkout pays only from contacts the profile verified.
+					{Id: "c-phone", Type: profilev1.ContactType_MSISDN, Detail: "254712345678", Verified: true},
+					{Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com", Verified: true},
 				}}
 				profileID := util.IDString()
 				tctx := ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)

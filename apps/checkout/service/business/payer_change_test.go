@@ -91,6 +91,10 @@ func (f *fakePayerChanges) Advance(_ context.Context, id, from, to string, field
 	}
 	c.Status = to
 	for k, v := range fields {
+		if at, ok := v.(time.Time); ok && k == "last_code_sent_at" {
+			c.LastCodeSentAt = &at
+			continue
+		}
 		s, _ := v.(string)
 		switch k {
 		case "owner_contact_id":
@@ -658,4 +662,83 @@ func TestNormalizeTypedPhone(t *testing.T) {
 			assert.Equal(t, tc.want, business.NormalizeTypedPhone(tc.raw, tc.m, tc.currency))
 		})
 	}
+}
+
+// TestSavePayerChange_NewNumberCodeCanBeResent: the linked number's code
+// can be sent again, after the wait and within the case's limits.
+func TestSavePayerChange_NewNumberCodeCanBeResent(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref, now := clockedSave(t, profile)
+	_, err := b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+	require.NoError(t, err)
+	require.Equal(t, models.PayerChangeLinkedUnverified, changes.only(t).Status)
+
+	_, err = b.StartPayerChangeSave(ctx, ref)
+	require.ErrorIs(t, err, business.ErrSaveTooSoon, "the code sent at linking counts for the wait")
+
+	*now = now.Add(business.SaveResendWait)
+	view, err := b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+	assert.Equal(t, models.PayerChangeLinkedUnverified, view.Status)
+	assert.Equal(t, "contact-new", profile.codesSentTo[len(profile.codesSentTo)-1], "the code goes to the new number")
+	assert.Equal(t, fmt.Sprintf("ver-contact-new-%d", len(profile.codesSentTo)), changes.only(t).NewVerificationID)
+
+	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+	require.NoError(t, err)
+	assert.Equal(t, models.PayerChangeLinked, changes.only(t).Status)
+}
+
+// TestSavePayerChange_NotOfferedWhenPaidFromAVerifiedContact: a typed
+// number that failed, then a payment from the verified phone: the receipt
+// offers nothing.
+func TestSavePayerChange_NotOfferedWhenPaidFromAVerifiedContact(t *testing.T) {
+	ctx := context.Background()
+	b, sessions, _, changes := payerChangeBusiness(newVerifyingProfile())
+	s := pendingSignedIn("sess-retry", signedInContacts())
+	sessions.sessions[s.Ref] = s
+	_, err := b.Pay(ctx, s.Ref, business.PayInput{
+		MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "254799000111"})
+	require.NoError(t, err)
+	require.Len(t, changes.order, 1, "the typed number raised a case")
+
+	// The prompt to the typed number failed; the payer retries from the
+	// verified phone and that payment completes.
+	sessions.sessions[s.Ref].Status = models.SessionStatusPending
+	sessions.sessions[s.Ref].PromptID = ""
+	sessions.sessions[s.Ref].LastAttemptAt = nil
+	_, err = b.Pay(ctx, s.Ref, business.PayInput{MethodKey: "mpesa", ContactID: "cid-phone"})
+	require.NoError(t, err)
+	sessions.sessions[s.Ref].Status = models.SessionStatusCompleted
+
+	assert.Nil(t, b.PendingPayerChange(ctx, sessions.sessions[s.Ref]))
+	_, err = b.StartPayerChangeSave(ctx, s.Ref)
+	require.ErrorIs(t, err, business.ErrSaveUnavailable)
+}
+
+// TestPay_CardWithUnverifiedClueContact: the one-tap card posts no contact;
+// a profile whose preferred (clue) contact is an unverified phone must
+// still pay by card, receipt to the verified email.
+func TestPay_CardWithUnverifiedClueContact(t *testing.T) {
+	reg, err := business.ParseMethodRegistry(
+		`[{"key":"mpesa","name":"M-PESA","route":"mpesa","prefixes":["254"],"currencies":["KES"]},` +
+			`{"key":"card","name":"Card","route":"dodo","redirect":true}]`)
+	require.NoError(t, err)
+	sessions := newFakeSessionRepo()
+	payCli := &fakePaymentClient{}
+	b := newBusiness(defaultConfig(), reg, sessions, newFakeLinkRepo(), payCli, newVerifyingProfile()).
+		WithPayerChanges(newFakePayerChanges())
+	s := pendingSignedIn("sess-legacy-card", []any{
+		map[string]any{"contactId": "cid-legacy", "msisdn": "254700000999", "detail": "254700000999", "kind": "phone", "verified": false},
+		map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true},
+	})
+	s.Prefill["clueContactId"] = "cid-legacy"
+	sessions.sessions[s.Ref] = s
+
+	_, err = b.Pay(context.Background(), s.Ref, business.PayInput{MethodKey: "card", ContactID: ""})
+
+	require.NoError(t, err, "the card the page offered goes through")
+	require.NotNil(t, payCli.lastPrompt)
 }

@@ -201,10 +201,20 @@ and the new number together, with conditional updates (no locks):
 
 Past either limit the case is closed as `abandoned` with a note for
 support, and the payer is told the change was not saved. The code sent
-automatically to the new number after a successful owner proof is not
-counted as a resend. On top of this, the save-flow posts are rate limited
+automatically to the new number after a successful owner proof starts the
+wait too, and "Send a new code" on that step sends the new number another
+code under the same limits. On top of this, the save-flow posts are rate limited
 per session ref (10 a minute), never per client address: an address is
 cheap to rotate, a session is not.
+
+The receipt only offers a case for the number the completed payment was
+actually made from. A typed number whose prompt failed, followed by a
+payment from a verified phone or a card, offers nothing (the case stays in
+the support list).
+
+Profile service calls in this flow go out like the checkout's other
+profile calls (no session tenancy); the case rows are read and written
+under the session's tenancy.
 
 Every step updates the case's status:
 

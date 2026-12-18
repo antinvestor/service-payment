@@ -1690,9 +1690,13 @@ func resolveProfilePayContact(
 	cid := strings.TrimSpace(in.ContactID)
 	hasContacts := prefillHasContacts(session.Prefill)
 	if cid == "" && hasContacts {
-		// Default to prefill preferred contact when form omitted radio (single contact).
+		// Default to prefill preferred contact when form omitted radio
+		// (single contact), only when it is verified: an unverified clue
+		// would refuse a card the page offered (it needs no contact).
 		if v, _ := session.Prefill["clueContactId"].(string); v != "" {
-			cid = v
+			if _, verified := FindVerifiedContact(session.Prefill, v); verified {
+				cid = v
+			}
 		}
 	}
 

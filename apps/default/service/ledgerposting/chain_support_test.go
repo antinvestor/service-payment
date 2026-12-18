@@ -114,8 +114,9 @@ func (p chainProfiles) GetById(_ context.Context, req *profilev1.GetByIdRequest)
 	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{
 		Id: req.GetId(),
 		Contacts: []*profilev1.ContactObject{
-			{Id: chainPhoneContact, Type: profilev1.ContactType_MSISDN, Detail: p.phone},
-			{Id: chainEmailContact, Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com"},
+			// Verified: checkout pays only from contacts the profile verified.
+			{Id: chainPhoneContact, Type: profilev1.ContactType_MSISDN, Detail: p.phone, Verified: true},
+			{Id: chainEmailContact, Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com", Verified: true},
 		},
 	}}, nil
 }

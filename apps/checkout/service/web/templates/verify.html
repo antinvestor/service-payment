@@ -25,12 +25,10 @@
         </div>
         <button type="submit" class="btn btn-primary btn-block"><span class="btn-label">{{t $.Lang "save_confirm"}}</span></button>
       </form>
-      {{- if eq .Step "owner"}}
       <form method="POST" action="/c/{{$.SessionRef}}/contact/start" class="resend-form">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button type="submit" class="link-button">{{t $.Lang "save_resend"}}</button>
       </form>
-      {{- end}}
       <p class="panel-foot"><a class="link-quiet" href="/c/{{$.SessionRef}}?skip=1">{{t $.Lang "save_skip"}}</a></p>
       {{- end}}
     </section>

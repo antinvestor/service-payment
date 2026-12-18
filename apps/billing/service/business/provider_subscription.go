@@ -128,6 +128,10 @@ type MirrorInput struct {
 	ExternalOrderID string
 	// OccurredAt is the provider timestamp; stale events are ignored.
 	OccurredAt string
+
+	// providerResumed is set while applying: the provider cleared a
+	// period-end cancel flag it had reported set.
+	providerResumed bool
 }
 
 // ProviderSubscriptionBusiness manages provider-managed subscriptions.
@@ -405,6 +409,7 @@ func (b *providerSubscriptionBusiness) applyMirror(
 	case collection.SubscriptionEventPaymentFailed:
 		return []string{models.SubscriptionEventPaymentFailed}, false
 	default:
+		in.providerResumed = recordProviderCancelFlag(sub, in, occurredAt)
 		events = b.applyProviderStatus(ctx, sub, in)
 		if !occurredAt.IsZero() {
 			sub.Data[models.SubDataProviderEventAt] = occurredAt.UTC().Format(time.RFC3339)
@@ -494,6 +499,26 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 		}
 	}
 	return nil
+}
+
+// recordProviderCancelFlag keeps the provider's own period-end cancel flag
+// and the provider time it last changed, so reconciliation can tell a lost
+// cancel (asked after that time) from a customer's later resume.
+//
+// It reports a resume: the provider had reported the flag set and now
+// reports it cleared.
+func recordProviderCancelFlag(sub *models.Subscription, in MirrorInput, occurredAt time.Time) bool {
+	prev, known := sub.Data[models.SubDataProviderCancelAtPeriodEnd].(bool)
+	if known && prev == in.CancelAtPeriodEnd {
+		return false
+	}
+	at := occurredAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	sub.Data[models.SubDataProviderCancelAtPeriodEnd] = in.CancelAtPeriodEnd
+	sub.Data[models.SubDataProviderCancelFlagAt] = at.UTC().Format(time.RFC3339)
+	return known && prev && !in.CancelAtPeriodEnd
 }
 
 // olderThanApplied reports an event older than the last provider event the
@@ -650,10 +675,16 @@ func (b *providerSubscriptionBusiness) applyProviderStatus(
 	switch in.ProviderStatus {
 	case collection.SubscriptionStatusActive, collection.SubscriptionStatusTrialing:
 		activate()
-		if in.CancelAtPeriodEnd {
+		switch {
+		case in.CancelAtPeriodEnd:
 			cancelAtEnd()
-		} else {
+		case in.providerResumed:
+			// The provider cleared a flag it had set: the customer resumed.
 			delete(sub.Data, models.SubDataCancelAtPeriodEnd)
+		default:
+			// The provider never set it: a cancel billing asked for is still
+			// on its way (or lost; reconciliation sends it again), so billing
+			// keeps it.
 		}
 	case collection.SubscriptionStatusPastDue:
 		// Recoverable: the provider retries the charge; access stays on

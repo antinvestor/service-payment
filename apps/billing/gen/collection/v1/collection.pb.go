@@ -1190,8 +1190,11 @@ type ProviderSubscription struct {
 	// the provider time of the last provider status event applied.
 	CancelRequestedAt string `protobuf:"bytes,10,opt,name=cancel_requested_at,json=cancelRequestedAt,proto3" json:"cancel_requested_at,omitempty"`
 	ProviderEventAt   string `protobuf:"bytes,11,opt,name=provider_event_at,json=providerEventAt,proto3" json:"provider_event_at,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// RFC3339 provider time the provider's own period-end cancel flag last
+	// changed; empty when never reported.
+	ProviderCancelFlagAt string `protobuf:"bytes,12,opt,name=provider_cancel_flag_at,json=providerCancelFlagAt,proto3" json:"provider_cancel_flag_at,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ProviderSubscription) Reset() {
@@ -1297,6 +1300,13 @@ func (x *ProviderSubscription) GetCancelRequestedAt() string {
 func (x *ProviderSubscription) GetProviderEventAt() string {
 	if x != nil {
 		return x.ProviderEventAt
+	}
+	return ""
+}
+
+func (x *ProviderSubscription) GetProviderCancelFlagAt() string {
+	if x != nil {
+		return x.ProviderCancelFlagAt
 	}
 	return ""
 }
@@ -1464,7 +1474,7 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05B\n" +
 	"\xbaH\a\x1a\x05\x18\xc8\x01(\x00R\x05limit\x12\x1f\n" +
 	"\vended_since\x18\x04 \x01(\tR\n" +
-	"endedSince\"\xce\x03\n" +
+	"endedSince\"\x85\x04\n" +
 	"\x14ProviderSubscription\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x128\n" +
@@ -1478,7 +1488,8 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x0fprovider_status\x18\t \x01(\tR\x0eproviderStatus\x12.\n" +
 	"\x13cancel_requested_at\x18\n" +
 	" \x01(\tR\x11cancelRequestedAt\x12*\n" +
-	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\"}\n" +
+	"\x11provider_event_at\x18\v \x01(\tR\x0fproviderEventAt\x125\n" +
+	"\x17provider_cancel_flag_at\x18\f \x01(\tR\x14providerCancelFlagAt\"}\n" +
 	"!ListProviderSubscriptionsResponse\x127\n" +
 	"\x04data\x18\x01 \x03(\v2#.collection.v1.ProviderSubscriptionR\x04data\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +

@@ -137,6 +137,12 @@ const (
 	// when this is newer than the last provider event, so a later un-cancel
 	// at the provider is never overridden.
 	SubDataCancelRequestedAt = "cancelRequestedAt"
+	// SubDataProviderCancelAtPeriodEnd is the period-end cancel flag as the
+	// provider last reported it, and SubDataProviderCancelFlagAt the provider
+	// time it last changed (RFC3339). Unlike SubDataProviderEventAt, an event
+	// that leaves the flag alone does not move it.
+	SubDataProviderCancelAtPeriodEnd = "providerCancelAtPeriodEnd"
+	SubDataProviderCancelFlagAt      = "providerCancelFlagAt"
 )
 
 // Plan.Data keys that hand collection to a provider.

@@ -484,3 +484,44 @@ func (ts *ProviderSubscriptionSuite) TestMirror_KeepsAccessSuspension() {
 		assert.Equal(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "the provider's cancel flag is mirrored")
 	})
 }
+
+// Billing's own period-end cancel survives provider updates that never set
+// the flag (the cancel is on its way, or lost and re-sent by
+// reconciliation); only a provider that set the flag and cleared it again
+// (the customer resumed) clears it. The provider's flag time moves only when
+// the flag changes.
+func (ts *ProviderSubscriptionSuite) TestMirror_ProviderClearsCancelOnlyOnResume() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), util.IDString())
+		_, start := startPendingProviderSub(ctx, t, resources, util.IDString())
+		subID := start.Subscription.GetID()
+		at := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
+		mirror := func(cancelAtEnd bool, occurredAt string) *models.Subscription {
+			got, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+				Provider: "dodo", Event: collection.SubscriptionEventUpdated, SubscriptionID: subID,
+				ProviderSubscriptionID: "sub_c", ProviderStatus: collection.SubscriptionStatusActive,
+				CancelAtPeriodEnd: cancelAtEnd, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour), OccurredAt: occurredAt,
+			})
+			require.NoError(t, err)
+			return got
+		}
+		first := mirror(false, at(-time.Hour))
+		flagAt := first.Data[models.SubDataProviderCancelFlagAt]
+		require.NotEmpty(t, flagAt)
+
+		_, err := resources.SubscriptionBusiness.PatchSubscriptionData(ctx, subID, map[string]any{
+			models.SubDataCancelAtPeriodEnd: true,
+		})
+		require.NoError(t, err)
+		got := mirror(false, at(-30*time.Minute))
+		assert.Equal(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "an update that never set the flag keeps billing's cancel")
+		assert.Equal(t, flagAt, got.Data[models.SubDataProviderCancelFlagAt], "the flag did not change at the provider")
+
+		got = mirror(true, at(-20*time.Minute))
+		assert.Equal(t, true, got.Data[models.SubDataCancelAtPeriodEnd])
+		got = mirror(false, at(-10*time.Minute))
+		assert.NotContains(t, got.Data, models.SubDataCancelAtPeriodEnd, "set then cleared at the provider: the customer resumed")
+		assert.NotEqual(t, flagAt, got.Data[models.SubDataProviderCancelFlagAt])
+	})
+}

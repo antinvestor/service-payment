@@ -542,6 +542,13 @@ const ProviderSubscription$json = {
       '5': 9,
       '10': 'providerEventAt'
     },
+    {
+      '1': 'provider_cancel_flag_at',
+      '3': 12,
+      '4': 1,
+      '5': 9,
+      '10': 'providerCancelFlagAt'
+    },
   ],
 };
 
@@ -555,7 +562,8 @@ final $typed_data.Uint8List providerSubscriptionDescriptor = $convert.base64Deco
     'Byb2ZpbGVfaWQYByABKAlSCXByb2ZpbGVJZBIXCgdwbGFuX2lkGAggASgJUgZwbGFuSWQSJwoP'
     'cHJvdmlkZXJfc3RhdHVzGAkgASgJUg5wcm92aWRlclN0YXR1cxIuChNjYW5jZWxfcmVxdWVzdG'
     'VkX2F0GAogASgJUhFjYW5jZWxSZXF1ZXN0ZWRBdBIqChFwcm92aWRlcl9ldmVudF9hdBgLIAEo'
-    'CVIPcHJvdmlkZXJFdmVudEF0');
+    'CVIPcHJvdmlkZXJFdmVudEF0EjUKF3Byb3ZpZGVyX2NhbmNlbF9mbGFnX2F0GAwgASgJUhRwcm'
+    '92aWRlckNhbmNlbEZsYWdBdA==');
 
 @$core.Deprecated('Use listProviderSubscriptionsResponseDescriptor instead')
 const ListProviderSubscriptionsResponse$json = {

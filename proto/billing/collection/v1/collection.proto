@@ -257,6 +257,9 @@ message ProviderSubscription {
   // the provider time of the last provider status event applied.
   string cancel_requested_at = 10;
   string provider_event_at = 11;
+  // RFC3339 provider time the provider's own period-end cancel flag last
+  // changed; empty when never reported.
+  string provider_cancel_flag_at = 12;
 }
 
 message ListProviderSubscriptionsResponse {

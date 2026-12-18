@@ -302,10 +302,24 @@ func (s *IntegrationSuite) TestReconcile_PeriodEndCancelResentOnlyWhenNewer() {
 		resumed := e.pendingSubscription(t)
 		resumedDodo := "sub_" + util.RandomAlphaNumericString(6)
 		e.activate(t, srv, resumed, resumedDodo)
+
+		// A cancel asked before cancel times were kept: no cancelRequestedAt.
+		legacy := e.pendingSubscription(t)
+		legacyDodo := "sub_" + util.RandomAlphaNumericString(6)
+		e.activate(t, srv, legacy, legacyDodo)
+		_, err := e.resources.SubscriptionBusiness.PatchSubscriptionData(e.ctx, legacy.GetID(), map[string]any{
+			models.SubDataCancelAtPeriodEnd: true,
+		})
+		require.NoError(t, err)
+
 		afterASecond()
 		requestCancel(lost)
 		requestCancel(resumed)
 		afterASecond()
+		// An update that leaves Dodo's cancel flag alone (a renewal date
+		// change) arrives after the lost cancel: it is no resume.
+		u := e.dodo.subscription(lostDodo)
+		require.Equal(t, http.StatusOK, webhook(t, srv, "subscription.updated", u))
 		// Dodo confirms the resumed one's cancel, then the customer resumes
 		// at Dodo and that webhook is lost.
 		d := e.dodo.subscription(resumedDodo)
@@ -321,12 +335,15 @@ func (s *IntegrationSuite) TestReconcile_PeriodEndCancelResentOnlyWhenNewer() {
 		require.NoError(t, err)
 
 		require.Equal(t, true, e.dodo.subscription(lostDodo)["cancel_at_next_billing_date"], "the lost cancel is sent again")
+		require.Equal(t, true, e.dodo.subscription(legacyDodo)["cancel_at_next_billing_date"],
+			"a cancel without a request time is sent again, never cleared")
+		require.Equal(t, true, e.subscription(t, legacy.GetID()).Data[models.SubDataCancelAtPeriodEnd])
 		require.Empty(t, e.dodo.callsTo(http.MethodPatch, "/subscriptions/"+resumedDodo),
 			"a cancel the customer undid at Dodo is never sent again")
 		got := e.subscription(t, resumed.GetID())
 		require.NotEqual(t, true, got.Data[models.SubDataCancelAtPeriodEnd], "billing follows Dodo's newer state")
 		require.Equal(t, models.SubscriptionStateActive, got.State)
-		require.Equal(t, 2, summary.Subscriptions.Recovered, "%+v", summary)
+		require.Equal(t, 3, summary.Subscriptions.Recovered, "%+v", summary)
 	})
 }
 

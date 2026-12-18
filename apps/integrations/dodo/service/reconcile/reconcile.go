@@ -423,14 +423,15 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 		r.resendCancel(ctx, logger, extID, false, c)
 	case sub.GetState() == billingActive && sub.GetCancelAtPeriodEnd() && dodoLive && !dodoCancelAtEnd:
 		c.Mismatched++
-		if cancelRequestedAfterProvider(sub) {
-			// The customer's cancel is newer than anything Dodo reported:
-			// it was lost on the way.
+		if !providerFlagChangedAfterCancel(sub) {
+			// The cancel is not older than Dodo's last change of the flag
+			// (or either time is unknown, as for cancels asked before
+			// these times were kept): it was lost on the way.
 			r.resendCancel(ctx, logger, extID, true, c)
 			return
 		}
-		// Dodo's state is the newer one (the customer resumed at Dodo, or
-		// the cancel time is unknown): billing follows Dodo.
+		// Dodo changed the flag after billing's cancel (the customer
+		// resumed at Dodo): billing follows Dodo.
 		r.applySubscription(ctx, logger, false, dodoSub, fetchedAt, c)
 	case (sub.GetState() == billingActive || sub.GetState() == billingPending) && drifted(sub, dodoSub):
 		// A subscription webhook was lost: mirror Dodo's current state.
@@ -441,16 +442,14 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 	}
 }
 
-// cancelRequestedAfterProvider reports whether billing's period-end cancel
-// was asked after the last provider event billing applied. Unknown times
-// answer false: a resend must never override a newer customer resume.
-func cancelRequestedAfterProvider(sub *collectionv1.ProviderSubscription) bool {
+// providerFlagChangedAfterCancel reports whether Dodo changed its period-end
+// cancel flag after billing asked for the cancel: only then is billing's
+// flag older than Dodo's. A missing time answers false, so billing's cancel
+// is never cleared on a guess; it is sent again instead.
+func providerFlagChangedAfterCancel(sub *collectionv1.ProviderSubscription) bool {
 	requested := parseTime(sub.GetCancelRequestedAt())
-	if requested.IsZero() {
-		return false
-	}
-	providerAt := parseTime(sub.GetProviderEventAt())
-	return providerAt.IsZero() || requested.After(providerAt)
+	flagAt := parseTime(sub.GetProviderCancelFlagAt())
+	return !requested.IsZero() && !flagAt.IsZero() && flagAt.After(requested)
 }
 
 // drifted reports whether Dodo's state differs from what billing mirrored.

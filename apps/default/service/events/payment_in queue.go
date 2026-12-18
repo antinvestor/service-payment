@@ -85,10 +85,11 @@ func (event *PaymentInQueue) Execute(ctx context.Context, payload any) error {
 
 	// Queue a payment for further processing by peripheral services; the
 	// route's publisher is registered the first time a payment uses it.
-	if err = ensureRoutePublisher(ctx, event.qMan, event.routeRepo, p.RouteID); err != nil {
+	publisher, err := ensureRoutePublisher(ctx, event.qMan, event.routeRepo, models.RouteModeReceive, p)
+	if err != nil {
 		return err
 	}
-	err = event.qMan.Publish(ctx, p.RouteID, p)
+	err = event.qMan.Publish(ctx, publisher, p)
 	if err != nil {
 		return err
 	}

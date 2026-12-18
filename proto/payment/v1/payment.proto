@@ -437,8 +437,7 @@ service PaymentService {
         role: ROLE_MEMBER
         permissions: [
           "payment_search",
-          "payment_status_view",
-          "route_view"
+          "payment_status_view"
         ]
       },
       {

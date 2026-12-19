@@ -17,7 +17,7 @@
   <meta http-equiv="refresh" content="4;url={{.RedirectURL}}">
   {{- end}}
   {{- if and .PollURL (ne .NextAction "requires_pin") (ne .NextAction "requires_otp")}}
-  <noscript><meta http-equiv="refresh" content="6"></noscript>
+  <noscript><meta http-equiv="refresh" content="{{if .Opening}}2{{else}}6{{end}}"></noscript>
   {{- end}}
 </head>
 <body class="page-{{.Page}}{{if .Prompt}} has-prompt{{end}}"{{if .PollURL}} data-poll="{{.PollURL}}" data-return="{{.ReturnURL}}" data-session="{{.SessionRef}}"{{end}}>

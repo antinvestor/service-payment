@@ -211,6 +211,9 @@ type PayInput struct {
 	// changed payer contact raises.
 	ClientIP  string
 	UserAgent string
+	// Direct is the route of an attempt StartDirect makes on the payer's
+	// tap on the product ("" for an attempt from the page).
+	Direct DirectRoute
 }
 
 // AuthorizeInput completes PIN / OTP / AVS on a processing charge.
@@ -260,6 +263,9 @@ type CheckoutBusiness struct {
 	payerChanges repository.PayerChangeRepository
 	// events emits the payer change settle event (optional).
 	events EventEmitter
+	// directGuard keeps one payer from two direct starts at once
+	// (optional; StartDirect).
+	directGuard DirectStartGuard
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.
@@ -1223,6 +1229,13 @@ func (b *CheckoutBusiness) Pay(
 		}
 	}
 	session.Metadata[MetaPaidMethodType] = method.ResolvedMethodType()
+	// Only a direct attempt sends the payer straight on to a provider page;
+	// an attempt from the page keeps the page.
+	if in.Direct != "" {
+		session.Metadata[metaDirect] = string(in.Direct)
+	} else {
+		delete(session.Metadata, metaDirect)
+	}
 	// The number the prompt goes to, masked, for the waiting page.
 	if msisdn != "" && !IsCardMethod(method) {
 		session.Metadata[metaPromptTo] = MaskPhone(msisdn)
@@ -1387,10 +1400,13 @@ func (b *CheckoutBusiness) sendPrompt(
 	}
 	// Provider return after 3DS / hosted: land back on our checkout session page.
 	if b.cfg != nil && b.cfg.PublicBaseURL != "" && session.Ref != "" {
-		successURL := strings.TrimRight(b.cfg.PublicBaseURL, "/") + "/c/" + session.Ref
+		pageURL := strings.TrimRight(b.cfg.PublicBaseURL, "/") + "/c/" + session.Ref
+		// The payer comes back from the provider to the return path: the
+		// page there never sends them to the provider again.
+		successURL := pageURL + ReturnPathSuffix
 		extraMap[collection.ExtraSuccessURL] = successURL
 		extraMap[collection.ExtraRedirectURL] = successURL
-		extraMap[collection.ExtraCancelURL] = successURL + "?cancelled=1"
+		extraMap[collection.ExtraCancelURL] = pageURL + "?cancelled=1"
 	}
 	// Profile / prefill identity — only fill gaps from form input.
 	email := strings.TrimSpace(in.Email)
@@ -2265,12 +2281,16 @@ func (b *CheckoutBusiness) captureProviderExtras(
 	}
 	// checkout_url is a provider's hosted payment page (the payer leaves for
 	// it); auth_redirect_url is a bank authentication step the page may frame.
+	hadRedirect, _ := session.Metadata["_redirect_url"].(string)
 	if f, ok := extras.GetFields()["checkout_url"]; ok {
 		urlStr := f.GetStringValue()
 		if IsExternalAuthRedirect(urlStr, publicBase) {
 			set("_redirect_url", urlStr)
 			set(MetaRedirectKind, RedirectKindPage)
 		}
+	}
+	if hadRedirect == "" {
+		b.recordProviderPageReady(ctx, session)
 	}
 	if f, ok := extras.GetFields()["auth_redirect_url"]; ok {
 		urlStr := f.GetStringValue()

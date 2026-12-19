@@ -175,6 +175,14 @@ type PageData struct {
 	// (receipt page) and Save the step of that flow.
 	PayerChange *business.PayerChangeView
 	Save        *SaveStep
+	// Opening: a direct start opened the payer's provider page and it is
+	// not ready yet; the page moves on to it by itself (zero-screen).
+	Opening bool
+	// ProviderLeft: the payer came back from the provider's page (or
+	// cancelled there); the page never sends them to it again by itself.
+	// ProviderURL is that page, offered as a link while it is unpaid.
+	ProviderLeft bool
+	ProviderURL  string
 }
 
 // SaveStep is the code page of the verified flow saving a changed contact.
@@ -291,6 +299,12 @@ func (d PageData) ClientConfig() map[string]any {
 	if d.Prompt != nil && d.PollURL != "" {
 		cfg["prompt"] = promptPayload(d.Prompt)
 	}
+	if d.Opening {
+		cfg["opening"] = true
+	}
+	if d.ProviderLeft {
+		cfg["left"] = true
+	}
 	return cfg
 }
 
@@ -305,7 +319,7 @@ func clientStrings(lang string) map[string]string {
 		"prompt_status_sent", "prompt_status_waiting", "prompt_status_confirming", "prompt_status_confirming_any",
 		"prompt_status_expired", "prompt_status_success", "prompt_hint_waiting", "prompt_hint_waiting_any",
 		"prompt_hint_confirming", "prompt_hint_expired", "timer_left", "timer_closed", "resend_wait", "resend_soon",
-		"announce_help", "offline",
+		"announce_help", "offline", "opening_title", "opening_hint", "returned_title", "returned_hint",
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
@@ -470,6 +484,14 @@ var translations = map[string]map[string]string{
 		// Confirm page
 		"confirm_title":        "Confirm payment",
 		"waiting_title":        "Waiting for your approval",
+		"opening_title":        "Opening the secure payment page…",
+		"opening_hint":         "You pay on our payment partner's secure page, then come straight back here.",
+		"opening_continue":     "Continue to the secure page",
+		"returned_title":       "Confirming your payment…",
+		"returned_hint":        "This takes a few seconds. Didn't finish paying? Go back to the secure page.",
+		"choose_title":         "How would you like to pay?",
+		"choose_hint":          "Pick one. It takes a single tap.",
+		"choose_trust":         "Nothing is charged until you approve on your phone or confirm on the card page.",
 		"waiting_hint":         "Approve the payment on your phone or in the secure window. Keep this page open — it updates by itself.",
 		"confirm_hint":         "Complete any bank prompts. You stay on this secure page whenever possible.",
 		"reconnecting":         "Connection lost. Reconnecting…",
@@ -703,6 +725,14 @@ var translations = map[string]map[string]string{
 		"cancelled_title":              "Paiement annulé — vous pouvez réessayer",
 		"confirm_title":                "Confirmer le paiement",
 		"waiting_title":                "En attente de votre validation",
+		"opening_title":                "Ouverture de la page de paiement sécurisée…",
+		"opening_hint":                 "Vous payez sur la page sécurisée de notre partenaire de paiement, puis vous revenez ici.",
+		"opening_continue":             "Continuer vers la page sécurisée",
+		"returned_title":               "Confirmation de votre paiement…",
+		"returned_hint":                "Cela prend quelques secondes. Paiement non terminé ? Revenez à la page sécurisée.",
+		"choose_title":                 "Comment souhaitez-vous payer ?",
+		"choose_hint":                  "Choisissez une option. Un seul geste suffit.",
+		"choose_trust":                 "Rien n'est débité avant votre approbation sur le téléphone ou votre confirmation sur la page carte.",
 		"waiting_hint":                 "Validez le paiement sur votre téléphone ou dans la fenêtre sécurisée. Gardez cette page ouverte : elle se met à jour toute seule.",
 		"confirm_hint":                 "Suivez les instructions de votre banque. Vous restez sur cette page sécurisée autant que possible.",
 		"reconnecting":                 "Connexion perdue. Reconnexion…",

@@ -473,3 +473,63 @@ control with a visible focus ring and pays with Enter alone; axe-core
 the number form, the "nothing can take this" page, the approve page, the
 receipt's save offer and every step of the code page (owner code, wrong
 code, new number code, confirmed), walked by keyboard.
+
+## 9. Zero-screen start (payer's tap on the product)
+
+The product's own Upgrade tap starts the payment, so most payers never
+tap anything on the checkout page. The product (Stawi CV) creates the
+session as before, then calls
+
+    POST /internal/v1/sessions/{ref}/start      (X-Checkout-Internal-Token)
+
+and sends the payer to the `page_url` it answers. `business.StartDirect`
+decides the route on the server from the payer's profile contacts
+(prefill from the profile service, never browser input) with
+`business.DecideDirect`:
+
+| Payer (profile contacts) | Session currency | Route | What the payer sees |
+|---|---|---|---|
+| Email only (verified or not) | card currency (USD) | card | the card processor's page (303 from `/c/{ref}`) |
+| One phone pawaPay serves (verified or legacy) | its local currency | push | "Approve on your phone" (resend, another number, another way) |
+| One phone pawaPay does not serve (e.g. +44, Kenya today) | USD | card | the card processor's page |
+| Phone pawaPay serves, but session in USD | USD | card | the card processor's page |
+| Coverage lookup failed / unknown | any | card when the currency allows | the card processor's page |
+| More than one **verified** contact, and more than one one-tap option | any | choose | the chooser: one tap per contact, card included |
+| More than one verified contact, only one option payable | any | that option | as above, no chooser |
+| Legacy/unverified contacts | — | never counted for "more than one" | — |
+| Guest, variable amount / layaway, embedded card fields, profile unreadable, nothing payable | — | page | the pay page as before |
+| Mobile money refused (no channel, operator down) at start | — | next rail (card), failed rail recorded | the card page |
+| Every rail refused / provider error / guard unreadable | — | page | the pay page with its recovery |
+| Session paid / expired / already attempted | — | nothing sent | paid → product, expired → gone page, attempted → the live attempt |
+
+Rules that make it safe:
+
+- **No payment from a GET.** `/c/{ref}`, `/c/{ref}/return` and
+  `/c/{ref}/status` only read (a status read may capture the provider's
+  page URL). Previews, prefetch, refresh and back never send a prompt.
+- **Idempotent.** The attempt claim (`ClaimAttempt` compare-and-set) makes
+  a second start on the same session answer `started`; a second Upgrade
+  that made a second session is held off by `checkout_direct_starts`
+  (one row per partition+profile, unique key, version compare-and-set;
+  held for the prompt window). Double tap, two tabs, retry: one push, one
+  card session.
+- **Provider pages.** A direct card attempt's success URL is
+  `/c/{ref}/return`; cancel is `/c/{ref}?cancelled=1`. `/c/{ref}` 303s to
+  the processor's page once it is open, and shows a short "Opening the
+  secure payment page" interstitial (polls every 0.6 s for 20 s, then
+  `location.replace`) when the processor is still creating it. The return
+  and cancel paths never bounce the payer back to the processor; a paid
+  session forwards straight to the product.
+- **Access** is still granted only from the processor's verified webhook.
+
+**Swapping or adding a card processor** is configuration: the card rail is
+a method (`{"key":"card","route":"<processor>","method_type":"card",
+"redirect":true}`) in `CHECKOUT_METHODS` or a partition's methods setting.
+The routing only asks for "a card method that takes this currency"; the
+processor's integration (today `apps/integrations/dodo`) answers the prompt
+with `checkout_url`. A second processor is another method on another route.
+
+**Latency.** `checkout/provider_page/wait` (histogram, route + direct) and
+the "provider page ready" log measure prompt sent → page URL known. The page
+read itself refreshes the status, so when the processor is quick the
+payer's first GET already 303s.

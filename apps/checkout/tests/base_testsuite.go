@@ -47,6 +47,7 @@ type ServiceResources struct {
 	SessionRepository     repository.SessionRepository
 	LinkRepository        repository.LinkRepository
 	PayerChangeRepository repository.PayerChangeRepository
+	DirectStartRepository repository.DirectStartRepository
 }
 
 // BaseTestSuite is the frametests-backed suite for checkout repository tests.
@@ -173,6 +174,7 @@ func (bs *BaseTestSuite) CreateService(
 		SessionRepository:     sessionRepo,
 		LinkRepository:        linkRepo,
 		PayerChangeRepository: repository.NewPayerChangeRepository(ctx, dbPool, workMan),
+		DirectStartRepository: repository.NewDirectStartRepository(ctx, dbPool, workMan),
 	}
 
 	err = repository.Migrate(ctx, dbManager, "../../migrations/0001")

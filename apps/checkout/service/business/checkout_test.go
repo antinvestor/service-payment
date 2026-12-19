@@ -233,6 +233,9 @@ type fakePaymentClient struct {
 	// statusByID, when set, answers Status per prompt id (IN_PROCESS if absent).
 	statusByID map[string]*commonv1.StatusResponse
 	polled     []string
+	// promptHook, when set, answers InitiatePrompt per route (nil error:
+	// the prompt is accepted).
+	promptHook func(route string) error
 }
 
 func (f *fakePaymentClient) InitiatePrompt(
@@ -241,6 +244,11 @@ func (f *fakePaymentClient) InitiatePrompt(
 ) (*paymentv1.InitiatePromptResponse, error) {
 	f.lastPrompt = req
 	f.promptTenancy = util.GetTenancy(ctx)
+	if f.promptHook != nil {
+		if err := f.promptHook(req.GetRoute()); err != nil {
+			return nil, err
+		}
+	}
 	if f.promptErr != nil {
 		return nil, f.promptErr
 	}

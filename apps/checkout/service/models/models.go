@@ -230,3 +230,19 @@ type PayerChange struct {
 
 // TableName names the payer change table.
 func (*PayerChange) TableName() string { return "checkout_payer_changes" }
+
+// DirectStart is the latest direct start of one payer in one partition
+// (zero-screen checkout): while it may still be paid, another session of
+// the same payer does not start a second payment on its own. One row per
+// payer; a new start takes the row over once the window has passed.
+type DirectStart struct {
+	data.BaseModel
+
+	// PayerKey is the partition and the payer profile ("partition:profile").
+	PayerKey   string    `gorm:"type:varchar(120);not null;uniqueIndex:uq_checkout_direct_start_payer" json:"payer_key"`
+	SessionRef string    `gorm:"type:varchar(64);not null"                                             json:"session_ref"`
+	StartedAt  time.Time `gorm:"not null"                                                              json:"started_at"`
+}
+
+// TableName returns the table name.
+func (*DirectStart) TableName() string { return "checkout_direct_starts" }

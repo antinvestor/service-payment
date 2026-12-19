@@ -335,12 +335,26 @@
     authOpened = url;
     if (kind === 'page') {
       // A provider's hosted page: the payer finishes there and returns here.
+      var link = $('continue-link');
+      if (config.left) {
+        // Back from the provider (or cancelled there): never bounced to it
+        // again; the link takes them back if they want.
+        if (link) { link.href = url; show(link, true); }
+        return;
+      }
+      if (config.opening) {
+        // The payer's tap on the product opened it: go straight on, and
+        // replace this page so Back leaves for the product, not here.
+        leaving = true;
+        poller.stop();
+        location.replace(url);
+        return;
+      }
       // Once per tab: a payer who comes Back gets a link instead of being
       // bounced to the provider again (and can still cancel).
       var key = 'co-left:' + url;
       var left = false;
       try { left = sessionStorage.getItem(key) === '1'; sessionStorage.setItem(key, '1'); } catch (e) { /* private mode */ }
-      var link = $('continue-link');
       if (left && link) {
         link.href = url;
         show(link, true);
@@ -572,6 +586,9 @@
   var poller = (function () {
     var url = body && body.dataset.poll;
     var MIN = 1500, MAX = 10000, PROMPT_MAX = 4000, ERR_MAX = 20000, SLOW_AFTER = 120000;
+    // Opening a provider page the payer is about to use: ask often (it is
+    // usually ready within a second or two), then back off as usual.
+    var OPEN_EVERY = 600, OPEN_FOR = 20000;
     var delay = MIN, failures = 0, timer = 0, inflight = false, stopped = !url;
     var last = '', started = Date.now(), expiryTimer = 0;
 
@@ -607,6 +624,7 @@
           // A phone prompt is answered in seconds: poll it more closely.
           var cap = pr && pr.stage !== 'expired' ? PROMPT_MAX : MAX;
           delay = sig === last ? Math.min(cap, Math.round(delay * 1.4)) : MIN;
+          if (config.opening && Date.now() - started < OPEN_FOR) delay = OPEN_EVERY;
           last = sig;
           apply(data);
           show($('slow-note'), currentStep === 'waiting' && Date.now() - started > SLOW_AFTER);

@@ -111,6 +111,18 @@ try {
     await page.context().close();
   });
 
+  await check('zero-screen: opening, prefetching or refreshing the page never starts a payment', async () => {
+    await fetch(base + '/c/zs-push?reset', { redirect: 'manual' });
+    const page = await newPage();
+    for (let i = 0; i < 3; i++) await page.goto(base + '/c/zs-push');
+    await page.reload();
+    await fetch(base + '/c/zs-push', { headers: { Purpose: 'prefetch', 'Sec-Purpose': 'prefetch' } });
+    const st = await (await fetch(base + '/c/zs-push/status')).json();
+    assert.equal(st.status, 'pending', 'only the payer\'s tap (the product\'s start, or Pay) sends the push');
+    assert.ok(await page.isVisible('.btn-pay'), 'the page offers the one tap');
+    await page.context().close();
+  });
+
   await check('double tap sends one payment and the page follows it to success', async () => {
     const page = await newPage();
     let posts = 0;

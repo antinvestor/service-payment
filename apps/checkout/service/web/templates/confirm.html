@@ -23,9 +23,17 @@
       {{/* Waiting for the payer to approve (provider page, card). */}}
       <div class="step step-waiting{{if or (ne $step "waiting") .Prompt}} hidden{{end}}" id="step-waiting">
         <div class="pulse" aria-hidden="true"><span></span></div>
+        {{- if .Opening}}
+        <h2 id="confirm-title" class="step-title">{{t .Lang "opening_title"}}</h2>
+        <p class="step-hint">{{t .Lang "opening_hint"}}</p>
+        {{- else if and .ProviderLeft (not .Prompt)}}
+        <h2 id="confirm-title" class="step-title">{{t .Lang "returned_title"}}</h2>
+        <p class="step-hint">{{t .Lang "returned_hint"}}</p>
+        {{- else}}
         <h2 id="{{if .Prompt}}waiting-title{{else}}confirm-title{{end}}" class="step-title">{{t .Lang "waiting_title"}}</h2>
         <p class="step-hint">{{t .Lang "waiting_hint"}}</p>
-        <a class="btn btn-primary btn-block hidden" id="continue-link" href="#"><span class="btn-label">{{t .Lang "continue"}}</span>{{template "icon_arrow"}}</a>
+        {{- end}}
+        <a class="btn {{if .ProviderLeft}}btn-secondary{{else}}btn-primary{{end}} btn-block{{if not .ProviderURL}} hidden{{end}}" id="continue-link" href="{{if .ProviderURL}}{{.ProviderURL}}{{else}}#{{end}}"><span class="btn-label">{{if or .Opening .ProviderLeft}}{{t .Lang "opening_continue"}}{{else}}{{t .Lang "continue"}}{{end}}</span>{{template "icon_arrow"}}</a>
         <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>
       </div>
 

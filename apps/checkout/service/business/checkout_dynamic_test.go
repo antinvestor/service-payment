@@ -86,7 +86,7 @@ func TestPay_PromptCarriesPortableExtras(t *testing.T) {
 	assert.Equal(t, "billing", fields[collection.ExtraCollectionSource].GetStringValue())
 	assert.Equal(t, "prof-1", fields[collection.ExtraCustomerExternalID].GetStringValue())
 	assert.Equal(t, collection.PaymentMethodTypeCard, fields[collection.ExtraPaymentMethodType].GetStringValue())
-	assert.Equal(t, "http://localhost:8080/c/sess-dodo", fields[collection.ExtraSuccessURL].GetStringValue())
+	assert.Equal(t, "http://localhost:8080/c/sess-dodo/return", fields[collection.ExtraSuccessURL].GetStringValue())
 	assert.Equal(t, "http://localhost:8080/c/sess-dodo?cancelled=1", fields[collection.ExtraCancelURL].GetStringValue())
 	assert.Equal(t, "payer@example.com", fields[collection.ExtraCustomerEmail].GetStringValue())
 }

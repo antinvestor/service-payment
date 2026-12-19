@@ -42,6 +42,9 @@ func (f *fakeRefundPayments) Refund(
 ) (*paymentv1.RefundResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.refusal != nil {
+		return nil, f.refusal
+	}
 	if _, ok := f.refunds[req.GetId()]; !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "no such prompt")
 	}

@@ -331,8 +331,9 @@ func main() {
 			Collector:             paymentCollector,
 		},
 	)
+	invoiceRefunder := business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)
 	settlementProcessor := business.NewSettlementProcessor(
-		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler, refundWatcher,
+		invoiceRepo, collectionBiz, settlementCfg, settlementScheduler, refundWatcher, invoiceRefunder,
 	)
 	// Layaway plans: CancelLayaway and the plan workflow's fires.
 	planLifecycle := business.NewPlanLifecycle(invoiceEng, invoiceRepo, checkoutInteg, collectionBiz, layawayPolicies,
@@ -354,7 +355,7 @@ func main() {
 			repository.NewReceiptRepository(ctx, dbPool, workMan),
 			repository.NewCreditNoteRepository(ctx, dbPool, workMan)),
 		handlers.WithDocumentService(documentSvc),
-		handlers.WithInvoiceRefunds(business.NewInvoiceRefunder(invoiceRepo, refundWatcher, paymentCli, settlementScheduler)),
+		handlers.WithInvoiceRefunds(invoiceRefunder),
 		handlers.WithLayaway(business.NewLayawayService(layawayPolicies, nil)),
 		handlers.WithLayawayLifecycle(planLifecycle),
 		handlers.WithFunctionChecker(authorizer.NewFunctionChecker(

@@ -76,6 +76,8 @@ type InvoiceRefunder interface {
 type paymentFinder interface {
 	paymentPromptID(ctx context.Context, invoice *models.Invoice) (string, error)
 	invoicePayments(ctx context.Context, invoice *models.Invoice) ([]invoicePayment, error)
+	promptRefund(ctx context.Context, promptID string) (PaymentRefund, error)
+	lateRefundLeft(ctx context.Context, invoice *models.Invoice) (left decimalx.Decimal, byHand bool, err error)
 }
 
 type invoiceRefunder struct {
@@ -120,9 +122,10 @@ func (r *invoiceRefunder) RefundInvoicePayment(
 	if err != nil {
 		return nil, nil, err
 	}
-	// A paid invoice, or a layaway plan that ended early and owes its
-	// payments back: the refund checks that document refunds follow both.
-	if inv.State != models.InvoiceStatePaid && !planEndedEarly(inv) {
+	// A paid invoice, a layaway plan that ended early and owes its payments
+	// back, or an invoice paid after it was voided: the refund checks that
+	// document refunds follow all three.
+	if inv.State != models.InvoiceStatePaid && !planEndedEarly(inv) && !paidAfterVoid(inv) {
 		return nil, nil, fmt.Errorf("%w: invoice %s is %s", ErrInvoiceNotRefundable, inv.GetID(), inv.State)
 	}
 	if in.Currency != "" && !strings.EqualFold(in.Currency, inv.Currency) {
@@ -190,7 +193,7 @@ func invoiceRefundReference(invoiceID, reference string) string {
 // payments, which must be named when there are several.
 func (r *invoiceRefunder) invoicePrompt(ctx context.Context, inv *models.Invoice, named string) (string, error) {
 	var candidates []string
-	if inv.SubscriptionID != "" {
+	if inv.SubscriptionID != "" && !paidAfterVoid(inv) {
 		paid, err := r.payments.paymentPromptID(ctx, inv)
 		if err != nil && !errors.Is(err, errNoPaymentReference) {
 			return "", err
@@ -287,13 +290,16 @@ func nextPendingRefundCheck(invoice *models.Invoice, now time.Time) (time.Time, 
 	if newest.IsZero() {
 		return time.Time{}, false
 	}
+	return now.Add(refundRetryGap(now.Sub(newest))), true
+}
+
+// refundRetryGap is how long to wait at age: RefundPendingCheckInterval,
+// doubling with it up to RefundPendingMaxInterval.
+func refundRetryGap(age time.Duration) time.Duration {
 	gap := RefundPendingCheckInterval
-	for age := now.Sub(newest); gap < RefundPendingMaxInterval && age > gap; gap *= 2 {
+	for ; gap < RefundPendingMaxInterval && age > gap; gap *= 2 {
 	}
-	if gap > RefundPendingMaxInterval {
-		gap = RefundPendingMaxInterval
-	}
-	return now.Add(gap), true
+	return min(gap, RefundPendingMaxInterval)
 }
 
 // settlePendingRefunds drops pending refunds that are documented (the

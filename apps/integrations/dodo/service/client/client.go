@@ -96,6 +96,37 @@ func CheckWebhookSecrets(secrets string) error {
 	return err
 }
 
+// isRetryLater reports a refusal that asks the caller to come back: 408
+// (request timeout), 429 (rate limited, with Retry-After) and 409 (a
+// conflict, such as a request with the same idempotency key still in
+// flight). The outcome is not known, so it is redelivered like a 5xx
+// instead of being taken for a final refusal.
+func isRetryLater(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsPermanentRefusal reports a Dodo answer that no retry can change: the
+// request is malformed (400), names something Dodo does not have (404, 410)
+// or is refused as invalid (422). A 409 is uncertain (isRetryLater). Authentication refusals (401, 403) are not permanent:
+// a rotated key is fixed by configuration, and the command must survive it.
+func IsPermanentRefusal(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || collection.IsUncertain(err) {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsNotFound reports whether Dodo answered 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
@@ -127,13 +158,6 @@ func NewClientWithHTTP(httpClient *http.Client) DodoClient {
 // outcome-unknown (collection.Uncertain) so workers redeliver instead of
 // failing a payment Dodo may have accepted.
 func (c *dodoClient) do(ctx context.Context, creds *DodoCredentials, method, path string, body any, out any) error {
-	return c.doWith(ctx, creds, method, path, nil, body, out)
-}
-
-// doWith is do with extra request headers.
-func (c *dodoClient) doWith(
-	ctx context.Context, creds *DodoCredentials, method, path string, headers map[string]string, body any, out any,
-) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -151,8 +175,8 @@ func (c *dodoClient) doWith(
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
+	if key := idempotencyKeyFrom(ctx); key != "" && method != http.MethodGet {
+		req.Header.Set(headerIdempotencyKey, key)
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -165,7 +189,7 @@ func (c *dodoClient) doWith(
 	}
 	util.Log(ctx).WithFields(map[string]any{"method": method, "path": path, "status": resp.StatusCode}).
 		Debug("dodo response")
-	if resp.StatusCode >= http.StatusInternalServerError {
+	if resp.StatusCode >= http.StatusInternalServerError || isRetryLater(resp.StatusCode) {
 		return collection.Uncertain(&APIError{StatusCode: resp.StatusCode, Body: string(respBody)})
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -336,12 +360,12 @@ func (c *dodoClient) CreateRefund(
 	if strings.TrimSpace(req.PaymentID) == "" {
 		return nil, errors.New("dodo refund needs a payment id")
 	}
-	var headers map[string]string
 	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
-		headers = map[string]string{"Idempotency-Key": key}
+		// The refund's own key (its refund id) is the one Dodo keeps.
+		ctx = WithIdempotencyKey(ctx, key)
 	}
 	var out Refund
-	if err := c.doWith(ctx, creds, http.MethodPost, "/refunds", headers, req, &out); err != nil {
+	if err := c.do(ctx, creds, http.MethodPost, "/refunds", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -25,10 +25,14 @@ import (
 )
 
 const (
+	// HeaderConnectionCredentials names, on a queue message, the settings
+	// connection whose Dodo account to use.
 	HeaderConnectionCredentials = "X-API_CONNECTION_CREDENTIALS"
-	HeaderAPIKey                = "X-DODO_API_KEY"
-	HeaderWebhookSecret         = "X-DODO_WEBHOOK_SECRET" //nolint:gosec // header name, not a credential
-	HeaderEnvironment           = "X-DODO_ENVIRONMENT"
+	// Keys of a settings connection's JSON value. They are never read from
+	// message headers.
+	HeaderAPIKey        = "X-DODO_API_KEY"
+	HeaderWebhookSecret = "X-DODO_WEBHOOK_SECRET" //nolint:gosec // key name, not a credential
+	HeaderEnvironment   = "X-DODO_ENVIRONMENT"
 
 	// Dodo's own mode names; keys, products and webhooks never cross modes.
 	EnvironmentTest = "test_mode"
@@ -51,8 +55,8 @@ type DodoConfig struct {
 	SettingsIntegrationName string `envDefault:"dodo" env:"SETTINGS_INTEGRATION_NAME"`
 	SettingsIntegrationID   string `envDefault:"dodo" env:"SETTINGS_INTEGRATION_ID"`
 
-	// Dodo API credentials (service defaults, overridable per message via headers
-	// or a settings connection).
+	// Dodo API credentials: the service's own account, used unless a queue
+	// message names a settings connection.
 	APIKey string `env:"DODO_API_KEY"`
 	// WebhookSecret is the endpoint's signing secret, or a comma-separated
 	// list while it is rotated (new and old both verify until the old one

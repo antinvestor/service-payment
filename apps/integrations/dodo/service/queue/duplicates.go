@@ -16,7 +16,6 @@ package queue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -42,7 +41,10 @@ const RefundReasonDuplicate = "duplicate"
 // webhook). Only a charge that did not settle the prompt is refunded, so the
 // refund carries report.MetaRefundKind=duplicate and its webhook records
 // nothing. The charge the prompt recorded is never refunded here: the
-// ledger holds it, so it is left for staff and counted.
+// ledger holds it, so it is left for staff and counted. The webhook hands
+// it held charges (a duplicate subscription's, or one billed on an ended
+// row) by payment id; each is refunded once (Idempotency-Key
+// duplicate-<payment>, and a charge already refunded is skipped).
 type DuplicateRefunder struct {
 	dodoCli    client.DodoClient
 	paymentCli paymentv1connect.PaymentServiceClient
@@ -56,10 +58,6 @@ const (
 	reasonRecordedCharge  = "recorded_charge"
 	reasonUnknownSettling = "unknown_settling_charge"
 )
-
-// errPromptNotSettled: the prompt has no success yet, so which charge
-// settles it is not known; the webhook is delivered again later.
-var errPromptNotSettled = errors.New("prompt not settled yet; which charge it records is unknown")
 
 // NewDuplicateRefunder refunds with the platform Dodo account. paymentCli
 // reads which charge settled the prompt.
@@ -151,7 +149,8 @@ func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error
 // settledBy returns "" when p is certainly not the charge that settled its
 // prompt, else why it is not refunded (reasonRecordedCharge, or
 // reasonUnknownSettling when the prompt's latest status does not say which
-// charge settled it). A prompt not settled yet is errPromptNotSettled.
+// charge settled it). A prompt not settled is settled by no charge: the
+// charges handed here are held, and a held charge never settles it.
 func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment) (string, error) {
 	promptID := report.MetaString(p.Metadata, report.MetaPromptID)
 	if promptID == "" {
@@ -166,7 +165,8 @@ func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment) (s
 		return "", fmt.Errorf("status of prompt %s: %w", promptID, err)
 	}
 	if st.GetStatus() != commonv1.STATUS_SUCCESSFUL {
-		return "", fmt.Errorf("prompt %s: %w", promptID, errPromptNotSettled)
+		// No charge settled the prompt, and a held charge never does.
+		return "", nil
 	}
 	x := st.GetExtras().GetFields()
 	str := func(k string) string { return strings.TrimSpace(x[k].GetStringValue()) }

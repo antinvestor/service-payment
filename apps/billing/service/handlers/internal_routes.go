@@ -18,9 +18,12 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/pitabwire/frame/v3/config"
@@ -271,4 +274,47 @@ func writeProcessResult(w http.ResponseWriter, result any, err error, action fun
 		return
 	}
 	writeInternalJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "result": result})
+}
+
+// MountInternalProviderRoutes exposes the provider reconciliation callback
+// billing's Trustage schedules call,
+//
+//	POST /_internal/billing/providers/{provider}/reconcile  {"window":"72h","report":false}
+//
+// gated by RequireInternalCaller. It publishes a reconcile command on the
+// provider's command queue and answers 202: the integration, which holds the
+// provider's credentials, runs the pass.
+func MountInternalProviderRoutes(mux *http.ServeMux, auth InternalAuthConfig, commands business.ProviderCommandPublisher) {
+	mux.Handle("POST /_internal/billing/providers/{provider}/reconcile", RequireInternalCaller(auth,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+			if provider == "" || commands == nil || !commands.Configured(provider) {
+				writeInternalJSON(w, http.StatusNotFound, map[string]string{"error": "no command queue for provider"})
+				return
+			}
+			var body struct {
+				Window string `json:"window"`
+				Report bool   `json:"report"`
+			}
+			if r.Body != nil {
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil &&
+					!errors.Is(err, io.EOF) {
+					writeInternalJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+					return
+				}
+			}
+			if body.Window != "" {
+				if d, err := time.ParseDuration(body.Window); err != nil || d <= 0 {
+					writeInternalJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid window"})
+					return
+				}
+			}
+			cmd := business.ProviderReconcileCommand(provider, body.Window, body.Report)
+			if err := commands.Publish(r.Context(), cmd); err != nil {
+				util.Log(r.Context()).WithError(err).WithField("provider", provider).Error("reconcile command not published")
+				writeInternalJSON(w, http.StatusBadGateway, map[string]string{"error": "publish failed"})
+				return
+			}
+			writeInternalJSON(w, http.StatusAccepted, map[string]any{"provider": provider, "queued": true})
+		})))
 }

@@ -47,13 +47,23 @@ type DodoClient interface {
 	// CreateRefund refunds a payment, in full or (with items) in part.
 	CreateRefund(ctx context.Context, creds *DodoCredentials, req *RefundRequest) (*Refund, error)
 
-	// GetRefund reads one refund, with its metadata.
 	// GetProduct reads a product's listed price and tax mode.
 	GetProduct(ctx context.Context, creds *DodoCredentials, productID string) (*Product, error)
+
+	// GetRefund reads one refund, with its metadata.
 	GetRefund(ctx context.Context, creds *DodoCredentials, refundID string) (*Refund, error)
 
 	// GetDispute reads one dispute, with its customer (dispute webhooks carry none).
 	GetDispute(ctx context.Context, creds *DodoCredentials, disputeID string) (*Dispute, error)
+
+	// ListPayments, GetPaymentData, ListSubscriptions and GetSubscriptionData
+	// return Dodo's objects as decoded JSON: the same shape as the data of a
+	// payment.* or subscription.* webhook, so reconciliation applies them
+	// through the webhook handler.
+	ListPayments(ctx context.Context, creds *DodoCredentials, q ListQuery) ([]map[string]any, error)
+	GetPaymentData(ctx context.Context, creds *DodoCredentials, paymentID string) (map[string]any, error)
+	ListSubscriptions(ctx context.Context, creds *DodoCredentials, q ListQuery) ([]map[string]any, error)
+	GetSubscriptionData(ctx context.Context, creds *DodoCredentials, subscriptionID string) (map[string]any, error)
 
 	// VerifyWebhookSignature verifies a Standard Webhooks signature over the
 	// raw body and decodes the event. headers carry webhook-id,

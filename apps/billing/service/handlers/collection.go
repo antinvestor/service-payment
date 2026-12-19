@@ -17,11 +17,14 @@ package handlers
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
+	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
@@ -84,14 +87,124 @@ func (s *CollectionServer) SyncProviderSubscription(
 		if errors.Is(err, business.ErrProviderSubscriptionNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, err.Error()).WithCause(err)
 		}
-		if errors.Is(err, business.ErrProviderSubscriptionConflict) {
+		// A second provider subscription for a billing subscription already
+		// bound to one: the integration cancels it (AlreadyExists is the
+		// signal); any other mismatch is refused without a retry.
+		if errors.Is(err, business.ErrProviderSubscriptionDuplicate) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrProviderSubscriptionMismatch) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrConcurrentSubscriptionUpdate) {
 			return nil, connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
 		}
 		return nil, toConnectError(err)
 	}
 	return &collectionv1.SyncProviderSubscriptionResponse{
 		SubscriptionId: sub.GetID(), SubscriptionState: sub.State, Applied: true,
+		LinkedPromptIds: business.LinkedCheckoutPrompts(sub),
 	}, nil
+}
+
+// ProviderCheckout finds or records the open provider checkout of a PENDING
+// provider-managed subscription.
+func (s *CollectionServer) ProviderCheckout(
+	ctx context.Context,
+	req *collectionv1.ProviderCheckoutRequest,
+) (*collectionv1.ProviderCheckoutResponse, error) {
+	if s.Providers == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
+	}
+	out, err := s.Providers.ProviderCheckout(ctx, business.ProviderCheckoutInput{
+		Provider:          req.GetProvider(),
+		SubscriptionID:    req.GetSubscriptionId(),
+		PromptID:          req.GetPromptId(),
+		CheckoutID:        req.GetCheckoutId(),
+		CheckoutURL:       req.GetCheckoutUrl(),
+		ReplaceCheckoutID: req.GetReplaceCheckoutId(),
+		LookupOnly:        req.GetLookupOnly(),
+	})
+	if err != nil {
+		if errors.Is(err, business.ErrProviderCheckoutInput) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+		}
+		if errors.Is(err, business.ErrConcurrentSubscriptionUpdate) {
+			return nil, connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
+		}
+		return nil, toConnectError(err)
+	}
+	return &collectionv1.ProviderCheckoutResponse{
+		CheckoutId:       out.CheckoutID,
+		CheckoutUrl:      out.CheckoutURL,
+		OpenedAt:         out.OpenedAt,
+		OpenedByPromptId: out.OpenedByPromptID,
+		Open:             out.Open,
+
+		ExternalSubscriptionId: out.ExternalSubscriptionID,
+		SubscriptionState:      out.State,
+	}, nil
+}
+
+// ListProviderSubscriptions pages through a provider's subscriptions.
+func (s *CollectionServer) ListProviderSubscriptions(
+	ctx context.Context,
+	req *collectionv1.ListProviderSubscriptionsRequest,
+) (*collectionv1.ListProviderSubscriptionsResponse, error) {
+	if s.Providers == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "provider subscriptions are not configured")
+	}
+	var endedSince time.Time
+	if raw := req.GetEndedSince(); raw != "" {
+		parsed, perr := time.Parse(time.RFC3339, raw)
+		if perr != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "ended_since must be RFC3339")
+		}
+		endedSince = parsed
+	}
+	page, err := s.Providers.ListProviderSubscriptions(
+		ctx, req.GetProvider(), req.GetCursor(), int(req.GetLimit()), endedSince)
+	if err != nil {
+		if errors.Is(err, business.ErrProviderCheckoutInput) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+		}
+		return nil, toConnectError(err)
+	}
+	resp := &collectionv1.ListProviderSubscriptionsResponse{NextCursor: page.NextCursor}
+	for _, sub := range page.Subscriptions {
+		item := &collectionv1.ProviderSubscription{
+			SubscriptionId:         sub.GetID(),
+			State:                  sub.State,
+			ExternalSubscriptionId: business.ExternalSubscriptionID(sub),
+			CancelAtPeriodEnd:      business.CancelAtPeriodEnd(sub),
+			ProfileId:              sub.ProfileID,
+			PlanId:                 sub.PlanID,
+			ProviderStatus:         business.ProviderStatus(sub),
+			CancelRequestedAt:      business.SubscriptionDataString(sub, models.SubDataCancelRequestedAt),
+			ProviderEventAt:        business.SubscriptionDataString(sub, models.SubDataProviderEventAt),
+			ProviderCancelFlagAt:   business.SubscriptionDataString(sub, models.SubDataProviderCancelFlagAt),
+			CheckoutId:             business.SubscriptionDataString(sub, models.SubDataProviderCheckoutID),
+			CheckoutOpenedAt:       business.SubscriptionDataString(sub, models.SubDataProviderCheckoutOpenedAt),
+			TenantId:               sub.TenantID,
+			PartitionId:            sub.PartitionID,
+		}
+		if opener := business.SubscriptionDataString(sub, models.SubDataProviderCheckoutPromptID); opener != "" {
+			item.CheckoutPromptIds = append(item.CheckoutPromptIds, opener)
+		}
+		for _, id := range business.LinkedCheckoutPrompts(sub) {
+			if id != "" && !slices.Contains(item.CheckoutPromptIds, id) {
+				item.CheckoutPromptIds = append(item.CheckoutPromptIds, id)
+			}
+		}
+		if sub.EndAt != nil {
+			item.CurrentPeriodEnd = sub.EndAt.UTC().Format(time.RFC3339)
+		}
+		if sub.CancelledAt != nil {
+			item.CancelledAt = sub.CancelledAt.UTC().Format(time.RFC3339)
+		}
+		resp.Data = append(resp.Data, item)
+	}
+	return resp, nil
 }
 
 func (s *CollectionServer) CollectPayment(

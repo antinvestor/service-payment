@@ -59,6 +59,8 @@ type Metrics struct {
 	providerStateActive           telemetry.Counter
 	providerStateCancelled        telemetry.Counter
 	providerMirrorRefused         telemetry.Counter
+	providerMirrorConflicts       telemetry.Counter
+	providerCheckoutsReused       telemetry.Counter
 
 	// Layaway instruments.
 	planPaymentsUnsettled telemetry.Counter
@@ -147,6 +149,14 @@ func NewMetrics() *Metrics {
 		providerMirrorRefused: bm.Counter(
 			"billing_provider_mirror_refused_total",
 			"Provider events (subscription changes, refunds, disputes) billing refused or could not mirror, by provider and reason",
+		),
+		providerMirrorConflicts: bm.Counter(
+			pkgName+"/provider_mirror_conflicts_total",
+			"Provider subscription mirrors whose conditional write lost to a concurrent one and were applied again",
+		),
+		providerCheckoutsReused: bm.Counter(
+			pkgName+"/provider_checkouts_reused_total",
+			"Payment attempts shown a provider-managed subscription's already open provider checkout",
 		),
 
 		planPaymentsUnsettled: bm.Counter(
@@ -315,6 +325,24 @@ func (m *Metrics) RecordProviderMirrorRefused(ctx context.Context, provider, rea
 	}
 	m.providerMirrorRefused.Add(ctx, 1,
 		attribute.String("provider", provider), attribute.String("reason", reason))
+}
+
+// RecordProviderMirrorConflict counts a mirror write that lost the version
+// check to a concurrent writer and was applied again.
+func (m *Metrics) RecordProviderMirrorConflict(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.providerMirrorConflicts.Add(ctx, 1)
+}
+
+// RecordProviderCheckoutReused counts a payment attempt shown the open
+// provider checkout instead of a new one.
+func (m *Metrics) RecordProviderCheckoutReused(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.providerCheckoutsReused.Add(ctx, 1)
 }
 
 // RecordProviderStateCancelled counts a provider subscription transition to CANCELLED or EXPIRED.

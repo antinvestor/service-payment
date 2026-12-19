@@ -109,11 +109,17 @@ func TestDuplicateRefunder_RefundsTheDuplicateChargeOnce(t *testing.T) {
 			req:      &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_d1"},
 		},
 		{
-			name:     "prompt not settled yet: retried",
-			payments: []client.Payment{duplicate("pay_d1")},
-			prompt:   &settledPrompt{status: commonv1.STATUS_IN_PROCESS},
-			req:      &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_d1"},
-			wantErr:  true,
+			name:        "prompt settled by no charge (a held charge on an ended row): refunded",
+			payments:    []client.Payment{duplicate("pay_d1")},
+			prompt:      &settledPrompt{status: commonv1.STATUS_IN_PROCESS},
+			req:         &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_d1"},
+			wantRefunds: []string{"pay_d1"},
+		},
+		{
+			name:        "only the named charge is refunded, not the subscription's others",
+			payments:    []client.Payment{duplicate("pay_d1"), duplicate("pay_d2")},
+			req:         &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_d2"},
+			wantRefunds: []string{"pay_d2"},
 		},
 		{
 			name:     "Dodo unavailable: retried",
@@ -158,4 +164,23 @@ func TestDuplicateRefunder_RefundsTheDuplicateChargeOnce(t *testing.T) {
 			assert.ElementsMatch(t, tc.wantRefunds, refunded)
 		})
 	}
+}
+
+func TestDuplicateRefunder_RefundsAHeldChargeOnceAcrossDeliveries(t *testing.T) {
+	api := dodotest.New()
+	t.Cleanup(api.Close)
+	p := paidSignup()
+	p.PaymentID, p.SubscriptionID = "pay_h", "sub_dup"
+	api.AddPayment(p)
+	cfg := testCfg()
+	cfg.APIKey = "dodo_test_key"
+	d := NewDuplicateRefunder(api.Client(), settledWith(map[string]any{"payment_id": "pay_kept"}), cfg)
+	req := &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_h"}
+
+	require.NoError(t, d.RefundDuplicate(context.Background(), req))
+	require.NoError(t, d.RefundDuplicate(context.Background(), req)) // webhook redelivered
+	api.HideRefunds = true                                           // Dodo's listing lags
+	require.NoError(t, d.RefundDuplicate(context.Background(), req))
+
+	assert.Len(t, api.Payment("pay_h").Refunds, 1, "one refund at Dodo")
 }

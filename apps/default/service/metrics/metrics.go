@@ -62,6 +62,9 @@ type Metrics struct {
 	// Ledger reconciliation instruments.
 	reconcileRuns          telemetry.Counter
 	reconcileDiscrepancies telemetry.Counter
+
+	// promptOldestInProcess is the age of the oldest prompt still IN_PROCESS, by route.
+	promptOldestInProcess telemetry.FloatGauge
 }
 
 // NewMetrics constructs the single shared Metrics handle for the default payment
@@ -119,6 +122,10 @@ func NewMetrics() *Metrics {
 		reconcileDiscrepancies: bm.Counter(
 			"payment_ledger_reconcile_discrepancies_total",
 			"Disagreements between payment statuses and the ledger, by kind",
+		),
+		promptOldestInProcess: bm.FloatGauge(
+			"payment_prompts_in_process_oldest_age_seconds",
+			"Age in seconds of the oldest prompt whose latest status is IN_PROCESS, by route; 0 when none",
 		),
 		lateSuccesses: bm.Counter(
 			"prompts_late_success_total",
@@ -251,6 +258,18 @@ func (m *Metrics) RecordReconcileDiscrepancy(ctx context.Context, kind string) {
 		return
 	}
 	m.reconcileDiscrepancies.Add(ctx, 1, attribute.String("kind", kind))
+}
+
+// RecordPromptOldestInProcess sets the age of the oldest IN_PROCESS prompt
+// on route; 0 when the route has none.
+func (m *Metrics) RecordPromptOldestInProcess(ctx context.Context, route string, age time.Duration) {
+	if m == nil {
+		return
+	}
+	if route == "" {
+		route = unknownAttrValue
+	}
+	m.promptOldestInProcess.Record(ctx, age.Seconds(), attribute.String("route", route))
 }
 
 // --- Legacy PaymentMetrics (kept for backward-compatibility) ---

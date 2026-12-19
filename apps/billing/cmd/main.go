@@ -99,6 +99,30 @@ func main() {
 		CreditNote: cfg.WhatsAppTemplateCreditNote,
 	}))
 
+	// Setup Job also registers the provider reconciliation schedules: Trustage
+	// calls /_internal/billing/providers/{provider}/reconcile, which queues a
+	// pass for the integration that holds the provider's credentials.
+	service.Setup().RegisterFunc(business.SetupStepProviderSchedules, func(ctx context.Context) error {
+		providers, err := business.ParseProviderCommandURIs(cfg.ProviderCommandURIs)
+		if err != nil {
+			return err
+		}
+		if len(providers) == 0 || strings.TrimSpace(cfg.TrustageURL) == "" ||
+			strings.TrimSpace(cfg.BillingInternalBaseURL) == "" {
+			util.Log(ctx).Info("provider schedules: no provider command queue, TRUSTAGE_URL or BILLING_INTERNAL_BASE_URL; skipped")
+			return nil
+		}
+		trustage, err := setupTrustageClient(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(providers))
+		for p := range providers {
+			names = append(names, p)
+		}
+		return business.SyncProviderReconcileSchedules(ctx, trustage, cfg.BillingInternalBaseURL, names)
+	})
+
 	// Setup Job: migrate + publish service_billing permission manifest only.
 	billingSD := billingpb.File_v1_billing_proto.Services().ByName("BillingService")
 	if frame.ShouldRunSetup(&cfg) {
@@ -151,6 +175,14 @@ func main() {
 	providerCommandURIs, pcErr := business.ParseProviderCommandURIs(cfg.ProviderCommandURIs)
 	if pcErr != nil {
 		log.WithError(pcErr).Fatal("invalid BILLING_PROVIDER_COMMAND_URIS")
+	}
+	for provider, uri := range providerCommandURIs {
+		// Not fatal: an older deployment keeps running, but a cancel waiting
+		// out an outage longer than the stream's age would be lost.
+		if durErr := collection.CheckCommandQueueDurability(uri); durErr != nil {
+			log.WithError(durErr).WithField("provider", provider).
+				Error("BILLING_PROVIDER_COMMAND_URIS names a queue that can drop provider commands")
+		}
 	}
 	providerCommands := business.NewProviderCommandPublisher(qMan, providerCommandURIs)
 	usageIngestionBus := business.NewUsageIngestionBusiness(workMan, usageEventRepo)
@@ -341,6 +373,7 @@ func main() {
 	}
 	handlers.MountInternalBillingRoutes(rootMux, internalAuth, settlementProcessor, renewalSweeper)
 	handlers.MountInternalPlanRoute(rootMux, internalAuth, planLifecycle)
+	handlers.MountInternalProviderRoutes(rootMux, internalAuth, providerCommands)
 
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{

@@ -250,3 +250,33 @@ func (sr *statusRepository) SaveRefundRequest(
 	}
 	return fmt.Errorf("refund request of prompt %s: %w", promptID, ErrRefundRaced)
 }
+
+// OldestInProcessPrompts returns, per route, when the oldest prompt whose
+// latest status is IN_PROCESS was created. A status is the latest when no
+// status of the same prompt has a greater id (ids are xids: time, then a
+// counter). Only IN_PROCESS statuses saved at or after since are read, so
+// the scan stays bounded.
+func (sr *statusRepository) OldestInProcessPrompts(ctx context.Context, since time.Time) (map[string]time.Time, error) {
+	var rows []struct {
+		Route  string
+		Oldest time.Time
+	}
+	err := sr.Pool().DB(ctx, true).
+		Table("statuses AS s").
+		Select("p.route AS route, MIN(p.created_at) AS oldest").
+		Joins("JOIN prompts AS p ON p.id = s.entity_id AND p.deleted_at IS NULL").
+		Where("s.entity_type = ? AND s.status = ? AND s.created_at >= ? AND s.deleted_at IS NULL",
+			"prompt", int32(commonv1.STATUS_IN_PROCESS.Number()), since).
+		Where("NOT EXISTS (SELECT 1 FROM statuses AS later WHERE later.entity_id = s.entity_id " +
+			"AND later.entity_type = s.entity_type AND later.id > s.id AND later.deleted_at IS NULL)").
+		Group("p.route").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("oldest in-process prompts: %w", err)
+	}
+	out := make(map[string]time.Time, len(rows))
+	for _, row := range rows {
+		out[row.Route] = row.Oldest
+	}
+	return out, nil
+}

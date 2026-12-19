@@ -238,12 +238,15 @@ func TestVerifyWebhookSignature(t *testing.T) {
 
 func TestRefundAndPaymentEndpoints(t *testing.T) {
 	type seen struct {
-		method, path, query, auth string
-		body                      map[string]any
+		method, path, query, auth, idempotencyKey string
+		body                                      map[string]any
 	}
 	var got []seen
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s := seen{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization")}
+		s := seen{
+			method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"),
+			idempotencyKey: r.Header.Get("Idempotency-Key"),
+		}
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&s.body)
 		}
@@ -293,8 +296,9 @@ func TestRefundAndPaymentEndpoints(t *testing.T) {
 
 	refund, err := c.CreateRefund(ctx, creds, &client.RefundRequest{
 		PaymentID: "pay_1", Currency: "USD",
-		Items:    []client.RefundItem{{ItemID: "pdt_1", Amount: 290, TaxInclusive: true}},
-		Metadata: map[string]string{"refund_id": "rf"},
+		Items:          []client.RefundItem{{ItemID: "pdt_1", Amount: 290, TaxInclusive: true}},
+		Metadata:       map[string]string{"refund_id": "rf"},
+		IdempotencyKey: "rf",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "ref_2", refund.RefundID)
@@ -319,6 +323,13 @@ func TestRefundAndPaymentEndpoints(t *testing.T) {
 	assert.Equal(t, http.MethodPost, post.method)
 	assert.Equal(t, "pay_1", post.body["payment_id"])
 	assert.Equal(t, "USD", post.body["currency"])
+	assert.Equal(t, "rf", post.idempotencyKey, "the refund's key is sent as Idempotency-Key")
+	assert.NotContains(t, post.body, "IdempotencyKey", "the key is a header, not body")
+	for _, s := range got {
+		if s.method == http.MethodGet {
+			assert.Empty(t, s.idempotencyKey, "reads carry no key")
+		}
+	}
 	items, _ := post.body["items"].([]any)
 	require.Len(t, items, 1)
 	assert.Equal(t, map[string]any{"item_id": "pdt_1", "amount": float64(290), "tax_inclusive": true}, items[0])

@@ -63,9 +63,10 @@ type DodoWebhookServer struct {
 	billingCli    collectionv1connect.CollectionServiceClient
 	dodoCli       client.DodoClient
 	webhookSecret string
+	metrics       *integrationobs.Metrics
+	duplicates    *duplicateSubscriptions
 	// apiCreds read payments, subscriptions and disputes the webhooks name.
 	apiCreds *client.DodoCredentials
-	metrics  *integrationobs.Metrics
 	// onOutcome, when set, receives the outcome logged for each handled webhook (tests).
 	onOutcome func(string)
 }
@@ -92,6 +93,7 @@ func NewDodoWebhookServer(
 		webhookSecret: cfg.WebhookSecret,
 		apiCreds:      &client.DodoCredentials{APIKey: cfg.APIKey, Environment: cfg.Environment},
 		metrics:       integrationobs.NewMetrics(providerName),
+		duplicates:    newDuplicateSubscriptions(dodoCli, cfg),
 	}
 }
 
@@ -151,21 +153,7 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 	var rec *outcomeRecorder
 	ctx, rec = withOutcomeRecorder(ctx)
 
-	var handleErr error
-	switch {
-	case strings.HasPrefix(event.Type, "payment."):
-		handleErr = s.handlePaymentEvent(ctx, event)
-	case strings.HasPrefix(event.Type, "subscription."):
-		handleErr = s.handleSubscriptionEvent(ctx, event)
-	case strings.HasPrefix(event.Type, "refund."):
-		handleErr = s.handleRefundEvent(ctx, event)
-	case strings.HasPrefix(event.Type, "dispute."):
-		handleErr = s.handleDisputeEvent(ctx, event)
-	default:
-		rec.set("ignored_event_type")
-	}
-
-	if handleErr != nil {
+	if handleErr := s.ApplyEvent(ctx, event); handleErr != nil {
 		logger.WithError(report.Redact(handleErr)).WithField("outcome", "retry_requested").
 			Error("webhook not applied; asking Dodo to retry")
 		s.metrics.WebhookRejected(ctx, providerName, "status_update_error")
@@ -177,6 +165,25 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 		s.onOutcome(rec.String())
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// ApplyEvent applies a verified Dodo event. The webhook and the
+// reconciliation job (which rebuilds events from Dodo's API objects) share it,
+// so a recovered event is handled exactly as a delivered one.
+func (s *DodoWebhookServer) ApplyEvent(ctx context.Context, event *client.WebhookEvent) error {
+	switch {
+	case strings.HasPrefix(event.Type, "payment."):
+		return s.handlePaymentEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "subscription."):
+		return s.handleSubscriptionEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "refund."):
+		return s.handleRefundEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "dispute."):
+		return s.handleDisputeEvent(ctx, event)
+	default:
+		recordOutcome(ctx, "ignored_event_type")
+		return nil
+	}
 }
 
 // ─── payment events → prompt (and renewals → billing) ────────────────────────
@@ -237,6 +244,34 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		// Not one of ours (opened in the dashboard): nothing to settle.
 		recordOutcome(ctx, "no_prompt_id")
 		return nil
+	}
+	if status == commonv1.STATUS_SUCCESSFUL && subID != "" {
+		billingSubID := metadata[collection.ExtraSubscriptionID]
+		reason, err := s.duplicates.holdReason(ctx, s.billingCli, s.paymentCli, billingSubID, promptID, subID)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			// Not kept: the prompt ends FAILED (refund pending) so the
+			// payer's checkout does not hang and no payment is received;
+			// then the charge is counted and refunded (a redelivery after a
+			// failed refund repeats the idempotent prompt update).
+			if err = s.updatePrompt(ctx, promptID, paymentID, commonv1.STATUS_FAILED, HeldChargeExtras(reason, data.JSONMap{
+				extraEventType:                         event.Type,
+				"payment_id":                           paymentID,
+				collection.ExtraExternalSubscriptionID: subID,
+			})); err != nil {
+				return err
+			}
+			if err = s.duplicates.held(ctx, reason, &collectionv1.SyncProviderSubscriptionRequest{
+				Provider: providerName, ExternalSubscriptionId: subID, ExternalOrderId: paymentID,
+				ExternalCustomerId: customer.CustomerID, SubscriptionId: billingSubID, Metadata: metadata,
+			}); err != nil {
+				return err
+			}
+			recordOutcome(ctx, "charge_held")
+			return nil
+		}
 	}
 	extras := data.JSONMap{
 		extraEventType:   event.Type,
@@ -333,7 +368,12 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 		OccurredAt:             occurredAt,
 		Metadata:               metadata,
 	}
-	if err := s.syncBilling(ctx, req); err != nil {
+	synced, err := s.syncBillingResp(ctx, req)
+	if errors.Is(err, errDuplicateHandled) {
+		// A duplicate's prompt is not settled: its charge is not ours to keep.
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 
@@ -360,34 +400,96 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 		}
 	}
 
-	// Activation also settles the prompt that opened it (idempotent).
+	// Activation also settles the prompt that opened it (idempotent). The
+	// other attempts shown the same checkout are settled as superseded: the
+	// customer paid once, so only the opener's payment reaches the ledger.
 	if promptID := metadata["prompt_id"]; promptID != "" && event.Type == "subscription.active" &&
 		status == collection.SubscriptionStatusActive {
-		extras := data.JSONMap{
+		base := data.JSONMap{
 			extraEventType:                         event.Type,
 			"subscription_status":                  status,
 			collection.ExtraExternalSubscriptionID: subID,
 			collection.ExtraCustomerID:             customer.CustomerID,
 			"current_period_end":                   periodEnd,
 		}
-		// The subscription's price, so the checkout session is verified
-		// whichever of this and payment.succeeded arrives first.
+		// The subscription's price on the opener's prompt, so its checkout
+		// session is verified whichever of this and payment.succeeded
+		// arrives first.
+		extras := data.JSONMap{}
+		for k, v := range base {
+			extras[k] = v
+		}
 		if amt, currency, ok := subscriptionAmount(event.Data); ok {
 			extras["Amount"] = collection.DecimalString(amt)
 			extras["Currency"] = currency
 		}
-		return s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, extras)
+		if err = s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, extras); err != nil {
+			return err
+		}
+		for _, id := range synced.GetLinkedPromptIds() {
+			if id == "" || id == promptID {
+				continue
+			}
+			if err = s.updatePrompt(ctx, id, subID, commonv1.STATUS_SUCCESSFUL,
+				SupersededPromptExtras(promptID, base)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// HeldChargeExtras are the failure extras of a prompt whose charge is held
+// (collection.ExtraChargeHeld): the payer was charged, the charge is
+// refunded, and reconciliation takes the failure as settled.
+func HeldChargeExtras(reason string, base data.JSONMap) data.JSONMap {
+	out := data.JSONMap{}
+	for k, v := range base {
+		out[k] = v
+	}
+	out[collection.ExtraChargeHeld] = reason
+	out[events.ExtraError] = "charge not kept (" + reason + "); refund pending"
+	return out
+}
+
+// SupersededPromptExtras are the success extras of a prompt that was shown
+// the checkout opener paid: the prompt settles, but it collected no money
+// of its own, so no second payment or receipt is recorded for the one
+// charge (collection.ExtraSupersededByPrompt).
+func SupersededPromptExtras(opener string, base data.JSONMap) data.JSONMap {
+	out := data.JSONMap{}
+	for k, v := range base {
+		out[k] = v
+	}
+	out[collection.ExtraFundsCollected] = "false"
+	out[collection.ExtraSupersededByPrompt] = opener
+	return out
 }
 
 // syncBilling calls billing; an unknown subscription is logged and dropped
 // (Dodo would otherwise retry for hours), anything else is retried.
 func (s *DodoWebhookServer) syncBilling(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
+	_, err := s.syncBillingResp(ctx, req)
+	if errors.Is(err, errDuplicateHandled) {
+		return nil
+	}
+	return err
+}
+
+// errDuplicateHandled is syncBillingResp's answer once a duplicate Dodo
+// subscription was cancelled: acknowledge, and settle nothing for it.
+var errDuplicateHandled = errors.New("duplicate Dodo subscription handled")
+
+// syncBillingResp is syncBilling returning billing's answer (nil when the
+// event was dropped). A duplicate Dodo subscription (AlreadyExists) is
+// cancelled at Dodo and acknowledged.
+func (s *DodoWebhookServer) syncBillingResp(
+	ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest,
+) (*collectionv1.SyncProviderSubscriptionResponse, error) {
 	if s.billingCli == nil {
 		util.Log(ctx).WithField("event", req.GetEvent()).Debug("billing client not configured; subscription event acknowledged")
 		recordOutcome(ctx, "billing_not_configured")
-		return nil
+		return nil, nil //nolint:nilnil // no billing: nothing to answer
 	}
 	resp, err := s.billingCli.SyncProviderSubscription(ctx, req)
 	if err != nil {
@@ -398,9 +500,16 @@ func (s *DodoWebhookServer) syncBilling(ctx context.Context, req *collectionv1.S
 				Warn("no billing subscription for Dodo subscription; event dropped")
 			s.metrics.WebhookRejected(ctx, providerName, "unknown_payment")
 			recordOutcome(ctx, "billing_subscription_not_found")
-			return nil
+			return nil, nil //nolint:nilnil // dropped on purpose
 		}
-		return err
+		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeAlreadyExists {
+			recordOutcome(ctx, "duplicate_subscription_cancelled")
+			if dupErr := s.duplicates.handle(ctx, req); dupErr != nil {
+				return nil, dupErr
+			}
+			return nil, errDuplicateHandled
+		}
+		return nil, err
 	}
 	util.Log(ctx).WithField("subscription_id", resp.GetSubscriptionId()).
 		WithField("state", resp.GetSubscriptionState()).
@@ -411,7 +520,7 @@ func (s *DodoWebhookServer) syncBilling(ctx context.Context, req *collectionv1.S
 	} else {
 		recordOutcome(ctx, "billing_not_applied")
 	}
-	return nil
+	return resp, nil
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

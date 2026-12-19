@@ -66,6 +66,10 @@ const ExtraDisputeID = "dispute_id"
 // Provider command names billing sends to integration workers.
 const (
 	CommandCancelSubscription = "subscription.cancel"
+	// CommandReconcile asks the integration for one reconciliation pass
+	// against the provider (Window, Report). Billing publishes it when its
+	// Trustage schedule fires.
+	CommandReconcile = "provider.reconcile"
 )
 
 // ProviderCommand is the JSON message billing publishes on a provider's
@@ -83,6 +87,9 @@ type ProviderCommand struct {
 	TenantID    string    `json:"tenant_id,omitempty"`
 	PartitionID string    `json:"partition_id,omitempty"`
 	IssuedAt    time.Time `json:"issued_at"`
+	// Window (a Go duration) and Report shape a CommandReconcile pass.
+	Window string `json:"window,omitempty"`
+	Report bool   `json:"report,omitempty"`
 }
 
 // CommandPublisherRef is the queue publisher reference billing registers for

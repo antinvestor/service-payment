@@ -137,11 +137,14 @@ type Cost struct {
 
 type Status struct {
 	data.BaseModel
-	EntityID   string       `gorm:"type:varchar(50);index:idx_status_entity"`
-	EntityType string       `gorm:"type:varchar(50);index:idx_status_entity"`
-	Extra      data.JSONMap `gorm:"index:,type:gin;option:jsonb_path_ops"    json:"extra"`
+	EntityID string `gorm:"type:varchar(50);index:idx_status_entity"`
+	// idx_status_type_status serves the reconciliation scans by kind and
+	// status (the oldest IN_PROCESS prompt); idx_status_entity the "latest
+	// status of an entity" lookups.
+	EntityType string       `gorm:"type:varchar(50);index:idx_status_entity;index:idx_status_type_status,priority:1"`
+	Extra      data.JSONMap `gorm:"index:,type:gin;option:jsonb_path_ops"                                            json:"extra"`
 	State      int32
-	Status     int32
+	Status     int32 `gorm:"index:idx_status_type_status,priority:2"`
 }
 
 func (s *Status) ToAPI() *commonv1.StatusResponse {

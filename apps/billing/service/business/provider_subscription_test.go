@@ -219,14 +219,14 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 	})
 }
 
-// recordingNotifier keeps the lifecycle events a business sends.
-type recordingNotifier struct {
+// lifecycleRecorder keeps the lifecycle events a business sends.
+type lifecycleRecorder struct {
 	events []business.SubscriptionLifecycleEvent
 	// failNext makes the next Notify fail (the event is not sent).
 	failNext bool
 }
 
-func (r *recordingNotifier) Notify(_ context.Context, evt business.SubscriptionLifecycleEvent) error {
+func (r *lifecycleRecorder) Notify(_ context.Context, evt business.SubscriptionLifecycleEvent) error {
 	if r.failNext {
 		r.failNext = false
 		return errors.New("queue unavailable")
@@ -235,12 +235,12 @@ func (r *recordingNotifier) Notify(_ context.Context, evt business.SubscriptionL
 	return nil
 }
 
-func (r *recordingNotifier) NotifyFromSubscription(_ context.Context, eventType string, sub *models.Subscription, invoiceID string) error {
+func (r *lifecycleRecorder) NotifyFromSubscription(_ context.Context, eventType string, sub *models.Subscription, invoiceID string) error {
 	r.events = append(r.events, business.EventFromSubscription(eventType, sub, invoiceID))
 	return nil
 }
 
-func (r *recordingNotifier) named(name string) []business.SubscriptionLifecycleEvent {
+func (r *lifecycleRecorder) named(name string) []business.SubscriptionLifecycleEvent {
 	var out []business.SubscriptionLifecycleEvent
 	for _, e := range r.events {
 		if e.Event == name {
@@ -256,7 +256,7 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefundedChargePublishesOncePerCh
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
 		_, start := startPendingProviderSub(ctx, t, resources, profileID)
-		notifier := &recordingNotifier{}
+		notifier := &lifecycleRecorder{}
 		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
 
 		currentEnd := rfc3339In(30 * 24 * time.Hour)
@@ -402,7 +402,7 @@ func (ts *ProviderSubscriptionSuite) TestMirror_DisputesSuspendAndReinstateOnceP
 		profileID := util.IDString()
 		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
 		_, start := startPendingProviderSub(ctx, t, resources, profileID)
-		notifier := &recordingNotifier{}
+		notifier := &lifecycleRecorder{}
 		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
 		_, err := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
 			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_d",

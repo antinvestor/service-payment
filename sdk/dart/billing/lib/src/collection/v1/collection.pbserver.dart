@@ -29,6 +29,10 @@ abstract class CollectionServiceBase extends $pb.GeneratedService {
       $pb.ServerContext ctx, $1.ConfirmPaymentRequest request);
   $async.Future<$1.SyncProviderSubscriptionResponse> syncProviderSubscription(
       $pb.ServerContext ctx, $1.SyncProviderSubscriptionRequest request);
+  $async.Future<$1.ProviderCheckoutResponse> providerCheckout(
+      $pb.ServerContext ctx, $1.ProviderCheckoutRequest request);
+  $async.Future<$1.ListProviderSubscriptionsResponse> listProviderSubscriptions(
+      $pb.ServerContext ctx, $1.ListProviderSubscriptionsRequest request);
   $async.Future<$1.CancelSubscriptionResponse> cancelSubscription(
       $pb.ServerContext ctx, $1.CancelSubscriptionRequest request);
 
@@ -42,6 +46,10 @@ abstract class CollectionServiceBase extends $pb.GeneratedService {
         return $1.ConfirmPaymentRequest();
       case 'SyncProviderSubscription':
         return $1.SyncProviderSubscriptionRequest();
+      case 'ProviderCheckout':
+        return $1.ProviderCheckoutRequest();
+      case 'ListProviderSubscriptions':
+        return $1.ListProviderSubscriptionsRequest();
       case 'CancelSubscription':
         return $1.CancelSubscriptionRequest();
       default:
@@ -61,6 +69,11 @@ abstract class CollectionServiceBase extends $pb.GeneratedService {
       case 'SyncProviderSubscription':
         return syncProviderSubscription(
             ctx, request as $1.SyncProviderSubscriptionRequest);
+      case 'ProviderCheckout':
+        return providerCheckout(ctx, request as $1.ProviderCheckoutRequest);
+      case 'ListProviderSubscriptions':
+        return listProviderSubscriptions(
+            ctx, request as $1.ListProviderSubscriptionsRequest);
       case 'CancelSubscription':
         return cancelSubscription(ctx, request as $1.CancelSubscriptionRequest);
       default:

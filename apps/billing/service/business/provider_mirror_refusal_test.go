@@ -39,7 +39,7 @@ func TestMirrorRefusalReason_IsBounded(t *testing.T) {
 		{"no profile", business.ErrProviderMirrorProfileRequired, "invalid_event"},
 		{"refund without its charge", business.ErrProviderRefundOrderRequired, "invalid_event"},
 		{"dispute without its id", business.ErrProviderDisputeRequired, "invalid_event"},
-		{"concurrent change", fmt.Errorf("mirror: %w", business.ErrProviderSubscriptionConflict), "conflict"},
+		{"concurrent change", fmt.Errorf("mirror: %w", business.ErrConcurrentSubscriptionUpdate), "conflict"},
 		{"anything else", errors.New("database unavailable"), "error"},
 	}
 	for _, tc := range cases {

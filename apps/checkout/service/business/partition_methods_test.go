@@ -16,11 +16,14 @@ package business_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	settingsv1 "buf.build/gen/go/antinvestor/settingz/protocolbuffers/go/settings/v1"
 	"connectrpc.com/connect/v2"
+	"github.com/pitabwire/frame/v3/cache"
 	"github.com/stretchr/testify/require"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
@@ -91,4 +94,47 @@ func TestPartitionMethods_ReadsThePartitionsSetting(t *testing.T) {
 		methods := business.NewPartitionMethods(nil, registry, env)
 		require.Equal(t, []string{"pawapay"}, methods.Allowlist(t.Context(), own.TenantID, own.PartitionID))
 	})
+}
+
+// countingRefusal refuses every read and counts them.
+type countingRefusal struct {
+	refusingSettings
+	reads atomic.Int32
+}
+
+func (c *countingRefusal) Get(ctx context.Context, req *settingsv1.GetRequest) (*settingsv1.GetResponse, error) {
+	c.reads.Add(1)
+	return c.refusingSettings.Get(ctx, req)
+}
+
+// An unreadable setting is not read again on every page: its fallback is
+// kept for a short while, per partition.
+func TestPartitionMethods_UnreadableSettingIsNotReadOnEveryPage(t *testing.T) {
+	registry, err := business.ParseMethodRegistry(testMethodsJSON)
+	require.NoError(t, err)
+	env := business.PartitionAllowlists{"p1": {"pawapay"}, "*": {"none"}}
+
+	settings := &countingRefusal{}
+	methods := business.NewPartitionMethods(settings, registry, env).
+		WithCache(cache.NewInMemoryCache(), time.Minute)
+
+	for range 5 {
+		require.Equal(t, []string{"pawapay"}, methods.Allowlist(t.Context(), "t1", "p1"))
+	}
+	require.Equal(t, int32(1), settings.reads.Load(), "one read for the partition while its fallback is kept")
+
+	require.Equal(t, []string{"none"}, methods.Allowlist(t.Context(), "t2", "p2"))
+	require.Equal(t, int32(2), settings.reads.Load(), "another partition is read on its own")
+}
+
+// Without a cache every page still reads the setting (nothing to keep it in).
+func TestPartitionMethods_UnreadableSettingWithoutCache(t *testing.T) {
+	registry, err := business.ParseMethodRegistry(testMethodsJSON)
+	require.NoError(t, err)
+	settings := &countingRefusal{}
+	methods := business.NewPartitionMethods(settings, registry, business.PartitionAllowlists{"*": {"pawapay"}})
+	for range 3 {
+		require.Equal(t, []string{"pawapay"}, methods.Allowlist(t.Context(), "t1", "p1"))
+	}
+	require.Equal(t, int32(3), settings.reads.Load())
 }

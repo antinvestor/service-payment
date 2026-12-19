@@ -118,17 +118,31 @@ func (p *PartitionMethods) Allowlist(ctx context.Context, tenantID, partitionID 
 	if err != nil {
 		util.Log(ctx).WithError(err).WithField("partition_id", partitionID).
 			Error("partition payment methods unreadable; using the configured fallback")
-		return p.env.ForPartition(partitionID) // not cached: the next render reads again
+		fallback := p.env.ForPartition(partitionID)
+		// The fallback is kept briefly: an unreadable setting (settings down,
+		// or this service not granted) then costs one read per partition every
+		// failedReadTTL, not two token and settings round trips per page.
+		p.remember(ctx, partitionID, fallback, min(p.cacheTTL, failedReadTTL))
+		return fallback
 	}
 	if !found {
 		return p.env.ForPartition(partitionID)
 	}
-	if p.cache != nil && partitionID != "" {
-		if cacheErr := p.cache.Set(ctx, partitionID, cachedAllowlist{Keys: keys}, p.cacheTTL); cacheErr != nil {
-			util.Log(ctx).WithError(cacheErr).Debug("partition payment methods: cache write failed")
-		}
-	}
+	p.remember(ctx, partitionID, keys, p.cacheTTL)
 	return keys
+}
+
+// failedReadTTL is the longest an unreadable setting's fallback is kept.
+const failedReadTTL = 30 * time.Second
+
+// remember keeps a partition's resolved allowlist for ttl.
+func (p *PartitionMethods) remember(ctx context.Context, partitionID string, keys []string, ttl time.Duration) {
+	if p.cache == nil || partitionID == "" || ttl <= 0 {
+		return
+	}
+	if err := p.cache.Set(ctx, partitionID, cachedAllowlist{Keys: keys}, ttl); err != nil {
+		util.Log(ctx).WithError(err).Debug("partition payment methods: cache write failed")
+	}
 }
 
 // fromSettings reads the partition's setting. found is false when it is

@@ -138,3 +138,19 @@ func TestPartitionMethods_UnreadableSettingWithoutCache(t *testing.T) {
 	}
 	require.Equal(t, int32(3), settings.reads.Load())
 }
+
+// A read that fails because the payer's request ended must not keep the
+// fallback: the next payer reads the setting again.
+func TestPartitionMethods_CancelledReadIsNotKept(t *testing.T) {
+	registry, err := business.ParseMethodRegistry(testMethodsJSON)
+	require.NoError(t, err)
+	settings := &countingRefusal{}
+	methods := business.NewPartitionMethods(settings, registry, business.PartitionAllowlists{"*": {"pawapay"}}).
+		WithCache(cache.NewInMemoryCache(), time.Minute)
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Equal(t, []string{"pawapay"}, methods.Allowlist(cancelled, "t1", "p1"))
+	require.Equal(t, []string{"pawapay"}, methods.Allowlist(t.Context(), "t1", "p1"))
+	require.Equal(t, int32(2), settings.reads.Load(), "the cancelled read left the cache empty")
+}

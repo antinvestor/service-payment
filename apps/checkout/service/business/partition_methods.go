@@ -122,7 +122,11 @@ func (p *PartitionMethods) Allowlist(ctx context.Context, tenantID, partitionID 
 		// The fallback is kept briefly: an unreadable setting (settings down,
 		// or this service not granted) then costs one read per partition every
 		// failedReadTTL, not two token and settings round trips per page.
-		p.remember(ctx, partitionID, fallback, min(p.cacheTTL, failedReadTTL))
+		// A read cut short by the payer's own request (tab closed, deadline)
+		// says nothing about the setting, so it must not fill the cache.
+		if ctx.Err() == nil {
+			p.remember(ctx, partitionID, fallback, min(p.cacheTTL, failedReadTTL))
+		}
 		return fallback
 	}
 	if !found {

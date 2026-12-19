@@ -69,14 +69,25 @@ async function check(name, fn) {
 let browser;
 try {
   await waitFor(base + '/static/checkout.css');
-  browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+    // The product (return URLs) is never contacted: its navigation fails
+    // locally and is recorded instead (a route() cannot see a redirect target).
+    args: ['--host-resolver-rules=MAP stawi.org ~NOTFOUND'],
+  });
 
   const newPage = async (opts = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ...opts });
     const page = await ctx.newPage();
     page.errors = [];
     page.on('pageerror', (e) => page.errors.push(e.message));
-    page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
+    // Main-frame navigations, to count page loads and see the product return.
+    page.loads = [];
+    page.on('request', (r) => { if (r.isNavigationRequest() && r.frame() === page.mainFrame()) page.loads.push(r.url()); });
+    page.on('console', (m) => {
+      // The product host is unreachable on purpose (see launch).
+      if (m.type() === 'error' && !/ERR_NAME_NOT_RESOLVED/.test(m.text())) page.errors.push(m.text());
+    });
     return page;
   };
 
@@ -116,14 +127,20 @@ try {
     assert.equal(await page.isVisible('#step-waiting'), false);
     assert.match(await page.textContent('.approve-chip'), /M-PESA.*\+254 7•• ••678/);
     assert.match(await page.textContent('#payment-instruction'), /M-PESA PIN/);
-    // Success only on the server's word: the phone settles, then the receipt.
+    const from = page.loads.length;
+    // Success only on the server's word: the phone settles, then the product.
     await page.waitForSelector('#step-approve[data-stage="success"]', { timeout: 20000 });
     assert.match(await page.textContent('#confirm-title'), /Payment approved/);
     assert.equal(await page.getAttribute('.approve-steps li:last-child', 'class'), 'is-done');
     await page.screenshot({ path: path.join(shots, 'approved-phone-light.png') });
-    await page.waitForSelector('body.page-done', { timeout: 20000 });
+    // Paid, nothing to ask: one navigation straight back to the product
+    // (the receipt page is never shown, and no timed refresh waits).
+    const back = 'https://stawi.org/thanks?session=pv-flow&status=completed';
+    await page.waitForRequest((r) => r.isNavigationRequest() && r.url() === back, { timeout: 20000 }).catch(() => {});
+    assert.ok(page.loads.includes(back), 'returned to the product');
+    assert.deepEqual(page.loads.slice(from), [base + '/c/pv-flow', back],
+      'one navigation from the approved prompt: the session page answers 303 to the product');
     assert.equal(posts, 1, 'exactly one payment submitted');
-    assert.match(await page.textContent('h1'), /Payment successful/);
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
@@ -174,7 +191,7 @@ try {
     await page.dblclick('#resend-btn');
     await page.waitForURL(base + '/c/pv-prompt-expired');
     await page.waitForSelector('#step-approve[data-stage="sent"], #step-approve[data-stage="waiting"]');
-    await page.waitForSelector('body.page-done', { timeout: 20000 });
+    await page.waitForRequest((r) => r.isNavigationRequest() && r.url() === 'https://stawi.org/thanks?session=pv-prompt-expired&status=completed', { timeout: 20000 });
     assert.equal(posts, 1, 'one new prompt for a double tap');
     assert.deepEqual(page.errors, []);
     await page.context().close();

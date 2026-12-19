@@ -134,8 +134,13 @@ async function walk(browser, kind) {
   await page.waitForURL(/\/c\/ot-momo/);
   await until(page, () => !!document.querySelector('.approve'));
   await shot(page, p('03-approval-waiting'));
-  await until(page, () => !!document.querySelector('#done-title'), 45000);
-  await shot(page, p('04-success'));
+  // Paid, nothing to ask: straight back to the product, no receipt page.
+  const back = 'https://stawi.org/thanks?session=ot-momo&status=completed';
+  // The product host does not resolve (see launch): its navigation request
+  // is the proof, then its error page settles before the next step.
+  await page.waitForEvent('requestfailed', { predicate: (r) => r.url() === back, timeout: 45000 });
+  await until(page, () => location.protocol === 'chrome-error:', 10000).catch(() => {});
+  await page.waitForLoadState('load').catch(() => {});
 
   // Row 6: verified email, card offered → card, one tap to the partner page.
   await open(page, 'ot-card');
@@ -332,7 +337,12 @@ async function lockAfterSubmit(browser) {
 
 try {
   await waitFor(`${base}/c/ot-momo`);
-  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+    // The product (return URLs) is never contacted: its navigation fails
+    // locally and is recorded instead (a route() cannot see a redirect target).
+    args: ['--host-resolver-rules=MAP stawi.org ~NOTFOUND'],
+  });
   await walk(browser, 'phone');
   await walk(browser, 'desktop');
   await keyboard(browser);

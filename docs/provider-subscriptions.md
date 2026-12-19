@@ -78,8 +78,16 @@ product reuses the row and replaces a failed pay-page session. An
 `incomplete_expired` naming no provider subscription means no try is left: it
 ends a row that is still PENDING and unbound, and nothing else. Dodo
 reconciliation sends it once the decline and the newest Dodo checkout are more
-than 25 hours old and Dodo shows no payment on that checkout. A prompt for a
-row that already ended opens no Dodo checkout.
+than 25 hours old, after a complete read of Dodo's subscriptions, when none of
+them names the row, that checkout shows no payment and no prompt of the row
+succeeded. Billing refuses it while a pay page opened in the last 25 hours
+may still be paid. A prompt for a row that already ended, or that a Dodo
+subscription already pays for, shows no Dodo checkout. A row that ended takes
+no new binding, so a try paid afterwards is refunded.
+
+The first paid Dodo subscription takes the row when its `payment.succeeded`
+arrives, without waiting for `subscription.active`: when two tabs are both
+paid, the second charge is held (its prompt fails) and refunded.
 
 Events older than the last applied one (`occurred_at`) are ignored; times of
 different provider subscriptions are never compared. A billed

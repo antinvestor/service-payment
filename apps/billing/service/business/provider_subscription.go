@@ -460,7 +460,11 @@ func (b *providerSubscriptionBusiness) applyMirror(
 	if in.Provider != "" {
 		sub.Data[models.SubDataPaymentProvider] = in.Provider
 	}
-	bindAttempt(sub, in.ProviderSubscriptionID)
+	if !subscriptionEnded(sub) {
+		// An ended purchase takes no new binding: a try paid after the end
+		// would look like the purchase's own charge and never be refunded.
+		bindAttempt(sub, in.ProviderSubscriptionID)
+	}
 	if in.ExternalCustomerID != "" {
 		sub.Data[models.SubDataProviderCustomerID] = in.ExternalCustomerID
 	}

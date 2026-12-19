@@ -799,6 +799,7 @@ var reservedSubscriptionDataKeys = map[string]struct{}{
 	models.SubDataProviderEventAt:           {},
 	models.SubDataLastProviderOrderID:       {},
 	models.SubDataCheckoutSessionRef:        {},
+	models.SubDataCheckoutSessionOpenedAt:   {},
 	models.SubDataCancelRequestedAt:         {},
 	models.SubDataProviderCancelAtPeriodEnd: {},
 	models.SubDataProviderCancelFlagAt:      {},
@@ -1331,7 +1332,8 @@ func (b *collectionBusiness) startProviderSubscription(
 		return nil, err
 	}
 	if _, patchErr := b.subBiz.PatchSubscriptionData(ctx, sub.GetID(), map[string]any{
-		models.SubDataCheckoutSessionRef: checkout.SessionRef,
+		models.SubDataCheckoutSessionRef:      checkout.SessionRef,
+		models.SubDataCheckoutSessionOpenedAt: time.Now().UTC().Format(time.RFC3339),
 	}); patchErr != nil {
 		util.Log(ctx).WithError(patchErr).Warn("could not link checkout session on subscription")
 	}

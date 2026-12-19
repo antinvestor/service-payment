@@ -67,7 +67,7 @@ func applyAttempt(ctx context.Context, sub *models.Subscription, in MirrorInput)
 		switch {
 		case id == "":
 			// No try is left. Only a purchase still waiting for one ends.
-			waiting := sub.State == models.SubscriptionStatePending && bound == ""
+			waiting := sub.State == models.SubscriptionStatePending && bound == "" && !payPageRecent(sub, time.Now())
 			return mirrorOutcome{unchanged: true}, !waiting
 		case sub.State != models.SubscriptionStatePending && liveBinding(sub) == id:
 			return mirrorOutcome{}, false // the plan's own subscription
@@ -86,6 +86,18 @@ func applyAttempt(ctx context.Context, sub *models.Subscription, in MirrorInput)
 		return mirrorOutcome{unchanged: true}, true // another try ended
 	}
 	return mirrorOutcome{}, false
+}
+
+// payPageActivity is how long a pay page opened for a purchase counts as its
+// buyer still paying: as long as the provider checkout it leads to can be
+// paid, with some room.
+const payPageActivity = 25 * time.Hour
+
+// payPageRecent reports a pay page opened for sub recently enough that its
+// buyer may still be paying.
+func payPageRecent(sub *models.Subscription, now time.Time) bool {
+	opened := parseRFC3339(stringData(sub.Data, models.SubDataCheckoutSessionOpenedAt))
+	return !opened.IsZero() && now.Sub(opened) < payPageActivity
 }
 
 // recordFailedAttempt records the event's provider subscription as a failed

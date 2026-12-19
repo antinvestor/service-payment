@@ -134,7 +134,7 @@ Every state has a plain message and a one-tap way forward.
 | Double tap / two tabs | the second POST finds the attempt claimed (conditional update) → shown the live prompt, never a second charge | — |
 | Back button / refresh mid-payment | page re-renders from the server state (processing → approve view; bfcache restores re-enable the button; with JS the buttons stay locked once the form is sent, and a repeat POST is refused by the server because the attempt is claimed) | — |
 | Session expired | "This payment link has expired" + back to product | *Back to product* |
-| Already paid | receipt, never a pay button; a POST is refused (`ErrSessionGone`) and redirected to the receipt | *Back to product* |
+| Already paid | straight back to the product (303 to the return URL) when there is nothing to ask; otherwise the receipt with its offer (`?receipt=1` always shows the receipt). Never a pay button; a POST is refused (`ErrSessionGone`) | *Back to product* |
 | Slow network | button shows a spinner and is disabled after the first tap; polling backs off, reports offline/reconnecting | automatic |
 | JS disabled | every form is a plain POST; the waiting page refreshes itself every 6 s; "Pay another way" is a native `<details>` | same as above |
 | Attempts exhausted / cooldown | explained, button stays | wait / support |
@@ -238,7 +238,10 @@ one the session recorded.
 
 This runs after a successful payment, on the receipt page, and is optional.
 The receipt page offers **"Add +254 7•• ••123 to your account"**. The
-automatic redirect back to the product is held while the offer is shown.
+return to the product waits while the offer is shown. Without an offer (or
+once the payer skips it) a paid session's page answers 303 straight to the
+product's return URL: no receipt page and no timed refresh in between. The
+product confirms access from its own server, never from the return URL.
 
 1. **Owner proof.**
    - The flow then needs a **proven** profile contact (link source

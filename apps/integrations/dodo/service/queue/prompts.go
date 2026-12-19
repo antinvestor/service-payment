@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
@@ -168,7 +169,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		Quantity:      1,
 		CustomerID:    extras[collection.ExtraCustomerID],
 		CustomerEmail: firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
-		CustomerName:  firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName]),
+		CustomerName:  hostedPageName(firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName])),
 		ReturnURL:     firstNonEmpty(extras[collection.ExtraSuccessURL], extras[collection.ExtraRedirectURL]),
 		Metadata:      metadata,
 	}
@@ -328,6 +329,37 @@ func extraStrings(s *structpb.Struct) map[string]string {
 		}
 	}
 	return out
+}
+
+// hostedPageName is the profile name as Dodo's hosted page may prefill it.
+// Dodo refuses a full name with digits ("Full name cannot contain numbers")
+// and leaves the payer stuck until they retype it, so words that are not a
+// name (holding digits or symbols) are dropped. Nothing left: no name is sent
+// and the payer types one.
+func hostedPageName(name string) string {
+	var kept []string
+	for _, word := range strings.Fields(name) {
+		if nameWord(word) {
+			kept = append(kept, word)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+// nameWord reports whether word is made of letters, with the marks,
+// apostrophes, hyphens and dots names carry.
+func nameWord(word string) bool {
+	letters := 0
+	for _, r := range word {
+		switch {
+		case unicode.IsLetter(r):
+			letters++
+		case unicode.IsMark(r), r == '\'', r == '’', r == '-', r == '.':
+		default:
+			return false
+		}
+	}
+	return letters > 0
 }
 
 func firstNonEmpty(values ...string) string {

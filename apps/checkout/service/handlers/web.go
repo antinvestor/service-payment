@@ -830,6 +830,18 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 				data.RedirectURL = ""
 			}
 		}
+		if data.RedirectURL != "" {
+			if r.URL.Query().Get("receipt") != "1" {
+				// Paid and nothing to ask: straight back to the product, which
+				// confirms access from its own server. No receipt page and no
+				// timed refresh in between (?receipt=1 still shows it).
+				w.Header().Set("Cache-Control", "no-store")
+				//nolint:gosec // G710: buildReturnURL only returns a partition-allowed origin.
+				http.Redirect(w, r, data.RedirectURL, http.StatusSeeOther)
+				return
+			}
+			data.RedirectURL = "" // a receipt asked for stays put
+		}
 		data.PaidAt = formatDate(session.ModifiedAt, data.Lang)
 		if data.Reference == "" {
 			data.Reference = shortRef(ref)

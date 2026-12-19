@@ -84,7 +84,13 @@ func TestHandlePage_CancelLinkAndDoneLink(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/c/"+s.Ref, nil)
 	rec = httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusSeeOther, rec.Code, "paid with nothing to ask: straight back")
+	assert.Equal(t, "https://app.example.com/return?session="+s.Ref+"&status=completed", rec.Header().Get("Location"))
+
+	req = httptest.NewRequest(http.MethodGet, "/c/"+s.Ref+"?receipt=1", nil)
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `href="https://app.example.com/return?session=`+s.Ref+`&amp;status=completed"`,
-		"the success page shows its return link, not only the meta refresh")
+		"the receipt shows its return link")
 }

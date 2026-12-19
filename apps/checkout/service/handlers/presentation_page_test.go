@@ -142,9 +142,15 @@ func TestTenantPage_ReturnLinksOnlyToAllowedOrigins(t *testing.T) {
 		s.CancelURL = "https://evil.example.com/cancel"
 	})
 
-	ok := get(t, h, "/c/sess-ok").Body.String()
+	// Paid with nothing to ask: straight back to the product, no receipt page.
+	paid := get(t, h, "/c/sess-ok")
+	require.Equal(t, http.StatusSeeOther, paid.Code)
+	assert.Equal(t, "https://app.stawicv.com/billing/done?session=sess-ok&status=completed", paid.Header().Get("Location"))
+
+	// The receipt asked for: linked back, never refreshed away.
+	ok := get(t, h, "/c/sess-ok?receipt=1").Body.String()
 	assert.Contains(t, ok, `href="https://app.stawicv.com/billing/done?session=sess-ok&amp;status=completed"`)
-	assert.Contains(t, ok, `http-equiv="refresh"`)
+	assert.NotContains(t, ok, `http-equiv="refresh"`)
 
 	evil := get(t, h, "/c/sess-evil")
 	body := evil.Body.String()
@@ -183,7 +189,7 @@ func TestPageStates_RenderTheirScreens(t *testing.T) {
 		{"/c/st-processing", "confirm", 200, []string{`data-poll="/c/st-processing/status"`, `id="auth-otp" class="step auth-step"`, `id="step-waiting"`}, []string{`id="auth-otp" class="step auth-step hidden"`}},
 		{"/c/st-otp-nojs", "confirm", 200, []string{`id="auth-otp"`}, []string{`http-equiv="refresh"`}},
 		{"/c/st-failed", "pay", 200, []string{"Not enough balance", "not enough balance", `role="alert"`}, nil},
-		{"/c/st-done", "done", 200, []string{"Payment successful", "INV-2041", "KES 1,500", "Receipt"}, nil},
+		{"/c/st-done?receipt=1", "done", 200, []string{"Payment successful", "INV-2041", "KES 1,500", "Receipt"}, nil},
 		{"/c/st-expired", "gone", 200, []string{"This link has expired"}, []string{"1,500"}},
 		{"/c/st-missing", "gone", 404, []string{"Payment link not found"}, nil},
 	}

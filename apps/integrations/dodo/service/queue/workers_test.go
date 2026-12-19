@@ -290,3 +290,40 @@ func TestPayment_AlwaysRefused(t *testing.T) {
 	assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
 	assert.Equal(t, "payment", ev.emitted[0].GetExtras().AsMap()["entity_type"])
 }
+
+func TestHostedPageName(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Alice", "Alice"},
+		{"Amina Wanjiru", "Amina Wanjiru"},
+		{"E2E Walk", "Walk"},
+		{"Agent 007", "Agent"},
+		{"  Jean-Luc   O'Neil  ", "Jean-Luc O'Neil"},
+		{"Dr. Ngozi Okonjo-Iweala", "Dr. Ngozi Okonjo-Iweala"},
+		{"José Ñúñez", "José Ñúñez"},
+		{"12345", ""},
+		{"user@example.com", ""},
+		{"", ""},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			assert.Equal(t, tc.want, hostedPageName(tc.in))
+		})
+	}
+}
+
+// A profile name Dodo would refuse is not prefilled as is.
+func TestPrompt_DropsNameWordsDodoRefuses(t *testing.T) {
+	dodo := &fakeDodo{}
+	h := NewPromptHandler(&recordingEvents{}, dodo, nil, &fakeStatus{}, testCfg())
+
+	err := h.Handle(context.Background(), map[string]string{"tenant_id": "t1", "partition_id": "p1"}, promptPayload(t, map[string]any{
+		collection.ExtraProductID:      "pdt_1",
+		collection.ExtraCustomerEmail:  "a@example.com",
+		collection.ExtraCustomerName:   "E2E Walk",
+		collection.ExtraSuccessURL:     "https://pay.example.com/c/sess",
+		collection.ExtraSessionRef:     "sess",
+		collection.ExtraSubscriptionID: "bsub-1",
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, dodo.checkoutReq)
+	assert.Equal(t, "Walk", dodo.checkoutReq.CustomerName)
+}

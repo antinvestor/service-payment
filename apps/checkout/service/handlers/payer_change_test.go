@@ -207,6 +207,7 @@ func newSaveHarness(t *testing.T) *saveHarness {
 		Ref: ref, Name: "Stawi CV", Amount: "100.00", Currency: "KES",
 		AmountOption: models.AmountOptionFixed, Status: models.SessionStatusCompleted,
 		ExpiresAt:      fixedNow().Add(30 * time.Minute),
+		ReturnURL:      "https://app.example.com/return",
 		PayerProfileID: "profile-001",
 		Metadata:       map[string]any{business.MetaOneOffContactID: "contact-new"},
 		Prefill: map[string]any{
@@ -393,6 +394,17 @@ func TestContactSave_ReceiptOffersToSave(t *testing.T) {
 	body := h.get(t, "/c/"+h.ref).Body.String()
 
 	assert.Contains(t, body, `action="/c/sess-paid/contact/start"`, "the receipt offers to add the number")
+	assert.NotContains(t, body, `http-equiv="refresh"`, "the return waits for the payer's answer")
+}
+
+// Once the payer skips the offer, they go straight back to the product.
+func TestContactSave_SkippedOfferReturnsAtOnce(t *testing.T) {
+	h := newSaveHarness(t)
+
+	rec := h.get(t, "/c/"+h.ref+"?skip=1")
+
+	require.Equal(t, http.StatusSeeOther, rec.Code)
+	assert.Equal(t, "https://app.example.com/return?session=sess-paid&status=completed", rec.Header().Get("Location"))
 }
 
 const testSupportToken = "support-token-for-tests"

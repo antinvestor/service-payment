@@ -478,8 +478,27 @@ raises no charge (`checkout_open`).
   settle one-shot keeps polling the voided invoice's session until then
   (`refund_due`). A payment of a subscription invoice made after the
   subscription was cancelled or expired is flagged the same way
-  (`subscription_ended`). Refund it and record it with a refund credit
-  note (allowed on a voided invoice for its received money only).
+  (`subscription_ended`): refund that one by hand and record it with a
+  refund credit note.
+- A `paid_after_void` payment is refunded automatically by the invoice's
+  settle one-shot, in full. Billing calls the payment service's `Refund`
+  (permission `payment_refund`) once per payment, under the reference
+  `paid_after_void:<prompt id>`, follows it until the provider confirms and
+  then issues the credit note. A refund that cannot be requested is tried
+  again for 24 hours.
+  - It stops with the Error `a payment made after its invoice was voided
+    could not be refunded; refund it by hand`,
+    `data.lateRefundFailedReason` and the late-refunds-failed metric when
+    the provider fails the refund, the 24 hours pass, or no confirmation
+    comes within 30 days. Refund it with `RefundInvoicePayment`; its
+    credit note still follows by itself.
+  - It never refunds a charge another path owns: payments of
+    provider-managed subscriptions and charges the card integration holds
+    (that integration refunds them), second payments of one purchase
+    (checkout refunds them), and a payment settled by another prompt's
+    charge. A payment flagged more than 24 hours before its refund started
+    (older than this feature) and one with a refund credit note recorded
+    by hand are left to a person too. Layaway plans keep their own refund rules.
 
 #### `subscription.refunded`
 

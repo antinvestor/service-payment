@@ -65,6 +65,7 @@ type Metrics struct {
 	// Layaway instruments.
 	planPaymentsUnsettled telemetry.Counter
 	paymentsHeldForRefund telemetry.Counter
+	lateRefundsFailed     telemetry.Counter
 	layawayRefundOverdue  telemetry.Counter
 }
 
@@ -167,6 +168,10 @@ func NewMetrics() *Metrics {
 			pkgName+"/payments_held_for_refund_total",
 			"Payments received that could not be applied to their invoice and are held for a refund",
 		),
+		lateRefundsFailed: bm.Counter(
+			pkgName+"/late_refunds_failed_total",
+			"Payments made after their invoice was voided whose automatic refund was not made; a person refunds them",
+		),
 		layawayRefundOverdue: bm.Counter(
 			pkgName+"/billing_layaway_refund_overdue_total",
 			"Ended layaway plans whose refund credit notes still fall short of the refund due at a refund check",
@@ -199,6 +204,15 @@ func (m *Metrics) RecordPaymentHeldForRefund(ctx context.Context) {
 		return
 	}
 	m.paymentsHeldForRefund.Add(ctx, 1)
+}
+
+// RecordLateRefundFailed counts a payment made after its invoice was voided
+// that billing could not refund.
+func (m *Metrics) RecordLateRefundFailed(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.lateRefundsFailed.Add(ctx, 1)
 }
 
 // StartSpan starts a new traced span and returns the enriched context and span.

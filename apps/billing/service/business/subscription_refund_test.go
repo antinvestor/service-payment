@@ -66,6 +66,8 @@ type fakeRefundPayments struct {
 	// requested refund stands.
 	refundRequests []*paymentv1.RefundRequest
 	refundStatuses map[string]commonv1.STATUS
+	// refusal, when set, answers every Refund call.
+	refusal error
 }
 
 func (f *fakeRefundPayments) setUnavailable(promptID string) {
@@ -144,8 +146,15 @@ func (f *fakeRefundPayments) Status(
 		}
 		extras[collection.ExtraRefunds] = list
 	}
+	status := commonv1.STATUS_SUCCESSFUL
+	if r.SupersededBy != "" {
+		extras[collection.ExtraSupersededByPrompt] = r.SupersededBy
+	}
+	if r.ChargeHeld {
+		status, extras[collection.ExtraChargeHeld] = commonv1.STATUS_FAILED, "duplicate"
+	}
 	st, _ := structpb.NewStruct(extras)
-	return &commonv1.StatusResponse{Id: req.GetId(), Status: commonv1.STATUS_SUCCESSFUL, Extras: st}, nil
+	return &commonv1.StatusResponse{Id: req.GetId(), Status: status, Extras: st}, nil
 }
 
 // refundEnv is billing wired as main.go wires it: refund watch on the

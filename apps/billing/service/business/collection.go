@@ -485,7 +485,8 @@ func (b *collectionBusiness) ConfirmPayment(
 	// plan that ended: receipted and held for refund; it activates and
 	// renews nothing.
 	if invoice.State == models.InvoiceStateVoided || planEndedCredited(invoice) {
-		if sched := watchingRetired(b.settleSched, invoice, b.now()); sched != nil {
+		sched := watchingRetired(b.settleSched, invoice, b.now())
+		if sched != nil && !b.startLateRefund(ctx, sched, invoice) && !hasPendingRefund(invoice, b.now()) {
 			_ = sched.CancelReminder(ctx, invoice.GetID())
 		}
 		return &ConfirmPaymentResult{

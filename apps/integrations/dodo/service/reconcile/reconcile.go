@@ -94,7 +94,8 @@ type Summary struct {
 	Payments      Counts    `json:"payments"`
 	Subscriptions Counts    `json:"subscriptions"`
 	// Checkouts are subscription checkouts past their lifetime: matched when
-	// their prompts are settled, recovered when abandoned prompts were failed.
+	// their prompts are settled, recovered when abandoned prompts were failed
+	// or a declined purchase nobody paid was ended.
 	Checkouts Counts `json:"checkouts"`
 	// Truncated is true when a list walk stopped at its page bound.
 	Truncated bool `json:"truncated"`
@@ -342,6 +343,13 @@ func tenantContext(ctx context.Context, obj map[string]any) context.Context {
 	return claims.ClaimsToContext(ctx)
 }
 
+// ownerContext scopes ctx to the tenancy of a billing subscription.
+func ownerContext(ctx context.Context, sub *collectionv1.ProviderSubscription) context.Context {
+	return tenantContext(ctx, map[string]any{"metadata": map[string]any{
+		"tenant_id": sub.GetTenantId(), "partition_id": sub.GetPartitionId(),
+	}})
+}
+
 func paymentEventType(status string) (string, bool) {
 	switch strings.ToLower(status) {
 	case "succeeded":
@@ -388,7 +396,8 @@ func (r *Reconciler) reconcileBillingSubscriptions(
 			return known, false, fmt.Errorf("list billing provider subscriptions: %w", err)
 		}
 		for _, sub := range resp.GetData() {
-			r.closeAbandonedCheckout(ctx, opts, sub, &sum.Checkouts)
+			declined := r.closeAbandonedCheckout(ctx, opts, sub, &sum.Checkouts)
+			r.endDeclinedPurchase(ctx, sub, declined, &sum.Checkouts)
 			if ext := sub.GetExternalSubscriptionId(); ext != "" {
 				known[ext] = true
 				r.reconcileSubscription(ctx, sub, &sum.Subscriptions)
@@ -459,47 +468,43 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 // checkout that can no longer be paid: opened more than checkoutLifetime ago
 // (inside the window, so each is examined a bounded number of times), and
 // Dodo shows no payment for it (verified with a GET). A checkout with a
-// payment is left to the payment phase.
+// payment is left to the payment phase. It reports whether Dodo shows the
+// checkout's last payment failed.
 func (r *Reconciler) closeAbandonedCheckout(
 	ctx context.Context, opts Options, sub *collectionv1.ProviderSubscription, c *Counts,
-) {
+) bool {
 	if r.paymentCli == nil || sub.GetCheckoutId() == "" || len(sub.GetCheckoutPromptIds()) == 0 {
-		return
+		return false
 	}
 	if sub.GetState() != billingPending && sub.GetState() != billingCancelled {
-		return
+		return false
 	}
 	opened := parseTime(sub.GetCheckoutOpenedAt())
 	now := r.now()
 	if opened.IsZero() || now.Sub(opened) < checkoutLifetime || now.Sub(opened) > checkoutLifetime+opts.Window {
-		return
+		return false
 	}
 	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
 		WithField("checkout_id", sub.GetCheckoutId())
-	session, err := r.dodoCli.GetCheckoutSession(ctx, r.creds, sub.GetCheckoutId())
-	if err != nil && !client.IsNotFound(err) {
+	last, err := r.lastPayment(ctx, sub.GetCheckoutId())
+	if err != nil {
 		c.Errors++
 		logger.WithError(client.Redact(err)).Warn("reconcile: cannot read Dodo checkout session")
-		return
+		return false
 	}
-	if session != nil && session.PaymentID != "" {
-		switch strings.ToLower(session.PaymentStatus) {
-		case "failed", "cancelled", "expired":
-		default:
-			c.Matched++ // paid or settling: the payment phase applies it
-			return
-		}
+	if last == paymentOpen {
+		c.Matched++ // paid or settling: the payment phase applies it
+		return false
 	}
-	pctx := tenantContext(ctx, map[string]any{"metadata": map[string]any{
-		"tenant_id": sub.GetTenantId(), "partition_id": sub.GetPartitionId(),
-	}})
+	declined := last == paymentFailed
+	pctx := ownerContext(ctx, sub)
 	failed := 0
 	for _, promptID := range sub.GetCheckoutPromptIds() {
 		status, _, known, statusErr := r.promptStatus(pctx, promptID)
 		if statusErr != nil {
 			c.Errors++
 			logger.WithError(statusErr).WithField("prompt_id", promptID).Warn("reconcile: prompt status unreadable")
-			return
+			return declined
 		}
 		if !known || (status != commonv1.STATUS_IN_PROCESS && status != commonv1.STATUS_QUEUED) {
 			continue
@@ -515,16 +520,111 @@ func (r *Reconciler) closeAbandonedCheckout(
 		}); err != nil {
 			c.Errors++
 			logger.WithError(err).WithField("prompt_id", promptID).Warn("reconcile: could not fail an abandoned prompt")
-			return
+			return declined
 		}
 		failed++
 		logger.WithField("prompt_id", promptID).Info("reconcile: failed a prompt whose Dodo checkout expired unpaid")
 	}
 	if failed > 0 {
 		c.Recovered++
-		return
+		return declined
 	}
 	c.Matched++
+	return declined
+}
+
+// checkoutPayment is what Dodo shows for a checkout's last payment.
+type checkoutPayment int
+
+const (
+	paymentNone   checkoutPayment = iota // none, or Dodo no longer knows the checkout
+	paymentFailed                        // declined, cancelled or expired
+	paymentOpen                          // paid, or still settling
+)
+
+func (r *Reconciler) lastPayment(ctx context.Context, checkoutID string) (checkoutPayment, error) {
+	session, err := r.dodoCli.GetCheckoutSession(ctx, r.creds, checkoutID)
+	if err != nil {
+		if client.IsNotFound(err) {
+			return paymentNone, nil
+		}
+		return paymentNone, err
+	}
+	if session == nil || session.PaymentID == "" {
+		return paymentNone, nil
+	}
+	switch strings.ToLower(session.PaymentStatus) {
+	case "failed", "cancelled", "expired":
+		return paymentFailed, nil
+	default:
+		return paymentOpen, nil
+	}
+}
+
+// endDeclinedPurchase ends a PENDING billing subscription whose card was
+// declined and whose buyer did not come back: the decline and the newest
+// checkout are older than checkoutLifetime, so no Dodo page can still be paid
+// for it, and Dodo shows no payment on that checkout. declined is true when
+// the checkout itself shows the decline (its subscription.failed was lost).
+// There is no upper age: a purchase ends once, however late the pass runs.
+func (r *Reconciler) endDeclinedPurchase(
+	ctx context.Context, sub *collectionv1.ProviderSubscription, declined bool, c *Counts,
+) {
+	if sub.GetState() != billingPending || sub.GetExternalSubscriptionId() != "" ||
+		(!declined && sub.GetProviderStatus() != collection.SubscriptionStatusIncompleteExpired) {
+		return
+	}
+	last := parseTime(sub.GetCheckoutOpenedAt())
+	if failedAt := parseTime(sub.GetProviderEventAt()); failedAt.After(last) {
+		last = failedAt
+	}
+	if last.IsZero() || r.now().Sub(last) < checkoutLifetime {
+		return
+	}
+	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
+		WithField("checkout_id", sub.GetCheckoutId())
+	fail := func(err error) {
+		c.Errors++
+		logger.WithError(client.Redact(err)).Warn("reconcile: could not end a declined purchase")
+	}
+	if sub.GetCheckoutId() != "" {
+		payment, err := r.lastPayment(ctx, sub.GetCheckoutId())
+		if err != nil {
+			fail(err)
+			return
+		}
+		if payment == paymentOpen {
+			return // the payment phase applies it
+		}
+	}
+	// The list page may be minutes old: the buyer may be trying again.
+	ctx = ownerContext(ctx, sub)
+	now, err := r.billingCli.ProviderCheckout(ctx, &collectionv1.ProviderCheckoutRequest{
+		Provider: providerName, SubscriptionId: sub.GetSubscriptionId(), PromptId: "reconcile", LookupOnly: true,
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	if now.GetSubscriptionState() != billingPending || now.GetExternalSubscriptionId() != "" ||
+		now.GetCheckoutId() != sub.GetCheckoutId() {
+		return
+	}
+	// Naming no Dodo subscription: no try is left. Billing applies it only
+	// to a subscription still PENDING and unbound.
+	resp, err := r.billingCli.SyncProviderSubscription(ctx, &collectionv1.SyncProviderSubscriptionRequest{
+		Provider: providerName, Event: collection.SubscriptionEventUpdated,
+		SubscriptionId: sub.GetSubscriptionId(), Status: collection.SubscriptionStatusIncompleteExpired,
+		OccurredAt: r.now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	if resp.GetSubscriptionState() == billingCancelled {
+		c.Recovered++
+		logger.Info("reconcile: ended a declined purchase nobody paid")
+	}
 }
 
 // providerFlagChangedAfterCancel reports whether Dodo changed its period-end

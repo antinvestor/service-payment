@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"testing"
+	"time"
 
 	billingv1 "buf.build/gen/go/antinvestor/billing/protocolbuffers/go/v1"
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -123,6 +124,42 @@ func (ts *DocumentsSuite) TestOneTimePurchase_InvoicedAndPaidThroughCheckout() {
 				assert.Equal(t, models.InvoiceStatePaid, stored.State)
 			})
 		}
+
+		t.Run("card declined, then paid on the same invoice", func(t *testing.T) {
+			invID := invoice(t, "cv_report", "USD", 7)
+			opened, err := collect(items, invID, "card")
+			require.NoError(t, err)
+			ref := opened.GetData().GetSessionRef()
+			attempt := func(status commonv1.STATUS) {
+				t.Helper()
+				_, payErr := ch.biz.Pay(env.ctx, ref, checkoutBusiness.PayInput{MethodKey: "card", ContactID: "c-email"})
+				require.NoError(t, payErr)
+				extras, sErr := structpb.NewStruct(map[string]any{"entity_type": "prompt", "provider": "dodo",
+					"amount": 7, "currency": "USD"})
+				require.NoError(t, sErr)
+				ch.payments.statusResp = &commonv1.StatusResponse{Id: "prompt-test-id",
+					State: commonv1.STATE_ACTIVE, Status: status, Extras: extras}
+			}
+			attempt(commonv1.STATUS_FAILED)
+			_, err = collection(items).ConfirmPayment(env.ctx, &collectionv1.ConfirmPaymentRequest{SessionRef: ref})
+			require.Error(t, err, "a declined card pays nothing")
+			stored, err := env.resources.InvoiceRepo.GetByID(env.ctx, invID)
+			require.NoError(t, err)
+			assert.Equal(t, models.InvoiceStateIssued, stored.State, "the invoice stays payable")
+
+			past := time.Now().Add(-time.Minute) // past the cooldown between tries
+			ch.sessionRepo.sessions[ref].LastAttemptAt = &past
+			attempt(commonv1.STATUS_SUCCESSFUL)
+			for range 2 { // and a replay
+				paid, cErr := collection(items).ConfirmPayment(env.ctx, &collectionv1.ConfirmPaymentRequest{SessionRef: ref})
+				require.NoError(t, cErr)
+				assert.True(t, paid.GetPaid())
+			}
+			stored, err = env.resources.InvoiceRepo.GetByID(env.ctx, invID)
+			require.NoError(t, err)
+			assert.Equal(t, models.InvoiceStatePaid, stored.State)
+			assert.True(t, stored.AmountPaid.Equal(*stored.TotalAmount), "charged once: %s", stored.AmountPaid)
+		})
 
 		t.Run("card needs the item named", func(t *testing.T) {
 			_, err := collect(nil, invoice(t, "job_post", "USD", 13), "card")

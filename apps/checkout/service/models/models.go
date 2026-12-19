@@ -169,6 +169,9 @@ const (
 	// PayerChangeNeedsSupport: the change cannot be confirmed on the page
 	// (no verified owner contact, or the contact is unknown).
 	PayerChangeNeedsSupport = "needs_support"
+	// PayerChangeOwnNumber: the number was already on the payer's own
+	// profile when the case was settled (added mid-session): no change.
+	PayerChangeOwnNumber = "own_number"
 	// PayerChangeAbandoned: the codes were not confirmed (attempts used up).
 	PayerChangeAbandoned = "abandoned"
 )
@@ -218,6 +221,9 @@ type PayerChange struct {
 	CodeSends      int        `gorm:"not null;default:0" json:"code_sends"`
 	CodeChecks     int        `gorm:"not null;default:0" json:"code_checks"`
 	LastCodeSentAt *time.Time `json:"last_code_sent_at,omitempty"`
+	// SettledAt is when the case was first checked against the profile
+	// after the payment (settleNewChange); nil until then.
+	SettledAt *time.Time `json:"settled_at,omitempty"`
 	// Note is the last outcome in words (for support).
 	Note string `gorm:"type:varchar(255)" json:"note"`
 }

@@ -258,6 +258,8 @@ type CheckoutBusiness struct {
 	partitionMethods PartitionMethodSource
 	// payerChanges stores the support cases of changed payer contacts.
 	payerChanges repository.PayerChangeRepository
+	// events emits the payer change settle event (optional).
+	events EventEmitter
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.

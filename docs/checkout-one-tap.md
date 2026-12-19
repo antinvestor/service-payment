@@ -132,7 +132,7 @@ Every state has a plain message and a one-tap way forward.
 | Insufficient funds | "Not enough money on this account" | *Try again*, *Pay another way* |
 | Rail unavailable / operator closed | "Mobile money isn't available right now" | next option is the headline (row 10) |
 | Double tap / two tabs | the second POST finds the attempt claimed (conditional update) → shown the live prompt, never a second charge | — |
-| Back button / refresh mid-payment | page re-renders from the server state (processing → approve view; bfcache restores re-enable the button) | — |
+| Back button / refresh mid-payment | page re-renders from the server state (processing → approve view; bfcache restores re-enable the button; with JS the buttons stay locked once the form is sent, and a repeat POST is refused by the server because the attempt is claimed) | — |
 | Session expired | "This payment link has expired" + back to product | *Back to product* |
 | Already paid | receipt, never a pay button; a POST is refused (`ErrSessionGone`) and redirected to the receipt | *Back to product* |
 | Slow network | button shows a spinner and is disabled after the first tap; polling backs off, reports offline/reconnecting | automatic |
@@ -160,11 +160,10 @@ platform-wide.
   source): it pays from that contact, raises no case, and stays the
   renewal contact.
 - **A support case is raised** as soon as the prompt to a new number
-  is really sent. Input that is refused raises no case. The case is
-  settled at once where it can be, and then never offered on the receipt:
-  - the number is registered to another profile (`GetByContact`) → `conflict`;
-  - the profile (read fresh, not from the session) has no proven contact
-    for the owner proof → `needs_support`.
+  is really sent. Input that is refused raises no case. Raising it makes
+  no profile lookups, so the payment response is never slowed by them.
+  See **When a case is settled** below for how it is then checked
+  against the profile.
   The case records:
   - profile, session, partition
   - the previous headline contact (id and masked value)
@@ -177,6 +176,57 @@ platform-wide.
 - **Receipt email changes are not offered on the page.** Receipts go to
   the profile's email. A card provider's own page may take another email
   for its receipt. To change the email, the payer goes to account settings.
+
+### When a case is settled
+
+A new `open` case is checked against the profile exactly once
+(`settleNewChange`), and the time is stored in `settled_at`. The profile
+is read fresh, never from the session:
+
+- the number is on the profile by now (for example added in account
+  settings while the prompt was out) → `own_number`, never offered;
+- the profile service no longer knows the new contact → `needs_support`;
+- the number is registered to another profile (`GetByContact`) →
+  `conflict`, never offered;
+- the profile has no proven contact for the owner proof →
+  `needs_support`, never offered;
+- otherwise the case stays `open`, marked settled, and the receipt offers
+  it if the payment completed from that number.
+
+Settling happens on whichever of these comes first; `settled_at` (and the
+compare-and-set on the status) makes the later ones do nothing:
+
+1. **The settle event.** When an open case is raised (during Pay, once
+   the prompt was sent), checkout emits `checkout.payer_change.settle` on
+   its Frame events queue. The consumer settles the case under the case's
+   own tenancy. It does not depend on the payer coming back: a conflict is
+   flagged even when the other number's holder declines, the payment
+   completes another way, or the browser is closed. A failure that may
+   pass (profile service or store unreachable) is returned to the queue,
+   which redelivers it, for cases younger than 5 minutes; after that the
+   case is left to the fallbacks below. A case that no longer exists is
+   dropped. If the event cannot be emitted, the payment still goes ahead.
+2. **The first read after the payment.** The receipt page, or a step of
+   the save flow, settles the case under that request before it decides
+   what to offer.
+3. **The support list.** `GET /internal/v1/payer-changes` settles the
+   unsettled open cases on the page it returns, at most 10 per request
+   (the rest on a later load), and lists each as it now stands.
+
+Failures in 2 and 3 are soft: the case is shown as stored and stays open
+and unsettled for the next try. In every path, the save flow's own
+conflict check still runs before a case is confirmed. When a settle loses
+the compare-and-set to another writer (another settle, or the save flow),
+it re-reads the case and shows what the winner left, never its own stale
+copy.
+
+The events queue is checkout's `EVENTS_QUEUE_URL`. It is in-memory today
+(`mem://`), so an event emitted just before a restart is lost; paths 2 and
+3 cover that case.
+
+An `own_number` case does not change the session's renewal contact after
+the fact (the session is already complete); the renewal contact stays the
+one the session recorded.
 
 ### Verified flow to save the new number
 
@@ -266,7 +316,8 @@ Every step updates the case's status:
 
 ```
 open → owner_code_sent → new_code_sent → confirmed (not linked)
-     ↘ conflict | needs_support | abandoned (attempts used up)
+     ↘ own_number | conflict | needs_support (when settled)
+     ↘ conflict | abandoned (attempts used up)
 ```
 
 ### The support case: smallest durable mechanism

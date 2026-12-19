@@ -15,6 +15,7 @@
 package handlers_test
 
 import (
+	"connectrpc.com/connect/v2"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -80,6 +81,10 @@ func (m *memPayerChanges) Advance(_ context.Context, id, from, to string, fields
 	}
 	c.Status = to
 	for k, v := range fields {
+		if at, ok := v.(time.Time); ok && k == "settled_at" {
+			c.SettledAt = &at
+			continue
+		}
 		s, _ := v.(string)
 		switch k {
 		case "owner_masked":
@@ -147,6 +152,26 @@ func (p *codeProfile) GetById(
 		Id: "cid-email", Type: profilev1.ContactType_EMAIL, Detail: "amina@example.com",
 		Extra: &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}},
 	}}}}, nil
+}
+
+// GetContacts knows the new number's standalone contact.
+func (p *codeProfile) GetContacts(
+	_ context.Context, req *profilev1.GetContactsRequest,
+) (*profilev1.GetContactsResponse, error) {
+	var out []*profilev1.ContactObject
+	for _, id := range req.GetIds() {
+		if id == "contact-new" {
+			out = append(out, &profilev1.ContactObject{Id: id, Detail: "254799000111"})
+		}
+	}
+	return &profilev1.GetContactsResponse{Data: out}, nil
+}
+
+// GetByContact: nobody else has the number.
+func (p *codeProfile) GetByContact(
+	context.Context, *profilev1.GetByContactRequest,
+) (*profilev1.GetByContactResponse, error) {
+	return nil, connect.NewError(connect.CodeNotFound, "no profile")
 }
 
 func (p *codeProfile) CheckVerification(
@@ -334,6 +359,8 @@ func TestContactSave_Pages(t *testing.T) {
 			want: []string{"Too many wrong codes"}},
 		{name: "an open case has no code step yet: back to the receipt", path: "/contact",
 			status: models.PayerChangeOpen, wantLoc: "/c/sess-paid"},
+		{name: "a number already on the profile has nothing to confirm: back to the receipt", path: "/contact",
+			status: models.PayerChangeOwnNumber, wantLoc: "/c/sess-paid"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

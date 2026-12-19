@@ -301,12 +301,42 @@ async function keyboard(browser) {
   await ctx.close();
 }
 
+// After a one-tap submit the buttons stay locked (no timer unlocks them;
+// the server refuses a repeat), and a bfcache restore unlocks them.
+async function lockAfterSubmit(browser) {
+  const cases = [
+    ['stays locked after submit', null, ['1', true]],
+    ['bfcache pageshow unlocks', () => {
+      const e = new Event('pageshow');
+      Object.defineProperty(e, 'persisted', { value: true });
+      window.dispatchEvent(e);
+    }, ['', false]],
+  ];
+  for (const [name, after, want] of cases) {
+    const page = await browser.newPage();
+    await page.clock.install();
+    await open(page, 'ot-momo');
+    await page.evaluate(() => {
+      const f = document.querySelector('form');
+      f.addEventListener('submit', (e) => e.preventDefault()); // stay on the page
+      f.querySelector('button[type="submit"]').click();
+    });
+    await page.clock.runFor(60000);
+    if (after) await page.evaluate(after);
+    const got = await page.evaluate(() => [document.body.dataset.sent || '', document.body.classList.contains('is-paying')]);
+    assert.deepEqual(got, want, 'one-tap lock: ' + name);
+    await page.close();
+  }
+  results.lock = cases.map((c) => c[0]);
+}
+
 try {
   await waitFor(`${base}/c/ot-momo`);
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
   await walk(browser, 'phone');
   await walk(browser, 'desktop');
   await keyboard(browser);
+  await lockAfterSubmit(browser);
   await browser.close();
   console.log(JSON.stringify(results, null, 2));
   const serious = results.a11y.flatMap((r) => r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${r.page}: ${v.id} (${v.nodes})`));

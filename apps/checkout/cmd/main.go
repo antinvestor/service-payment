@@ -142,7 +142,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 
 	checkoutBiz := business.NewCheckoutBusiness(&cfg, registry, sessionRepo, linkRepo, paymentCli, profileCli, workMan).
 		WithPartitionMethods(partitionMethods).
-		WithPayerChanges(payerChangeRepo)
+		WithPayerChanges(payerChangeRepo).
+		WithEvents(svc.EventsManager())
 
 	renderer, err := handlers.NewRenderer([]byte(cfg.SigningSecret))
 	if err != nil {
@@ -165,7 +166,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	mux.Handle("/"+checkoutv1connect.CheckoutServiceName+"/", rpcHandler)
 
 	// Runtime: no WithPermissionRegistration (setup Job owns manifests).
-	svc.Init(ctx, frame.WithHTTPHandler(mux))
+	svc.Init(ctx, frame.WithHTTPHandler(mux),
+		frame.WithRegisterEvents(business.NewSettlePayerChangeEvent(checkoutBiz)))
 
 	// runSweeper uses a raw goroutine only as a periodic scheduler — Frame exposes
 	// no cron/ticker primitive. Each tick submits the sweep as a frame workerpool

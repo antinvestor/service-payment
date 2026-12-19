@@ -558,29 +558,70 @@ Two rails live at once, or a second session for the same invoice after
 the 180 s direct-start guard, can both be paid. Checkout fulfils exactly
 once and gives the later payment back:
 
+- **What is a payment.** A successful prompt is a payment of its own only
+  when it collected money. The card integration reuses one open checkout
+  per billing subscription, so several attempts can be shown the same
+  checkout. When it is paid, the opener succeeds and every other attempt
+  succeeds with `funds_collected=false` and `superseded_by_prompt=<opener>`.
+  Checkout reads that as **one payment, the opener's**: the session
+  completes with the opener (`prompt_id` and `payment_id`), and the
+  superseded attempt is never a duplicate and never refunded. A success
+  with `funds_collected=false` and no opener (a trial started, a card
+  saved) is not refunded either.
 - **One claim per purchase.** `completeSession` first claims a
-  `checkout_settlements` row (unique `settle_key`): `order:<partition>:<order
-  ref>` for fixed-amount billing sessions (invoice or subscription), else
-  `session:<ref>`. The first payment to claim it is kept.
-- **Same session, second prompt paid:** the session stays completed with
-  the first payment; the later one is a duplicate.
-- **Another session of the same order paid:** that session still
-  completes (its payer did pay and must see success; `_duplicate_of`
-  names the kept session) and its payment is a duplicate.
+  `checkout_settlements` row (unique `settle_key`) for the payment that
+  collected: `order:<partition>:<order ref>` for fixed-amount billing
+  sessions (invoice or subscription), else `session:<ref>`. The first
+  payment to claim it is kept.
+- **Same session, second payment collected:** the session stays completed
+  with the first payment; the later one is a duplicate.
+- **Another session of the same order, same payment** (a reused card
+  checkout across sessions): the session completes, marked with
+  `_duplicate_of`, and nothing is refunded.
+- **Another session of the same order, its own payment:** that session
+  still completes (its payer did pay and must see success), is marked with
+  `_duplicate_of`, and its payment is a duplicate.
+- **Billing never receipts a marked session.** `GetCheckoutSession` exposes
+  the mark as public metadata `checkout_duplicate_of`
+  (`collection.SessionDuplicateOf`). `SettleFromCheckout` leaves the invoice
+  as it is for such a session (no receipt, no overpaid flag), and
+  `PaymentEvidence` refuses it (`ErrCheckoutDuplicatePayment`). Checkout
+  owns the duplicate's refund.
 - **Late approvals.** A completed session with more than one prompt gets a
-  `checkout_payment_watches` row; the Trustage-fired sweep keeps checking
-  the other prompts for 24 h, then the watch ends.
+  `checkout_payment_watches` row. The Trustage-fired sweep keeps checking
+  the other prompts for 24 h, then the watch ends. Only a prompt whose own
+  success collected money is refunded.
 - **Each duplicate** raises one `checkout_duplicate_payments` case (unique
   per prompt) and asks the payment service to refund it (reference
-  `checkout-duplicate:<prompt id>`, idempotent). Status `refund_requested`
-  means the refund is queued; `refund_failed` means the route has no
-  automatic refund (for example a processor that refunds only from its
-  dashboard) and support must refund by hand. Support lists cases with
-  `GET /internal/v1/duplicate-payments?status=refund_failed`
+  `checkout-duplicate:<prompt id>`, idempotent). Checkout never asks for a
+  refund of a prompt that collected nothing of its own, or of the kept
+  prompt. The payment service would apply a superseded prompt's refund to
+  the opener, which is the kept payment.
+- **Case states.**
+  - `refund_requested`: the refund is queued.
+  - `refund_failed`: the request was refused and support refunds by hand.
+    Today every automatic refund fails this way because checkout's service
+    account lacks `payment_refund` on `service_payment`; see the
+    service-authentication grant.
+  - `needs_review`: see below.
+  Support lists cases with `GET /internal/v1/duplicate-payments?status=...`
   (`X-Checkout-Support-Token`). Metric: `checkout/duplicate_payments`
   (scope, outcome); rail switches: `checkout/rail_switches` (from, to).
-- If the claim store cannot be read, the payment still completes (a payer
-  is never blocked by the guard) and the error is logged.
+- **Claim store unavailable.** The payment still completes (a payer is
+  never blocked by the guard) and the session is marked `settle_pending`.
+  Each sweep retries the claim. Billing may have receipted such a session
+  meanwhile, so if another payment of the purchase claimed it first, the
+  case is raised as `needs_review` and nothing is refunded automatically.
+  While the store is down nothing is refunded at all.
+- **Edge: a kept payment refunded and its purchase paid again.** Billing
+  credits an invoice on refund (CREDITED); it does not reopen it, so today
+  a refunded purchase is never paid again under the same order ref. If a
+  flow ever did reopen one, the old claim would still hold the purchase,
+  and the new payment would be refunded as a duplicate. Support releases
+  the purchase by soft-deleting its `checkout_settlements` row. The
+  partial unique index makes that safe; the next payment claims it afresh.
+  A product flow that reopens purchases must release the claim the same
+  way.
 
 ### Cancelled on the card page
 

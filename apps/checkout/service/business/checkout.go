@@ -2030,17 +2030,26 @@ func (b *CheckoutBusiness) completeSession(
 	// Persist tokenized instrument for Link-style reuse / subscription renewals.
 	b.captureProviderExtras(ctx, session, resp.GetExtras())
 
-	if !b.settleCompletion(ctx, session, promptID, resp) {
+	// A superseded prompt (one card checkout shown to several attempts) is
+	// settled by its opener's payment: the session completes with that one.
+	payPrompt, collected := promptPayment(promptID, resp)
+	if !b.settleCompletion(ctx, session, payPrompt, collected, resp) {
 		// Another attempt of this session paid it first (a concurrent
-		// completion): it stays the session's payment; this one is refunded.
+		// completion): it stays the session's payment; this one is refunded
+		// when it collected money of its own.
 		if fresh, getErr := b.sessionRepo.GetByRef(ctx, session.Ref); getErr == nil {
 			return fresh, nil
 		}
 		return session, nil
 	}
+	recordPromptID(session, promptID)
+	recordPromptID(session, payPrompt)
 	session.Status = models.SessionStatusCompleted
-	session.PromptID = promptID
+	session.PromptID = payPrompt
 	session.PaymentID = resp.GetId()
+	if payPrompt != promptID {
+		session.PaymentID = payPrompt
+	}
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
 		return nil, fmt.Errorf("update session completed: %w", updateErr)
 	}

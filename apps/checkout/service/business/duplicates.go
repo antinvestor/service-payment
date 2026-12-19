@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -25,6 +26,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/pitabwire/util"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // One payment per purchase. A payer may have two attempts that can still be
@@ -42,8 +44,10 @@ const (
 	// metaDuplicateChecked lists the session's other prompts that are
 	// settled for the duplicate check (paid and refunded, or failed).
 	metaDuplicateChecked = "_duplicate_checked"
-	// MetaDuplicateOf names the session that paid the purchase first, on a
-	// session whose own payment was a duplicate (refunded).
+	// MetaDuplicateOf names the session that settled the purchase first, on
+	// a session that must not be receipted again: its own payment was a
+	// duplicate (refunded), or was that same payment. Exposed to billing as
+	// collection.SessionDuplicateOf.
 	MetaDuplicateOf       = "_duplicate_of"
 	duplicateScopeSession = "session"
 	duplicateScopeOrder   = "order"
@@ -82,38 +86,88 @@ func billingOrder(session *models.CheckoutSession) bool {
 	return false
 }
 
-// settleCompletion claims the purchase for promptID before the session is
-// completed with it. It reports false when another prompt of this same
-// session settled it already (a concurrent completion): the session stays
-// as that one completed it and promptID is refunded. A purchase another
-// session paid first completes this session too (the payer's page moves
-// on), and this payment is refunded.
+// promptPayment reads the payment behind a successful status of promptID.
+// settledBy is the prompt whose payment collected the charge: the opener
+// a superseded prompt names (one card checkout shown to several attempts,
+// collection.ExtraSupersededByPrompt), else promptID itself. collected is
+// true only when promptID's own success moved money: a superseded prompt,
+// or a success without funds (collection.ExtraFundsCollected=false), is
+// not a payment of its own and is never refunded as one.
+func promptPayment(promptID string, resp *commonv1.StatusResponse) (settledBy string, collected bool) {
+	fields := resp.GetExtras().GetFields()
+	if opener := strings.TrimSpace(firstStringField(fields, collection.ExtraSupersededByPrompt)); opener != "" &&
+		opener != promptID {
+		return opener, false
+	}
+	switch v := fields[collection.ExtraFundsCollected].GetKind().(type) {
+	case *structpb.Value_BoolValue:
+		if !v.BoolValue {
+			return promptID, false
+		}
+	case *structpb.Value_StringValue:
+		if strings.EqualFold(strings.TrimSpace(v.StringValue), "false") {
+			return promptID, false
+		}
+	}
+	return promptID, true
+}
+
+// settleCompletion claims the purchase for the payment payPrompt (the
+// prompt that collected the charge) before the session completes with it.
+//
+//   - Claimed by this session with this payment: complete.
+//   - Claimed by another session with this same payment (a card checkout
+//     reused across sessions of one order): complete, marked as settled by
+//     that session so billing does not receipt the one payment twice;
+//     nothing is refunded.
+//   - Claimed by another payment of this session (a concurrent
+//     completion): false, the session stays as that one completed it; this
+//     payment is refunded when it collected money.
+//   - Claimed by another session's payment: complete (the payer did pay),
+//     marked as a duplicate; this payment is refunded when it collected.
+//   - Store unavailable: complete and mark the session SettlePending; the
+//     sweep claims the purchase once the store is back, and never refunds
+//     automatically what billing may have receipted meanwhile.
 func (b *CheckoutBusiness) settleCompletion(
-	ctx context.Context, session *models.CheckoutSession, promptID string, resp *commonv1.StatusResponse,
+	ctx context.Context, session *models.CheckoutSession, payPrompt string, collected bool,
+	resp *commonv1.StatusResponse,
 ) bool {
 	if b.paymentGuard == nil {
 		return true
 	}
 	tctx := sessionTenancy(ctx, session)
-	heldSession, heldPrompt, err := b.paymentGuard.ClaimSettlement(tctx, settleKey(session), session.Ref, promptID)
+	heldSession, heldPrompt, err := b.paymentGuard.ClaimSettlement(tctx, settleKey(session), session.Ref, payPrompt)
 	if err != nil {
-		// Never hold a payment back on the guard: the watch still checks
-		// the session's other prompts.
+		// Never hold a payment back on the guard.
 		util.Log(ctx).WithError(err).WithField("session_ref", session.Ref).
-			Warn("could not record the payment that settles the purchase")
+			Warn("could not record the payment that settles the purchase; the sweep reconciles it")
+		session.SettlePending = true
 		return true
 	}
-	if heldPrompt == promptID {
+	session.SettlePending = false
+	switch {
+	case heldPrompt == payPrompt && heldSession == session.Ref:
 		return true
-	}
-	if heldSession == session.Ref {
-		b.duplicatePaid(ctx, session, promptID, heldSession, heldPrompt, resp, duplicateScopeSession)
+	case heldPrompt == payPrompt:
+		session.Metadata = ensureMetadata(session.Metadata)
+		session.Metadata[MetaDuplicateOf] = heldSession
+		util.Log(ctx).WithFields(map[string]any{
+			"session_ref": session.Ref, "prompt_id": payPrompt, "kept_session_ref": heldSession,
+		}).Info("purchase settled by the same payment through another session; not receipted twice")
+		return true
+	case heldSession == session.Ref:
+		if collected {
+			b.duplicatePaid(ctx, session, payPrompt, heldSession, heldPrompt, resp, duplicateScopeSession)
+		}
 		return false
+	default:
+		session.Metadata = ensureMetadata(session.Metadata)
+		session.Metadata[MetaDuplicateOf] = heldSession
+		if collected {
+			b.duplicatePaid(ctx, session, payPrompt, heldSession, heldPrompt, resp, duplicateScopeOrder)
+		}
+		return true
 	}
-	session.Metadata = ensureMetadata(session.Metadata)
-	session.Metadata[MetaDuplicateOf] = heldSession
-	b.duplicatePaid(ctx, session, promptID, heldSession, heldPrompt, resp, duplicateScopeOrder)
-	return true
 }
 
 // watchOtherPrompts keeps a just-completed session's other prompts checked:
@@ -128,24 +182,74 @@ func (b *CheckoutBusiness) watchOtherPrompts(ctx context.Context, session *model
 	}
 }
 
-// sweepDuplicatePayments checks the other prompts of watched paid sessions:
-// one that succeeded is refunded and recorded; the watch ends once every
-// other prompt is settled.
+// sweepDuplicatePayments claims the purchases of sessions completed while
+// the store was unavailable, then checks the other prompts of watched paid
+// sessions: one that collected money is refunded and recorded; the watch
+// ends once every other prompt is settled.
 func (b *CheckoutBusiness) sweepDuplicatePayments(ctx context.Context) error {
 	if b.paymentGuard == nil {
 		return nil
 	}
-	watches, err := b.paymentGuard.ListWatches(ctx, b.now(), sweepBatch)
-	if err != nil {
-		return err
-	}
 	var firstErr error
-	for _, w := range watches {
-		if checkErr := b.checkWatchedSession(ctx, w); checkErr != nil && firstErr == nil {
-			firstErr = checkErr
+	keep := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
+	pending, err := b.sessionRepo.ListSettlePending(ctx, sweepBatch)
+	keep(err)
+	for _, session := range pending {
+		keep(b.reconcileSettlement(ctx, session))
+	}
+	watches, err := b.paymentGuard.ListWatches(ctx, b.now(), sweepBatch)
+	if err != nil {
+		keep(err)
+		return firstErr
+	}
+	for _, w := range watches {
+		keep(b.checkWatchedSession(ctx, w))
+	}
 	return firstErr
+}
+
+// reconcileSettlement claims the purchase of a session that completed
+// while the store was unavailable. Billing may have receipted its payment
+// already, so a purchase another payment claimed meanwhile raises a case
+// for support (DuplicateNeedsReview) and is never refunded automatically.
+func (b *CheckoutBusiness) reconcileSettlement(ctx context.Context, session *models.CheckoutSession) error {
+	if session.Status != models.SessionStatusCompleted || session.PromptID == "" {
+		session.SettlePending = false
+		_, err := b.sessionRepo.Update(ctx, session, "settle_pending")
+		return err
+	}
+	tctx := sessionTenancy(ctx, session)
+	heldSession, heldPrompt, err := b.paymentGuard.ClaimSettlement(tctx, settleKey(session), session.Ref, session.PromptID)
+	if err != nil {
+		return err // still unavailable: the next sweep tries again
+	}
+	if heldPrompt != session.PromptID {
+		c := &models.DuplicatePayment{
+			PromptID: session.PromptID, SessionRef: session.Ref, KeptPromptID: heldPrompt, KeptSessionRef: heldSession,
+			ProfileID: session.PayerProfileID, OrderRef: session.OrderRef, Amount: session.Amount,
+			Currency: session.Currency, Status: models.DuplicateNeedsReview,
+			Note: "paid while the payment guard was unavailable; billing may have receipted it: review, no automatic refund",
+		}
+		c.Route, _ = session.Metadata["_route"].(string)
+		if _, _, raiseErr := b.paymentGuard.RaiseDuplicate(tctx, c); raiseErr != nil {
+			return raiseErr
+		}
+		b.obs.RecordDuplicatePayment(ctx, duplicateScopeOrder, models.DuplicateNeedsReview)
+		util.Log(ctx).WithFields(map[string]any{
+			"session_ref": session.Ref, "prompt_id": session.PromptID,
+			"kept_session_ref": heldSession, "kept_prompt_id": heldPrompt,
+		}).Error("purchase paid twice while the payment guard was unavailable; support reviews it (no automatic refund)")
+	}
+	session.SettlePending = false
+	if _, err = b.sessionRepo.Update(ctx, session, "settle_pending"); err != nil {
+		return err
+	}
+	b.watchOtherPrompts(ctx, session)
+	return nil
 }
 
 func (b *CheckoutBusiness) checkWatchedSession(ctx context.Context, w *models.PaymentWatch) error {
@@ -170,7 +274,12 @@ func (b *CheckoutBusiness) checkWatchedSession(ctx context.Context, w *models.Pa
 		}
 		switch resp.GetStatus() {
 		case commonv1.STATUS_SUCCESSFUL:
-			b.duplicatePaid(ctx, session, id, session.Ref, session.PromptID, resp, duplicateScopeSession)
+			// Only a prompt whose own success collected money is a second
+			// payment; a superseded one was settled by its opener (often
+			// this session's own payment) and is never refunded.
+			if payPrompt, collected := promptPayment(id, resp); collected && payPrompt == id {
+				b.duplicatePaid(ctx, session, id, session.Ref, session.PromptID, resp, duplicateScopeSession)
+			}
 		case commonv1.STATUS_FAILED:
 		default:
 			open++
@@ -222,6 +331,14 @@ func (b *CheckoutBusiness) duplicatePaid(
 	ctx context.Context, session *models.CheckoutSession,
 	promptID, keptSession, keptPrompt string, resp *commonv1.StatusResponse, scope string,
 ) {
+	if payPrompt, collected := promptPayment(promptID, resp); !collected || payPrompt != promptID || promptID == keptPrompt {
+		// Never refund what is not a payment of its own: a superseded
+		// prompt's refund would land on the opener, the kept payment.
+		util.Log(ctx).WithFields(map[string]any{
+			"session_ref": session.Ref, "prompt_id": promptID, "kept_prompt_id": keptPrompt,
+		}).Warn("not refunding a prompt that collected no money of its own")
+		return
+	}
 	tctx := sessionTenancy(ctx, session)
 	route, _ := session.Metadata["_route"].(string)
 	if provider := firstStringField(resp.GetExtras().GetFields(), collection.ExtraProvider); provider != "" {

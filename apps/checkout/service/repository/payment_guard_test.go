@@ -141,3 +141,48 @@ func (rs *RepositorySuite) TestPaymentWatch_RunsUntilItEnds() {
 		require.NoError(t, repo.Watch(ctx, ref, now.Add(time.Hour)), "a session can be watched again after unwatch")
 	})
 }
+
+// TestPaymentGuard_SoftDeletedRowsHoldNothing: a removed (soft-deleted)
+// settlement, case or watch never holds a purchase, a payment or a
+// session: the next claim, case or watch is written afresh.
+func (rs *RepositorySuite) TestPaymentGuard_SoftDeletedRowsHoldNothing() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PaymentGuardRepository
+		db := resources.DirectStartRepository.Pool().DB(ctx, false)
+
+		key := "order:partition-1:" + util.RandomAlphaNumericString(12)
+		_, _, err := repo.ClaimSettlement(ctx, key, "s-old", "p-old")
+		require.NoError(t, err)
+		require.NoError(t, db.Where("settle_key = ?", key).Delete(&models.Settlement{}).Error)
+		ref, prompt, err := repo.ClaimSettlement(ctx, key, "s-new", "p-new")
+		require.NoError(t, err, "a soft-deleted settlement must not make the claim fail")
+		assert.Equal(t, "s-new", ref)
+		assert.Equal(t, "p-new", prompt)
+
+		promptID := "p-" + util.RandomAlphaNumericString(10)
+		c := func() *models.DuplicatePayment {
+			return &models.DuplicatePayment{PromptID: promptID, SessionRef: "s-2", Status: "open"}
+		}
+		_, created, err := repo.RaiseDuplicate(ctx, c())
+		require.NoError(t, err)
+		require.True(t, created)
+		require.NoError(t, db.Where("prompt_id = ?", promptID).Delete(&models.DuplicatePayment{}).Error)
+		_, created, err = repo.RaiseDuplicate(ctx, c())
+		require.NoError(t, err, "a soft-deleted case must not make raising fail")
+		assert.True(t, created)
+
+		sessionRef := "s-" + util.RandomAlphaNumericString(10)
+		until := time.Now().Add(time.Hour)
+		require.NoError(t, repo.Watch(ctx, sessionRef, until))
+		require.NoError(t, db.Where("session_ref = ?", sessionRef).Delete(&models.PaymentWatch{}).Error)
+		require.NoError(t, repo.Watch(ctx, sessionRef, until))
+		watches, err := repo.ListWatches(ctx, time.Now(), 1000)
+		require.NoError(t, err)
+		found := false
+		for _, w := range watches {
+			found = found || w.SessionRef == sessionRef
+		}
+		assert.True(t, found, "a soft-deleted watch must not stop a new one")
+	})
+}

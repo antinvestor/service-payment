@@ -70,6 +70,10 @@ type CheckoutSession struct {
 	LastAttemptAt *time.Time   `                                                         json:"last_attempt_at"`
 	Status        string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
 	ExpiresAt     time.Time    `gorm:"index"                                             json:"expires_at"`
+	// SettlePending marks a session completed while the store that keeps
+	// one payment per purchase could not be written: the sweep claims its
+	// purchase once the store is back (business.reconcileSettlement).
+	SettlePending bool `gorm:"not null;default:false;index" json:"settle_pending"`
 }
 
 func (*CheckoutSession) TableName() string { return "checkout_sessions" }
@@ -286,6 +290,10 @@ const (
 	// integration refunds that route, or the request failed); support
 	// refunds it by hand.
 	DuplicateRefundFailed = "refund_failed"
+	// DuplicateNeedsReview: a second payment found only after the fact (a
+	// session completed while the store was unavailable). Billing may have
+	// receipted it, so it is never refunded automatically; support decides.
+	DuplicateNeedsReview = "needs_review"
 )
 
 // DuplicatePayment is the support case raised when a purchase was paid

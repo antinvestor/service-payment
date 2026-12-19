@@ -25,10 +25,12 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // memGuard is an in-memory PaymentGuardRepository (the real one is tested
@@ -361,4 +363,173 @@ func TestDuplicatePayment_GuardUnavailableNeverBlocksPayment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionStatusCompleted, got.Status)
 	assert.Empty(t, env.payCli.refunds)
+}
+
+// superseded is the success the card integration gives an attempt that was
+// shown the checkout another prompt opened (one charge, several attempts):
+// it collected nothing of its own.
+func superseded(id, opener string) *commonv1.StatusResponse {
+	extras, _ := structpb.NewStruct(map[string]any{
+		collection.ExtraFundsCollected: "false", collection.ExtraSupersededByPrompt: opener,
+	})
+	return &commonv1.StatusResponse{Id: id, Status: commonv1.STATUS_SUCCESSFUL, Extras: extras}
+}
+
+// TestDuplicatePayment_ReusedCardCheckoutIsOnePayment: the payer opened the
+// card page, came back, and opened it again after the guard window; the
+// card processor showed the same checkout, so the one payment settles both
+// attempts (the second as superseded). That is one payment: the session
+// completes with the opener and nothing is refunded or raised, whichever
+// attempt is read first.
+func TestDuplicatePayment_ReusedCardCheckoutIsOnePayment(t *testing.T) {
+	for _, order := range [][]any{{"p-card2", "p-card1"}, {"p-card1", "p-card2"}} {
+		t.Run(fmt.Sprintf("read %v first", order[0]), func(t *testing.T) {
+			env := newDirectEnv(t, `["USD"]`)
+			guard := newMemGuard()
+			biz := env.biz.WithPaymentGuard(guard)
+			s := billingSession("s-reuse", "sub-1", map[string]any{"subscriptionId": "sub-1"})
+			s.PromptID = "p-card2"
+			s.Metadata["_prompt_ids"] = order
+			env.repo.sessions[s.Ref] = s
+			env.payCli.statusByID = map[string]*commonv1.StatusResponse{
+				"p-card1": successful("p-card1"), "p-card2": superseded("p-card2", "p-card1"),
+			}
+
+			got, err := biz.GetSessionByRef(t.Context(), s.Ref)
+			require.NoError(t, err)
+			for range 3 {
+				require.NoError(t, biz.SweepProcessing(t.Context()))
+			}
+
+			assert.Equal(t, models.SessionStatusCompleted, got.Status)
+			assert.Equal(t, "p-card1", env.repo.sessions[s.Ref].PromptID, "completed with the payment that collected")
+			assert.Equal(t, "p-card1", env.repo.sessions[s.Ref].PaymentID)
+			assert.Empty(t, env.payCli.refunds, "the only payment is never refunded")
+			assert.Empty(t, guard.cases)
+			assert.Empty(t, env.repo.sessions[s.Ref].Metadata[business.MetaDuplicateOf])
+			assert.NotContains(t, guard.watches, s.Ref, "the superseded attempt is settled for the watch")
+		})
+	}
+}
+
+// TestDuplicatePayment_ReusedCardCheckoutAcrossSessions: session A of a
+// subscription left its card checkout open and expired; session B of the
+// same subscription was shown that same checkout, which the payer paid.
+// One payment: exactly one session is receipted, nothing is refunded.
+func TestDuplicatePayment_ReusedCardCheckoutAcrossSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+	}{{"newer session read first", "s-b"}, {"expired session read first", "s-a"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newDirectEnv(t, `["USD"]`)
+			guard := newMemGuard()
+			biz := env.biz.WithPaymentGuard(guard)
+			meta := map[string]any{"subscriptionId": "sub-7"}
+			a, b := billingSession("s-a", "sub-7", meta), billingSession("s-b", "sub-7", meta)
+			a.Status = models.SessionStatusExpired
+			env.repo.sessions[a.Ref], env.repo.sessions[b.Ref] = a, b
+			env.payCli.statusByID = map[string]*commonv1.StatusResponse{
+				a.PromptID: successful(a.PromptID), b.PromptID: superseded(b.PromptID, a.PromptID),
+			}
+
+			order := []string{"s-a", "s-b"}
+			if tc.first == "s-b" {
+				order = []string{"s-b", "s-a"}
+			}
+			for _, ref := range order {
+				_, err := biz.RefreshStatus(t.Context(), env.repo.sessions[ref])
+				require.NoError(t, err)
+			}
+			require.NoError(t, biz.SweepProcessing(t.Context()))
+
+			assert.Empty(t, env.payCli.refunds, "one payment: nothing refunded")
+			assert.Empty(t, guard.cases)
+			receipted := 0
+			for _, ref := range order {
+				s := env.repo.sessions[ref]
+				assert.Equal(t, models.SessionStatusCompleted, s.Status)
+				assert.Equal(t, a.PromptID, s.PromptID, "both name the payment that collected")
+				if s.Metadata[business.MetaDuplicateOf] == nil {
+					receipted++
+				} else {
+					assert.Equal(t, tc.first, s.Metadata[business.MetaDuplicateOf], "settled by the first")
+				}
+			}
+			assert.Equal(t, 1, receipted, "billing receipts the one payment once")
+		})
+	}
+}
+
+// TestDuplicatePayment_NoFundsSuccessNeverRefunded: a second session's
+// success that moved no money (a trial started, a card saved) is marked so
+// billing skips it, but nothing is refunded and no case is raised.
+func TestDuplicatePayment_NoFundsSuccessNeverRefunded(t *testing.T) {
+	env := newDirectEnv(t, `["USD"]`)
+	guard := newMemGuard()
+	biz := env.biz.WithPaymentGuard(guard)
+	meta := map[string]any{"invoiceId": "inv-3"}
+	first, second := billingSession("s-1", "order-3", meta), billingSession("s-2", "order-3", meta)
+	env.repo.sessions[first.Ref], env.repo.sessions[second.Ref] = first, second
+	noFunds, _ := structpb.NewStruct(map[string]any{collection.ExtraFundsCollected: false})
+	env.payCli.statusByID = map[string]*commonv1.StatusResponse{
+		first.PromptID:  successful(first.PromptID),
+		second.PromptID: {Id: second.PromptID, Status: commonv1.STATUS_SUCCESSFUL, Extras: noFunds},
+	}
+	for _, ref := range []string{first.Ref, second.Ref} {
+		_, err := biz.GetSessionByRef(t.Context(), ref)
+		require.NoError(t, err)
+	}
+	assert.Empty(t, env.payCli.refunds)
+	assert.Empty(t, guard.cases)
+	assert.Equal(t, first.Ref, env.repo.sessions[second.Ref].Metadata[business.MetaDuplicateOf])
+}
+
+// TestSettlement_ReconciledAfterOutage: sessions completed while the guard
+// store was down are claimed by the sweep once it is back. Billing may
+// have receipted them meanwhile, so a second payment found then is raised
+// for review and never refunded automatically; a payment completing after
+// the reconcile is handled as usual.
+func TestSettlement_ReconciledAfterOutage(t *testing.T) {
+	env := newDirectEnv(t, `["USD"]`)
+	guard := newMemGuard()
+	biz := env.biz.WithPaymentGuard(guard)
+	meta := map[string]any{"invoiceId": "inv-o"}
+	x, y, z := billingSession("s-x", "order-o", meta), billingSession("s-y", "order-o", meta),
+		billingSession("s-z", "order-o", meta)
+	env.repo.sessions[x.Ref], env.repo.sessions[y.Ref] = x, y
+	env.payCli.statusByID = map[string]*commonv1.StatusResponse{
+		x.PromptID: successful(x.PromptID), y.PromptID: successful(y.PromptID), z.PromptID: successful(z.PromptID),
+	}
+
+	guard.claimErr = fmt.Errorf("db down")
+	for _, ref := range []string{x.Ref, y.Ref} {
+		got, err := biz.GetSessionByRef(t.Context(), ref)
+		require.NoError(t, err)
+		assert.Equal(t, models.SessionStatusCompleted, got.Status, "the outage never blocks a payment")
+		assert.True(t, env.repo.sessions[ref].SettlePending)
+	}
+	require.Error(t, biz.SweepProcessing(t.Context()), "still down: tried again next sweep")
+	assert.Empty(t, env.payCli.refunds, "nothing is refunded during an outage")
+
+	guard.claimErr = nil
+	for range 3 {
+		require.NoError(t, biz.SweepProcessing(t.Context()))
+	}
+	assert.False(t, env.repo.sessions[x.Ref].SettlePending)
+	assert.False(t, env.repo.sessions[y.Ref].SettlePending)
+	assert.Empty(t, env.payCli.refunds, "what billing may have receipted is never refunded automatically")
+	require.Len(t, guard.cases, 1, "one case for support")
+	for _, c := range guard.cases {
+		assert.Equal(t, models.DuplicateNeedsReview, c.Status)
+	}
+
+	// After the reconcile, a third session's payment is a plain duplicate.
+	env.repo.sessions[z.Ref] = z
+	got, err := biz.GetSessionByRef(t.Context(), z.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, models.SessionStatusCompleted, got.Status)
+	require.Len(t, env.payCli.refunds, 1)
+	assert.Equal(t, z.PromptID, env.payCli.refunds[0].GetId())
+	assert.NotEmpty(t, got.Metadata[business.MetaDuplicateOf])
 }

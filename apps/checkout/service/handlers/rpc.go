@@ -341,6 +341,12 @@ func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.Check
 				m[k] = str
 			}
 		}
+		if kept, _ := s.Metadata[business.MetaDuplicateOf].(string); kept != "" {
+			// Billing must not receipt this session: the purchase was
+			// settled by the kept session (this payment, if any, is refunded
+			// by checkout).
+			m[collection.SessionDuplicateOf] = kept
+		}
 		if len(m) > 0 {
 			proto.Metadata = m
 		}

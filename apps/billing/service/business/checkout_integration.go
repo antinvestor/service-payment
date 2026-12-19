@@ -40,6 +40,18 @@ import (
 // reached the SESSION_STATUS_COMPLETED state.
 var ErrCheckoutNotCompleted = errors.New("checkout session is not completed")
 
+// ErrCheckoutDuplicatePayment is returned when a checkout session's payment
+// was a duplicate of another session's payment of the same purchase
+// (collection.SessionDuplicateOf): checkout owns its refund, so it is never
+// receipted.
+var ErrCheckoutDuplicatePayment = errors.New("checkout session paid a purchase another session already paid")
+
+// duplicateOf is the session that settled sess's purchase first, when
+// sess's payment was a duplicate.
+func duplicateOf(sess *checkoutv1.CheckoutSession) string {
+	return strings.TrimSpace(sess.GetMetadata()[collection.SessionDuplicateOf])
+}
+
 // InvoiceCheckout carries the result of a successfully created checkout
 // session for an invoice.
 type InvoiceCheckout struct {
@@ -549,6 +561,16 @@ func (c *checkoutIntegration) SettleFromCheckout(
 		return nil, err
 	}
 
+	if kept := duplicateOf(session); kept != "" {
+		// A second payment of a purchase another session paid: checkout
+		// refunds it. Nothing is receipted; the invoice is as the kept
+		// session's settlement leaves it.
+		util.Log(ctx).WithFields(map[string]any{
+			"invoice_id": invoiceID, "checkout_session_ref": sessionRef, "kept_session_ref": kept,
+		}).Info("checkout session paid a purchase already paid; checkout refunds it, not receipted")
+		return invoice, nil
+	}
+
 	promptID := session.GetPromptId()
 	if promptID == "" {
 		promptID = session.GetPaymentId()
@@ -663,6 +685,9 @@ func (c *checkoutIntegration) PaymentEvidence(
 	session := resp.GetData()
 	if session.GetStatus() != checkoutv1.SessionStatus_SESSION_STATUS_COMPLETED {
 		return PaymentEvidence{}, ErrCheckoutNotCompleted
+	}
+	if kept := duplicateOf(session); kept != "" {
+		return PaymentEvidence{}, fmt.Errorf("%w (kept session %s)", ErrCheckoutDuplicatePayment, kept)
 	}
 	orderRef := session.GetOrderRef()
 	if orderRef == "" || (orderRef != invoice.GetID() && (invoice.SourceRef == "" || orderRef != invoice.SourceRef)) {

@@ -253,6 +253,15 @@ func (ts *CollectionProviderSuite) TestStartSubscription_AfterADeclineOpensAFres
 				}
 				assert.NotEqual(t, first.SessionRef, again.SessionRef, "the spent session is not offered again")
 				assert.Equal(t, checkoutModels.SessionStatusExpired, sess.Status, "and takes no payment any more")
+				// Back a day after the decline: the open pay page keeps the
+				// purchase from being ended as abandoned.
+				noTryLeft := business.MirrorInput{
+					Provider: "dodo", SubscriptionID: first.SubscriptionID,
+					ProviderStatus: collection.SubscriptionStatusIncompleteExpired, OccurredAt: rfc3339In(0),
+				}
+				kept, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, noTryLeft)
+				require.NoError(t, err)
+				require.Equal(t, models.SubscriptionStatePending, kept.State)
 				ch.sessionRepo.sessions[again.SessionRef].Status = checkoutModels.SessionStatusCompleted
 				confirmed, err := coll.ConfirmPayment(ctx, again.SessionRef)
 				require.NoError(t, err)

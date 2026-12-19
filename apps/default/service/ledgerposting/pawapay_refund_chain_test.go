@@ -388,3 +388,56 @@ func (s *postingSuite) TestRefund_OfASupersededPromptRefundsTheOpener() {
 	held := s.awaitProviderRefund(env, resp.GetRefundId())
 	s.Equal(depositID, held.DepositID, "the opener's deposit is refunded")
 }
+
+// TestRefund_CheckoutDuplicateRefundsOnlyTheNamedPayment: a checkout
+// duplicate-payment refund names the checkout session and the prompt. It
+// refunds that prompt only when the prompt was paid in that session; a
+// reference naming another session or another prompt, the old form without
+// a session, or a superseded prompt (whose money sits on the kept opener)
+// is refused before anything reaches the provider.
+func (s *postingSuite) TestRefund_CheckoutDuplicateRefundsOnlyTheNamedPayment() {
+	env := s.startPawapayChain(chainPhone)
+	opener, depositID := s.paidPawapayPrompt(env)
+	openerPrompt, err := env.payment.prompts.GetByID(partitionMember(env.payment.ctx, tenantA, partitionA), opener)
+	s.Require().NoError(err)
+	openerSession := openerPrompt.Extra.GetString(collection.ExtraSessionRef)
+	s.Require().NotEmpty(openerSession, "a checkout prompt carries its session ref")
+
+	refused := []struct {
+		name, prompt, reference string
+		code                    connect.Code
+	}{
+		{"another session", opener, collection.CheckoutDuplicateReference("someothersession", opener), connect.CodeFailedPrecondition},
+		{"another prompt named", opener, collection.CheckoutDuplicateReference(openerSession, "someotherprompt"), connect.CodeInvalidArgument},
+		{"no session in the reference", opener, "checkout-duplicate:" + opener, connect.CodeInvalidArgument},
+	}
+	for _, tc := range refused {
+		_, refundErr := s.refund(env, tc.prompt, tc.reference, nil, "")
+		s.Equal(tc.code, connect.CodeOf(refundErr), "%s: %v", tc.name, refundErr)
+	}
+
+	// A prompt settled through the opener's checkout: its own session, but
+	// no money of its own. A duplicate refund of it would land on the
+	// opener (the kept payment), so it is refused rather than redirected.
+	sess, superseded, _ := s.payWithPawapay(env, "1300", "KES")
+	caller := serviceCaller(env.payment.ctx, tenantA, partitionA)
+	st := &pmodels.Status{
+		EntityID: superseded, EntityType: "prompt",
+		State: int32(commonv1.STATE_ACTIVE.Number()), Status: int32(commonv1.STATUS_SUCCESSFUL.Number()),
+		Extra: data.JSONMap{collection.ExtraFundsCollected: "false", collection.ExtraSupersededByPrompt: opener},
+	}
+	st.GenID(caller)
+	s.Require().NoError(env.payment.evtsMan.Emit(caller, events.EventNameStatusSave, st))
+	s.awaitPromptStatus(env, superseded, commonv1.STATUS_SUCCESSFUL)
+	_, err = s.refund(env, superseded, collection.CheckoutDuplicateReference(sess.Ref, superseded), nil, "")
+	s.Equal(connect.CodeFailedPrecondition, connect.CodeOf(err), "superseded: %v", err)
+	s.Zero(env.pawapay.RefundRequestCount(), "nothing refused reached pawaPay")
+
+	// The named payment of the named session is refunded.
+	reference := collection.CheckoutDuplicateReference(openerSession, opener)
+	resp, err := s.refund(env, opener, reference, nil, "")
+	s.Require().NoError(err)
+	s.Equal(collection.RefundID(opener, reference), resp.GetRefundId())
+	held := s.awaitProviderRefund(env, resp.GetRefundId())
+	s.Equal(depositID, held.DepositID)
+}

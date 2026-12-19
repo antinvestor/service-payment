@@ -105,7 +105,14 @@ func (pb *paymentBusiness) Refund(
 	if promptID == "" || reference == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "a refund names its prompt (id) and a reference")
 	}
-	if opener := pb.supersedingPrompt(ctx, promptID); opener != "" {
+	if dupSession, dupPrompt, isDuplicate, ok := collection.ParseCheckoutDuplicateReference(reference); isDuplicate {
+		// Checkout refunding a purchase's second payment: only the exact
+		// payment it names, paid in the checkout session it names, and never
+		// the opener of a superseded prompt (that is the kept payment).
+		if err = pb.checkCheckoutDuplicate(ctx, promptID, dupSession, dupPrompt, ok); err != nil {
+			return nil, err
+		}
+	} else if opener := pb.supersedingPrompt(ctx, promptID); opener != "" {
 		// Settled through another prompt's checkout: the money sits on the
 		// prompt whose payment collected it, so the refund is of that one.
 		util.Log(ctx).WithField("prompt_id", promptID).WithField("superseded_by_prompt", opener).
@@ -252,6 +259,40 @@ func sameRefund(record *models.Status, asked *decimalx.Decimal) error {
 		return connect.NewError(connect.CodeAlreadyExists,
 			fmt.Sprintf("reference %q already names a refund of %s", record.Extra.GetString(collection.ExtraRefundReference),
 				canonical(recorded)))
+	}
+	return nil
+}
+
+// checkCheckoutDuplicate admits a checkout duplicate-payment refund of
+// promptID only when the reference names that prompt and the checkout
+// session the prompt was initiated from, and the prompt collected its own
+// money (it is not settled through another prompt's checkout).
+func (pb *paymentBusiness) checkCheckoutDuplicate(
+	ctx context.Context, promptID, sessionRef, namedPrompt string, wellFormed bool,
+) error {
+	if !wellFormed || namedPrompt != promptID {
+		return connect.NewError(connect.CodeInvalidArgument,
+			"a checkout duplicate refund reference names the checkout session and the prompt it refunds")
+	}
+	if opener := pb.supersedingPrompt(ctx, promptID); opener != "" {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf(
+			"prompt %s was settled by prompt %s's payment; a duplicate refund never refunds another prompt",
+			promptID, opener))
+	}
+	prompt, err := pb.promptRepo.GetByID(ctx, promptID)
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return connect.NewError(connect.CodeNotFound, fmt.Sprintf("prompt %s not found", promptID))
+		}
+		return fmt.Errorf("prompt %s: %w", promptID, err)
+	}
+	if !callerOwns(ctx, &prompt.BaseModel) {
+		return connect.NewError(connect.CodeNotFound, fmt.Sprintf("prompt %s not found", promptID))
+	}
+	if got := strings.TrimSpace(prompt.Extra.GetString(collection.ExtraSessionRef)); got == "" || got != sessionRef {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Sprintf(
+			"prompt %s was not paid in checkout session %s; a duplicate refund refunds only that session's payment",
+			promptID, sessionRef))
 	}
 	return nil
 }

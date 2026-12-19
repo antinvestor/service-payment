@@ -581,6 +581,13 @@ once and gives the later payment back:
 - **Another session of the same order, its own payment:** that session
   still completes (its payer did pay and must see success), is marked with
   `_duplicate_of`, and its payment is a duplicate.
+- **Which session is kept** across sessions: the session whose completion
+  claims the purchase first, by the time checkout records the claim (the
+  unique `settle_key` insert). That is not necessarily the session paid
+  first at the provider or opened first: checkout may read a later payment
+  before an earlier one. The kept session alone is receipted by billing;
+  every other session of the order carries `checkout_duplicate_of` naming
+  it.
 - **Billing never receipts a marked session.** `GetCheckoutSession` exposes
   the mark as public metadata `checkout_duplicate_of`
   (`collection.SessionDuplicateOf`). `SettleFromCheckout` leaves the invoice
@@ -592,11 +599,20 @@ once and gives the later payment back:
   the other prompts for 24 h, then the watch ends. Only a prompt whose own
   success collected money is refunded.
 - **Each duplicate** raises one `checkout_duplicate_payments` case (unique
-  per prompt) and asks the payment service to refund it (reference
-  `checkout-duplicate:<prompt id>`, idempotent). Checkout never asks for a
-  refund of a prompt that collected nothing of its own, or of the kept
-  prompt. The payment service would apply a superseded prompt's refund to
-  the opener, which is the kept payment.
+  per prompt) and asks the payment service to refund it. The reference is
+  `checkout-duplicate:<session ref>:<prompt id>`
+  (`collection.CheckoutDuplicateReference`) and is idempotent. Checkout
+  never asks for a refund of a prompt that collected nothing of its own, or
+  of the kept prompt. The payment service enforces the same rule for any
+  `checkout-duplicate:` reference:
+  - the reference must name the requested prompt;
+  - the prompt must carry the named checkout `session_ref` extra;
+  - a superseded prompt is refused rather than redirected to its opener,
+    because the opener holds the kept payment.
+- **Reserved metadata.** A session or link creator cannot set keys checkout
+  owns. Every `_` key and `checkout_duplicate_of` is dropped at create, with
+  a warning log, so a creator cannot mark its own session a duplicate or
+  forge attempt state.
 - **Case states.**
   - `refund_requested`: the refund is queued.
   - `refund_failed`: the request was refused and support refunds by hand.

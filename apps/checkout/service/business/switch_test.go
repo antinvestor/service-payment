@@ -202,7 +202,7 @@ func TestDuplicatePayment_LatePushAfterCardPaid(t *testing.T) {
 	assert.Equal(t, "p-card", stored.PromptID, "fulfilled once, by the first payment")
 	require.Len(t, env.payCli.refunds, 1, "the late payment is refunded once")
 	assert.Equal(t, "p-push", env.payCli.refunds[0].GetId())
-	assert.Equal(t, "checkout-duplicate:p-push", env.payCli.refunds[0].GetReference())
+	assert.Equal(t, collection.CheckoutDuplicateReference(s.Ref, "p-push"), env.payCli.refunds[0].GetReference())
 	require.Len(t, guard.cases, 1, "one support case")
 	c := guard.cases["p-push"]
 	assert.Equal(t, models.DuplicateRefundRequested, c.Status)

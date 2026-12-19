@@ -17,6 +17,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
@@ -55,6 +56,15 @@ type fakeDodo struct {
 	}
 	cancelCreds *client.DodoCredentials
 	cancelErr   error
+	// sub is what GetSubscriptionData returns (nil: 404).
+	sub map[string]any
+}
+
+func (f *fakeDodo) GetSubscriptionData(_ context.Context, _ *client.DodoCredentials, _ string) (map[string]any, error) {
+	if f.sub == nil {
+		return nil, &client.APIError{StatusCode: http.StatusNotFound}
+	}
+	return f.sub, nil
 }
 
 func (f *fakeDodo) CreateCheckoutSession(_ context.Context, creds *client.DodoCredentials, req *client.CheckoutRequest) (*client.CheckoutResponse, error) {
@@ -146,18 +156,30 @@ func TestPrompt_OpensCheckoutFromPortableExtras(t *testing.T) {
 	assert.Equal(t, "prompt", extras["entity_type"])
 }
 
-func TestPrompt_ExistingCustomerAndHeaderOverrides(t *testing.T) {
+// TestPrompt_HeadersCannotOverrideCredentials: a key or mode carried in the
+// message headers (a claim copied in by frame) is ignored; only a named
+// settings connection selects another account.
+func TestPrompt_HeadersCannotOverrideCredentials(t *testing.T) {
 	ev := &recordingEvents{}
 	dodo := &fakeDodo{}
 	h := NewPromptHandler(ev, dodo, nil, nil, testCfg())
-	headers := map[string]string{config.HeaderAPIKey: "dodo_live_other", config.HeaderEnvironment: "live_mode"}
+	headers := map[string]string{
+		config.HeaderAPIKey: "dodo_live_other", config.HeaderEnvironment: "live_mode",
+		config.HeaderWebhookSecret: "other-secret",
+	}
 	require.NoError(t, h.Handle(context.Background(), headers, promptPayload(t, map[string]any{
 		collection.ExtraProductID:  "pdt_1",
 		collection.ExtraCustomerID: "cus_9",
 	})))
 	assert.Equal(t, "cus_9", dodo.checkoutReq.CustomerID)
-	assert.Equal(t, "dodo_live_other", dodo.checkoutCreds.APIKey)
-	assert.Equal(t, "live_mode", dodo.checkoutCreds.Environment)
+	assert.Equal(t, "dodo_test_key", dodo.checkoutCreds.APIKey)
+	assert.Equal(t, "test_mode", dodo.checkoutCreds.Environment)
+	assert.Equal(t, "s", dodo.checkoutCreds.WebhookSecret)
+
+	sub := NewSubscriptionHandler(dodo, nil, testCfg())
+	require.NoError(t, sub.Handle(context.Background(), headers,
+		[]byte(`{"provider":"dodo","command":"subscription.cancel","external_subscription_id":"sub_1"}`)))
+	assert.Equal(t, "dodo_test_key", dodo.cancelCreds.APIKey)
 }
 
 func TestPrompt_FailsWithoutProductID(t *testing.T) {

@@ -51,6 +51,12 @@ func toConnectError(err error) error {
 	if errors.Is(err, business.ErrValueInvalid) {
 		return connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
+	// A row that kept changing under a version-guarded update: the caller
+	// retries (Aborted), it is not a refusal.
+	if errors.Is(err, business.ErrConcurrentSubscriptionUpdate) ||
+		errors.Is(err, business.ErrSubscriptionUpdateConflict) {
+		return connect.NewError(connect.CodeAborted, err.Error()).WithCause(err)
+	}
 	if errors.Is(err, business.ErrCatalogVersionAlreadyPublished) {
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 	}

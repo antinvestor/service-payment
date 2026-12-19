@@ -62,6 +62,10 @@ type StatusRepository interface {
 	ListSuccessful(
 		ctx context.Context, entityType string, since, until time.Time, afterID string, limit int,
 	) ([]*models.Status, error)
+	// OldestInProcessPrompts returns, per route, when the oldest prompt
+	// whose latest status is IN_PROCESS (one saved at or after since) was
+	// created. Routes with none are absent.
+	OldestInProcessPrompts(ctx context.Context, since time.Time) (map[string]time.Time, error)
 	// ListRefundRequests returns each refund request of the prompt
 	// (collection.EntityTypeRefund) as MergeRefundRequest merges its
 	// statuses, oldest request first.

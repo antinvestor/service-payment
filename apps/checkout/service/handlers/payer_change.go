@@ -77,7 +77,9 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	// Every outcome comes from the case itself, never from the address.
 	change := s.business.SettledPayerChange(r.Context(), session)
-	if change == nil || change.Status == models.PayerChangeOpen {
+	// An open case has no code step yet, and a number that turned out to
+	// be on the profile already has nothing to confirm.
+	if change == nil || change.Status == models.PayerChangeOpen || change.Status == models.PayerChangeOwnNumber {
 		s.redirect(w, r, "/c/"+ref)
 		return
 	}

@@ -91,8 +91,13 @@ func (f *fakePayerChanges) Advance(_ context.Context, id, from, to string, field
 	}
 	c.Status = to
 	for k, v := range fields {
-		if at, ok := v.(time.Time); ok && k == "last_code_sent_at" {
-			c.LastCodeSentAt = &at
+		if at, ok := v.(time.Time); ok {
+			switch k {
+			case "last_code_sent_at":
+				c.LastCodeSentAt = &at
+			case "settled_at":
+				c.SettledAt = &at
+			}
 			continue
 		}
 		s, _ := v.(string)
@@ -163,6 +168,8 @@ type verifyingProfile struct {
 	// profileContacts is what GetById returns now (prefill-shaped maps):
 	// the owner proof is read fresh, not from the session.
 	profileContacts []any
+	// lookups counts GetById and GetByContact calls (none on the Pay path).
+	lookups int
 }
 
 func newVerifyingProfile() *verifyingProfile {
@@ -219,6 +226,7 @@ func (p *verifyingProfile) GetById(
 		}
 		out = append(out, c)
 	}
+	p.lookups++
 	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{Id: "profile-xyz", Contacts: out}}, nil
 }
 
@@ -237,6 +245,7 @@ func (p *verifyingProfile) GetContacts(
 func (p *verifyingProfile) GetByContact(
 	_ context.Context, req *profilev1.GetByContactRequest,
 ) (*profilev1.GetByContactResponse, error) {
+	p.lookups++
 	if owner, ok := p.owners[req.GetContact()]; ok {
 		return &profilev1.GetByContactResponse{Data: &profilev1.ProfileObject{Id: owner}}, nil
 	}
@@ -455,11 +464,10 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeNeedsSupport,
 		},
 		{
-			name:     "the number belongs to another profile: conflict, nothing linked",
-			contacts: signedInContacts(),
-			setup:    func(p *verifyingProfile) { p.owners["254799000111"] = "someone-else" },
-			codes:    []string{"1234"}, wantErr: business.ErrSaveConflict,
-			wantStatus: models.PayerChangeConflict, wantSentTo: []string{"cid-email"},
+			name:      "the number belongs to another profile: conflict before any code, nothing linked",
+			contacts:  signedInContacts(),
+			setup:     func(p *verifyingProfile) { p.owners["254799000111"] = "someone-else" },
+			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeConflict,
 		},
 		{
 			name:     "already on this profile (unproven): a code is sent to it",
@@ -865,16 +873,21 @@ func TestSavePayerChange_NotReadyDoesNotUseAnAttempt(t *testing.T) {
 	assert.Equal(t, 1, changes.only(t).CodeChecks)
 }
 
-// A case is settled at raise time where it can be: a number registered to
-// another profile is a conflict at once and the receipt never offers it.
-func TestPay_NumberOfAnotherProfileIsAConflictAtOnce(t *testing.T) {
+// The Pay response makes no profile lookups for a case; the case is
+// settled the first time it is read after the payment, before the receipt
+// offers it: a number registered to another profile is a conflict and is
+// never offered.
+func TestPay_NumberOfAnotherProfileIsAConflictBeforeItIsOffered(t *testing.T) {
 	ctx := context.Background()
 	profile := newVerifyingProfile()
 	profile.owners["254799000111"] = "someone-else"
 	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	assert.Equal(t, 0, profile.lookups, "no profile lookups on the Pay path")
+	assert.Equal(t, models.PayerChangeOpen, changes.only(t).Status)
 
-	assert.Equal(t, models.PayerChangeConflict, changes.only(t).Status)
 	assert.Nil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)), "never offered")
+	assert.Equal(t, models.PayerChangeConflict, changes.only(t).Status)
+	assert.NotNil(t, changes.only(t).SettledAt)
 	assert.Empty(t, profile.codesSentTo)
 }
 
@@ -896,18 +909,48 @@ func TestPay_OwnerProofIsReadFresh(t *testing.T) {
 	require.NoError(t, err)
 	sessions.sessions[s.Ref].Status = models.SessionStatusCompleted
 
-	assert.Equal(t, models.PayerChangeNeedsSupport, changes.only(t).Status)
 	assert.Nil(t, b.PendingPayerChange(ctx, sessions.sessions[s.Ref]))
+	assert.Equal(t, models.PayerChangeNeedsSupport, changes.only(t).Status)
 }
 
-// A profile service that cannot be read at raise time leaves the case
-// open: the save flow checks again before any code is sent.
-func TestPay_RaiseKeepsTheCaseOpenWhenTheProfileCannotBeRead(t *testing.T) {
+// A number added to the profile after the session was made counts as own
+// once the case is settled against the profile as it is now.
+func TestPay_NumberAddedMidSessionIsOwn(t *testing.T) {
+	ctx := context.Background()
 	profile := newVerifyingProfile()
-	profile.getErr = connect.NewError(connect.CodeUnavailable, "down")
-	_, changes, _ := paidFromNewNumber(t, profile, signedInContacts())
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	profile.profileContacts = append(signedInContacts(), map[string]any{
+		"contactId": "cid-added", "detail": "+254 799 000 111", "kind": "phone", "linkSource": "verified"})
 
+	assert.Nil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)), "nothing to save")
+	assert.Equal(t, models.PayerChangeOwnNumber, changes.only(t).Status)
+}
+
+// Settling runs once: a settled open case is not looked up again.
+func TestPay_SettlingRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+
+	require.NotNil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)))
+	after := profile.lookups
+	require.NotNil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)))
+
+	assert.Equal(t, after, profile.lookups, "no second lookup")
+	assert.NotNil(t, changes.only(t).SettledAt)
+}
+
+// A profile service that cannot be read leaves the case open and
+// unsettled: the next read tries again.
+func TestPay_SettleKeepsTheCaseOpenWhenTheProfileCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	profile.getErr = connect.NewError(connect.CodeUnavailable, "down")
+
+	assert.NotNil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)), "still offered; the save flow checks again")
 	assert.Equal(t, models.PayerChangeOpen, changes.only(t).Status)
+	assert.Nil(t, changes.only(t).SettledAt, "tried again on the next read")
 }
 
 // Without the profile service's contact id, two different typed numbers

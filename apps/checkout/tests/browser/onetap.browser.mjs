@@ -301,12 +301,45 @@ async function keyboard(browser) {
   await ctx.close();
 }
 
+// The 20 s re-enable after a tap with no response: it fires only when the
+// browser did not start leaving the page, and a bfcache restore clears it.
+async function reenable(browser) {
+  const cases = [
+    ['no navigation', null, ['', false]],
+    ['beforeunload', () => window.dispatchEvent(new Event('beforeunload')), ['1', true]],
+    ['pagehide', () => window.dispatchEvent(new Event('pagehide')), ['1', true]],
+    ['pagehide then bfcache pageshow', () => {
+      window.dispatchEvent(new Event('pagehide'));
+      const e = new Event('pageshow');
+      Object.defineProperty(e, 'persisted', { value: true });
+      window.dispatchEvent(e);
+    }, ['', false]],
+  ];
+  for (const [name, after, want] of cases) {
+    const page = await browser.newPage();
+    await page.clock.install();
+    await open(page, 'ot-momo');
+    await page.evaluate(() => {
+      const f = document.querySelector('form');
+      f.addEventListener('submit', (e) => e.preventDefault()); // stay on the page
+      f.querySelector('button[type="submit"]').click();
+    });
+    if (after) await page.evaluate(after);
+    await page.clock.runFor(21000);
+    const got = await page.evaluate(() => [document.body.dataset.sent || '', document.body.classList.contains('is-paying')]);
+    assert.deepEqual(got, want, 're-enable after 20 s, ' + name);
+    await page.close();
+  }
+  results.reenable = cases.map((c) => c[0]);
+}
+
 try {
   await waitFor(`${base}/c/ot-momo`);
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
   await walk(browser, 'phone');
   await walk(browser, 'desktop');
   await keyboard(browser);
+  await reenable(browser);
   await browser.close();
   console.log(JSON.stringify(results, null, 2));
   const serious = results.a11y.flatMap((r) => r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${r.page}: ${v.id} (${v.nodes})`));

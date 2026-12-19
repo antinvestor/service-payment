@@ -265,3 +265,24 @@ func (rs *RepositorySuite) TestPayerChange_ReleaseNeverGoesBelowZero() {
 		assert.Equal(t, 0, got[0].CodeChecks)
 	})
 }
+
+// TestPayerChange_SettledAtIsStored: settling an open case records when.
+func (rs *RepositorySuite) TestPayerChange_SettledAtIsStored() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PayerChangeRepository
+		change, _, err := repo.Raise(ctx, newChange(util.RandomAlphaNumericString(32), "profile-6", "contact-e"))
+		require.NoError(t, err)
+
+		at := time.Now().UTC().Truncate(time.Second)
+		moved, err := repo.Advance(ctx, change.GetID(), models.PayerChangeOpen, models.PayerChangeOpen,
+			map[string]any{"settled_at": at})
+		require.NoError(t, err)
+		require.True(t, moved)
+
+		got, err := repo.ListForSession(ctx, change.SessionRef)
+		require.NoError(t, err)
+		require.NotNil(t, got[0].SettledAt)
+		assert.WithinDuration(t, at, *got[0].SettledAt, time.Second)
+	})
+}

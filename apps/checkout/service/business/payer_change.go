@@ -154,29 +154,93 @@ func (b *CheckoutBusiness) raisePayerChange(
 	}
 	b.obs.RecordPayerChange(ctx, stored.Status)
 	log.WithField("case_id", stored.GetID()).Info("audit: payer contact change")
-	if stored.Status == models.PayerChangeOpen {
-		b.settleNewChange(caseCtx, session, stored, newPhone)
-	}
 }
 
-// settleNewChange closes a just-raised case that cannot be confirmed on the
-// page. A profile service failure leaves it open: the save flow checks
-// both again before any code is sent.
+// settleNewChange settles an open case the first time it is read after
+// the payment (the receipt, or a save-flow step), never on the Pay
+// response: the profile lookups run on that later request. It closes the
+// case where the page cannot confirm it:
+//   - the number is now on the payer's own profile (added mid-session):
+//     own_number, nothing to do;
+//   - the number is registered to another profile: conflict;
+//   - the profile has no proven contact for the owner proof: needs_support.
+//
+// Failures stay soft: a profile service error leaves the case open and
+// unsettled, so the next read (or the save flow's own checks) tries again.
 func (b *CheckoutBusiness) settleNewChange(
-	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange, phone string,
-) {
-	owner, err := b.profileCli.GetByContact(profileContext(ctx), &profilev1.GetByContactRequest{Contact: phone})
-	if err == nil && owner.GetData().GetId() != "" && owner.GetData().GetId() != session.PayerProfileID {
-		b.closeChange(ctx, change, models.PayerChangeConflict, "the number belongs to another profile")
-		return
+	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange,
+) *models.PayerChange {
+	if change.Status != models.PayerChangeOpen || change.SettledAt != nil {
+		return change
 	}
-	if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+	detail, err := b.contactDetail(ctx, change.NewContactID)
+	if err != nil || detail == "" {
+		return change // unknown for now: the save flow checks again
+	}
+	profile, err := b.profileCli.GetById(profileContext(ctx), &profilev1.GetByIdRequest{Id: session.PayerProfileID})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not read the profile to settle a payer change")
+		return change
+	}
+	contacts := profileHeadlineContacts(profile.GetData().GetContacts())
+	if own, isOwn := phoneAmong(contacts, detail); isOwn {
+		return b.settleAs(ctx, change, models.PayerChangeOwnNumber,
+			"the number is on the payer's profile (contact "+own.ContactID+")")
+	}
+	owner, err := b.profileCli.GetByContact(profileContext(ctx), &profilev1.GetByContactRequest{Contact: detail})
+	switch {
+	case err == nil && owner.GetData().GetId() != "" && owner.GetData().GetId() != session.PayerProfileID:
+		return b.settleAs(ctx, change, models.PayerChangeConflict, "the number belongs to another profile")
+	case err != nil && connect.CodeOf(err) != connect.CodeNotFound:
 		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not look up the owner of a changed contact")
+		return change
 	}
-	proof, proofErr := b.freshOwnerProof(ctx, session)
-	if proofErr == nil && proof.ContactID == "" {
-		b.closeChange(ctx, change, models.PayerChangeNeedsSupport, "no proven contact to confirm the account owner")
+	if ownerProofContact(contacts).ContactID == "" {
+		return b.settleAs(ctx, change, models.PayerChangeNeedsSupport, "no proven contact to confirm the account owner")
 	}
+	now := b.now()
+	moved, err := b.payerChanges.Advance(ctx, change.GetID(), models.PayerChangeOpen, models.PayerChangeOpen,
+		map[string]any{"settled_at": now})
+	if err != nil || !moved {
+		return change
+	}
+	settled := *change
+	settled.SettledAt = &now
+	return &settled
+}
+
+// settleAs closes a case while settling it and returns it as closed.
+func (b *CheckoutBusiness) settleAs(ctx context.Context, change *models.PayerChange, status, note string) *models.PayerChange {
+	now := b.now()
+	moved, err := b.payerChanges.Advance(ctx, change.GetID(), change.Status, status,
+		map[string]any{"note": note, "settled_at": now})
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Error("could not settle a payer change case")
+		return change
+	}
+	if !moved {
+		return change
+	}
+	b.obs.RecordPayerChange(ctx, status)
+	util.Log(ctx).WithFields(map[string]any{"case_id": change.GetID(), "status": status}).
+		Info("audit: payer contact change " + status)
+	closed := *change
+	closed.Status, closed.Note, closed.SettledAt = status, note, &now
+	return &closed
+}
+
+// phoneAmong returns the profile phone with the same number as detail.
+func phoneAmong(contacts []HeadlineContact, detail string) (HeadlineContact, bool) {
+	n := normalizePhone(detail)
+	if n == "" {
+		return HeadlineContact{}, false
+	}
+	for _, c := range profilePhones(contacts) {
+		if normalizePhone(c.Detail) == n {
+			return c, true
+		}
+	}
+	return HeadlineContact{}, false
 }
 
 // payerNumberKey identifies a typed number within a session without
@@ -280,6 +344,7 @@ func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models
 	if c == nil {
 		return nil
 	}
+	c = b.settleNewChange(saveFlowContext(ctx, session), session, c)
 	switch c.Status {
 	case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent:
 		return c
@@ -606,12 +671,17 @@ func (b *CheckoutBusiness) freshOwnerProof(ctx context.Context, session *models.
 		util.Log(ctx).WithError(err).Warn("could not read the profile for the owner proof")
 		return HeadlineContact{}, ErrSaveProfile
 	}
-	maps := unifiedProfileContacts(resp.GetData().GetContacts(), "", "", "")
+	return ownerProofContact(profileHeadlineContacts(resp.GetData().GetContacts())), nil
+}
+
+// profileHeadlineContacts reads profile contacts as the headline sees them.
+func profileHeadlineContacts(contacts []*profilev1.ContactObject) []HeadlineContact {
+	maps := unifiedProfileContacts(contacts, "", "", "")
 	list := make([]any, 0, len(maps))
 	for _, m := range maps {
 		list = append(list, m)
 	}
-	return ownerProofContact(HeadlineContactsFromPrefill(map[string]any{"contacts": list})), nil
+	return HeadlineContactsFromPrefill(map[string]any{"contacts": list})
 }
 
 // MaskContact masks a contact for pages and cases (never the raw value).

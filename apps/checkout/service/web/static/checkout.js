@@ -97,15 +97,30 @@
       if (typeof f.checkValidity === 'function' && !f.checkValidity()) return;
       body.dataset.sent = '1';
       oneTapLock(true, f);
-      // A slow or lost response must not leave the page stuck: after 20 s
-      // the buttons work again (the server keeps a repeat idempotent).
-      window.setTimeout(function () {
+      // A lost response must not leave the page stuck: after 20 s the
+      // buttons work again (the server keeps a repeat idempotent), unless
+      // the browser is already leaving for the next page.
+      window.clearTimeout(oneTapTimer);
+      oneTapTimer = window.setTimeout(function () {
+        oneTapTimer = 0;
+        if (oneTapLeaving) return;
         body.dataset.sent = '';
         oneTapLock(false);
       }, 20000);
     });
   });
+  var oneTapTimer = 0;
+  var oneTapLeaving = false;
+  window.addEventListener('pagehide', function () {
+    oneTapLeaving = true;
+    window.clearTimeout(oneTapTimer);
+    oneTapTimer = 0;
+  });
+  window.addEventListener('beforeunload', function () { oneTapLeaving = true; });
   window.addEventListener('pageshow', function (e) {
+    window.clearTimeout(oneTapTimer);
+    oneTapTimer = 0;
+    oneTapLeaving = false;
     if (!e.persisted || !oneTapForms.length) return;
     body.dataset.sent = '';
     oneTapLock(false);

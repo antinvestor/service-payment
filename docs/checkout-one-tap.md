@@ -132,7 +132,7 @@ Every state has a plain message and a one-tap way forward.
 | Insufficient funds | "Not enough money on this account" | *Try again*, *Pay another way* |
 | Rail unavailable / operator closed | "Mobile money isn't available right now" | next option is the headline (row 10) |
 | Double tap / two tabs | the second POST finds the attempt claimed (conditional update) → shown the live prompt, never a second charge | — |
-| Back button / refresh mid-payment | page re-renders from the server state (processing → approve view; bfcache restores re-enable the button) | — |
+| Back button / refresh mid-payment | page re-renders from the server state (processing → approve view; bfcache restores re-enable the button; with JS, a tap that gets no response re-enables after 20 s, unless the browser is already navigating away) | — |
 | Session expired | "This payment link has expired" + back to product | *Back to product* |
 | Already paid | receipt, never a pay button; a POST is refused (`ErrSessionGone`) and redirected to the receipt | *Back to product* |
 | Slow network | button shows a spinner and is disabled after the first tap; polling backs off, reports offline/reconnecting | automatic |
@@ -160,11 +160,24 @@ platform-wide.
   source): it pays from that contact, raises no case, and stays the
   renewal contact.
 - **A support case is raised** as soon as the prompt to a new number
-  is really sent. Input that is refused raises no case. The case is
-  settled at once where it can be, and then never offered on the receipt:
-  - the number is registered to another profile (`GetByContact`) → `conflict`;
-  - the profile (read fresh, not from the session) has no proven contact
-    for the owner proof → `needs_support`.
+  is really sent. Input that is refused raises no case. Raising it makes
+  no profile lookups, so the payment response is never slowed by them.
+  The case is settled once, the first time it is read after the payment
+  (the receipt page, or a step of the save flow), under that request, and
+  the time is stored in `settled_at` so it never runs again. The profile
+  is read fresh, not from the session:
+  - the number is on the profile by now (for example added in account
+    settings while the prompt was out) → `own_number`, never offered;
+  - the number is registered to another profile (`GetByContact`) →
+    `conflict`, never offered;
+  - the profile has no proven contact for the owner proof →
+    `needs_support`, never offered;
+  - otherwise the case stays `open` and the receipt offers it.
+  A lookup that fails leaves the case open and unsettled; the next read
+  tries again, and the conflict check in the save flow still runs before
+  anything is confirmed. An `own_number` case does not change the
+  session's renewal contact after the fact (the session is already
+  complete); the renewal contact stays the one the session recorded.
   The case records:
   - profile, session, partition
   - the previous headline contact (id and masked value)
@@ -266,7 +279,8 @@ Every step updates the case's status:
 
 ```
 open → owner_code_sent → new_code_sent → confirmed (not linked)
-     ↘ conflict | needs_support | abandoned (attempts used up)
+     ↘ own_number | conflict | needs_support (settled on first read)
+     ↘ conflict | abandoned (attempts used up)
 ```
 
 ### The support case: smallest durable mechanism

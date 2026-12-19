@@ -80,6 +80,8 @@ func TestCreateCheckoutSession_PayloadAndErrors(t *testing.T) {
 	assert.False(t, hasID)
 	assert.Equal(t, "https://pay/c/s", got["return_url"])
 	assert.Equal(t, "p1", got["metadata"].(map[string]any)["prompt_id"])
+	locked := map[string]any{"allow_currency_selection": false, "allow_discount_code": false}
+	assert.Equal(t, locked, got["feature_flags"], "the payer cannot change the price of a catalog product")
 
 	// The profile email and name win over a stored customer id, so the hosted
 	// page autofills; Dodo matches the customer by email.
@@ -101,9 +103,11 @@ func TestCreateCheckoutSession_PayloadAndErrors(t *testing.T) {
 
 	// An amount product is charged the amount asked (minor units).
 	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{
-		ProductID: "pdt_amount", Amount: 3600,
+		ProductID: "pdt_amount", Amount: 3600, BillingCurrency: "USD",
 	})
 	require.NoError(t, err)
+	assert.Equal(t, "USD", got["billing_currency"])
+	assert.Equal(t, locked, got["feature_flags"], "the payer cannot change the amount asked")
 	item := got["product_cart"].([]any)[0].(map[string]any)
 	assert.Equal(t, "pdt_amount", item["product_id"])
 	assert.Equal(t, float64(3600), item["amount"])

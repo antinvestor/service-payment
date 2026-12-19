@@ -104,8 +104,7 @@ type CheckoutRequest struct {
 	// ignores it for a product with a listed price.
 	Amount int64
 	// BillingCurrency is the currency the payer is charged in ("" lets Dodo
-	// pick by the payer's country). Set with Amount: the amount asked is the
-	// amount paid, never a converted one.
+	// pick by the payer's country). The payer cannot change it on Dodo's page.
 	BillingCurrency string
 	// CustomerID attaches an existing Dodo customer; otherwise Email (+Name)
 	// creates or matches one.
@@ -137,7 +136,17 @@ type checkoutPayload struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	ReturnURL   string            `json:"return_url,omitempty"`
 	// BillingCurrency fixes the currency charged.
-	BillingCurrency string `json:"billing_currency,omitempty"`
+	BillingCurrency string               `json:"billing_currency,omitempty"`
+	FeatureFlags    checkoutFeatureFlags `json:"feature_flags"`
+}
+
+// checkoutFeatureFlags switches off what Dodo allows by default. A payer who
+// changes the currency or applies a discount code pays another amount than the
+// one asked, and the order then never completes. The zero value is the safe
+// one, so both are always sent.
+type checkoutFeatureFlags struct {
+	AllowCurrencySelection bool `json:"allow_currency_selection"`
+	AllowDiscountCode      bool `json:"allow_discount_code"`
 }
 
 // CheckoutResponse is the answer to POST /checkouts.

@@ -262,11 +262,8 @@ func TestPrompt_ChargesTheAskedAmountThroughTheAmountProduct(t *testing.T) {
 			require.NotNil(t, dodo.checkoutReq)
 			assert.Equal(t, tc.wantProduct, dodo.checkoutReq.ProductID)
 			assert.Equal(t, tc.wantAmount, dodo.checkoutReq.Amount)
-			wantCurrency := ""
-			if tc.wantAmount > 0 {
-				wantCurrency = "USD"
-			}
-			assert.Equal(t, wantCurrency, dodo.checkoutReq.BillingCurrency, "the amount asked is charged in its own currency")
+			assert.Equal(t, "USD", dodo.checkoutReq.BillingCurrency,
+				"amount and catalog products are charged in the currency asked, wherever the payer is")
 			assert.Equal(t, 1, dodo.checkoutReq.Quantity)
 			assert.Equal(t, tc.wantProduct, dodo.checkoutReq.Metadata["product_id"],
 				"the webhook reads the tax mode of the product charged")

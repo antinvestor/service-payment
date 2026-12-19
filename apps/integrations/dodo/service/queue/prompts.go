@@ -169,7 +169,7 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		ProductID:       productID,
 		Quantity:        1,
 		Amount:          amount,
-		BillingCurrency: billingCurrency(amount, prompt.GetAmount()),
+		BillingCurrency: billingCurrency(prompt.GetAmount()),
 		CustomerID:      extras[collection.ExtraCustomerID],
 		CustomerEmail:   firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
 		CustomerName:    hostedPageName(firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName])),
@@ -253,12 +253,9 @@ func chargedProduct(named string, asked *commonv1.Money, creds *client.DodoCrede
 	return product, minor, ""
 }
 
-// billingCurrency fixes the charge to the prompt's currency when its amount
-// is charged; a catalog product keeps Dodo's own choice.
-func billingCurrency(amount int64, asked *commonv1.Money) string {
-	if amount <= 0 {
-		return ""
-	}
+// billingCurrency fixes the charge to the prompt's currency. Left to Dodo, it
+// follows the payer's country, and the price paid is not the price shown.
+func billingCurrency(asked *commonv1.Money) string {
 	return strings.ToUpper(strings.TrimSpace(asked.GetCurrencyCode()))
 }
 

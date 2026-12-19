@@ -1,0 +1,141 @@
+{{/* One-tap pay page (docs/checkout-one-tap.md): one lead option and one
+     button; every other way to pay is a single tap behind "Pay another
+     way". Every form is a plain POST, so the page works without JavaScript. */}}
+{{define "onetap"}}{{$o := .OneTap}}
+    <section class="panel onetap" aria-labelledby="pay-title" data-mode="{{$o.Mode}}" data-reason="{{$o.Reason}}">
+      <h2 id="pay-title" class="visually-hidden">{{t .Lang "confirm_title"}}</h2>
+
+      {{- if and .FailureReason .Prompt}}
+      {{- $p := .Prompt}}
+      <div class="attempt attempt-compact" data-stage="failed">
+        <div class="attempt-msg" id="pay-error" role="alert" tabindex="-1">
+          <div class="attempt-visual" aria-hidden="true">{{template "handset" (dict "P" $p "D" .)}}</div>
+          <div class="attempt-text">
+            <strong class="attempt-title">{{.FailureReason}}</strong>
+            {{- with .FailureHint}}<span class="attempt-hint">{{.}}</span>{{end}}
+          </div>
+        </div>
+      </div>
+      {{- else if .FailureReason}}
+      <div class="banner error" role="alert" tabindex="-1" id="pay-error">
+        {{template "icon_alert"}}
+        <div><strong class="banner-title">{{.FailureReason}}</strong>{{with .FailureHint}}<span class="banner-text">{{.}}</span>{{end}}</div>
+      </div>
+      {{- end}}
+      {{- if .Notice}}
+      <div class="banner info" role="status">{{template "icon_info"}}<div><span class="banner-text">{{.Notice}}</span></div></div>
+      {{- end}}
+
+      {{- if $o.IsNone}}
+      <div class="unavailable">
+        <span class="unavailable-ico" aria-hidden="true">{{template "icon_info"}}</span>
+        <p class="unavailable-title">{{t .Lang "onetap_none_title"}}</p>
+        <p class="unavailable-hint">{{t .Lang "onetap_none_hint"}}</p>
+        {{- with .Brand.SupportURL}}<a class="btn btn-quiet" href="{{.}}" rel="noopener" target="_blank">{{t $.Lang "contact_support"}}</a>{{else}}{{with .Brand.SupportEmail}}<a class="btn btn-quiet" href="mailto:{{.}}">{{t $.Lang "contact_support"}}</a>{{end}}{{end}}
+      </div>
+      {{- else}}
+      <form method="POST" action="/c/{{.SessionRef}}/pay" class="paycard" data-onetap>
+        {{- if .PayerName}}
+        <p class="paycard-payer">{{t .Lang "paying_as"}} <strong>{{.PayerName}}</strong></p>
+        {{- end}}
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="method" value="{{$o.Lead.MethodKey}}">
+        {{- if $o.IsMobileMoney}}
+        <input type="hidden" name="contact_id" value="{{$o.Lead.ContactID}}">
+        <div class="instrument">
+          <span class="instrument-ico instrument-ico-phone" aria-hidden="true">{{template "icon_phone"}}</span>
+          <span class="instrument-text">
+            <span class="instrument-label">{{$o.Lead.MethodName}}</span>
+            <span class="instrument-value" data-sensitive>{{$o.Lead.Masked}}</span>
+          </span>
+          {{- if $o.NumberMethodKey}}
+          <a class="instrument-change" href="/c/{{.SessionRef}}?another=number" data-open-number aria-label="{{t .Lang "change_number_label"}}">{{t .Lang "change"}}</a>
+          {{- end}}
+        </div>
+        <p class="instrument-hint">{{t .Lang "onetap_momo_hint"}}</p>
+        {{- else if $o.IsHosted}}
+        <input type="hidden" name="contact_id" value="{{$o.Lead.ContactID}}">
+        <div class="instrument">
+          <span class="instrument-ico instrument-ico-phone" aria-hidden="true">{{template "icon_phone"}}</span>
+          <span class="instrument-text">
+            <span class="instrument-label">{{$o.Lead.MethodName}}</span>
+            <span class="instrument-value" data-sensitive>{{$o.Lead.Masked}}</span>
+          </span>
+        </div>
+        <p class="instrument-hint">{{t .Lang "onetap_hosted_hint"}}</p>
+        {{- else if $o.IsCard}}
+        <input type="hidden" name="contact_id" value="">
+        <div class="instrument">
+          <span class="instrument-ico instrument-ico-card" aria-hidden="true">{{template "icon_card"}}</span>
+          <span class="instrument-text">
+            <span class="instrument-label">{{t .Lang "onetap_card_label"}}</span>
+            <span class="instrument-value">{{if $o.ReceiptEmail}}{{fill (t .Lang "onetap_receipt_to") "email" $o.ReceiptEmail}}{{else}}{{t .Lang "onetap_card_brands"}}{{end}}</span>
+          </span>
+        </div>
+        <p class="instrument-hint">{{t .Lang "onetap_card_hint"}}</p>
+        {{- else if $o.IsNumber}}
+        <input type="hidden" name="contact_id" value="one_off">
+        <div class="field number-field">
+          <label for="lead-number">{{t .Lang "onetap_number_label"}}</label>
+          <input id="lead-number" name="one_off_phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="{{$o.NumberPlaceholder}}" aria-describedby="lead-number-hint{{if .NumberInvalid}} pay-error{{end}}"{{if .NumberInvalid}} aria-invalid="true"{{end}}>
+          <p class="field-hint" id="lead-number-hint">{{t .Lang "onetap_number_hint"}}</p>
+        </div>
+        {{- end}}
+        <button type="submit" class="btn btn-primary btn-block btn-pay">
+          <span class="btn-label">{{if .FailureReason}}{{t .Lang "try_again"}} · {{else}}{{t .Lang "pay_button"}} {{end}}{{.AmountDisplay}}</span>
+          {{- if or $o.IsCard $o.IsHosted}}{{template "icon_arrow"}}{{end}}{{/* only when the payer leaves for a partner page */}}
+        </button>
+        <p class="paycard-trust">{{template "icon_lock"}}<span>{{if $o.IsCard}}{{t .Lang "onetap_trust_card"}}{{else}}{{t .Lang "onetap_trust_momo"}}{{end}}</span></p>
+      </form>
+
+      {{- if $o.HasAnother}}
+      <details class="another" id="another"{{if $o.OpenAlternatives}} open{{end}}>
+        <summary class="another-toggle"><span>{{t .Lang "other_method"}}</span><span class="another-chev" aria-hidden="true"></span></summary>
+        <ul class="another-list" role="list">
+          {{- range $o.Alternatives}}
+          <li>
+            <form method="POST" action="/c/{{$.SessionRef}}/pay" data-onetap>
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="method" value="{{.MethodKey}}">
+              <input type="hidden" name="contact_id" value="{{.ContactID}}">
+              <button type="submit" class="option">
+                <span class="option-ico" aria-hidden="true">{{if .Card}}{{template "icon_card"}}{{else}}{{template "icon_phone"}}{{end}}</span>
+                <span class="option-text">
+                  <span class="option-name">{{if .Card}}{{t $.Lang "onetap_card_label"}}{{else}}{{.MethodName}}{{end}}</span>
+                  <span class="option-detail">{{if .Card}}{{t $.Lang "onetap_card_brands"}}{{else}}{{.Masked}}{{if .Redirect}} · {{t $.Lang "method_redirect_hint"}}{{end}}{{end}}</span>
+                </span>
+                <span class="option-go">{{t $.Lang "pay_button"}}</span>
+              </button>
+            </form>
+          </li>
+          {{- end}}
+          {{- if $o.ShowNumberForm}}
+          <li class="another-number">
+            <form method="POST" action="/c/{{.SessionRef}}/pay" id="number-form" data-onetap>
+              <input type="hidden" name="csrf" value="{{.CSRF}}">
+              <input type="hidden" name="method" value="{{$o.NumberMethodKey}}">
+              <input type="hidden" name="contact_id" value="one_off">
+              <div class="field number-field">
+                <label for="other-number">{{t .Lang "onetap_other_number"}}</label>
+                <input id="other-number" name="one_off_phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="{{$o.NumberPlaceholder}}" aria-describedby="other-number-hint{{if .NumberInvalid}} pay-error{{end}}"{{if .NumberInvalid}} aria-invalid="true"{{end}}{{if $o.OpenNumber}} autofocus{{end}}>
+                <p class="field-hint" id="other-number-hint">{{t .Lang "onetap_number_hint"}}</p>
+              </div>
+              <button type="submit" class="btn btn-secondary btn-block">
+                <span class="btn-label">{{t .Lang "pay_button"}}{{with .AmountDisplay}} {{.}}{{end}}</span>
+              </button>
+            </form>
+          </li>
+          {{- end}}
+          {{- with $o.ChooseURL}}
+          <li><a class="option option-link" href="{{.}}"><span class="option-text"><span class="option-name">{{t $.Lang "onetap_all_methods"}}</span></span><span class="option-go" aria-hidden="true">›</span></a></li>
+          {{- end}}
+        </ul>
+      </details>
+      {{- end}}
+      {{- end}}
+
+      {{- if .CancelURL}}
+      <p class="panel-foot"><a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a></p>
+      {{- end}}
+    </section>
+{{end}}

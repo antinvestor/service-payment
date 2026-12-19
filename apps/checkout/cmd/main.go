@@ -110,6 +110,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	workMan := svc.WorkManager()
 
 	sessionRepo := repository.NewSessionRepository(ctx, dbPool, workMan)
+	payerChangeRepo := repository.NewPayerChangeRepository(ctx, dbPool, workMan)
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
 	partitions, err := setupPartitions(ctx, cfg)
@@ -140,7 +141,8 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	}
 
 	checkoutBiz := business.NewCheckoutBusiness(&cfg, registry, sessionRepo, linkRepo, paymentCli, profileCli, workMan).
-		WithPartitionMethods(partitionMethods)
+		WithPartitionMethods(partitionMethods).
+		WithPayerChanges(payerChangeRepo)
 
 	renderer, err := handlers.NewRenderer([]byte(cfg.SigningSecret))
 	if err != nil {

@@ -103,8 +103,11 @@ start — for its window plus 30 s for the operator's answer, never longer than
   that may still be approved is never doubled, the attempt cap and cooldown
   hold. The page only offers it once `can_resend` is true.
 - **Use another number** / **Pay another way** open the pay page
-  (`/c/{ref}?another=number|method`) once the prompt is over, with another
-  phone contact (else a one-off number) or a card preselected.
+  (`/c/{ref}?another=number|method`) once the prompt is over. For a
+  signed-in payer that is the one-tap page ([one-tap checkout](../checkout-one-tap.md))
+  with "Pay another way" open, or the "different number" field focused; a
+  number typed there raises a payer change case. Guests get the classic
+  form with another method or a typed number preselected.
 - A failed prompt (declined, not approved, timed out, ...) shows the same
   phone with its outcome, the mapped copy (`business/failure.go`, with
   phone wording where a card's would be wrong) and the same three actions.

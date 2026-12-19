@@ -61,3 +61,48 @@ type LinkRepository interface {
 	datastore.BaseRepository[*models.CheckoutLink]
 	GetByRef(ctx context.Context, ref string) (*models.CheckoutLink, error)
 }
+
+// PayerChangeFilter narrows the payer change list (empty fields match all).
+type PayerChangeFilter struct {
+	Status      string
+	ProfileID   string
+	PartitionID string
+	Limit       int
+	// After continues a list from the last case of the previous page (its
+	// created_at and id); newest first.
+	After *PayerChangeCursor
+}
+
+// PayerChangeCursor is a position in the payer change list.
+type PayerChangeCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// PayerChangeRepository manages the payer change support cases.
+type PayerChangeRepository interface {
+	datastore.BaseRepository[*models.PayerChange]
+	// Raise stores a new case; a case for the same session and contact
+	// already stored is returned instead (created false), so raising is
+	// idempotent across retries and double taps.
+	Raise(ctx context.Context, change *models.PayerChange) (*models.PayerChange, bool, error)
+	// ListForSession returns the session's cases, oldest first.
+	ListForSession(ctx context.Context, sessionRef string) ([]*models.PayerChange, error)
+	// List returns cases, newest first.
+	List(ctx context.Context, filter PayerChangeFilter) ([]*models.PayerChange, error)
+	// Advance moves a case from status from to status to and sets fields,
+	// only while it is still in from (compare-and-set). It reports whether
+	// it moved the case.
+	Advance(ctx context.Context, id, from, to string, fields map[string]any) (bool, error)
+	// ClaimCodeSend counts a code send at now on a case in status, only
+	// while it has sent fewer than maxSends codes and none within wait of
+	// now (conditional update). It reports whether the send may go ahead.
+	ClaimCodeSend(ctx context.Context, id, status string, maxSends int, now time.Time, wait time.Duration) (bool, error)
+	// ClaimCodeCheck counts a code check on a case in status, only while it
+	// has checked fewer than maxChecks codes. It reports whether the check
+	// may go ahead.
+	ClaimCodeCheck(ctx context.Context, id, status string, maxChecks int) (bool, error)
+	// ReleaseCodeCheck gives back a claimed code check the profile service
+	// did not answer, on a case still in status (never below zero).
+	ReleaseCodeCheck(ctx context.Context, id, status string) (bool, error)
+}

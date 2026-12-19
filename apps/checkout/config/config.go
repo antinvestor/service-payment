@@ -39,6 +39,11 @@ type CheckoutConfig struct {
 	// Defaults to SigningSecret when empty so one secret can cover both.
 	InternalToken string `env:"CHECKOUT_INTERNAL_TOKEN"`
 
+	// SupportToken authenticates the support team's read of the payer
+	// change cases (GET /internal/v1/payer-changes). Its own secret, never
+	// the internal or signing one: without it the list is closed.
+	SupportToken string `env:"CHECKOUT_SUPPORT_TOKEN"`
+
 	SessionTTLMinutes      int `envDefault:"30" env:"CHECKOUT_SESSION_TTL_MINUTES"`
 	MaxAttempts            int `envDefault:"3"  env:"CHECKOUT_MAX_ATTEMPTS"`
 	AttemptCooldownSeconds int `envDefault:"20" env:"CHECKOUT_ATTEMPT_COOLDOWN_SECONDS"`
@@ -140,6 +145,19 @@ func (c *CheckoutConfig) ResolvedCardEncryptionKey() string {
 		return ""
 	}
 	return strings.TrimSpace(c.CardEncryptionKey)
+}
+
+// ResolvedSupportToken returns the support list secret, or "" (closed)
+// when unset or when it repeats the internal or signing secret.
+func (c *CheckoutConfig) ResolvedSupportToken() string {
+	if c == nil {
+		return ""
+	}
+	token := strings.TrimSpace(c.SupportToken)
+	if token == "" || token == strings.TrimSpace(c.InternalToken) || token == strings.TrimSpace(c.SigningSecret) {
+		return ""
+	}
+	return token
 }
 
 // ResolvedInternalToken returns the shared secret for internal session create.

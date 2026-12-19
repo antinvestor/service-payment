@@ -59,6 +59,8 @@ type Metrics struct {
 	payerNameSignals      telemetry.Counter
 	payerNameFailures     telemetry.Counter
 
+	// Payer change (support case) instruments.
+	payerChanges telemetry.Counter
 	// paidAmountMismatches counts SUCCESSFUL payments whose amount or
 	// currency differs from the session's (the session is not completed).
 	paidAmountMismatches telemetry.Counter
@@ -128,6 +130,10 @@ func NewMetrics() *Metrics {
 		payerNameFailures: bm.Counter(
 			pkgName+"/payer_name/failures",
 			"Payer name signals that could not be recorded (best-effort, not fatal)",
+		),
+		payerChanges: bm.Counter(
+			pkgName+"/payer_changes",
+			"Payer contact change cases raised and their transitions, by status",
 		),
 		// The name is fixed: alerts select it as is.
 		paidAmountMismatches: bm.Counter(
@@ -279,4 +285,12 @@ func (m *Metrics) RecordPayerNameSignalFailure(ctx context.Context) {
 		return
 	}
 	m.payerNameFailures.Add(ctx, 1)
+}
+
+// RecordPayerChange counts a payer contact change case raised or moved to status.
+func (m *Metrics) RecordPayerChange(ctx context.Context, status string) {
+	if m == nil {
+		return
+	}
+	m.payerChanges.Add(ctx, 1, attribute.String("status", status))
 }

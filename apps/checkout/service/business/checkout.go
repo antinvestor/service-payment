@@ -207,6 +207,10 @@ type PayInput struct {
 	CustomerID      string
 	// Optional guest email when not on profile (card requires email for FW).
 	GuestEmail string
+	// ClientIP and UserAgent describe the request, for the support case a
+	// changed payer contact raises.
+	ClientIP  string
+	UserAgent string
 }
 
 // AuthorizeInput completes PIN / OTP / AVS on a processing charge.
@@ -252,6 +256,8 @@ type CheckoutBusiness struct {
 	// partitionMethods restricts methods per partition; the same allowlist
 	// the pay page applies, so Pay refuses what the page would not show.
 	partitionMethods PartitionMethodSource
+	// payerChanges stores the support cases of changed payer contacts.
+	payerChanges repository.PayerChangeRepository
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.
@@ -1286,8 +1292,14 @@ func (b *CheckoutBusiness) Pay(
 		// The number is used for this payment only; only the profile
 		// service's contact id for it is kept, for payer-name signals.
 		// Resolved once a prompt was really sent, never for refused input.
-		if oneOffID := b.oneOffContactID(ctx, resolved.Phone); oneOffID != "" {
+		oneOffID := b.oneOffContactID(ctx, resolved.Phone)
+		if oneOffID != "" {
 			session.Metadata[metaOneOffContactID] = oneOffID
+		}
+		if session.PayerProfileID != "" {
+			// A signed-in payer paying from a number that is not a
+			// verified contact of their profile: a support case.
+			b.raisePayerChange(ctx, session, method, resolved.Phone, oneOffID, in)
 		}
 	}
 
@@ -1639,7 +1651,9 @@ func (b *CheckoutBusiness) resolvePayContact(
 
 	// Guest / no profile contacts: phone free-text only for non-card rails.
 	if !IsCardMethod(method) {
-		phone := strings.TrimSpace(in.PhoneNumber)
+		// Typed numbers reach the rail in international form, as for a
+		// signed-in payer's one-off number.
+		phone := NormalizeTypedPhone(in.PhoneNumber, method, session.Currency)
 		if phone == "" {
 			return payContactResolved{}, ErrContactRequired
 		}
@@ -1678,9 +1692,12 @@ func resolveProfilePayContact(
 	cid := strings.TrimSpace(in.ContactID)
 	hasContacts := prefillHasContacts(session.Prefill)
 	if cid == "" && hasContacts {
-		// Default to prefill preferred contact when form omitted radio (single contact).
+		// Default to prefill preferred contact when form omitted radio
+		// (single contact), when it is still on the profile.
 		if v, _ := session.Prefill["clueContactId"].(string); v != "" {
-			cid = v
+			if _, onProfile := FindProfileContact(session.Prefill, v); onProfile {
+				cid = v
+			}
 		}
 	}
 
@@ -1728,9 +1745,18 @@ func resolveOneOffPayContact(
 	if !chosen && prefillHasContacts(session.Prefill) {
 		return payContactResolved{}, ErrContactRequired
 	}
-	phone := strings.TrimSpace(in.PhoneNumber)
-	if classifyContactDetail(phone) != contactKindPhone {
+	if classifyContactDetail(strings.TrimSpace(in.PhoneNumber)) != contactKindPhone {
 		return payContactResolved{}, ErrContactRequired
+	}
+	phone := NormalizeTypedPhone(in.PhoneNumber, method, session.Currency)
+	// Typing a number already on the profile (any link source) is not a
+	// change: pay from that contact as if it had been chosen, so it is
+	// also the saved renewal contact.
+	if own, isOwn := profilePhone(session.Prefill, phone); isOwn {
+		return payContactResolved{
+			ContactID: own.ContactID, Phone: own.Detail, Kind: contactKindPhone,
+			Email: email, EmailContactID: emailContactID,
+		}, nil
 	}
 	return payContactResolved{
 		Phone: phone, Kind: contactKindPhone, OneOff: true,

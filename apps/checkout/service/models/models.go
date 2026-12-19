@@ -146,3 +146,81 @@ func (l *StringList) Scan(value any) error {
 	*l = out
 	return nil
 }
+
+// Payer change statuses (docs/checkout-one-tap.md §4).
+const (
+	// PayerChangeOpen: the payer paid from a contact that is not a verified
+	// contact of their profile; nothing was saved to the profile.
+	PayerChangeOpen = "open"
+	// PayerChangeOwnerCodeSent: a code went to a verified profile contact
+	// to prove the account owner wants the change.
+	PayerChangeOwnerCodeSent = "owner_code_sent"
+	// PayerChangeNewCodeSent: the owner proved it; a code went to the new
+	// contact itself (still a standalone contact: nothing is linked).
+	PayerChangeNewCodeSent = "new_code_sent"
+	// PayerChangeConfirmed: both codes checked (the account owner and the
+	// holder of the new contact). The contact is still not linked: linking
+	// needs the profile service's pending-claim flow for this profile, so
+	// the case waits for that (or for support).
+	PayerChangeConfirmed = "confirmed"
+	// PayerChangeConflict: the contact belongs to another profile; nothing
+	// was linked.
+	PayerChangeConflict = "conflict"
+	// PayerChangeNeedsSupport: the change cannot be confirmed on the page
+	// (no verified owner contact, or the contact is unknown).
+	PayerChangeNeedsSupport = "needs_support"
+	// PayerChangeAbandoned: the codes were not confirmed (attempts used up).
+	PayerChangeAbandoned = "abandoned"
+)
+
+// Payer change kinds.
+const (
+	PayerChangeKindPhone = "phone"
+)
+
+// PayerChange is the support case raised when a signed-in payer pays from a
+// contact that is not one of their profile's verified contacts. It records
+// who changed what and when, and follows the verified flow that may add the
+// contact to the profile. Raw contact values are never stored: the new
+// contact is the profile service's contact id, shown masked.
+type PayerChange struct {
+	data.BaseModel
+
+	SessionRef string `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payer_change_number" json:"session_ref"`
+	ProfileID  string `gorm:"type:varchar(50);not null;index"                                json:"profile_id"`
+	Kind       string `gorm:"type:varchar(20);not null"                                      json:"kind"`
+	// PreviousContactID / PreviousMasked: the verified contact the page
+	// led with (empty when the profile had none).
+	PreviousContactID string `gorm:"type:varchar(50)" json:"previous_contact_id"`
+	PreviousMasked    string `gorm:"type:varchar(80)" json:"previous_masked"`
+	// NewContactID is the profile service's contact id for the contact the
+	// payer used (standalone until the verified flow links it).
+	NewContactID string `gorm:"type:varchar(50);not null;default:''" json:"new_contact_id"`
+	// NewNumberKey identifies the number within the session (a hash of the
+	// session ref and the normalised number, never the number): distinct
+	// typed numbers stay distinct cases even without a contact id.
+	NewNumberKey string `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payer_change_number" json:"-"`
+	NewMasked    string `gorm:"type:varchar(80)"                                               json:"new_masked"`
+	MethodKey    string `gorm:"type:varchar(50)"                                               json:"method_key"`
+	Status       string `gorm:"type:varchar(30);not null;index"                                json:"status"`
+	ClientIP     string `gorm:"type:varchar(64)"                                               json:"client_ip"`
+	UserAgent    string `gorm:"type:varchar(255)"                                              json:"user_agent"`
+	// OwnerContactID / OwnerMasked: the verified profile contact the owner
+	// proof code went to; OwnerVerificationID and NewVerificationID are the
+	// profile service's verification ids.
+	OwnerContactID      string `gorm:"type:varchar(50)" json:"owner_contact_id"`
+	OwnerMasked         string `gorm:"type:varchar(80)" json:"owner_masked"`
+	OwnerVerificationID string `gorm:"type:varchar(50)" json:"-"`
+	NewVerificationID   string `gorm:"type:varchar(50)" json:"-"`
+	// CodeSends and CodeChecks count every code sent and every code checked
+	// over the whole case (owner proof and new contact together), so a new
+	// code never resets the limit; LastCodeSentAt enforces the resend wait.
+	CodeSends      int        `gorm:"not null;default:0" json:"code_sends"`
+	CodeChecks     int        `gorm:"not null;default:0" json:"code_checks"`
+	LastCodeSentAt *time.Time `json:"last_code_sent_at,omitempty"`
+	// Note is the last outcome in words (for support).
+	Note string `gorm:"type:varchar(255)" json:"note"`
+}
+
+// TableName names the payer change table.
+func (*PayerChange) TableName() string { return "checkout_payer_changes" }

@@ -1,5 +1,8 @@
 {{template "layout_top" .}}
 {{template "summary" .}}
+{{- if .OneTap}}
+{{template "onetap" .}}
+{{- else}}
 
     <section class="panel" aria-labelledby="pay-title">
       <h2 id="pay-title" class="visually-hidden">{{t .Lang "confirm_title"}}</h2>
@@ -184,6 +187,7 @@
       <p class="panel-foot"><a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a></p>
       {{- end}}
     </section>
+{{- end}}
 
 {{template "layout_bottom" .}}
 

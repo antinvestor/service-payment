@@ -186,27 +186,24 @@ try {
     assert.match(await page.textContent('#pay-error'), /Payment declined/);
     assert.match(await page.textContent('#pay-error'), /mobile money provider declined/);
     assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'pay-error');
-    assert.equal(await page.isEnabled('#resend-btn'), true);
-    await page.click('#other-number');
-    await page.waitForURL(/another=number/);
-    assert.equal(await page.isChecked('input[name=contact_id][value=one_off]'), true);
-    assert.equal(await page.isVisible('#one-off-phone'), true);
+    // One-tap page (docs/checkout-one-tap.md): retry is the one button,
+    // another number opens in place.
+    assert.match(await page.textContent('.btn-pay'), /Try again/);
+    assert.equal(await page.isEnabled('.btn-pay'), true);
+    await page.click('[data-open-number]');
+    assert.equal(await page.evaluate(() => document.getElementById('another').open), true);
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'other-number');
     assert.deepEqual(page.errors, []);
     await page.context().close();
   });
 
-  await check('every rail failed: the page says so, leads with card and keeps the methods to retry', async () => {
+  await check('every rail failed: the page says so, points at card and keeps the methods to retry', async () => {
     const page = await newPage();
     await page.goto(base + '/c/pv-all-failed');
     assert.match(await page.textContent('#pay-error'), /None of these methods could take this payment/);
     assert.match(await page.textContent('#pay-error'), /Pay by card below/);
-    const order = await page.evaluate(() => {
-      const paths = document.getElementById('payment-paths');
-      const methods = document.getElementById('method-chips');
-      return Boolean(paths && methods && (paths.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING));
-    });
-    assert.equal(order, true, 'the card path comes before the methods');
-    assert.match(await page.getAttribute('#payment-paths a.payment-path', 'href'), /currency=USD/);
+    // Only the session's own methods (no cross-currency payment paths since #456).
+    assert.equal(await page.$('#payment-paths'), null);
     assert.deepEqual(await page.$$eval('input[name=method]', (els) => els.map((e) => e.value)), ['mpesa', 'card']);
     assert.equal(await page.isEnabled('#pay-btn'), true, 'the payer may try a method again');
     assert.equal(await page.$$eval('input[name=method]:checked', (els) => els.length), 0,

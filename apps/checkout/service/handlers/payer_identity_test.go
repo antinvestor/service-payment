@@ -32,8 +32,20 @@ import (
 
 func (h *testHarness) page(t *testing.T, ref string) string {
 	t.Helper()
+	return h.pageAt(t, "/c/"+ref)
+}
+
+// classicPage renders the full method list (?choose=1) a signed-in payer
+// reaches from "See all payment options".
+func (h *testHarness) classicPage(t *testing.T, ref string) string {
+	t.Helper()
+	return h.pageAt(t, "/c/"+ref+"?choose=1")
+}
+
+func (h *testHarness) pageAt(t *testing.T, target string) string {
+	t.Helper()
 	rec := httptest.NewRecorder()
-	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/"+ref, nil))
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	return rec.Body.String()
 }
@@ -42,13 +54,13 @@ func TestHandlePage_SignedInPayer_OffersOneOffNumberAndVerifiedBadge(t *testing.
 	h := newHarness(t)
 	s := h.addPendingSession("sess-signed-in")
 	s.Prefill["contacts"] = []any{
-		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
 	}
 
-	body := h.page(t, s.Ref)
+	body := h.classicPage(t, s.Ref)
 	assert.Contains(t, body, `value="one_off"`, "a signed-in payer may use a number for this payment only")
 	assert.Contains(t, body, `name="one_off_phone"`)
-	assert.Contains(t, body, "It is not saved to your profile", "the page says the number is not saved")
+	assert.Contains(t, body, "ask you to confirm this number before it is added to your account", "the page says how the number is saved")
 	assert.Contains(t, body, `class="contact-verified"`)
 	assert.NotContains(t, body, `name="phone"`, "no free-text guest phone for signed-in payers")
 	assert.NotContains(t, body, `id="pay-btn" disabled`)
@@ -59,7 +71,7 @@ func TestHandlePage_SignedInPayer_WithoutContactsCanStillPay(t *testing.T) {
 	s := h.addPendingSession("sess-no-contacts")
 	s.Prefill["contacts"] = []any{}
 
-	body := h.page(t, s.Ref)
+	body := h.classicPage(t, s.Ref)
 	assert.Contains(t, body, "Your profile has no phone or email yet")
 	assert.Contains(t, body, `value="one_off" data-kind="phone" data-one-off="1" checked`)
 	assert.NotContains(t, body, "disabled>", "the pay button is enabled")
@@ -71,7 +83,7 @@ func TestHandlePage_ProfileUnavailableBanner(t *testing.T) {
 	s.Prefill["contacts"] = []any{}
 	s.Prefill["profileLoaded"] = false
 
-	body := h.page(t, s.Ref)
+	body := h.classicPage(t, s.Ref)
 	assert.Contains(t, body, "could not load your saved contacts")
 }
 

@@ -185,7 +185,10 @@ is read fresh, never from the session:
 
 - the number is on the profile by now (for example added in account
   settings while the prompt was out) → `own_number`, never offered;
-- the profile service no longer knows the new contact → `needs_support`;
+- the profile service does not return the new contact: within 5 minutes
+  of the case being raised it may still be on its way, so the case is
+  left open and unsettled and not offered yet; after that, a read or the
+  support list closes it as `needs_support`;
 - the number is registered to another profile (`GetByContact`) →
   `conflict`, never offered;
 - the profile has no proven contact for the owner proof →
@@ -201,17 +204,20 @@ compare-and-set on the status) makes the later ones do nothing:
    its Frame events queue. The consumer settles the case under the case's
    own tenancy. It does not depend on the payer coming back: a conflict is
    flagged even when the other number's holder declines, the payment
-   completes another way, or the browser is closed. A failure that may
-   pass (profile service or store unreachable) is returned to the queue,
-   which redelivers it, for cases younger than 5 minutes; after that the
-   case is left to the fallbacks below. A case that no longer exists is
-   dropped. If the event cannot be emitted, the payment still goes ahead.
+   completes another way, or the browser is closed. It runs once and never
+   asks the queue to redeliver: Frame's queues redeliver a failed event at
+   once, so a profile service outage would spin. A case it could not
+   settle stays open and unsettled for the fallbacks below. A case that no
+   longer exists is dropped. If the event cannot be emitted, the payment
+   still goes ahead.
 2. **The first read after the payment.** The receipt page, or a step of
    the save flow, settles the case under that request before it decides
    what to offer.
 3. **The support list.** `GET /internal/v1/payer-changes` settles the
    unsettled open cases on the page it returns, at most 10 per request
-   (the rest on a later load), and lists each as it now stands.
+   (the rest on a later load), and lists each as it now stands. After the
+   first profile service or store failure it stops settling the rest of
+   the page, which is listed as stored.
 
 Failures in 2 and 3 are soft: the case is shown as stored and stays open
 and unsettled for the next try. In every path, the save flow's own

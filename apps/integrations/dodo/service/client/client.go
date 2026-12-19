@@ -219,10 +219,17 @@ func (c *dodoClient) CreateCheckoutSession(
 	if qty <= 0 {
 		qty = 1
 	}
+	item := productCartItem{ProductID: req.ProductID, Quantity: qty}
+	if req.Amount > 0 {
+		amount := req.Amount
+		item.Amount = &amount
+	}
 	payload := checkoutPayload{
-		ProductCart: []productCartItem{{ProductID: req.ProductID, Quantity: qty}},
+		ProductCart: []productCartItem{item},
 		Metadata:    req.Metadata,
 		ReturnURL:   req.ReturnURL,
+
+		BillingCurrency: req.BillingCurrency,
 	}
 	// The profile email and name are what make the hosted page autofill, and
 	// Dodo matches an existing customer by email. Attach a bare customer id

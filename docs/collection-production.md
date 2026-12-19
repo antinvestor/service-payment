@@ -386,7 +386,10 @@ provider's secrets, the route's queue in the payment service's
 **Dodo for card.** `CHECKOUT_ROUTES` includes `dodo` and `card` points at it:
 Dodo's hosted checkout collects the card, and Dodo keeps any saved instrument
 on its side. Dodo needs `DODO_API_KEY`, `DODO_WEBHOOK_SECRET`, and a
-`product_id` on every session (from the plan, or the session metadata); see
+`product_id` on every session: the plan's Dodo product for a subscription, or
+the item type (`job_post`) of a one-time purchase, charged by amount. Billing
+names it on invoice sessions for the items in `BILLING_CHECKOUT_ITEM_PRODUCTS`
+(`cv_report:USD,job_post:USD`) and Dodo's `DODO_AMOUNT_PRODUCTS` maps it; see
 [provider-subscriptions.md](./provider-subscriptions.md).
 
 **pawaPay for mobile money.** `CHECKOUT_ROUTES` includes `pawapay`; the

@@ -20,8 +20,10 @@ From the [Dodo dashboard](https://docs.dodopayments.com) (test mode):
 Confirm:
 
 - [ ] The key is a test-mode key and `DODO_ENVIRONMENT=test_mode`
-- [ ] Every checkout session carries a `product_id` (the plan's product, or
-      session metadata for a one-time collection)
+- [ ] Every subscription session carries a `product_id` (the plan's product)
+- [ ] One-time USD payments: test-mode amount products (one-time, Pay What
+      You Want, tax inclusive) in `DODO_AMOUNT_PRODUCTS` (`job_post:USD=pdt_…`)
+      and the items in billing's `BILLING_CHECKOUT_ITEM_PRODUCTS`
 - [ ] The webhook subscribes to `payment.*` and `subscription.*`
 
 ---

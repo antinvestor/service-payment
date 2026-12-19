@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"strings"
 
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
@@ -115,6 +116,9 @@ func main() {
 
 	svc.Init(ctx, serviceOptions...)
 
+	if strings.TrimSpace(cfg.AmountProducts) == "" {
+		logger.Warn("DODO_AMOUNT_PRODUCTS is not set: one-time card payments without a catalog product are refused")
+	}
 	logger.WithField("environment", cfg.Environment).Info("Initiating Dodo Payments integration server operations")
 	err = svc.Run(ctx, "")
 	if err != nil {

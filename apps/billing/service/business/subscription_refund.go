@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,6 +92,14 @@ type PaymentRefund struct {
 	// PromptNotFound: the payment service answered NotFound for the prompt
 	// (unknown, or outside the caller's tenancy); treated as not refunded.
 	PromptNotFound bool
+	// Settled: the prompt's payment succeeded.
+	Settled bool
+	// SupersededBy is the prompt whose charge settled this one, which
+	// collected no money of its own (collection.ExtraSupersededByPrompt).
+	SupersededBy string
+	// ChargeHeld: the integration did not keep the charge and refunds it
+	// itself (collection.ExtraChargeHeld).
+	ChargeHeld bool
 }
 
 // RefundReport is one refund the payment service reports for a prompt.
@@ -158,6 +167,10 @@ func (s *paymentRefundSource) PromptRefund(ctx context.Context, promptID string)
 		State:    strings.TrimSpace(fields[collection.ExtraRefundState].GetStringValue()),
 		Amount:   strings.TrimSpace(fields[collection.ExtraRefundedAmount].GetStringValue()),
 		Currency: strings.TrimSpace(fields[collection.ExtraRefundCurrency].GetStringValue()),
+
+		Settled:      resp.GetStatus() == commonv1.STATUS_SUCCESSFUL,
+		SupersededBy: strings.TrimSpace(fields[collection.ExtraSupersededByPrompt].GetStringValue()),
+		ChargeHeld:   strings.TrimSpace(fields[collection.ExtraChargeHeld].GetStringValue()) != "",
 	}
 	for _, v := range fields[collection.ExtraRefunds].GetListValue().GetValues() {
 		f := v.GetStructValue().GetFields()
@@ -228,6 +241,25 @@ func NewSubscriptionRefundWatcher(
 	}
 }
 
+func (w *subscriptionRefundWatcher) promptRefund(ctx context.Context, promptID string) (PaymentRefund, error) {
+	return w.refunds.PromptRefund(ctx, promptID)
+}
+
+// lateRefundLeft is the money of a voided invoice no credit note returned
+// yet, and whether a person recorded a refund of it by hand.
+func (w *subscriptionRefundWatcher) lateRefundLeft(
+	ctx context.Context, invoice *models.Invoice,
+) (decimalx.Decimal, bool, error) {
+	notes, err := w.invoiceEng.ListCreditNotes(ctx, invoice.GetID())
+	if err != nil {
+		return decimalx.Zero(), false, fmt.Errorf("list credit notes of invoice %s: %w", invoice.GetID(), err)
+	}
+	byHand := slices.ContainsFunc(notes, func(cn *models.CreditNote) bool {
+		return cn.Reason == models.CreditNoteReasonRefund && cn.RefundID == ""
+	})
+	return refundRoom(invoice, notes), byHand, nil
+}
+
 // errNoPaymentReference: the paid invoice names no payment to ask about.
 var errNoPaymentReference = errors.New("paid invoice has no payment reference")
 
@@ -236,6 +268,17 @@ func (w *subscriptionRefundWatcher) CheckInvoice(
 	invoice *models.Invoice,
 ) (*RefundCheckResult, error) {
 	out := &RefundCheckResult{}
+	if paidAfterVoid(invoice) {
+		// Credit notes only: the payment never gave access, so there is no
+		// subscription.refunded to send.
+		out, err := w.checkProductInvoice(ctx, invoice, out)
+		if err != nil || out.Refunded {
+			return out, err
+		}
+		left, _, err := w.lateRefundLeft(ctx, invoice)
+		out.Refunded = err == nil && !left.IsPositive()
+		return out, err
+	}
 	// A layaway plan that ended without completing owes its money back:
 	// its refunds are documented like a paid invoice's.
 	if invoice == nil || (invoice.State != models.InvoiceStatePaid && !planEndedEarly(invoice)) {
@@ -716,8 +759,8 @@ func refundRoom(invoice *models.Invoice, notes []*models.CreditNote) decimalx.De
 		return decimalx.Max(endedPlanRefundLeft(invoice, notes), decimalx.Zero())
 	}
 	charge := dec(invoice.TotalAmount).Sub(dec(invoice.AmountCredited))
-	if charge.IsNegative() {
-		charge = decimalx.Zero()
+	if charge.IsNegative() || invoice.State == models.InvoiceStateVoided {
+		charge = decimalx.Zero() // a voided invoice charges nothing
 	}
 	refunded := decimalx.Zero()
 	for _, cn := range notes {

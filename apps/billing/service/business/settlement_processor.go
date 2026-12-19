@@ -66,6 +66,7 @@ type settlementProcessor struct {
 	collection  CollectionBusiness
 	scheduler   SettlementScheduler
 	refunds     SubscriptionRefundWatcher
+	late        LatePaymentRefunder
 	cfg         SettlementConfig
 	now         func() time.Time
 	obs         *observability.Metrics
@@ -77,8 +78,9 @@ type SettlementClock func() time.Time
 
 // NewSettlementProcessor constructs the single-invoice settle worker.
 // Optional trailing args: a SettlementScheduler, a
-// SubscriptionRefundWatcher (without one, a paid invoice ends its one-shot)
-// and/or a SettlementClock.
+// SubscriptionRefundWatcher (without one, a paid invoice ends its one-shot),
+// a LatePaymentRefunder (without one, a payment made after its invoice was
+// voided is only flagged) and/or a SettlementClock.
 func NewSettlementProcessor(
 	invoiceRepo repository.InvoiceRepository,
 	collection CollectionBusiness,
@@ -106,6 +108,10 @@ func NewSettlementProcessor(
 		case SubscriptionRefundWatcher:
 			if v != nil {
 				p.refunds = v
+			}
+		case LatePaymentRefunder:
+			if v != nil {
+				p.late = v
 			}
 		}
 	}
@@ -180,13 +186,21 @@ func (s *settlementProcessor) processInvoice(
 	}
 	sessionRef, _ := inv.Data[InvoiceDataCheckoutSessionRef].(string)
 	sessionRef = strings.TrimSpace(sessionRef)
+	// Paid after the void: refunded here. One ConfirmPayment has not marked
+	// yet (its write failed) goes through it again below.
+	refundsLate := s.late != nil && s.refundWatchInterval() > 0
+	if refundsLate && ((lateRefundOpen(inv) && lateRefundStarted(inv)) ||
+		(paidAfterVoid(inv) && hasPendingRefund(inv, s.now()))) {
+		return s.refundLate(ctx, inv, out)
+	}
 	// A voided invoice's checkout session is still watched while its
 	// settle polls last: a payment that completes after the void is
 	// receipted and held for refund, never lost.
 	// The watch ends once a payment arrived after the void (a voided
 	// invoice has none before it); a refund-due flag set for another
 	// reason (a payment in another currency) does not end it.
-	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" && !dec(inv.AmountPaid).IsPositive()
+	watchVoided := inv.State == models.InvoiceStateVoided && sessionRef != "" &&
+		(!dec(inv.AmountPaid).IsPositive() || (refundsLate && lateRefundOpen(inv)))
 	// A plan is paid in instalments: its live session is settled in any
 	// payable state (issued, part paid, overdue).
 	planOpen := inv.HasPlan() && payable(inv.State)
@@ -229,6 +243,15 @@ func (s *settlementProcessor) processInvoice(
 		return s.rearmPending(ctx, invoiceID, attempts, out, confirmErr.Error())
 	}
 
+	if confirmed != nil && confirmed.RefundDue && refundsLate {
+		paid, readErr := s.invoiceRepo.GetByID(ctx, invoiceID)
+		if readErr != nil {
+			return out, readErr // the fire is retried
+		}
+		if lateRefundOpen(paid) && lateRefundStarted(paid) {
+			return s.refundLate(ctx, paid, out)
+		}
+	}
 	if confirmed != nil && confirmed.RefundDue {
 		_ = s.scheduler.CancelReminder(ctx, invoiceID)
 		out.Action = "refund_due"

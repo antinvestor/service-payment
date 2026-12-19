@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -233,4 +234,159 @@ func TestVerifyWebhookSignature(t *testing.T) {
 	// A plain secret is used byte for byte.
 	_, err = c.VerifyWebhookSignature(body, headers("v1,"+sign([]byte("plain"), "m1", ts)), "plain")
 	require.NoError(t, err)
+}
+
+func TestRefundAndPaymentEndpoints(t *testing.T) {
+	type seen struct {
+		method, path, query, auth, idempotencyKey string
+		body                                      map[string]any
+	}
+	var got []seen
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := seen{
+			method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"),
+			idempotencyKey: r.Header.Get("Idempotency-Key"),
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&s.body)
+		}
+		got = append(got, s)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/payments":
+			_, _ = w.Write([]byte(`{"items":[{"payment_id":"pay_1","charge_type":"new","metadata":{"prompt_id":"p"}}]}`))
+		case r.URL.Path == "/payments/pay_1/line-items":
+			_, _ = w.Write([]byte(`{"currency":"USD","partial_refund_allowed":true,"items":[{"items_id":"pdt_1","amount":1000,"tax":160,"refundable_amount":1160}]}`))
+		case r.URL.Path == "/payments/pay_1":
+			_, _ = w.Write([]byte(`{"payment_id":"pay_1","total_amount":1160,"tax":160,"currency":"USD","refund_status":"partial",` +
+				`"refunds":[{"refund_id":"ref_1","status":"succeeded","is_partial":true,"amount":580}],` +
+				`"service_periods":[{"subscription_id":"sub_1","starts_at":"2026-12-01T00:00:00Z","ends_at":"2027-01-01T00:00:00Z"}]}`))
+		case r.URL.Path == "/refunds" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"refund_id":"ref_2","payment_id":"pay_1","status":"pending","is_partial":true,"amount":290,"metadata":{"refund_id":"rf"}}`))
+		case r.URL.Path == "/refunds/ref_1":
+			_, _ = w.Write([]byte(`{"refund_id":"ref_1","status":"succeeded","metadata":{"refund_id":"rf-x"}}`))
+		case r.URL.Path == "/disputes/dis_1":
+			_, _ = w.Write([]byte(`{"dispute_id":"dis_1","payment_id":"pay_1","dispute_status":"dispute_lost","customer":{"customer_id":"cus_1"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := client.NewClient(context.Background())
+	creds := testCreds(srv.URL)
+	ctx := context.Background()
+
+	pays, err := c.ListSubscriptionPayments(ctx, creds, "sub_1")
+	require.NoError(t, err)
+	require.Len(t, pays, 1)
+	assert.Equal(t, "pay_1", pays[0].PaymentID)
+
+	p, err := c.GetPayment(ctx, creds, "pay_1")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1160), p.TotalAmount)
+	assert.Equal(t, int64(160), p.Tax)
+	require.Len(t, p.Refunds, 1)
+	assert.Equal(t, int64(580), *p.Refunds[0].Amount)
+	assert.Equal(t, "2027-01-01T00:00:00Z", p.ServicePeriods[0].EndsAt)
+
+	lines, err := c.GetPaymentLineItems(ctx, creds, "pay_1", "USD")
+	require.NoError(t, err)
+	assert.True(t, lines.PartialRefundAllowed)
+	assert.Equal(t, int64(1160), lines.Items[0].RefundableAmount)
+
+	refund, err := c.CreateRefund(ctx, creds, &client.RefundRequest{
+		PaymentID: "pay_1", Currency: "USD",
+		Items:          []client.RefundItem{{ItemID: "pdt_1", Amount: 290, TaxInclusive: true}},
+		Metadata:       map[string]string{"refund_id": "rf"},
+		IdempotencyKey: "rf",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ref_2", refund.RefundID)
+	_, err = c.CreateRefund(ctx, creds, &client.RefundRequest{})
+	require.Error(t, err, "a refund names its payment")
+
+	r1, err := c.GetRefund(ctx, creds, "ref_1")
+	require.NoError(t, err)
+	assert.Equal(t, "rf-x", r1.Metadata["refund_id"])
+
+	d, err := c.GetDispute(ctx, creds, "dis_1")
+	require.NoError(t, err)
+	assert.Equal(t, "cus_1", d.Customer.CustomerID)
+
+	_, err = c.GetPayment(ctx, creds, "pay_missing")
+	require.True(t, client.IsNotFound(err))
+
+	require.Len(t, got, 7)
+	assert.Equal(t, "subscription_id=sub_1&status=succeeded&page_size=100", sortQuery(got[0].query))
+	assert.Equal(t, "currency=USD", got[2].query)
+	post := got[3]
+	assert.Equal(t, http.MethodPost, post.method)
+	assert.Equal(t, "pay_1", post.body["payment_id"])
+	assert.Equal(t, "USD", post.body["currency"])
+	assert.Equal(t, "rf", post.idempotencyKey, "the refund's key is sent as Idempotency-Key")
+	assert.NotContains(t, post.body, "IdempotencyKey", "the key is a header, not body")
+	for _, s := range got {
+		if s.method == http.MethodGet {
+			assert.Empty(t, s.idempotencyKey, "reads carry no key")
+		}
+	}
+	items, _ := post.body["items"].([]any)
+	require.Len(t, items, 1)
+	assert.Equal(t, map[string]any{"item_id": "pdt_1", "amount": float64(290), "tax_inclusive": true}, items[0])
+	for _, s := range got {
+		assert.Equal(t, "Bearer test-api-key", s.auth)
+	}
+}
+
+// sortQuery orders a query string as the test writes it.
+func sortQuery(q string) string {
+	order := []string{"subscription_id", "status", "page_size"}
+	vals, _ := url.ParseQuery(q)
+	out := ""
+	for _, k := range order {
+		if out != "" {
+			out += "&"
+		}
+		out += k + "=" + vals.Get(k)
+	}
+	return out
+}
+
+func TestVerifyWebhookSignature_SecretRotation(t *testing.T) {
+	c := client.NewClient(context.Background())
+	body := []byte(`{"type":"payment.succeeded","data":{}}`)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sign := func(key string) map[string]string {
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write([]byte("m1." + ts + "." + string(body)))
+		return map[string]string{"webhook-id": "m1", "webhook-timestamp": ts,
+			"webhook-signature": "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))}
+	}
+	whsec := func(key string) string { return "whsec_" + base64.StdEncoding.EncodeToString([]byte(key)) }
+	both := whsec("new") + ", " + whsec("old")
+
+	cases := []struct {
+		name, secrets, signedWith string
+		ok                        bool
+	}{
+		{"new key while rotating", both, "new", true},
+		{"old key while rotating", both, "old", true},
+		{"old key once removed", whsec("new"), "old", false},
+		{"unknown key", both, "other", false},
+		{"blank entries are ignored", " ," + whsec("new") + ",", "new", true},
+		{"only separators", " , ", "new", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.VerifyWebhookSignature(body, sign(tc.signedWith), tc.secrets)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+		})
+	}
+	_, err := c.VerifyWebhookSignature(body, sign("new"), whsec("new")+",whsec_%%%")
+	require.Error(t, err, "an unreadable secret is refused, not skipped")
+	assert.NotContains(t, err.Error(), "%%%", "secrets never appear in errors")
 }

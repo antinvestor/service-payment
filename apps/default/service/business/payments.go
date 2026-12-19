@@ -744,6 +744,21 @@ func (pb *paymentBusiness) StatusUpdate(
 		}
 	}
 
+	if entity.prompt != nil && req.GetStatus() == commonv1.STATUS_SUCCESSFUL &&
+		extras.GetString(collection.ExtraRefundID) != "" {
+		keep, capErr := pb.capRefundReport(ctx, entity.prompt, extras)
+		if capErr != nil {
+			return nil, capErr
+		}
+		if !keep {
+			latest, getErr := pb.statusRepo.GetByEntity(ctx, req.GetId(), entityType)
+			if getErr != nil {
+				return nil, fmt.Errorf("status of prompt %s: %w", req.GetId(), getErr)
+			}
+			return latest.ToAPI(), nil
+		}
+	}
+
 	status := &models.Status{
 		EntityID:   req.GetId(),
 		EntityType: entityType,
@@ -764,6 +779,63 @@ func (pb *paymentBusiness) StatusUpdate(
 	}
 
 	return status.ToAPI(), nil
+}
+
+// capRefundReport keeps the refunds reported on a prompt within what it
+// collected: a new refund report is cut to what is left, and dropped when
+// nothing is (a provider reporting a refund and a chargeback, or two
+// refunds racing, of the same money). It reports whether to save it.
+// A report already recorded, or in another currency, is left as it is.
+func (pb *paymentBusiness) capRefundReport(ctx context.Context, prompt *models.Prompt, extras data.JSONMap) (bool, error) {
+	refundID := strings.TrimSpace(extras.GetString(collection.ExtraRefundID))
+	amount, err := decimalx.NewFromString(strings.TrimSpace(extras.GetString(collection.ExtraRefundAmount)))
+	if err != nil || !amount.IsPositive() {
+		return true, nil //nolint:nilerr // nothing to cap; SummarizeRefunds skips it
+	}
+	statuses, err := pb.statusRepo.ListByEntity(ctx, prompt.ID, entityTypePrompt)
+	if err != nil {
+		return false, fmt.Errorf("statuses of prompt %s: %w", prompt.ID, err)
+	}
+	var success *models.Status
+	for _, st := range statuses {
+		if st.Status == int32(commonv1.STATUS_SUCCESSFUL) && st.Extra.GetString(collection.ExtraRefundID) == "" &&
+			!hasExtra(st.Extra, collection.ExtraFeeAmount) {
+			success = st
+			break
+		}
+	}
+	if success == nil {
+		return true, nil
+	}
+	paid, currency := collectedAmount(prompt, success)
+	reportCurrency := strings.ToUpper(strings.TrimSpace(extras.GetString(collection.ExtraRefundCurrency)))
+	if !paid.IsPositive() || (reportCurrency != "" && currency != "" && reportCurrency != currency) {
+		return true, nil
+	}
+	reports, err := pb.statusRepo.ListRefunds(ctx, prompt.ID, entityTypePrompt)
+	if err != nil {
+		return false, fmt.Errorf("refunds of prompt %s: %w", prompt.ID, err)
+	}
+	summary := SummarizeRefunds(reports, &paid)
+	for _, r := range summary.Refunds {
+		if r.ID == refundID {
+			return true, nil // reported again: the ledger and the summary key it by id
+		}
+	}
+	left := paid.Sub(summary.Refunded)
+	logger := util.Log(ctx).WithFields(map[string]any{
+		"prompt_id": prompt.ID, "refund_id": refundID,
+		"reported": canonical(amount), "left": canonical(left),
+	})
+	if !left.IsPositive() {
+		logger.Warn("refund reported on a prompt with nothing left to refund; not recorded")
+		return false, nil
+	}
+	if amount.GreaterThan(left) {
+		logger.Warn("refund reported for more than is left of the prompt; recorded for what is left")
+		extras[collection.ExtraRefundAmount] = canonical(left)
+	}
+	return true, nil
 }
 
 // feeReport reports a fee carried by a success reported again on a settled

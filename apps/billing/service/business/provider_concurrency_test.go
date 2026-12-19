@@ -525,3 +525,121 @@ func (ts *ProviderSubscriptionSuite) TestMirror_ProviderClearsCancelOnlyOnResume
 		assert.NotEqual(t, flagAt, got.Data[models.SubDataProviderCancelFlagAt])
 	})
 }
+
+// TestMirror_AccessSignalPublishedOnceAcrossAConflict: a refund or dispute
+// whose write loses to another writer is decided again on the current row;
+// the unchanged decision is not published a second time, and the other
+// writer's change is kept.
+func (ts *ProviderSubscriptionSuite) TestMirror_AccessSignalPublishedOnceAcrossAConflict() {
+	cases := []struct {
+		name   string
+		in     business.MirrorInput
+		signal string
+	}{
+		{"refund", business.MirrorInput{Provider: "dodo", Event: collection.SubscriptionEventRefunded,
+			ExternalOrderID: "pay_c", RefundID: "rfd_c"}, models.SubscriptionEventRefunded},
+		{"dispute opened", business.MirrorInput{Provider: "dodo", Event: collection.SubscriptionEventSuspended,
+			ExternalOrderID: "pay_c", DisputeID: "dsp_c"}, models.SubscriptionEventSuspended},
+	}
+	for _, tc := range cases {
+		ts.Run(tc.name, func() {
+			ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+				ctx, _, resources := ts.CreateService(t, dep)
+				profileID := util.IDString()
+				ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+				_, start := startPendingProviderSub(ctx, t, resources, profileID)
+				ext := "psub_" + util.RandomAlphaNumericString(6)
+				_, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+					Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: ext,
+					ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour),
+					OccurredAt: rfc3339In(0),
+				})
+				require.NoError(t, err)
+
+				notifier := &lifecycleRecorder{}
+				repo := &interleavingRepo{SubscriptionRepository: resources.SubscriptionRepo}
+				providers := business.NewProviderSubscriptionBusiness(nil, repo, notifier)
+				in := tc.in
+				in.ProviderSubscriptionID = ext
+				_, err = providers.MirrorSubscriptionState(ctx, in)
+				require.NoError(t, err)
+				require.True(t, repo.interleaved.Load(), "the second writer ran between read and write")
+				assert.Len(t, notifier.named(tc.signal), 1, "published once, not once per attempt")
+
+				stored, err := resources.SubscriptionRepo.GetByID(ctx, start.Subscription.GetID())
+				require.NoError(t, err)
+				assert.Equal(t, "kept", stored.Data["concurrentWriter"], "the other writer's change is kept")
+
+				// The row records the decision: a redelivery publishes nothing.
+				_, err = providers.MirrorSubscriptionState(ctx, in)
+				require.NoError(t, err)
+				assert.Len(t, notifier.named(tc.signal), 1)
+			})
+		})
+	}
+}
+
+// hookRepo runs hook once, between a mirror's read and its first write.
+type hookRepo struct {
+	repository.SubscriptionRepository
+	once sync.Once
+	hook func(ctx context.Context)
+}
+
+func (r *hookRepo) Update(ctx context.Context, sub *models.Subscription, fields ...string) (int64, error) {
+	r.once.Do(func() { r.hook(ctx) })
+	return r.SubscriptionRepository.Update(ctx, sub, fields...)
+}
+
+// TestMirror_DisputeWonDuringOpenedReinstates: dispute.opened publishes the
+// suspension, then loses its write to dispute.won, which found the dispute
+// not open and only recorded it closed. The opened event, decided again,
+// finds the dispute closed and publishes the reinstatement, so access is
+// not left suspended.
+func (ts *ProviderSubscriptionSuite) TestMirror_DisputeWonDuringOpenedReinstates() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		ext := "psub_" + util.RandomAlphaNumericString(6)
+		_, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: ext,
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour),
+			OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		notifier := &lifecycleRecorder{}
+		dispute := func(event string) business.MirrorInput {
+			return business.MirrorInput{Provider: "dodo", Event: event, ProviderSubscriptionID: ext,
+				ExternalOrderID: "pay_w", DisputeID: "dsp_w"}
+		}
+		var wonErr error
+		repo := &hookRepo{SubscriptionRepository: resources.SubscriptionRepo, hook: func(ctx context.Context) {
+			won := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+			_, wonErr = won.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventReinstated))
+		}}
+		opened := business.NewProviderSubscriptionBusiness(nil, repo, notifier)
+		_, err = opened.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventSuspended))
+		require.NoError(t, err)
+		require.NoError(t, wonErr)
+
+		require.Len(t, notifier.named(models.SubscriptionEventSuspended), 1)
+		require.Len(t, notifier.named(models.SubscriptionEventReinstated), 1, "access is given back")
+		last := notifier.events[len(notifier.events)-1]
+		assert.Equal(t, models.SubscriptionEventReinstated, last.Event, "the reinstatement follows the suspension")
+		assert.Equal(t, "dsp_w", last.Data[collection.ExtraDisputeID])
+
+		stored, err := resources.SubscriptionRepo.GetByID(ctx, start.Subscription.GetID())
+		require.NoError(t, err)
+		assert.Empty(t, stored.Data[models.SubDataProviderOpenDisputes], "the dispute is not left open")
+		assert.Equal(t, []any{"dsp_w"}, stored.Data[models.SubDataProviderClosedDisputes])
+
+		// Redelivered, the opened event changes nothing and publishes nothing.
+		_, err = opened.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventSuspended))
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventSuspended), 1)
+		assert.Len(t, notifier.named(models.SubscriptionEventReinstated), 1)
+	})
+}

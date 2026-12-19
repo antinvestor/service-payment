@@ -71,7 +71,7 @@ func (c *dodoClient) ListPayments(
 }
 
 // GetPayment returns a payment as Dodo's payment object.
-func (c *dodoClient) GetPayment(
+func (c *dodoClient) GetPaymentData(
 	ctx context.Context, creds *DodoCredentials, paymentID string,
 ) (_ map[string]any, retErr error) {
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_payment")

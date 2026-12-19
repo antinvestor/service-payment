@@ -186,16 +186,23 @@ func (s *postingSuite) TestReconcile_ReportsWhatItCannotRepair() {
 	}))
 	s.updatePrompt(env, trial.ID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{collection.ExtraFundsCollected: "false"})
 
-	// Refunded 120 of 100.
+	// Refunded 120 of 100. Refund reports are capped at what was paid
+	// today, so the second one is a record written before that cap: stored
+	// and posted directly.
 	over := s.promptIn(env, tenantA, partitionA, "KES", paid)
 	s.updatePrompt(env, over.ID, commonv1.STATUS_SUCCESSFUL, nil)
 	s.requireStatus(l, over.ID, ledgerv1.TransactionStatus_POSTED)
-	for _, id := range []string{"rf-a", "rf-b"} {
-		s.updatePrompt(env, over.ID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
-			collection.ExtraRefundID: id, collection.ExtraRefundAmount: "60", collection.ExtraRefundCurrency: "KES",
-		})
-		s.requireRefund(l, partitionA, over.ID, id, "KES", decimalx.NewFromInt64(60))
-	}
+	s.updatePrompt(env, over.ID, commonv1.STATUS_SUCCESSFUL, data.JSONMap{
+		collection.ExtraRefundID: "rf-a", collection.ExtraRefundAmount: "60", collection.ExtraRefundCurrency: "KES",
+	})
+	s.requireRefund(l, partitionA, over.ID, "rf-a", "KES", decimalx.NewFromInt64(60))
+	s.saveStatusOnly(env, tenantA, partitionA, over.ID, data.JSONMap{
+		collection.ExtraRefundID: "rf-b", collection.ExtraRefundAmount: "60", collection.ExtraRefundCurrency: "KES",
+	})
+	s.Require().NoError(poster.PostRefund(caller, partitionA, &ledgerposting.Refund{
+		PaymentID: over.ID, RefundID: "rf-b", Currency: "KES", Amount: decimalx.NewFromInt64(60),
+	}))
+	s.requireRefund(l, partitionA, over.ID, "rf-b", "KES", decimalx.NewFromInt64(60))
 
 	var report *reconcile.Report
 	s.Require().Eventually(func() bool {

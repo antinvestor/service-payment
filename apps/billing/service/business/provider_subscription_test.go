@@ -16,6 +16,7 @@ package business_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -218,6 +219,105 @@ func (ts *ProviderSubscriptionSuite) TestMirror_BilledAndPastDue() {
 	})
 }
 
+// lifecycleRecorder keeps the lifecycle events a business sends.
+type lifecycleRecorder struct {
+	events []business.SubscriptionLifecycleEvent
+	// failNext makes the next Notify fail (the event is not sent).
+	failNext bool
+}
+
+func (r *lifecycleRecorder) Notify(_ context.Context, evt business.SubscriptionLifecycleEvent) error {
+	if r.failNext {
+		r.failNext = false
+		return errors.New("queue unavailable")
+	}
+	r.events = append(r.events, evt)
+	return nil
+}
+
+func (r *lifecycleRecorder) NotifyFromSubscription(_ context.Context, eventType string, sub *models.Subscription, invoiceID string) error {
+	r.events = append(r.events, business.EventFromSubscription(eventType, sub, invoiceID))
+	return nil
+}
+
+func (r *lifecycleRecorder) named(name string) []business.SubscriptionLifecycleEvent {
+	var out []business.SubscriptionLifecycleEvent
+	for _, e := range r.events {
+		if e.Event == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (ts *ProviderSubscriptionSuite) TestMirror_RefundedChargePublishesOncePerCharge() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		notifier := &lifecycleRecorder{}
+		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+
+		currentEnd := rfc3339In(30 * 24 * time.Hour)
+		_, err := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_r",
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: currentEnd, OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		refundedStart, refundedEnd := rfc3339In(-24*time.Hour), rfc3339In(29*24*time.Hour)
+		refund := business.MirrorInput{
+			Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_r",
+			ExternalOrderID: "pay_1", CurrentPeriodStart: refundedStart, CurrentPeriodEnd: refundedEnd,
+			RefundedAmount: "11.60", RefundCurrency: "USD", RefundReason: collection.RefundReasonChargeback,
+		}
+		sub, err := providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Equal(t, models.SubscriptionStateActive, sub.State, "billing only signals; the product ends the period")
+		assert.Equal(t, currentEnd, sub.Data[models.SubDataCurrentPeriodEnd], "a refunded charge never moves the current period")
+
+		refunded := notifier.named(models.SubscriptionEventRefunded)
+		require.Len(t, refunded, 1)
+		evt := refunded[0]
+		assert.Equal(t, sub.GetID(), evt.SubscriptionID)
+		assert.Equal(t, "pay_1", evt.InvoiceID, "the provider charge stands for the invoice")
+		assert.Equal(t, collection.RefundStateFull, evt.Data["refund_state"])
+		assert.Equal(t, "11.60", evt.Data["refunded_amount"])
+		assert.Equal(t, "USD", evt.Data["currency"])
+		assert.Equal(t, collection.RefundReasonChargeback, evt.Data["refund_reason"])
+		assert.Equal(t, refundedStart, evt.Data["period_start"])
+		assert.Equal(t, refundedEnd, evt.Data["period_end"])
+
+		// A redelivered webhook, or a refund and then a chargeback of the
+		// same charge, publishes nothing more.
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 1)
+
+		// Another charge is its own refund.
+		refund.ExternalOrderID = "pay_2"
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 2)
+
+		// A publish that fails is returned (the provider delivers the refund
+		// again) and the charge is not marked, so the next delivery sends it.
+		refund.ExternalOrderID = "pay_3"
+		notifier.failNext = true
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.Error(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 2)
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventRefunded), 3)
+
+		refund.ExternalOrderID = ""
+		_, err = providers.MirrorSubscriptionState(ctx, refund)
+		require.ErrorIs(t, err, business.ErrProviderRefundOrderRequired)
+	})
+}
+
 func (ts *ProviderSubscriptionSuite) TestStart_ReusesPendingAndRefusesNonProviderPlan() {
 	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := ts.CreateService(t, dep)
@@ -293,5 +393,108 @@ func (ts *ProviderSubscriptionSuite) TestMirror_RefusesEventsNamingOtherSubscrip
 			ProviderStatus: collection.SubscriptionStatusRevoked, OccurredAt: rfc3339In(time.Second),
 		})
 		require.ErrorIs(t, err, business.ErrProviderSubscriptionMismatch)
+	})
+}
+
+func (ts *ProviderSubscriptionSuite) TestMirror_DisputesSuspendAndReinstateOncePerDispute() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		notifier := &lifecycleRecorder{}
+		providers := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+		_, err := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: "psub_d",
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour), OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		disputeOn := func(event, disputeID, orderID string) error {
+			_, mirrorErr := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+				Provider: "dodo", Event: event, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: orderID, DisputeID: disputeID,
+			})
+			return mirrorErr
+		}
+		dispute := func(event, disputeID string) error { return disputeOn(event, disputeID, "pay_1") }
+		refundOf := func(orderID, reason, refundID string) {
+			_, mirrorErr := providers.MirrorSubscriptionState(ctx, business.MirrorInput{
+				Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: orderID, RefundReason: reason, RefundID: refundID,
+			})
+			require.NoError(t, mirrorErr)
+		}
+		count := func(event string) int { return len(notifier.named(event)) }
+
+		t.Run("opened then won: access withheld, then given back", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won"))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won")) // redelivered
+			require.Equal(t, 1, count(models.SubscriptionEventSuspended))
+			evt := notifier.named(models.SubscriptionEventSuspended)[0]
+			assert.Equal(t, "pay_1", evt.InvoiceID)
+			assert.Equal(t, "dsp_won", evt.Data["dispute_id"])
+			assert.Equal(t, "dispute", evt.Data["reason"])
+
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_won"))
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_won")) // redelivered
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_won"))  // late, out of order
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
+			assert.Equal(t, 1, count(models.SubscriptionEventSuspended))
+		})
+
+		t.Run("opened then lost: refunded once, never reinstated", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_lost"))
+			refund := business.MirrorInput{
+				Provider: "dodo", Event: collection.SubscriptionEventRefunded, ProviderSubscriptionID: "psub_d",
+				ExternalOrderID: "pay_lost", RefundReason: collection.RefundReasonChargeback, RefundID: "dsp_lost",
+			}
+			_, err := providers.MirrorSubscriptionState(ctx, refund)
+			require.NoError(t, err)
+			_, err = providers.MirrorSubscriptionState(ctx, refund)
+			require.NoError(t, err)
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_lost"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventRefunded))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated), "a lost dispute gives nothing back")
+		})
+
+		t.Run("won before opened arrives: nothing is withheld", func(t *testing.T) {
+			require.NoError(t, dispute(collection.SubscriptionEventReinstated, "dsp_early"))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_early"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
+		})
+
+		t.Run("a failed publish is retried by the provider", func(t *testing.T) {
+			notifier.failNext = true
+			require.Error(t, dispute(collection.SubscriptionEventSuspended, "dsp_retry"))
+			assert.Equal(t, 2, count(models.SubscriptionEventSuspended))
+			require.NoError(t, dispute(collection.SubscriptionEventSuspended, "dsp_retry"))
+			assert.Equal(t, 3, count(models.SubscriptionEventSuspended))
+		})
+
+		t.Run("opened, charge refunded, then won: nothing is given back", func(t *testing.T) {
+			require.NoError(t, disputeOn(collection.SubscriptionEventSuspended, "dsp_rw", "pay_rw"))
+			require.Equal(t, 4, count(models.SubscriptionEventSuspended))
+			refundOf("pay_rw", collection.RefundReasonRefund, "")
+			require.NoError(t, disputeOn(collection.SubscriptionEventReinstated, "dsp_rw", "pay_rw"))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated), "the refund took the access; a won dispute restores none")
+		})
+
+		t.Run("refunded, then lost, then a late opened: nothing is withheld again", func(t *testing.T) {
+			refundOf("pay_late", collection.RefundReasonRefund, "")
+			refunds := count(models.SubscriptionEventRefunded)
+			refundOf("pay_late", collection.RefundReasonChargeback, "dsp_late")
+			require.NoError(t, disputeOn(collection.SubscriptionEventSuspended, "dsp_late", "pay_late"))
+			require.NoError(t, disputeOn(collection.SubscriptionEventReinstated, "dsp_late", "pay_late"))
+			assert.Equal(t, refunds, count(models.SubscriptionEventRefunded))
+			assert.Equal(t, 4, count(models.SubscriptionEventSuspended))
+			assert.Equal(t, 1, count(models.SubscriptionEventReinstated))
+		})
+
+		t.Run("an event without its dispute is refused", func(t *testing.T) {
+			require.ErrorIs(t, dispute(collection.SubscriptionEventSuspended, ""), business.ErrProviderDisputeRequired)
+		})
 	})
 }

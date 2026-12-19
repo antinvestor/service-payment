@@ -45,7 +45,7 @@ type PaymentConfig struct {
 	// RefundRouteURIs is the JSON map of route key → refund queue URI of the
 	// integrations that execute refunds (collection.RefundRequest). A
 	// payment on a route not listed cannot be refunded through Refund.
-	// Example: {"pawapay":"nats://…pawapay.refunds"}
+	// Example: {"pawapay":"nats://…pawapay.refunds","dodo":"nats://…dodo.refunds.dequeue"}
 	RefundRouteURIs string `env:"REFUND_ROUTE_URIS"`
 	// DashboardRefundRoutes lists (comma separated) the routes whose
 	// provider has no refund API for their collections: a refund

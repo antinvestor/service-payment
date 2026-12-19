@@ -355,6 +355,13 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		if err != nil {
 			return nil, err
 		}
+		reinstated, reinstateErr := b.reinstateLostSuspension(ctx, sub, in, published)
+		if reinstateErr != nil {
+			return nil, reinstateErr
+		}
+		if reinstated {
+			published = models.SubscriptionEventReinstated
+		}
 		decided := b.applyMirror(ctx, sub, in)
 		if decided.stale {
 			return sub, ErrStaleProviderEvent
@@ -518,6 +525,26 @@ func applyRefunded(ctx context.Context, sub *models.Subscription, in MirrorInput
 
 // publishAccessSignal publishes the access-changing lifecycle event decided
 // for in.
+// reinstateLostSuspension: an earlier attempt published a suspension whose
+// write lost to a concurrent close of the same dispute (won or cancelled,
+// which recorded it closed without a reinstatement since it was not open
+// then). The re-decision finds the dispute closed and changes nothing, so
+// the suspension would stand: publish the reinstatement now. A dispute
+// closed by a refund of its charge stays revoked with the refund.
+func (b *providerSubscriptionBusiness) reinstateLostSuspension(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, published string,
+) (bool, error) {
+	if published != models.SubscriptionEventSuspended ||
+		!listHas(sub.Data, models.SubDataProviderClosedDisputes, in.DisputeID) ||
+		refundedOrderMarked(sub, in.ExternalOrderID) {
+		return false, nil
+	}
+	if err := b.notifyDispute(ctx, sub, in, models.SubscriptionEventReinstated); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (b *providerSubscriptionBusiness) publishAccessSignal(
 	ctx context.Context, sub *models.Subscription, in MirrorInput, signal string, refunded *refundedCharge,
 ) error {

@@ -28,6 +28,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/dodotest"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/handlers"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/queue"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -571,6 +572,56 @@ func TestWebhookSecretRotation(t *testing.T) {
 				"metadata": map[string]any{"prompt_id": "p-rot"},
 			})
 			assert.Equal(t, tc.want, code)
+		})
+	}
+}
+
+// TestAccessSignal_DuplicateIsAcknowledgedOnly: billing refuses a refund or
+// dispute sync because the Dodo subscription is a duplicate. The charge is
+// already refunded or contested, so nothing is cancelled or refunded: a
+// refund of a disputed charge would return the money twice.
+func TestAccessSignal_DuplicateIsAcknowledgedOnly(t *testing.T) {
+	dispute := func(status string) client.Dispute {
+		return client.Dispute{DisputeID: "dis_1", PaymentID: "pay_1", Amount: "1160", Currency: "USD",
+			DisputeStatus: status, DisputeStage: "dispute"}
+	}
+	cases := []struct {
+		event string
+		data  any
+		want  string
+	}{
+		{"dispute.opened", dispute("opened"), collection.SubscriptionEventSuspended},
+		{"dispute.won", dispute("won"), collection.SubscriptionEventReinstated},
+		{"dispute.lost", dispute("lost"), collection.SubscriptionEventRefunded},
+		{"refund.succeeded", client.Refund{RefundID: "ref_1", PaymentID: "pay_1", Status: "succeeded",
+			Amount: ptr(1160), Currency: "USD"}, collection.SubscriptionEventRefunded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.event, func(t *testing.T) {
+			api := dodotest.New()
+			t.Cleanup(api.Close)
+			api.AddPayment(signup())
+			pay := &fakePaymentClient{}
+			bill := &fakeBillingClient{err: connect.NewError(connect.CodeAlreadyExists, "duplicate")}
+			cfg := &config.DodoConfig{WebhookSecret: testSecret, APIKey: "dodo_test_key", Environment: "test_mode"}
+			srv := handlers.NewDodoWebhookServer(pay, bill, api.Client(), cfg)
+			srv.SetDuplicateRefunder(queue.NewDuplicateRefunder(api.Client(), pay, cfg))
+
+			req, err := dodotest.SignedWebhook(testSecret, tc.event, tc.data)
+			require.NoError(t, err)
+			rr := httptest.NewRecorder()
+			srv.NewRouterV1().ServeHTTP(rr, req)
+
+			require.Equal(t, http.StatusOK, rr.Code)
+			var events []string
+			for _, r := range bill.syncReqs {
+				events = append(events, r.GetEvent())
+			}
+			assert.Contains(t, events, tc.want, "billing was asked")
+			assert.Empty(t, api.Created(), "no refund requested at Dodo")
+			for _, r := range api.Requests() {
+				assert.NotContains(t, r, "PATCH /subscriptions", "the duplicate is not cancelled here")
+			}
 		})
 	}
 }

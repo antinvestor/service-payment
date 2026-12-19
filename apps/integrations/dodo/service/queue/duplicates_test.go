@@ -116,6 +116,13 @@ func TestDuplicateRefunder_RefundsTheDuplicateChargeOnce(t *testing.T) {
 			wantRefunds: []string{"pay_d1"},
 		},
 		{
+			name:     "prompt not settled yet: retried (the duplicate's own payment may still settle it)",
+			payments: []client.Payment{duplicate("pay_d1")},
+			prompt:   &settledPrompt{status: commonv1.STATUS_IN_PROCESS},
+			req:      &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup"},
+			wantErr:  true,
+		},
+		{
 			name:        "only the named charge is refunded, not the subscription's others",
 			payments:    []client.Payment{duplicate("pay_d1"), duplicate("pay_d2")},
 			req:         &collectionv1.SyncProviderSubscriptionRequest{ExternalSubscriptionId: "sub_dup", ExternalOrderId: "pay_d2"},

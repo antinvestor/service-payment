@@ -503,6 +503,17 @@ func (s *DodoWebhookServer) syncBillingResp(
 			return nil, nil //nolint:nilnil // dropped on purpose
 		}
 		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeAlreadyExists {
+			if accessSignal(req.GetEvent()) {
+				// A refund or dispute on a duplicate's charge: the money is
+				// already returned or contested, so cancelling and refunding
+				// here could pay it back twice (a refund and a chargeback).
+				util.Log(ctx).WithField("event", req.GetEvent()).
+					WithField("external_subscription_id", req.GetExternalSubscriptionId()).
+					WithField("payment_id", req.GetExternalOrderId()).
+					Warn("billing refused a refund or dispute sync for a duplicate Dodo subscription; acknowledged, nothing cancelled or refunded")
+				recordOutcome(ctx, "duplicate_subscription_signal_acknowledged")
+				return nil, nil //nolint:nilnil // acknowledged on purpose
+			}
 			recordOutcome(ctx, "duplicate_subscription_cancelled")
 			if dupErr := s.duplicates.handle(ctx, req); dupErr != nil {
 				return nil, dupErr
@@ -524,6 +535,18 @@ func (s *DodoWebhookServer) syncBillingResp(
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
+
+// accessSignal reports a sync that only signals a refund or dispute of a
+// charge already taken: such a sync never cancels or refunds a duplicate.
+func accessSignal(event string) bool {
+	switch event {
+	case collection.SubscriptionEventRefunded, collection.SubscriptionEventSuspended,
+		collection.SubscriptionEventReinstated:
+		return true
+	default:
+		return false
+	}
+}
 
 // normalizeSubscriptionStatus maps Dodo's status vocabulary onto the
 // portable set in pkg/collection.

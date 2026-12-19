@@ -578,3 +578,68 @@ func (ts *ProviderSubscriptionSuite) TestMirror_AccessSignalPublishedOnceAcrossA
 		})
 	}
 }
+
+// hookRepo runs hook once, between a mirror's read and its first write.
+type hookRepo struct {
+	repository.SubscriptionRepository
+	once sync.Once
+	hook func(ctx context.Context)
+}
+
+func (r *hookRepo) Update(ctx context.Context, sub *models.Subscription, fields ...string) (int64, error) {
+	r.once.Do(func() { r.hook(ctx) })
+	return r.SubscriptionRepository.Update(ctx, sub, fields...)
+}
+
+// TestMirror_DisputeWonDuringOpenedReinstates: dispute.opened publishes the
+// suspension, then loses its write to dispute.won, which found the dispute
+// not open and only recorded it closed. The opened event, decided again,
+// finds the dispute closed and publishes the reinstatement, so access is
+// not left suspended.
+func (ts *ProviderSubscriptionSuite) TestMirror_DisputeWonDuringOpenedReinstates() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		_, start := startPendingProviderSub(ctx, t, resources, profileID)
+		ext := "psub_" + util.RandomAlphaNumericString(6)
+		_, err := resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+			Provider: "dodo", SubscriptionID: start.Subscription.GetID(), ProviderSubscriptionID: ext,
+			ProviderStatus: collection.SubscriptionStatusActive, CurrentPeriodEnd: rfc3339In(30 * 24 * time.Hour),
+			OccurredAt: rfc3339In(0),
+		})
+		require.NoError(t, err)
+
+		notifier := &lifecycleRecorder{}
+		dispute := func(event string) business.MirrorInput {
+			return business.MirrorInput{Provider: "dodo", Event: event, ProviderSubscriptionID: ext,
+				ExternalOrderID: "pay_w", DisputeID: "dsp_w"}
+		}
+		var wonErr error
+		repo := &hookRepo{SubscriptionRepository: resources.SubscriptionRepo, hook: func(ctx context.Context) {
+			won := business.NewProviderSubscriptionBusiness(nil, resources.SubscriptionRepo, notifier)
+			_, wonErr = won.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventReinstated))
+		}}
+		opened := business.NewProviderSubscriptionBusiness(nil, repo, notifier)
+		_, err = opened.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventSuspended))
+		require.NoError(t, err)
+		require.NoError(t, wonErr)
+
+		require.Len(t, notifier.named(models.SubscriptionEventSuspended), 1)
+		require.Len(t, notifier.named(models.SubscriptionEventReinstated), 1, "access is given back")
+		last := notifier.events[len(notifier.events)-1]
+		assert.Equal(t, models.SubscriptionEventReinstated, last.Event, "the reinstatement follows the suspension")
+		assert.Equal(t, "dsp_w", last.Data[collection.ExtraDisputeID])
+
+		stored, err := resources.SubscriptionRepo.GetByID(ctx, start.Subscription.GetID())
+		require.NoError(t, err)
+		assert.Empty(t, stored.Data[models.SubDataProviderOpenDisputes], "the dispute is not left open")
+		assert.Equal(t, []any{"dsp_w"}, stored.Data[models.SubDataProviderClosedDisputes])
+
+		// Redelivered, the opened event changes nothing and publishes nothing.
+		_, err = opened.MirrorSubscriptionState(ctx, dispute(collection.SubscriptionEventSuspended))
+		require.NoError(t, err)
+		assert.Len(t, notifier.named(models.SubscriptionEventSuspended), 1)
+		assert.Len(t, notifier.named(models.SubscriptionEventReinstated), 1)
+	})
+}

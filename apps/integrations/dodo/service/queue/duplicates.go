@@ -16,6 +16,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -59,6 +60,12 @@ const (
 	reasonUnknownSettling = "unknown_settling_charge"
 )
 
+// errPromptNotSettled: a duplicate subscription's prompt has no success
+// yet, so which charge settles it is not known; the webhook is delivered
+// again later. Held charges (named by ExternalOrderId) never settle a
+// prompt and do not wait.
+var errPromptNotSettled = errors.New("prompt not settled yet; which charge it records is unknown")
+
 // NewDuplicateRefunder refunds with the platform Dodo account. paymentCli
 // reads which charge settled the prompt.
 func NewDuplicateRefunder(
@@ -80,7 +87,8 @@ func NewDuplicateRefunder(
 func (d *DuplicateRefunder) RefundDuplicate(ctx context.Context, req *collectionv1.SyncProviderSubscriptionRequest) error {
 	logger := util.Log(ctx).WithField("external_subscription_id", req.GetExternalSubscriptionId())
 	var payments []client.Payment
-	if id := strings.TrimSpace(req.GetExternalOrderId()); id != "" {
+	held := strings.TrimSpace(req.GetExternalOrderId()) != ""
+	if id := strings.TrimSpace(req.GetExternalOrderId()); held {
 		p, err := d.dodoCli.GetPayment(ctx, d.creds, id)
 		if err != nil {
 			if client.IsNotFound(err) {
@@ -98,20 +106,20 @@ func (d *DuplicateRefunder) RefundDuplicate(ctx context.Context, req *collection
 		payments = list
 	}
 	for i := range payments {
-		if err := d.refund(ctx, &payments[i]); err != nil {
+		if err := d.refund(ctx, &payments[i], held); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error {
+func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment, held bool) error {
 	logger := util.Log(ctx).WithField("dodo_payment_id", p.PaymentID)
 	if !strings.EqualFold(p.Status, "succeeded") || len(p.Refunds) > 0 || p.RefundStatus != "" {
 		logger.WithField("refund_status", p.RefundStatus).Info("duplicate subscription charge not refunded here: unpaid or already refunded")
 		return nil
 	}
-	recorded, err := d.settledBy(ctx, p)
+	recorded, err := d.settledBy(ctx, p, held)
 	if err != nil {
 		return err
 	}
@@ -149,9 +157,11 @@ func (d *DuplicateRefunder) refund(ctx context.Context, p *client.Payment) error
 // settledBy returns "" when p is certainly not the charge that settled its
 // prompt, else why it is not refunded (reasonRecordedCharge, or
 // reasonUnknownSettling when the prompt's latest status does not say which
-// charge settled it). A prompt not settled is settled by no charge: the
-// charges handed here are held, and a held charge never settles it.
-func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment) (string, error) {
+// charge settled it). For a held charge a prompt not settled is settled by
+// no charge: a held charge never settles it. For a duplicate subscription's
+// charges a prompt not settled yet is errPromptNotSettled: the charge's own
+// payment.succeeded may still be on its way to settle it.
+func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment, held bool) (string, error) {
 	promptID := report.MetaString(p.Metadata, report.MetaPromptID)
 	if promptID == "" {
 		return "", nil // not opened by a prompt: no ledger record to protect
@@ -165,8 +175,10 @@ func (d *DuplicateRefunder) settledBy(ctx context.Context, p *client.Payment) (s
 		return "", fmt.Errorf("status of prompt %s: %w", promptID, err)
 	}
 	if st.GetStatus() != commonv1.STATUS_SUCCESSFUL {
-		// No charge settled the prompt, and a held charge never does.
-		return "", nil
+		if !held {
+			return "", fmt.Errorf("prompt %s: %w", promptID, errPromptNotSettled)
+		}
+		return "", nil // no charge settled the prompt, and a held charge never does
 	}
 	x := st.GetExtras().GetFields()
 	str := func(k string) string { return strings.TrimSpace(x[k].GetStringValue()) }

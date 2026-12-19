@@ -220,6 +220,8 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 	mux.HandleFunc("POST /internal/v1/sessions/{ref}/start", s.HandleInternalStartSession)
 	// Support cases raised by changed payer contacts.
 	mux.HandleFunc("GET /internal/v1/payer-changes", s.HandleInternalPayerChanges)
+	// Purchases paid twice (the later payment refunded automatically).
+	mux.HandleFunc("GET /internal/v1/duplicate-payments", s.HandleInternalDuplicatePayments)
 	return mux
 }
 
@@ -861,7 +863,8 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 	case models.SessionStatusProcessing:
 		// Once the prompt is over the payer may change the number or the
 		// method (?another=); until then the waiting page stays.
-		if another := anotherParam(r); another != "" && !s.business.PromptLive(session) {
+		if another := anotherParam(r); another != "" &&
+			(!s.business.PromptLive(session) || (another == anotherMethod && s.business.CanSwitch(session))) {
 			s.renderPayAnother(w, r, session, another)
 			return
 		}
@@ -882,6 +885,12 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		data.Opening = !returned && business.DirectOpening(session, publicBase)
 		if returned {
 			data.ProviderLeft = true
+			if r.URL.Query().Get("cancelled") == "1" {
+				data.ProviderCancelled = true
+				if s.business.OtherWayAvailable(r.Context(), session) {
+					data.OtherMethodURL = "/c/" + ref + "?another=" + anotherMethod
+				}
+			}
 			if page, ok := session.Metadata["_redirect_url"].(string); ok &&
 				business.IsExternalAuthRedirect(page, publicBase) {
 				data.ProviderURL = page

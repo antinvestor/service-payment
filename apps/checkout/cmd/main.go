@@ -112,6 +112,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 	sessionRepo := repository.NewSessionRepository(ctx, dbPool, workMan)
 	payerChangeRepo := repository.NewPayerChangeRepository(ctx, dbPool, workMan)
 	directStartRepo := repository.NewDirectStartRepository(ctx, dbPool, workMan)
+	paymentGuardRepo := repository.NewPaymentGuardRepository(ctx, dbPool, workMan)
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
 	partitions, err := setupPartitions(ctx, cfg)
@@ -145,6 +146,7 @@ func main() { //nolint:funlen // service wiring is sequential bootstrap
 		WithPartitionMethods(partitionMethods).
 		WithPayerChanges(payerChangeRepo).
 		WithDirectStartGuard(directStartRepo).
+		WithPaymentGuard(paymentGuardRepo).
 		WithEvents(svc.EventsManager())
 
 	renderer, err := handlers.NewRenderer([]byte(cfg.SigningSecret))

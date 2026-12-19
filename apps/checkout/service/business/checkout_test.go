@@ -236,6 +236,26 @@ type fakePaymentClient struct {
 	// promptHook, when set, answers InitiatePrompt per route (nil error:
 	// the prompt is accepted).
 	promptHook func(route string) error
+	// nextIDs, when set, are the prompt ids answered in turn.
+	nextIDs []string
+	// routes are the routes of every prompt sent, in order.
+	routes []string
+	// refunds are the refunds asked for; refundErr refuses them.
+	refunds   []*paymentv1.RefundRequest
+	refundErr error
+}
+
+func (f *fakePaymentClient) Refund(
+	_ context.Context, req *paymentv1.RefundRequest,
+) (*paymentv1.RefundResponse, error) {
+	f.refunds = append(f.refunds, req)
+	if f.refundErr != nil {
+		return nil, f.refundErr
+	}
+	return &paymentv1.RefundResponse{
+		RefundId: "refund-" + req.GetId(),
+		Data:     &commonv1.StatusResponse{Id: "refund-" + req.GetId(), Status: commonv1.STATUS_QUEUED},
+	}, nil
 }
 
 func (f *fakePaymentClient) InitiatePrompt(
@@ -244,6 +264,7 @@ func (f *fakePaymentClient) InitiatePrompt(
 ) (*paymentv1.InitiatePromptResponse, error) {
 	f.lastPrompt = req
 	f.promptTenancy = util.GetTenancy(ctx)
+	f.routes = append(f.routes, req.GetRoute())
 	if f.promptHook != nil {
 		if err := f.promptHook(req.GetRoute()); err != nil {
 			return nil, err
@@ -254,6 +275,11 @@ func (f *fakePaymentClient) InitiatePrompt(
 	}
 	if f.promptResp != nil {
 		return f.promptResp, nil
+	}
+	if len(f.nextIDs) > 0 {
+		id := f.nextIDs[0]
+		f.nextIDs = f.nextIDs[1:]
+		return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: id}}, nil
 	}
 	return &paymentv1.InitiatePromptResponse{
 		Data: &commonv1.StatusResponse{Id: "prompt-123"},

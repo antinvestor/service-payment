@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/pitabwire/frame/v3/frametests/definition"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
@@ -111,5 +112,29 @@ func (rs *RepositorySuite) TestDirectStartClaim_OnlyOneOfConcurrentSessionsWins(
 				assert.Equal(t, 1, won, "exactly one session may start a payment for the payer")
 			})
 		}
+	})
+}
+
+// TestDirectStartClaim_SoftDeletedRowNeverHoldsThePayer: a removed row
+// (soft delete) does not wedge the payer: the next start claims afresh.
+func (rs *RepositorySuite) TestDirectStartClaim_SoftDeletedRowNeverHoldsThePayer() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.DirectStartRepository
+		payer := "partition-1:" + util.RandomAlphaNumericString(16)
+		now := time.Now().UTC()
+
+		ok, err := repo.Claim(ctx, payer, "sess-a", now, time.Hour)
+		require.NoError(t, err)
+		require.True(t, ok)
+		var rows []*models.DirectStart
+		require.NoError(t, repo.Pool().DB(ctx, false).Where("payer_key = ?", payer).Find(&rows).Error)
+		require.Len(t, rows, 1)
+		require.NoError(t, repo.Delete(ctx, rows[0].GetID()))
+
+		ok, err = repo.Claim(ctx, payer, "sess-b", now.Add(time.Second), time.Hour)
+
+		require.NoError(t, err, "a soft-deleted row must not make the claim fail")
+		assert.True(t, ok, "the payer is free again")
 	})
 }

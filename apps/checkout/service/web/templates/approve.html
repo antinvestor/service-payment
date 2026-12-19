@@ -31,6 +31,14 @@
 
         <p class="approve-hint" id="approve-hint">{{if eq $p.Stage "confirming"}}{{t $lang "prompt_hint_confirming"}}{{else if eq $p.Stage "expired"}}{{t $lang "prompt_hint_expired"}}{{else if $p.Operator}}{{fill (t $lang "prompt_hint_waiting") "op" $p.Operator}}{{else}}{{t $lang "prompt_hint_waiting_any"}}{{end}}</p>
         <p id="payment-instruction" class="approve-note{{if not $d.PaymentInstruction}} hidden{{end}}">{{$d.PaymentInstruction}}</p>
+        {{- if and $p.CardInstead (ne $p.Stage "confirming")}}
+        <form method="POST" action="{{$p.SwitchURL}}" class="card-instead" id="card-instead" data-onetap>
+          <input type="hidden" name="csrf" value="{{$d.CSRF}}">
+          <input type="hidden" name="method" value="{{$p.CardInstead}}">
+          <input type="hidden" name="contact_id" value="">
+          <button type="submit" class="btn btn-secondary btn-block">{{template "icon_card_sm"}}<span class="btn-label">{{t $lang "card_instead"}}</span></button>
+        </form>
+        {{- end}}
 
         {{template "approve_help" (dict "P" $p "D" $d "Show" (or (eq $p.HelpIn 0) (eq $p.Stage "expired")))}}
       </div>
@@ -67,7 +75,7 @@
             <p class="resend-wait{{if eq $p.ResendIn 0}} hidden{{end}}" id="resend-wait">{{fill (t $lang (print "resend_" (or (and (eq $p.Stage "failed") "soon") "wait"))) "time" ($p.Clock $p.ResendIn)}}</p>
             <div class="alt-actions">
               <a class="btn btn-quiet" id="other-number" href="{{$p.OtherNumberURL}}"{{if gt $p.ResendIn 0}}{{if eq $p.Stage "failed"}}{{else}} aria-disabled="true"{{end}}{{end}}>{{template "icon_phone_sm"}}<span>{{t $lang "other_number"}}</span></a>
-              <a class="btn btn-quiet" id="other-method" href="{{$p.OtherMethodURL}}"{{if gt $p.ResendIn 0}}{{if eq $p.Stage "failed"}}{{else}} aria-disabled="true"{{end}}{{end}}>{{template "icon_card_sm"}}<span>{{t $lang "other_method"}}</span></a>
+              <a class="btn btn-quiet" id="other-method" href="{{$p.OtherMethodURL}}"{{if $p.SwitchNow}} data-switch-now{{else if gt $p.ResendIn 0}}{{if eq $p.Stage "failed"}}{{else}} aria-disabled="true"{{end}}{{end}}>{{template "icon_card_sm"}}<span>{{t $lang "other_method"}}</span></a>
             </div>
             {{- else}}
             <p class="resend-wait">{{t $lang "too_many_attempts"}}</p>

@@ -533,3 +533,70 @@ with `checkout_url`. A second processor is another method on another route.
 the "provider page ready" log measure prompt sent → page URL known. The page
 read itself refreshes the status, so when the processor is quick the
 payer's first GET already 303s.
+
+### Switching rail while an attempt is live
+
+The approve screen is now many payers' first screen, so "Pay by card
+instead" works **while the push is still pending** (`business/switch.go`):
+
+- A live attempt may be followed by one attempt on the **other kind of
+  rail** (push → card page, or card page → push). The same kind is still
+  refused with "payment in progress", so choosing card never sends a
+  second push and a second push never opens a second card session.
+- Only one switch per live attempt (`_switched_from` metadata records the
+  prompt, its kind and when it was sent). The cooldown does not apply to a
+  switch. Switching to a card page sets the direct route, so `/c/{ref}`
+  303s to the processor.
+- The earlier prompt stays in `_prompt_ids`. `RefreshStatus` polls every
+  prompt, so a late approval of the push still completes the session.
+- A card attempt that fails after a switch fails the session as any failed
+  attempt does; a later success of the push still completes it.
+
+### Two payments for one purchase
+
+Two rails live at once, or a second session for the same invoice after
+the 180 s direct-start guard, can both be paid. Checkout fulfils exactly
+once and gives the later payment back:
+
+- **One claim per purchase.** `completeSession` first claims a
+  `checkout_settlements` row (unique `settle_key`): `order:<partition>:<order
+  ref>` for fixed-amount billing sessions (invoice or subscription), else
+  `session:<ref>`. The first payment to claim it is kept.
+- **Same session, second prompt paid:** the session stays completed with
+  the first payment; the later one is a duplicate.
+- **Another session of the same order paid:** that session still
+  completes (its payer did pay and must see success; `_duplicate_of`
+  names the kept session) and its payment is a duplicate.
+- **Late approvals.** A completed session with more than one prompt gets a
+  `checkout_payment_watches` row; the Trustage-fired sweep keeps checking
+  the other prompts for 24 h, then the watch ends.
+- **Each duplicate** raises one `checkout_duplicate_payments` case (unique
+  per prompt) and asks the payment service to refund it (reference
+  `checkout-duplicate:<prompt id>`, idempotent). Status `refund_requested`
+  means the refund is queued; `refund_failed` means the route has no
+  automatic refund (for example a processor that refunds only from its
+  dashboard) and support must refund by hand. Support lists cases with
+  `GET /internal/v1/duplicate-payments?status=refund_failed`
+  (`X-Checkout-Support-Token`). Metric: `checkout/duplicate_payments`
+  (scope, outcome); rail switches: `checkout/rail_switches` (from, to).
+- If the claim store cannot be read, the payment still completes (a payer
+  is never blocked by the guard) and the error is logged.
+
+### Cancelled on the card page
+
+The processor's cancel link returns to `/c/{ref}?cancelled=1`. The page
+shows "Payment cancelled — nothing was charged", a link back to the secure
+page, and "Pay another way" right away when another payable method exists
+(no link that would lead to a dead end, e.g. a USD session with no second
+method).
+
+### Soft-deleted rows
+
+The unique indexes on `checkout_direct_starts`, `checkout_settlements`,
+`checkout_payment_watches` and `checkout_duplicate_payments` are partial
+(`WHERE deleted_at IS NULL`), so a soft-deleted row never holds a payer
+or a purchase.
+
+Screenshots: `docs/checkout/screenshots/zero-screen-card-instead-*.png`
+(approve screen with "Pay by card instead") and
+`zero-screen-cancelled-*.png` (back from the card page after cancelling).

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -261,4 +262,109 @@ func TestHandlePage_ChooserForSeveralVerifiedContacts(t *testing.T) {
 	single.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-one", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "data-chooser", "one verified contact never gets the chooser")
+}
+
+// TestApprovePage_CardInsteadWhilePushPending: the approve screen (the
+// payer's first screen after a direct push) offers "Pay by card instead"
+// at once; it opens the card page without a second push, and a second
+// push stays refused.
+func TestApprovePage_CardInsteadWhilePushPending(t *testing.T) {
+	h := newHarnessWith(t, zeroScreenRegistry(t))
+	h.addZeroScreenSession("sess-push", "UGX", zeroScreenContact("p1", "256772123456", "phone"))
+	require.Equal(t, http.StatusOK, postStart(h, "sess-push", string(testSecret)).Code)
+	require.Equal(t, 1, h.payCli.promptCount)
+	require.Equal(t, "pawapay", h.payCli.lastPrompt.GetRoute())
+
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-push", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, `id="card-instead"`, "card is offered while the push waits")
+	assert.Contains(t, body, "Pay by card instead")
+	assert.Contains(t, body, `id="other-method" href="/c/sess-push?another=method" data-switch-now`,
+		"pay another way is usable now, not after the resend wait")
+
+	pay := func(method, contact string) *httptest.ResponseRecorder {
+		form := url.Values{"csrf": {validCSRF("sess-push")}, "method": {method}, "contact_id": {contact}}
+		req := httptest.NewRequest(http.MethodPost, "/c/sess-push/pay", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		out := httptest.NewRecorder()
+		h.router.ServeHTTP(out, req)
+		return out
+	}
+	card := pay("card", "")
+	require.Equal(t, http.StatusSeeOther, card.Code, card.Body.String())
+	assert.Equal(t, 2, h.payCli.promptCount)
+	assert.Equal(t, "dodo", h.payCli.lastPrompt.GetRoute(), "the card page, not a second push")
+
+	again := pay("mobile_money", "p1")
+	assert.Equal(t, 2, h.payCli.promptCount, "never a second push while the first may be approved")
+	assert.Less(t, again.Code, 500)
+
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-push?another=method", nil))
+	assert.NotContains(t, rec.Body.String(), `id="card-instead"`, "one switch only")
+}
+
+// TestHandlePage_CancelledOnTheCardPage: back from the card page's cancel
+// link the payer sees "Payment cancelled" (not "Confirming…"), a way back
+// to the card page and "Pay another way" usable at once.
+func TestHandlePage_CancelledOnTheCardPage(t *testing.T) {
+	h := newHarnessWith(t, zeroScreenRegistry(t))
+	h.addProcessingSession("sess-card", map[string]any{
+		"_direct": "card", "_method": "card", "_route": "dodo",
+		"_redirect_url": dodoPage, business.MetaRedirectKind: business.RedirectKindPage,
+	})
+	h.sessionRepo.sessions["sess-card"].Currency = "UGX"
+	h.sessionRepo.sessions["sess-card"].Amount = "55000"
+	h.sessionRepo.sessions["sess-card"].Prefill = map[string]any{
+		"profileLoaded": true, "email": "alice@example.com",
+		"contacts": []any{zeroScreenContact("p1", "256772123456", "phone")},
+	}
+
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card?cancelled=1", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, "Payment cancelled")
+	assert.NotContains(t, body, `class="step-title">Confirming your payment`)
+	assert.Contains(t, body, "Back to the secure page")
+	assert.Contains(t, body, dodoPage)
+	assert.Contains(t, body, `id="cancelled-other-method" href="/c/sess-card?another=method"`)
+
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card?another=method", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `action="/c/sess-card/pay"`, "the other ways to pay, at once")
+	assert.Zero(t, h.payCli.promptCount)
+
+	// Nothing else can take a USD payment from this payer: no dead-end link.
+	h.sessionRepo.sessions["sess-card"].Currency = "USD"
+	h.sessionRepo.sessions["sess-card"].Amount = "10.00"
+	rec = httptest.NewRecorder()
+	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card?cancelled=1", nil))
+	assert.Contains(t, rec.Body.String(), "Back to the secure page")
+	assert.NotContains(t, rec.Body.String(), `id="cancelled-other-method"`)
+}
+
+// TestInternalDuplicatePayments_NeedsTheSupportToken: the duplicate payment
+// cases are a support list.
+func TestInternalDuplicatePayments_NeedsTheSupportToken(t *testing.T) {
+	h := newHarnessWith(t, zeroScreenRegistry(t))
+	for _, tc := range []struct {
+		name, header, token string
+		code                int
+	}{
+		{"no token", "", "", http.StatusUnauthorized},
+		{"internal token", "X-Checkout-Internal-Token", string(testSecret), http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/internal/v1/duplicate-payments", nil)
+		if tc.header != "" {
+			req.Header.Set(tc.header, tc.token)
+		}
+		rec := httptest.NewRecorder()
+		h.router.ServeHTTP(rec, req)
+		assert.Equal(t, tc.code, rec.Code, tc.name)
+	}
 }

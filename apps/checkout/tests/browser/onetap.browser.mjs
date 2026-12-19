@@ -374,6 +374,31 @@ async function zeroScreen(browser, kind) {
   let hops = await done('zs-push');
   assert.deepEqual(hops, ['Upgrade (product)', '/c/zs-push', 'dashboard (product)']);
 
+  // The push waits, the payer picks card instead: the card page opens at
+  // once and no second push is sent.
+  started = await upgrade('zs-switch');
+  assert.equal(started.outcome, 'push');
+  done = track(`${kind}: card instead while the push waits`);
+  const tapSwitch = tapper(page, `${kind}: card instead`);
+  await page.goto(started.page_url);
+  await until(page, () => !!document.querySelector('#card-instead'));
+  await shot(page, p('z1b-approve-card-instead'));
+  await tapSwitch('#card-instead button');
+  await page.waitForURL(/partner\.test/);
+  await tapSwitch('#partner-pay');
+  hops = await done('zs-switch');
+  assert.equal(hops[1], '/c/zs-switch');
+  assert.match(hops[2], /^card processor /, 'card instead opens the card page directly');
+  assert.equal(results.clicks[`${kind}: card instead`], 2, 'card instead, then the processor\'s Pay');
+
+  // Cancelled on the card page: said plainly, another way one tap away.
+  await open(page, 'zs-cancelled', 'cancelled=1');
+  await until(page, () => /Payment cancelled/.test(document.getElementById('confirm-title')?.textContent || ''));
+  assert.ok(await page.isVisible('#cancelled-other-method'));
+  await shot(page, p('z4-card-page-cancelled'));
+  await page.click('#cancelled-other-method');
+  await until(page, () => !!document.querySelector('form[action="/c/zs-cancelled/pay"]'));
+
   // Email only: the card processor's page opens from the Upgrade tap.
   started = await upgrade('zs-card');
   assert.equal(started.outcome, 'card');

@@ -221,6 +221,31 @@ func (s *WebServer) HandleInternalPayerChanges(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, out)
 }
 
+// HandleInternalDuplicatePayments lists the duplicate payment cases (a
+// purchase paid twice; the later payment is refunded automatically):
+//
+//	GET /internal/v1/duplicate-payments?status=refund_failed&limit=50
+//
+// Auth: the support token, as for payer changes.
+func (s *WebServer) HandleInternalDuplicatePayments(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeSupport(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	cases, err := s.business.ListDuplicatePayments(r.Context(), strings.TrimSpace(q.Get("status")), limit)
+	if err != nil {
+		util.Log(r.Context()).WithError(err).Error("list duplicate payments failed")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "list_failed"})
+		return
+	}
+	if cases == nil {
+		cases = []*models.DuplicatePayment{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"duplicate_payments": cases})
+}
+
 // authorizeSupport checks the support token (X-Checkout-Support-Token, or
 // a bearer token). Closed when no support token is configured.
 func (s *WebServer) authorizeSupport(r *http.Request) bool {

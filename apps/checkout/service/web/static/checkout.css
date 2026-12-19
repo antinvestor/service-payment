@@ -922,3 +922,8 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 @media (prefers-color-scheme: dark) {
   .instrument { box-shadow: none; }
 }
+
+/* Pay by card instead: under the approve view, while the prompt waits. */
+.card-instead { margin-top: 16px; }
+.card-instead .btn { gap: 8px; }
+#cancelled-other-method { margin-top: 10px; }

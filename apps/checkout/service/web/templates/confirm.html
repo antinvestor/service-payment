@@ -22,10 +22,15 @@
 
       {{/* Waiting for the payer to approve (provider page, card). */}}
       <div class="step step-waiting{{if or (ne $step "waiting") .Prompt}} hidden{{end}}" id="step-waiting">
+        {{- if not .ProviderCancelled}}
         <div class="pulse" aria-hidden="true"><span></span></div>
+        {{- end}}
         {{- if .Opening}}
         <h2 id="confirm-title" class="step-title">{{t .Lang "opening_title"}}</h2>
         <p class="step-hint">{{t .Lang "opening_hint"}}</p>
+        {{- else if and .ProviderCancelled (not .Prompt)}}
+        <h2 id="confirm-title" class="step-title">{{t .Lang "provider_cancelled_title"}}</h2>
+        <p class="step-hint">{{t .Lang "provider_cancelled_hint"}}</p>
         {{- else if and .ProviderLeft (not .Prompt)}}
         <h2 id="confirm-title" class="step-title">{{t .Lang "returned_title"}}</h2>
         <p class="step-hint">{{t .Lang "returned_hint"}}</p>
@@ -33,7 +38,10 @@
         <h2 id="{{if .Prompt}}waiting-title{{else}}confirm-title{{end}}" class="step-title">{{t .Lang "waiting_title"}}</h2>
         <p class="step-hint">{{t .Lang "waiting_hint"}}</p>
         {{- end}}
-        <a class="btn {{if .ProviderLeft}}btn-secondary{{else}}btn-primary{{end}} btn-block{{if not .ProviderURL}} hidden{{end}}" id="continue-link" href="{{if .ProviderURL}}{{.ProviderURL}}{{else}}#{{end}}"><span class="btn-label">{{if or .Opening .ProviderLeft}}{{t .Lang "opening_continue"}}{{else}}{{t .Lang "continue"}}{{end}}</span>{{template "icon_arrow"}}</a>
+        <a class="btn {{if .ProviderLeft}}btn-secondary{{else}}btn-primary{{end}} btn-block{{if not .ProviderURL}} hidden{{end}}" id="continue-link" href="{{if .ProviderURL}}{{.ProviderURL}}{{else}}#{{end}}"><span class="btn-label">{{if .ProviderCancelled}}{{t .Lang "back_to_provider"}}{{else if or .Opening .ProviderLeft}}{{t .Lang "opening_continue"}}{{else}}{{t .Lang "continue"}}{{end}}</span>{{template "icon_arrow"}}</a>
+        {{- if and .ProviderCancelled .OtherMethodURL}}
+        <a class="btn btn-primary btn-block" id="cancelled-other-method" href="{{.OtherMethodURL}}"><span class="btn-label">{{t .Lang "other_method"}}</span>{{template "icon_arrow"}}</a>
+        {{- end}}
         <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>
       </div>
 

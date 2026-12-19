@@ -183,6 +183,10 @@ type PageData struct {
 	// ProviderURL is that page, offered as a link while it is unpaid.
 	ProviderLeft bool
 	ProviderURL  string
+	// ProviderCancelled: the payer cancelled on the provider's page; the
+	// page says so and offers another way at once (OtherMethodURL).
+	ProviderCancelled bool
+	OtherMethodURL    string
 }
 
 // SaveStep is the code page of the verified flow saving a changed contact.
@@ -243,6 +247,15 @@ type PromptPage struct {
 	// number or the method once the prompt is over.
 	OtherNumberURL string
 	OtherMethodURL string
+	// SwitchNow: another way may be chosen now, while this prompt waits
+	// (the other kind of rail; business.CanSwitch).
+	SwitchNow bool
+	// CardInstead is the card method the payer may switch to while the
+	// prompt waits ("Pay by card instead"); empty when none.
+	CardInstead     string
+	CardInsteadName string
+	// SwitchURL is where the switch posts (the pay step).
+	SwitchURL string
 }
 
 // Ring is the stroke offset of the countdown ring (circumference 100):
@@ -455,32 +468,36 @@ var translations = map[string]map[string]string{
 		"onetap_none_hint":    "None of our payment methods can take this amount and currency at the moment. You have not been charged.",
 		"contact_support":     "Contact support",
 		// Saving a changed number (receipt page)
-		"save_title":          "Add {to} to your account?",
-		"save_hint":           "You paid from a number that isn't on your account yet. Confirm it's you and that the number is yours, and we'll add it to your account.",
-		"save_start":          "Add this number",
-		"save_skip":           "Not now",
-		"save_continue":       "Enter your code",
-		"save_code_title":     "Enter your code",
-		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Entering it confirms that you want {new} added to your account.",
-		"save_new_hint":       "Last step: we sent a code to {to}. Enter it to show the number is yours.",
-		"save_code_label":     "Code",
-		"save_confirm":        "Confirm",
-		"save_resend":         "Send a new code",
-		"save_code_wrong":     "That code isn't right, or it has expired. Check it and try again.",
-		"save_attempts_used":  "Too many wrong codes. For your security this change was not saved; our support team has been told and you can add the number in your account settings.",
-		"save_conflict_title": "This number can't be added here",
-		"save_conflict_hint":  "It is already registered to another account. Our support team has been told. If you think this is a mistake, contact support.",
-		"save_support_title":  "We couldn't confirm this change here",
-		"save_support_hint":   "Your account has no confirmed email or phone to check this change with. Our support team has been told; you can also add the number in your account settings.",
-		"save_failed":         "We couldn't reach your account just now. Your payment is complete; please try again in a moment.",
-		"save_done_title":     "Number confirmed",
-		"save_done_hint":      "Thanks, {to} is confirmed. It will be added to your account shortly, and filled in for you once it is.",
-		"save_back":           "Back to your receipt",
-		"save_wait":           "We sent a code moments ago. Give it a minute to arrive before asking for a new one.",
-		"save_not_ready":      "Your code is still on its way. Wait a few seconds, then enter it again. This did not count as an attempt.",
-		"contact_verified":    "Verified",
-		"cancel_return":       "Cancel and go back",
-		"cancelled_title":     "Payment cancelled — you can try again",
+		"save_title":               "Add {to} to your account?",
+		"save_hint":                "You paid from a number that isn't on your account yet. Confirm it's you and that the number is yours, and we'll add it to your account.",
+		"save_start":               "Add this number",
+		"save_skip":                "Not now",
+		"save_continue":            "Enter your code",
+		"save_code_title":          "Enter your code",
+		"save_owner_hint":          "To keep your account safe, we sent a code to {to}. Entering it confirms that you want {new} added to your account.",
+		"save_new_hint":            "Last step: we sent a code to {to}. Enter it to show the number is yours.",
+		"save_code_label":          "Code",
+		"save_confirm":             "Confirm",
+		"save_resend":              "Send a new code",
+		"save_code_wrong":          "That code isn't right, or it has expired. Check it and try again.",
+		"save_attempts_used":       "Too many wrong codes. For your security this change was not saved; our support team has been told and you can add the number in your account settings.",
+		"save_conflict_title":      "This number can't be added here",
+		"save_conflict_hint":       "It is already registered to another account. Our support team has been told. If you think this is a mistake, contact support.",
+		"save_support_title":       "We couldn't confirm this change here",
+		"save_support_hint":        "Your account has no confirmed email or phone to check this change with. Our support team has been told; you can also add the number in your account settings.",
+		"save_failed":              "We couldn't reach your account just now. Your payment is complete; please try again in a moment.",
+		"save_done_title":          "Number confirmed",
+		"save_done_hint":           "Thanks, {to} is confirmed. It will be added to your account shortly, and filled in for you once it is.",
+		"save_back":                "Back to your receipt",
+		"save_wait":                "We sent a code moments ago. Give it a minute to arrive before asking for a new one.",
+		"save_not_ready":           "Your code is still on its way. Wait a few seconds, then enter it again. This did not count as an attempt.",
+		"contact_verified":         "Verified",
+		"cancel_return":            "Cancel and go back",
+		"cancelled_title":          "Payment cancelled — you can try again",
+		"provider_cancelled_title": "Payment cancelled",
+		"provider_cancelled_hint":  "Nothing was charged. Go back to the secure page, or pay another way.",
+		"back_to_provider":         "Back to the secure page",
+		"card_instead":             "Pay by card instead",
 		// Confirm page
 		"confirm_title":        "Confirm payment",
 		"waiting_title":        "Waiting for your approval",
@@ -723,6 +740,10 @@ var translations = map[string]map[string]string{
 		"contact_verified":             "Vérifié",
 		"cancel_return":                "Annuler et revenir",
 		"cancelled_title":              "Paiement annulé — vous pouvez réessayer",
+		"provider_cancelled_title":     "Paiement annulé",
+		"provider_cancelled_hint":      "Rien n'a été débité. Revenez à la page sécurisée ou payez autrement.",
+		"back_to_provider":             "Revenir à la page sécurisée",
+		"card_instead":                 "Payer par carte à la place",
 		"confirm_title":                "Confirmer le paiement",
 		"waiting_title":                "En attente de votre validation",
 		"opening_title":                "Ouverture de la page de paiement sécurisée…",

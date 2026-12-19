@@ -530,7 +530,8 @@
       if (view) show($('resend-form'), !btn || !btn.disabled);
       links.forEach(function (a) {
         if (!a) return;
-        if (view && wait > 0) a.setAttribute('aria-disabled', 'true'); else a.removeAttribute('aria-disabled');
+        // Another kind of rail may be chosen at once (data-switch-now).
+        if (view && wait > 0 && !a.hasAttribute('data-switch-now')) a.setAttribute('aria-disabled', 'true'); else a.removeAttribute('aria-disabled');
       });
       // The prompt is over by the clock: ask the server whether it agrees.
       if (view && wait <= 0 && !p.can_resend && !asked && p.resend_available) { asked = true; poller.now(); }

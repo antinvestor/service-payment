@@ -25,5 +25,6 @@ import (
 func Migrate(ctx context.Context, dbManager datastore.Manager, migrationPath string) error {
 	dbPool := dbManager.GetPool(ctx, datastore.DefaultMigrationPoolName)
 	return dbManager.Migrate(ctx, dbPool, migrationPath,
-		&models.CheckoutSession{}, &models.CheckoutLink{}, &models.PayerChange{}, &models.DirectStart{})
+		&models.CheckoutSession{}, &models.CheckoutLink{}, &models.PayerChange{}, &models.DirectStart{},
+		&models.Settlement{}, &models.PaymentWatch{}, &models.DuplicatePayment{})
 }

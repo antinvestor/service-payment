@@ -266,6 +266,8 @@ type CheckoutBusiness struct {
 	// directGuard keeps one payer from two direct starts at once
 	// (optional; StartDirect).
 	directGuard DirectStartGuard
+	// paymentGuard keeps one payment per purchase (optional; duplicates.go).
+	paymentGuard repository.PaymentGuardRepository
 }
 
 // NewCheckoutBusiness creates a CheckoutBusiness with a real clock.
@@ -1072,6 +1074,7 @@ func (b *CheckoutBusiness) Pay(
 
 	// A previous prompt may still complete: settle it before starting another,
 	// otherwise a late success is never credited and the payer is charged twice.
+	var switchFrom RailKind
 	if session.PromptID != "" &&
 		(session.Status == models.SessionStatusProcessing || session.Status == models.SessionStatusFailed) {
 		refreshed, refreshErr := b.RefreshStatus(ctx, session)
@@ -1086,9 +1089,16 @@ func (b *CheckoutBusiness) Pay(
 			return nil, err
 		}
 		if session.Status == models.SessionStatusProcessing && b.promptStillLive(session) {
-			b.obs.RecordPayFailure(ctx, "payment_in_progress")
-			err = ErrPaymentInProgress
-			return nil, err
+			// The other kind of rail may start while this attempt may still
+			// be paid (card while a push waits, mobile money after leaving
+			// the card page); never a second attempt of the same kind.
+			next, known := b.registry.Get(in.MethodKey)
+			if !known || !b.switchAllowed(session, next) {
+				b.obs.RecordPayFailure(ctx, "payment_in_progress")
+				err = ErrPaymentInProgress
+				return nil, err
+			}
+			switchFrom = b.liveAttemptKind(session)
 		}
 	}
 
@@ -1101,7 +1111,7 @@ func (b *CheckoutBusiness) Pay(
 
 	// Cooldown check
 	cooldown := time.Duration(b.cfg.AttemptCooldownSeconds) * time.Second
-	if session.LastAttemptAt != nil && b.now().Before(session.LastAttemptAt.Add(cooldown)) {
+	if switchFrom == "" && session.LastAttemptAt != nil && b.now().Before(session.LastAttemptAt.Add(cooldown)) {
 		b.obs.RecordPayFailure(ctx, "cooldown")
 		err = ErrCooldown
 		return nil, err
@@ -1209,6 +1219,18 @@ func (b *CheckoutBusiness) Pay(
 	// What the waiting page shows describes the prompt actually sent: if the
 	// send fails, the previous prompt's view stays.
 	previous := promptMetadata(session.Metadata)
+	previousSwitch, hadSwitch := session.Metadata[metaSwitchedFrom]
+	if switchFrom != "" {
+		recordSwitch(session, switchFrom)
+		if in.Direct == "" && railKindOf(method) == RailPage {
+			// The payer chose a provider page from the waiting page: it
+			// opens at once, like a direct start's.
+			in.Direct = DirectHosted
+			if IsCardMethod(method) {
+				in.Direct = DirectCard
+			}
+		}
+	}
 
 	// Store internal keys for clue write-back (preferred payment contacts).
 	if session.Metadata == nil {
@@ -1283,6 +1305,11 @@ func (b *CheckoutBusiness) Pay(
 	promptID, promptErr := b.sendPrompt(ctx, session, method, msisdn, in)
 	if promptErr != nil {
 		restorePromptMetadata(session, previous)
+		if hadSwitch {
+			session.Metadata[metaSwitchedFrom] = previousSwitch
+		} else {
+			delete(session.Metadata, metaSwitchedFrom)
+		}
 		err = promptErr
 		if railRefusedPrompt(promptErr) {
 			// The rail cannot take the payment (no integration serves it):
@@ -1311,6 +1338,9 @@ func (b *CheckoutBusiness) Pay(
 		return nil, err
 	}
 
+	if switchFrom != "" {
+		b.obs.RecordRailSwitch(ctx, string(switchFrom), string(railKindOf(method)))
+	}
 	if resolved.OneOff {
 		// The number is used for this payment only; only the profile
 		// service's contact id for it is kept, for payer-name signals.
@@ -2000,12 +2030,21 @@ func (b *CheckoutBusiness) completeSession(
 	// Persist tokenized instrument for Link-style reuse / subscription renewals.
 	b.captureProviderExtras(ctx, session, resp.GetExtras())
 
+	if !b.settleCompletion(ctx, session, promptID, resp) {
+		// Another attempt of this session paid it first (a concurrent
+		// completion): it stays the session's payment; this one is refunded.
+		if fresh, getErr := b.sessionRepo.GetByRef(ctx, session.Ref); getErr == nil {
+			return fresh, nil
+		}
+		return session, nil
+	}
 	session.Status = models.SessionStatusCompleted
 	session.PromptID = promptID
 	session.PaymentID = resp.GetId()
 	if _, updateErr := b.sessionRepo.Update(ctx, session); updateErr != nil {
 		return nil, fmt.Errorf("update session completed: %w", updateErr)
 	}
+	b.watchOtherPrompts(ctx, session)
 	b.obs.RecordOutcomeCompleted(ctx)
 	// The provider-verified payer name travels to the profile service in
 	// memory only: checkout never stores it.
@@ -2479,6 +2518,8 @@ func (b *CheckoutBusiness) SweepProcessing(ctx context.Context) error {
 			}
 		}
 	}
+
+	keep(b.sweepDuplicatePayments(ctx))
 
 	overdue, listErr := b.sessionRepo.ListExpiredBefore(ctx,
 		[]string{models.SessionStatusPending, models.SessionStatusProcessing, models.SessionStatusFailed},

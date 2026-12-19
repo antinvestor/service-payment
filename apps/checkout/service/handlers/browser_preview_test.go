@@ -588,6 +588,22 @@ func seedZeroScreenSessions(seeds map[string]func(), repo *fakeSessionRepo) {
 	seeds["zs-push"] = func() { session("zs-push", "UGX", "55000", ugPhone) }
 	// Email only: straight to the card processor's page.
 	seeds["zs-card"] = func() { session("zs-card", "USD", "15.00", email) }
+	// One phone pawaPay serves; the payer picks card while the push waits.
+	seeds["zs-switch"] = func() { session("zs-switch", "UGX", "55000", ugPhone) }
+	// Back from the card page's cancel link.
+	seeds["zs-cancelled"] = func() {
+		session("zs-cancelled", "UGX", "55000", ugPhone)
+		s := repo.sessions["zs-cancelled"]
+		s.Status = models.SessionStatusProcessing
+		s.PromptID = "prompt-zs-cancelled"
+		s.Attempts = 1
+		sent := time.Now()
+		s.LastAttemptAt = &sent
+		s.Metadata = map[string]any{
+			"_direct": "card", "_method": "card", "_route": "dodo",
+			"_redirect_url": partnerOrigin + partnerPath + "prompt-zs-cancelled", business.MetaRedirectKind: business.RedirectKindPage,
+		}
+	}
 	// Two verified contacts: the payer chooses, nothing is sent first.
 	seeds["zs-choose"] = func() { session("zs-choose", "UGX", "55000", ugPhone, email) }
 	// A direct card start whose provider page is not open yet: the

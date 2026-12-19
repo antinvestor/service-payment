@@ -31,6 +31,7 @@ import (
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // fakePayerChanges is an in-memory case store with the repository's
@@ -56,10 +57,22 @@ func (f *fakePayerChanges) Raise(_ context.Context, c *models.PayerChange) (*mod
 		}
 	}
 	c.ID = util.IDString()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = fixedNow()
+	}
 	cp := *c
 	f.byID[c.ID] = &cp
 	f.order = append(f.order, c.ID)
 	return &cp, true, nil
+}
+
+func (f *fakePayerChanges) GetByID(_ context.Context, id string) (*models.PayerChange, error) {
+	c, ok := f.byID[id]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
+	}
+	cp := *c
+	return &cp, nil
 }
 
 func (f *fakePayerChanges) ListForSession(_ context.Context, ref string) ([]*models.PayerChange, error) {
@@ -453,6 +466,7 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 		name       string
 		contacts   []any
 		setup      func(p *verifyingProfile)
+		afterStart func(p *verifyingProfile)
 		codes      []string
 		wantStart  error
 		wantErr    error
@@ -498,9 +512,14 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			wantStart: business.ErrSaveProfile, wantStatus: models.PayerChangeOpen,
 		},
 		{
-			name: "the new contact is no longer known: support", contacts: signedInContacts(),
-			setup: func(p *verifyingProfile) { delete(p.details, "contact-new") },
-			codes: []string{"1234"}, wantErr: business.ErrSaveNeedsSupport,
+			name: "the new contact is no longer known: support when settled, never offered", contacts: signedInContacts(),
+			setup:     func(p *verifyingProfile) { delete(p.details, "contact-new") },
+			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeNeedsSupport,
+		},
+		{
+			name: "the new contact is gone after the owner proof: support", contacts: signedInContacts(),
+			afterStart: func(p *verifyingProfile) { delete(p.details, "contact-new") },
+			codes:      []string{"1234"}, wantErr: business.ErrSaveNeedsSupport,
 			wantStatus: models.PayerChangeNeedsSupport, wantSentTo: []string{"cid-email"},
 		},
 	}
@@ -517,6 +536,9 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 				require.ErrorIs(t, err, tc.wantStart)
 			} else {
 				require.NoError(t, err)
+			}
+			if tc.afterStart != nil {
+				tc.afterStart(profile)
 			}
 			var last error
 			for _, code := range tc.codes {

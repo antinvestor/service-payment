@@ -97,30 +97,12 @@
       if (typeof f.checkValidity === 'function' && !f.checkValidity()) return;
       body.dataset.sent = '1';
       oneTapLock(true, f);
-      // A lost response must not leave the page stuck: after 20 s the
-      // buttons work again (the server keeps a repeat idempotent), unless
-      // the browser is already leaving for the next page.
-      window.clearTimeout(oneTapTimer);
-      oneTapTimer = window.setTimeout(function () {
-        oneTapTimer = 0;
-        if (oneTapLeaving) return;
-        body.dataset.sent = '';
-        oneTapLock(false);
-      }, 20000);
+      // No timer unlocks the buttons: once the form is sent the browser
+      // is navigating, and a repeat would be refused by the server anyway
+      // (the attempt is claimed). A bfcache restore unlocks them (pageshow).
     });
   });
-  var oneTapTimer = 0;
-  var oneTapLeaving = false;
-  window.addEventListener('pagehide', function () {
-    oneTapLeaving = true;
-    window.clearTimeout(oneTapTimer);
-    oneTapTimer = 0;
-  });
-  window.addEventListener('beforeunload', function () { oneTapLeaving = true; });
   window.addEventListener('pageshow', function (e) {
-    window.clearTimeout(oneTapTimer);
-    oneTapTimer = 0;
-    oneTapLeaving = false;
     if (!e.persisted || !oneTapForms.length) return;
     body.dataset.sent = '';
     oneTapLock(false);

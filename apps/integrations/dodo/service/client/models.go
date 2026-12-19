@@ -14,14 +14,73 @@
 
 package client
 
+import (
+	"fmt"
+	"strings"
+)
+
 // DodoCredentials holds per-request credentials for the Dodo Payments API.
 type DodoCredentials struct {
 	APIKey        string
 	WebhookSecret string
 	// Environment is test_mode or live_mode.
 	Environment string
+	// AmountProducts are the account's amount products by item and currency
+	// (ParseAmountProducts): what a payment without a catalog product is
+	// charged through.
+	AmountProducts map[string]string
 	// BaseURLOverride overrides the mode-derived base URL (tests only).
 	BaseURLOverride string
+}
+
+// ParseAmountProducts reads "cv_report:USD=pdt_a,job_post:USD=pdt_b,USD=pdt_c":
+// the Dodo product an item (the selling product's item type) is charged
+// through in a currency; an entry without an item is the currency's default.
+// Each item and currency once. Keys are "item:CUR" or "CUR". Empty is none.
+func ParseAmountProducts(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, product, ok := strings.Cut(part, "=")
+		product = strings.TrimSpace(product)
+		item, currency := "", strings.TrimSpace(key)
+		if before, after, found := strings.Cut(key, ":"); found {
+			item, currency = strings.TrimSpace(before), strings.TrimSpace(after)
+			ok = ok && item != ""
+		}
+		if !ok || len(currency) != 3 || product == "" {
+			return nil, fmt.Errorf("%q is not [item:]CURRENCY=product_id", part)
+		}
+		k := amountProductKey(item, currency)
+		if _, dup := out[k]; dup {
+			return nil, fmt.Errorf("%s is listed twice", k)
+		}
+		out[k] = product
+	}
+	return out, nil
+}
+
+func amountProductKey(item, currency string) string {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if item = strings.ToLower(strings.TrimSpace(item)); item != "" {
+		return item + ":" + currency
+	}
+	return currency
+}
+
+// AmountProduct is the amount product item is charged through in currency:
+// its own, else the currency's default ("" when none).
+func (c *DodoCredentials) AmountProduct(item, currency string) string {
+	if c == nil {
+		return ""
+	}
+	if p := c.AmountProducts[amountProductKey(item, currency)]; p != "" {
+		return p
+	}
+	return c.AmountProducts[amountProductKey("", currency)]
 }
 
 // BaseURL returns the Dodo API base URL for the credentials' mode. Anything
@@ -36,10 +95,18 @@ func (c *DodoCredentials) BaseURL() string {
 	return "https://test.dodopayments.com"
 }
 
-// CheckoutRequest opens a Dodo checkout session for one catalog product.
+// CheckoutRequest opens a Dodo checkout session for one product.
 type CheckoutRequest struct {
 	ProductID string
 	Quantity  int
+	// Amount (minor units of the product's currency), when set, is what the
+	// payer pays for a pay-what-you-want product (an amount product): Dodo
+	// ignores it for a product with a listed price.
+	Amount int64
+	// BillingCurrency is the currency the payer is charged in ("" lets Dodo
+	// pick by the payer's country). Set with Amount: the amount asked is the
+	// amount paid, never a converted one.
+	BillingCurrency string
 	// CustomerID attaches an existing Dodo customer; otherwise Email (+Name)
 	// creates or matches one.
 	CustomerID    string
@@ -54,6 +121,7 @@ type CheckoutRequest struct {
 type productCartItem struct {
 	ProductID string `json:"product_id"`
 	Quantity  int    `json:"quantity"`
+	Amount    *int64 `json:"amount,omitempty"`
 }
 
 type checkoutCustomer struct {
@@ -68,6 +136,8 @@ type checkoutPayload struct {
 	Customer    *checkoutCustomer `json:"customer,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	ReturnURL   string            `json:"return_url,omitempty"`
+	// BillingCurrency fixes the currency charged.
+	BillingCurrency string `json:"billing_currency,omitempty"`
 }
 
 // CheckoutResponse is the answer to POST /checkouts.

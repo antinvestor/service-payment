@@ -71,6 +71,8 @@ func TestCreateCheckoutSession_PayloadAndErrors(t *testing.T) {
 	require.Len(t, cart, 1)
 	assert.Equal(t, "pdt_1", cart[0].(map[string]any)["product_id"])
 	assert.Equal(t, float64(1), cart[0].(map[string]any)["quantity"], "quantity defaults to 1")
+	_, hasAmount := cart[0].(map[string]any)["amount"]
+	assert.False(t, hasAmount, "a catalog product is charged its listed price")
 	customer := got["customer"].(map[string]any)
 	assert.Equal(t, "a@b.c", customer["email"])
 	assert.Equal(t, "Alice", customer["name"])
@@ -97,8 +99,39 @@ func TestCreateCheckoutSession_PayloadAndErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cus_9", got["customer"].(map[string]any)["customer_id"])
 
+	// An amount product is charged the amount asked (minor units).
+	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{
+		ProductID: "pdt_amount", Amount: 3600,
+	})
+	require.NoError(t, err)
+	item := got["product_cart"].([]any)[0].(map[string]any)
+	assert.Equal(t, "pdt_amount", item["product_id"])
+	assert.Equal(t, float64(3600), item["amount"])
+	assert.Equal(t, float64(1), item["quantity"])
+
 	_, err = c.CreateCheckoutSession(context.Background(), testCreds(srv.URL), &client.CheckoutRequest{})
 	require.Error(t, err, "a product id is required")
+}
+
+func TestParseAmountProducts(t *testing.T) {
+	got, err := client.ParseAmountProducts(" usd = pdt_a ,EUR=pdt_b, Job_Post : usd = pdt_c ,")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"USD": "pdt_a", "EUR": "pdt_b", "job_post:USD": "pdt_c"}, got)
+	creds := &client.DodoCredentials{AmountProducts: got}
+	assert.Equal(t, "pdt_a", creds.AmountProduct("", "usd"))
+	assert.Equal(t, "pdt_c", creds.AmountProduct("job_post", "USD"))
+	assert.Equal(t, "pdt_a", creds.AmountProduct("cv_report", "USD"), "the currency's default")
+	assert.Equal(t, "pdt_b", creds.AmountProduct("job_post", "EUR"))
+	assert.Empty(t, creds.AmountProduct("job_post", "KES"))
+	assert.Empty(t, (*client.DodoCredentials)(nil).AmountProduct("", "USD"))
+
+	empty, err := client.ParseAmountProducts("")
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+	for _, bad := range []string{"pdt_a", "US=pdt_a", "USD=", "USD=pdt_a,USD=pdt_b", ":USD=pdt_a", "job_post:=pdt_a", "job_post:USD=pdt_a,JOB_POST:usd=pdt_b"} {
+		_, err := client.ParseAmountProducts(bad)
+		assert.Error(t, err, bad)
+	}
 }
 
 func TestCreateCheckoutSession_NoURLIsAnError(t *testing.T) {

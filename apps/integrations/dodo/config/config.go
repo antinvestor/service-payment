@@ -33,6 +33,9 @@ const (
 	HeaderAPIKey        = "X-DODO_API_KEY"
 	HeaderWebhookSecret = "X-DODO_WEBHOOK_SECRET" //nolint:gosec // key name, not a credential
 	HeaderEnvironment   = "X-DODO_ENVIRONMENT"
+	// HeaderAmountProducts names the connection's amount products, in the
+	// DODO_AMOUNT_PRODUCTS format.
+	HeaderAmountProducts = "X-DODO_AMOUNT_PRODUCTS"
 
 	// Dodo's own mode names; keys, products and webhooks never cross modes.
 	EnvironmentTest = "test_mode"
@@ -67,6 +70,15 @@ type DodoConfig struct {
 	// selects live mode.
 	Environment string `envDefault:"test_mode" env:"DODO_ENVIRONMENT"`
 
+	// AmountProducts are the account's amount products, one per item type
+	// and currency ("cv_report:USD=pdt_…,job_post:USD=pdt_…"; "USD=pdt_…"
+	// is the currency's default): one-time pay-what-you-want products a
+	// payment without a catalog product is charged through, at the amount
+	// the prompt asks. Products keep their prices on our side; the Dodo
+	// dashboard needs only these. Products never cross modes: test and
+	// live each name their own.
+	AmountProducts string `env:"DODO_AMOUNT_PRODUCTS"`
+
 	// Queue configuration - payment queue (no-op for Dodo, no disbursements)
 	QueuePaymentName string `envDefault:"dodo.payments.dequeue"       env:"QUEUE_DODO_PAYMENT_NAME"`
 	QueuePaymentURI  string `envDefault:"mem://dodo.payments.dequeue" env:"QUEUE_DODO_PAYMENT_URI"`
@@ -100,6 +112,9 @@ func (c *DodoConfig) Validate() error {
 	}
 	if err := client.CheckWebhookSecrets(c.WebhookSecret); err != nil {
 		return fmt.Errorf("DODO_WEBHOOK_SECRET: %w", err)
+	}
+	if _, err := client.ParseAmountProducts(c.AmountProducts); err != nil {
+		return fmt.Errorf("DODO_AMOUNT_PRODUCTS: %w", err)
 	}
 	if strings.TrimSpace(c.APIKey) == "" {
 		// The webhook reads payments, subscriptions, products and refunds

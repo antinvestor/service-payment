@@ -145,13 +145,14 @@ type CheckoutIntegration interface {
 var ErrSessionNotForInvoice = errors.New("checkout session did not pay this invoice")
 
 type checkoutIntegration struct {
-	checkoutCli checkoutv1connect.CheckoutServiceClient
-	invoiceRepo repository.InvoiceRepository
-	invoiceEng  InvoiceEngine
-	returnURL   string
-	prompts     PromptAmountReader
-	now         func() time.Time
-	obs         *observability.Metrics
+	checkoutCli  checkoutv1connect.CheckoutServiceClient
+	invoiceRepo  repository.InvoiceRepository
+	invoiceEng   InvoiceEngine
+	returnURL    string
+	prompts      PromptAmountReader
+	now          func() time.Time
+	obs          *observability.Metrics
+	itemProducts ItemProducts
 }
 
 // CheckoutIntegrationOption configures the checkout integration.
@@ -162,6 +163,52 @@ type CheckoutIntegrationOption func(*checkoutIntegration)
 // session's current one. Without it the session's amount is used.
 func WithPromptAmounts(r PromptAmountReader) CheckoutIntegrationOption {
 	return func(c *checkoutIntegration) { c.prompts = r }
+}
+
+// ItemProducts are the invoice line item types whose payments name the item
+// as the session's provider product, by currency ("cv_report:USD"). A
+// provider that charges products (the hosted card checkout) needs one to be
+// offered on the session; its integration maps the item to a product of its
+// own, charged the invoice's amount.
+type ItemProducts map[string]bool
+
+// ParseItemProducts reads "cv_report:USD,job_post:USD". Empty is none.
+func ParseItemProducts(raw string) (ItemProducts, error) {
+	out := ItemProducts{}
+	for part := range strings.SplitSeq(raw, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		item, currency, ok := strings.Cut(part, ":")
+		item, currency = strings.TrimSpace(item), strings.ToUpper(strings.TrimSpace(currency))
+		if !ok || item == "" || len(currency) != 3 {
+			return nil, fmt.Errorf("%q is not item_type:CURRENCY", part)
+		}
+		out[item+":"+currency] = true
+	}
+	return out, nil
+}
+
+// itemOf is the item type every line of the invoice shares, when its
+// payments name it in the invoice's currency; "" otherwise.
+func (p ItemProducts) itemOf(invoice *models.Invoice) string {
+	item := ""
+	for _, line := range invoice.Lines {
+		if line.ItemType == "" || (item != "" && line.ItemType != item) {
+			return ""
+		}
+		item = line.ItemType
+	}
+	if item == "" || !p[item+":"+strings.ToUpper(strings.TrimSpace(invoice.Currency))] {
+		return ""
+	}
+	return item
+}
+
+// WithItemProducts names these items as the provider product of their
+// invoices' sessions.
+func WithItemProducts(p ItemProducts) CheckoutIntegrationOption {
+	return func(c *checkoutIntegration) { c.itemProducts = p }
 }
 
 // WithCheckoutClock overrides the integration's clock (tests).
@@ -254,6 +301,9 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 	}
 	if opts.Source != "" {
 		metadata["source"] = opts.Source
+	}
+	if item := c.itemProducts.itemOf(invoice); item != "" && plan == nil {
+		metadata[collection.ExtraProductID] = item
 	}
 
 	name, description := invoiceSessionName(invoice)

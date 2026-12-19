@@ -252,7 +252,12 @@ func main() {
 		log.WithError(paymentErr).
 			Fatal("PAYMENT_SERVICE_URI is required: plan and variable-session payments are read from the payment service")
 	}
+	itemProducts, itemErr := business.ParseItemProducts(cfg.CheckoutItemProducts)
+	if itemErr != nil {
+		log.WithError(itemErr).Fatal("BILLING_CHECKOUT_ITEM_PRODUCTS is invalid")
+	}
 	checkoutInteg := business.NewCheckoutIntegration(checkoutCli, invoiceRepo, invoiceEng, cfg.CheckoutInvoiceReturnURL,
+		business.WithItemProducts(itemProducts),
 		business.WithPromptAmounts(business.NewPromptAmountReader(paymentCli)))
 	instrumentSrc := business.NewInstrumentSource(profileCli)
 	paymentCollector := business.NewPaymentCollector(paymentCli)

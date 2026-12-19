@@ -185,7 +185,9 @@ func TestPrompt_HeadersCannotOverrideCredentials(t *testing.T) {
 	assert.Equal(t, "dodo_test_key", dodo.cancelCreds.APIKey)
 }
 
-func TestPrompt_FailsWithoutProductID(t *testing.T) {
+// TestPrompt_FailsWithoutAnyProduct: a prompt naming no catalog product,
+// on an account with no amount product for its currency, is refused.
+func TestPrompt_FailsWithoutAnyProduct(t *testing.T) {
 	ev := &recordingEvents{}
 	dodo := &fakeDodo{}
 	h := NewPromptHandler(ev, dodo, nil, nil, testCfg())
@@ -194,6 +196,83 @@ func TestPrompt_FailsWithoutProductID(t *testing.T) {
 	require.Len(t, ev.emitted, 1)
 	assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
 	assert.Equal(t, commonv1.STATE_INACTIVE, ev.emitted[0].GetState())
+}
+
+func amountPrompt(t *testing.T, amount *commonv1.Money, extras map[string]any) []byte {
+	t.Helper()
+	st, err := structpb.NewStruct(extras)
+	require.NoError(t, err)
+	raw, err := proto.Marshal(&paymentv1.InitiatePromptRequest{
+		Id: "prompt-1", Source: &commonv1.ContactLink{ProfileId: "prof-1"}, Amount: amount, Extra: st,
+	})
+	require.NoError(t, err)
+	return raw
+}
+
+// TestPrompt_ChargesTheAskedAmountThroughTheAmountProduct: a one-time
+// prompt without a catalog product is charged exactly what it asks through
+// the account's amount product for its currency; a catalog product is still
+// charged at its listed price.
+func TestPrompt_ChargesTheAskedAmountThroughTheAmountProduct(t *testing.T) {
+	tests := []struct {
+		name        string
+		amount      *commonv1.Money
+		productID   string
+		wantProduct string
+		wantAmount  int64
+		wantFailed  bool
+	}{
+		{name: "36 USD, no product", amount: &commonv1.Money{CurrencyCode: "USD", Units: 36},
+			wantProduct: "pdt_usd_amount", wantAmount: 3600},
+		{name: "2.50 USD", amount: &commonv1.Money{CurrencyCode: "USD", Units: 2, Nanos: 500_000_000},
+			wantProduct: "pdt_usd_amount", wantAmount: 250},
+		{name: "an item without its own product", amount: &commonv1.Money{CurrencyCode: "USD", Units: 8},
+			productID: "other", wantProduct: "pdt_usd_amount", wantAmount: 800},
+		{name: "a job post cart", amount: &commonv1.Money{CurrencyCode: "USD", Units: 39},
+			productID: "job_post", wantProduct: "pdt_posts", wantAmount: 3900},
+		{name: "a CV report", amount: &commonv1.Money{CurrencyCode: "USD", Units: 7},
+			productID: "cv_report", wantProduct: "pdt_report", wantAmount: 700},
+		{name: "an item has no product in KES", amount: &commonv1.Money{CurrencyCode: "KES", Units: 911},
+			productID: "cv_report", wantFailed: true},
+		{name: "catalog product keeps its listed price", amount: &commonv1.Money{CurrencyCode: "USD", Units: 10},
+			productID: "pdt_plan", wantProduct: "pdt_plan", wantAmount: 0},
+		{name: "no amount product in KES", amount: &commonv1.Money{CurrencyCode: "KES", Units: 1550},
+			wantFailed: true},
+		{name: "fraction finer than cents", amount: &commonv1.Money{CurrencyCode: "USD", Units: 1, Nanos: 5_000_000},
+			wantFailed: true},
+		{name: "no amount", amount: nil, wantFailed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.AmountProducts = "USD=pdt_usd_amount,job_post:USD=pdt_posts,cv_report:USD=pdt_report"
+			ev, dodo := &recordingEvents{}, &fakeDodo{}
+			extras := map[string]any{}
+			if tc.productID != "" {
+				extras[collection.ExtraProductID] = tc.productID
+			}
+			require.NoError(t, NewPromptHandler(ev, dodo, nil, nil, cfg).Handle(
+				context.Background(), nil, amountPrompt(t, tc.amount, extras)))
+			require.Len(t, ev.emitted, 1)
+			if tc.wantFailed {
+				assert.Nil(t, dodo.checkoutReq)
+				assert.Equal(t, commonv1.STATUS_FAILED, ev.emitted[0].GetStatus())
+				return
+			}
+			require.NotNil(t, dodo.checkoutReq)
+			assert.Equal(t, tc.wantProduct, dodo.checkoutReq.ProductID)
+			assert.Equal(t, tc.wantAmount, dodo.checkoutReq.Amount)
+			wantCurrency := ""
+			if tc.wantAmount > 0 {
+				wantCurrency = "USD"
+			}
+			assert.Equal(t, wantCurrency, dodo.checkoutReq.BillingCurrency, "the amount asked is charged in its own currency")
+			assert.Equal(t, 1, dodo.checkoutReq.Quantity)
+			assert.Equal(t, tc.wantProduct, dodo.checkoutReq.Metadata["product_id"],
+				"the webhook reads the tax mode of the product charged")
+			assert.Equal(t, commonv1.STATUS_IN_PROCESS, ev.emitted[0].GetStatus())
+		})
+	}
 }
 
 func TestPrompt_RedeliverySkipsWhenCheckoutExists(t *testing.T) {

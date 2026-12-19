@@ -37,6 +37,9 @@ func TestValidate(t *testing.T) {
 		{"no API key: webhooks cannot be confirmed", config.DodoConfig{Environment: "test_mode", WebhookSecret: "s"}, true},
 		{"test key in live mode", config.DodoConfig{APIKey: "dodo_test_x", Environment: "live_mode", WebhookSecret: "s"}, true},
 		{"live key in test mode", config.DodoConfig{APIKey: "dodo_live_x", Environment: "test_mode", WebhookSecret: "s"}, true},
+		{"amount products", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: "s", AmountProducts: "USD=pdt_a, eur=pdt_b"}, false},
+		{"amount product without currency", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: "s", AmountProducts: "pdt_a"}, true},
+		{"amount product listed twice", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: "s", AmountProducts: "USD=pdt_a,usd=pdt_b"}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

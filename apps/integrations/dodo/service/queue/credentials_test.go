@@ -171,3 +171,53 @@ func TestServiceCredentials_NeedNoSettings(t *testing.T) {
 		})
 	}
 }
+
+// TestConnectionCredentials_OwnAmountProducts: a connection is another Dodo
+// account, charged through its own amount products, never the service's.
+func TestConnectionCredentials_OwnAmountProducts(t *testing.T) {
+	cases := map[string]struct {
+		value       string
+		wantProduct string
+	}{
+		"connection lists its own": {
+			value:       `{"X-DODO_API_KEY":"dodo_test_tenant","X-DODO_WEBHOOK_SECRET":"tenant-secret","X-DODO_AMOUNT_PRODUCTS":"USD=pdt_tenant"}`,
+			wantProduct: "pdt_tenant",
+		},
+		"connection lists none": {
+			value: `{"X-DODO_API_KEY":"dodo_test_tenant","X-DODO_WEBHOOK_SECRET":"tenant-secret"}`,
+		},
+	}
+	headers := map[string]string{config.HeaderConnectionCredentials: testConnection}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := connectionCfg()
+			cfg.AmountProducts = "USD=pdt_service"
+			settings := &settingsServer{value: tc.value, granted: true}
+			events, dodo := &recordingEvents{}, &fakeDodo{}
+			require.NoError(t, NewPromptHandler(events, dodo, settings.client(t), nil, cfg).Handle(
+				t.Context(), headers, promptPayload(t, map[string]any{})))
+			require.Len(t, events.emitted, 1)
+			if tc.wantProduct == "" {
+				require.Nil(t, dodo.checkoutReq, "the service's product is not another account's")
+				require.Equal(t, commonv1.STATUS_FAILED, events.emitted[0].GetStatus())
+				return
+			}
+			require.NotNil(t, dodo.checkoutReq)
+			require.Equal(t, tc.wantProduct, dodo.checkoutReq.ProductID)
+			require.Equal(t, int64(1000), dodo.checkoutReq.Amount)
+		})
+	}
+}
+
+// TestServiceCredentials_AmountProducts: the service's own account carries
+// DODO_AMOUNT_PRODUCTS.
+func TestServiceCredentials_AmountProducts(t *testing.T) {
+	cfg := testCfg()
+	cfg.AmountProducts = "USD=pdt_service"
+	events, dodo := &recordingEvents{}, &fakeDodo{}
+	require.NoError(t, NewPromptHandler(events, dodo, nil, nil, cfg).Handle(
+		t.Context(), nil, promptPayload(t, map[string]any{})))
+	require.NotNil(t, dodo.checkoutReq)
+	require.Equal(t, "pdt_service", dodo.checkoutReq.ProductID)
+	require.Equal(t, int64(1000), dodo.checkoutReq.Amount)
+}

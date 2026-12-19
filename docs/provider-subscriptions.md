@@ -98,9 +98,27 @@ Per-message overrides: headers `X-DODO_API_KEY`, `X-DODO_WEBHOOK_SECRET`,
 secret setting, read with `ResolveSecret`; the service account holds
 `setting_secret_read` (service-authentication `20261218_01`).
 
-Product reference: the prompt must carry a `product_id` extra (checkout
+Product reference: a subscription prompt carries a `product_id` extra (checkout
 forwards the session's `product_id`, `productId` or `dodoProductId` metadata;
-billing sets it from the plan). Dodo charges catalog products only.
+billing sets it from the plan) and Dodo charges that catalog product at its
+listed price. A one-time prompt names the item instead (`job_post`,
+`cv_report`: any reference that is not `pdt_…`) and is charged the amount it
+asks, through the account's amount product for that item and currency:
+`DODO_AMOUNT_PRODUCTS="cv_report:USD=pdt_…,job_post:USD=pdt_…"`; an entry
+without an item (`USD=pdt_…`) is the currency's default. A settings connection
+lists its own under `X-DODO_AMOUNT_PRODUCTS`. An amount product is one-time, Pay
+What You Want on, tax inclusive, with a minimum no higher than the lowest price
+charged through it (Dodo refuses a smaller amount) and base currency
+USD/GBP/EUR (Dodo allows no other for Pay What You Want). The Dodo checkout
+sets `product_cart[0].amount` and `billing_currency` from the prompt, so prices
+stay with the product apps. An item with no amount product is refused. When the
+payment arrives, the amount reported is what the payer paid (tax included), and
+checkout completes the session only when it equals the amount asked.
+
+Billing names the item on an invoice's session when
+`BILLING_CHECKOUT_ITEM_PRODUCTS` lists it (`cv_report:USD,job_post:USD`) and
+every line of the invoice has that item type; the hosted page then offers card.
+Set it only once the matching amount products are configured here.
 
 Customer autofill: the checkout session carries the profile's email and name, so
 Dodo's hosted page is prefilled. Dodo matches an existing customer by email; a
@@ -199,7 +217,8 @@ Test mode: cards `4242 4242 4242 4242` (succeeds), `4000 0000 0000 0002`
 (declined), `4000 0000 0000 0341` (succeeds, declines at renewal), any future
 expiry, CVC 123. Local webhooks: `dodo wh listen http://localhost:<port>/webhook/dodo`.
 Go-live: a `dodo_live_` key, `DODO_ENVIRONMENT=live_mode`, live product ids
-on the plans and a live webhook endpoint with its own secret.
+on the plans, live amount products in `DODO_AMOUNT_PRODUCTS` and a live
+webhook endpoint with its own secret.
 
 ## Adding a provider
 

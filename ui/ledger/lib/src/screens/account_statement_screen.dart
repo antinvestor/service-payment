@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import 'package:antinvestor_ui_core/widgets/money_helpers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../export/report_export.dart';
@@ -260,9 +260,8 @@ class _ExportMenu extends StatelessWidget {
           await ReportExport.accountStatement(report, format);
         } catch (e) {
           if (context.mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('Export failed: $e')));
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('Export failed: $e')));
           }
         }
       },

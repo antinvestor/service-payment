@@ -1,6 +1,6 @@
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
 import 'package:antinvestor_ui_core/widgets/error_helpers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -386,8 +386,7 @@ class _LifecycleActions extends ConsumerWidget {
               context,
               ref,
               title: 'Reverse transaction?',
-              body:
-                  'Creates an offsetting REVERSAL transaction. The original remains in the journal.',
+              body: 'Creates an offsetting REVERSAL transaction. The original remains in the journal.',
               confirmLabel: 'Reverse',
               action: () => ref
                   .read(transactionNotifierProvider.notifier)
@@ -429,15 +428,13 @@ class _LifecycleActions extends ConsumerWidget {
       if (context.mounted) {
         ref.invalidate(transactionSearchProvider(transaction.id));
         ref.invalidate(transactionEntrySearchProvider(transaction.id));
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$confirmLabel succeeded')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$confirmLabel succeeded')));
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$confirmLabel failed: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$confirmLabel failed: $e')));
       }
     }
   }

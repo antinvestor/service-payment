@@ -4,7 +4,7 @@ import 'package:antinvestor_api_ledger/src/common/v1/money.pb.dart'
     as ledger_money;
 import 'package:antinvestor_ui_ledger/antinvestor_ui_ledger.dart';
 import 'package:fixnum/fixnum.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

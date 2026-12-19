@@ -1,5 +1,5 @@
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'ledger_type_badge.dart';
 

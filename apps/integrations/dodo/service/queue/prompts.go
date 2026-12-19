@@ -16,6 +16,7 @@ package queue
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -113,9 +114,9 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	extras := extraStrings(prompt.GetExtra())
-	productID := extras[collection.ExtraProductID]
-	if productID == "" {
-		logger.Error("prompt carries no product_id; Dodo charges catalog products only")
+	productID, amount, reason := chargedProduct(extras[collection.ExtraProductID], prompt.GetAmount(), creds)
+	if reason != "" {
+		logger.WithField("reason", reason).Error("prompt cannot be charged on Dodo")
 		h.metrics.QueueFailed(ctx, "prompt", "rejected")
 		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID,
 			payerMessage(), nil)
@@ -165,13 +166,15 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	}
 
 	req := &client.CheckoutRequest{
-		ProductID:     productID,
-		Quantity:      1,
-		CustomerID:    extras[collection.ExtraCustomerID],
-		CustomerEmail: firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
-		CustomerName:  hostedPageName(firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName])),
-		ReturnURL:     firstNonEmpty(extras[collection.ExtraSuccessURL], extras[collection.ExtraRedirectURL]),
-		Metadata:      metadata,
+		ProductID:       productID,
+		Quantity:        1,
+		Amount:          amount,
+		BillingCurrency: billingCurrency(prompt.GetAmount()),
+		CustomerID:      extras[collection.ExtraCustomerID],
+		CustomerEmail:   firstNonEmpty(extras[collection.ExtraCustomerEmail], extras[collection.ExtraEmail]),
+		CustomerName:    hostedPageName(firstNonEmpty(extras[collection.ExtraCustomerName], extras[collection.ExtraDisplayName])),
+		ReturnURL:       firstNonEmpty(extras[collection.ExtraSuccessURL], extras[collection.ExtraRedirectURL]),
+		Metadata:        metadata,
 	}
 	// One prompt, one Dodo checkout: a redelivery, or a transport retry
 	// after a slow answer, repeats Dodo's first answer for 24 hours.
@@ -222,6 +225,38 @@ func (h *promptHandler) emitOpened(
 	}
 	h.metrics.QueueProcessed(ctx, "prompt")
 	return nil
+}
+
+// dodoProductPrefix starts every Dodo product id.
+const dodoProductPrefix = "pdt_"
+
+// chargedProduct is the Dodo product a prompt is charged through, and the
+// amount (minor units) to charge for it: the catalog product the prompt
+// names (a subscription plan's), charged at its listed price; else the
+// account's amount product for the named item ("job_post") and the prompt's
+// currency, charged the amount the prompt asks. reason is why the prompt
+// cannot be charged ("" when it can).
+func chargedProduct(named string, asked *commonv1.Money, creds *client.DodoCredentials) (string, int64, string) {
+	named = strings.TrimSpace(named)
+	if strings.HasPrefix(named, dodoProductPrefix) {
+		return named, 0, ""
+	}
+	currency := strings.ToUpper(strings.TrimSpace(asked.GetCurrencyCode()))
+	product := creds.AmountProduct(named, currency)
+	if product == "" {
+		return "", 0, fmt.Sprintf("no catalog product and no amount product for %q in %q", named, currency)
+	}
+	minor, err := collection.MinorUnits(asked)
+	if err != nil {
+		return "", 0, "amount: " + err.Error()
+	}
+	return product, minor, ""
+}
+
+// billingCurrency fixes the charge to the prompt's currency. Left to Dodo, it
+// follows the payer's country, and the price paid is not the price shown.
+func billingCurrency(asked *commonv1.Money) string {
+	return strings.ToUpper(strings.TrimSpace(asked.GetCurrencyCode()))
 }
 
 // checkoutReuseWindow is how long a recorded Dodo checkout is offered again.

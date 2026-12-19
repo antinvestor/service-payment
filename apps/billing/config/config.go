@@ -29,6 +29,13 @@ type BillingConfig struct {
 	// Example: https://admin.stawi.org/billing/payment/return
 	CheckoutInvoiceReturnURL string `envDefault:"http://localhost:5173/billing/payment/return" env:"CHECKOUT_INVOICE_RETURN_URL"`
 
+	// CheckoutItemProducts are the one-time items the card checkout charges
+	// by amount ("cv_report:USD,job_post:USD"): their invoices' sessions
+	// name the item type as product_id, which offers card there, and the
+	// provider integration maps it to its product (DODO_AMOUNT_PRODUCTS).
+	// Empty: card is offered only where a plan names a provider product.
+	CheckoutItemProducts string `env:"BILLING_CHECKOUT_ITEM_PRODUCTS"`
+
 	// Settlement is per-invoice Trustage one-shots (no bulk scan).
 	// SettlementRetryDelaysMinutesCSV: minutes from checkout open for each poll
 	// attempt (spread out). Default "2,5,15,30,60,120".

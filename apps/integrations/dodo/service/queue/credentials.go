@@ -55,10 +55,15 @@ func (r credentialResolver) resolve(ctx context.Context, headers map[string]stri
 // serviceCredentials returns the service's own Dodo account (DODO_API_KEY,
 // DODO_WEBHOOK_SECRET, DODO_ENVIRONMENT).
 func (r credentialResolver) serviceCredentials() (*client.DodoCredentials, error) {
+	products, err := client.ParseAmountProducts(r.cfg.AmountProducts)
+	if err != nil {
+		return nil, fmt.Errorf("DODO_AMOUNT_PRODUCTS: %w", err)
+	}
 	creds := &client.DodoCredentials{
-		APIKey:        r.cfg.APIKey,
-		WebhookSecret: r.cfg.WebhookSecret,
-		Environment:   r.cfg.Environment,
+		APIKey:         r.cfg.APIKey,
+		WebhookSecret:  r.cfg.WebhookSecret,
+		Environment:    r.cfg.Environment,
+		AmountProducts: products,
 	}
 	if creds.APIKey == "" {
 		return nil, errors.New("missing required Dodo API key")
@@ -89,10 +94,16 @@ func (r credentialResolver) fromSettings(ctx context.Context, connection string)
 	if err = json.Unmarshal([]byte(value), &credMap); err != nil {
 		return nil, fmt.Errorf("failed to parse settings credentials: %w", err)
 	}
+	// A connection is another Dodo account: its own amount products only.
+	products, err := client.ParseAmountProducts(credMap[config.HeaderAmountProducts])
+	if err != nil {
+		return nil, fmt.Errorf("settings connection amount products: %w", err)
+	}
 	creds := &client.DodoCredentials{
-		APIKey:        credMap[config.HeaderAPIKey],
-		WebhookSecret: credMap[config.HeaderWebhookSecret],
-		Environment:   credMap[config.HeaderEnvironment],
+		APIKey:         credMap[config.HeaderAPIKey],
+		WebhookSecret:  credMap[config.HeaderWebhookSecret],
+		Environment:    credMap[config.HeaderEnvironment],
+		AmountProducts: products,
 	}
 	if creds.Environment == "" {
 		creds.Environment = r.cfg.Environment

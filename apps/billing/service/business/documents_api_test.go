@@ -402,3 +402,63 @@ func (ts *DocumentsSuite) TestDocumentsAPI_ConcurrentRetries() {
 		assert.Equal(t, 1, elsewhere)
 	})
 }
+
+// TestInvoiceCheckout_NamesConfiguredItems: an invoice whose lines all sell
+// one configured item opens a session naming it as the provider product, so
+// the card rail that charges products is offered; any other invoice does
+// not, and the card rail stays off its session.
+func (ts *DocumentsSuite) TestInvoiceCheckout_NamesConfiguredItems() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		env := ts.newAPIEnv(t, dep, business.Issuer{})
+		items, err := business.ParseItemProducts("cv_report:usd, job_post:USD")
+		require.NoError(t, err)
+		integ := business.NewCheckoutIntegration(env.ch.client, env.resources.InvoiceRepo, env.engine, "",
+			business.WithItemProducts(items))
+
+		for _, tc := range []struct {
+			name     string
+			currency string
+			items    []string
+			want     string
+		}{
+			{name: "job post in USD", currency: "USD", items: []string{"job_post"}, want: "job_post"},
+			{name: "two lines of one item", currency: "USD", items: []string{"job_post", "job_post"}, want: "job_post"},
+			{name: "mixed items", currency: "USD", items: []string{"job_post", "cv_report"}},
+			{name: "item not configured", currency: "USD", items: []string{"sku"}},
+			{name: "no item type", currency: "USD", items: []string{""}},
+			{name: "configured in another currency only", currency: "KES", items: []string{"job_post"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := &billingv1.CreateInvoiceRequest{
+					SourceType: "test", SourceRef: util.IDString(), ProfileId: util.IDString(),
+					Currency: tc.currency, Issue: true,
+				}
+				for _, item := range tc.items {
+					req.Lines = append(req.Lines, &billingv1.CreateInvoiceLine{
+						Description: "Item", Quantity: "1", ItemType: item,
+						UnitPrice: &commonv1.Money{CurrencyCode: tc.currency, Units: 13},
+					})
+				}
+				inv, err := env.server.CreateInvoice(env.ctx, req)
+				require.NoError(t, err)
+				opts := business.CheckoutOptions{}
+				if tc.currency == "USD" {
+					opts.Methods = []string{"card"}
+				}
+				out, err := integ.CreateInvoiceCheckout(env.ctx, inv.GetData().GetId(), opts)
+				if tc.want == "" && tc.currency == "USD" {
+					require.Error(t, err, "the card rail needs a product")
+					return
+				}
+				require.NoError(t, err)
+				got, _ := env.ch.sessionRepo.sessions[out.SessionRef].Metadata["product_id"].(string)
+				assert.Equal(t, tc.want, got)
+			})
+		}
+
+		for _, bad := range []string{"job_post", ":USD", "job_post:US"} {
+			_, err := business.ParseItemProducts(bad)
+			require.Error(t, err, bad)
+		}
+	})
+}

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -384,14 +385,8 @@ func (b *CheckoutBusiness) CreateSession(
 		Progress:     progressColumn(in.Progress),
 	}
 
-	// Copy metadata
-	if len(in.Metadata) > 0 {
-		m := make(data.JSONMap, len(in.Metadata))
-		for k, v := range in.Metadata {
-			m[k] = v
-		}
-		session.Metadata = m
-	}
+	// Copy the creator's metadata, without the keys checkout owns.
+	session.Metadata = creatorMetadata(ctx, in.Metadata)
 	// Layaway is explicit: progress or amount bounds alone never turn on the
 	// plan presentation.
 	if in.Layaway {
@@ -463,6 +458,41 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 // productIDKeys are the metadata keys product apps use for a provider
 // catalog product (Dodo product). First non-empty wins.
 var productIDKeys = []string{collection.ExtraProductID, "productId", "dodoProductId"}
+
+// creatorMetadata copies a session or link creator's metadata without the
+// keys checkout owns: every internal "_" key (attempt state, the paid
+// method, the duplicate mark) and the public keys checkout writes for
+// billing (collection.SessionDuplicateOf). A creator could otherwise mark
+// its own session as a duplicate, so billing would never receipt it, or
+// forge attempt state. Nil when nothing is left.
+func creatorMetadata(ctx context.Context, in map[string]string) data.JSONMap {
+	if len(in) == 0 {
+		return nil
+	}
+	m := make(data.JSONMap, len(in))
+	var dropped []string
+	for k, v := range in {
+		if checkoutOwnedMetadataKey(k) {
+			dropped = append(dropped, k)
+			continue
+		}
+		m[k] = v
+	}
+	if len(dropped) > 0 {
+		slices.Sort(dropped)
+		util.Log(ctx).WithField("keys", dropped).Warn("dropped checkout-owned keys from creator metadata")
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// checkoutOwnedMetadataKey reports a metadata key only checkout writes.
+func checkoutOwnedMetadataKey(k string) bool {
+	k = strings.TrimSpace(k)
+	return strings.HasPrefix(k, "_") || strings.EqualFold(k, collection.SessionDuplicateOf)
+}
 
 // MetadataProductID returns the provider product reference in session metadata.
 func MetadataProductID(meta map[string]string) string {
@@ -975,13 +1005,7 @@ func (b *CheckoutBusiness) CreateLink(
 		Active:       true,
 	}
 
-	if len(in.Metadata) > 0 {
-		m := make(data.JSONMap, len(in.Metadata))
-		for k, v := range in.Metadata {
-			m[k] = v
-		}
-		link.Metadata = m
-	}
+	link.Metadata = creatorMetadata(ctx, in.Metadata)
 
 	if err = b.linkRepo.Create(ctx, link); err != nil {
 		return nil, fmt.Errorf("create link: %w", err)

@@ -31,6 +31,8 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/apps/checkout/service/repository"
+	"github.com/antinvestor/service-payments/pkg/collection"
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2605,4 +2607,51 @@ func TestCreateSession_LayawayIsExplicit(t *testing.T) {
 	sess, err = b.CreateSession(context.Background(), in)
 	require.NoError(t, err)
 	assert.True(t, business.SessionLayaway(sess))
+}
+
+// TestCreateSession_DropsCheckoutOwnedMetadata: a creator cannot write the
+// keys checkout owns: no "_" attempt state and no duplicate mark (which
+// would stop billing from ever receipting the session), on a session or on
+// a link and the sessions it spawns. Its own keys are kept.
+func TestCreateSession_DropsCheckoutOwnedMetadata(t *testing.T) {
+	sessionRepo := newFakeSessionRepo()
+	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(),
+		&fakePaymentClient{}, &fakeProfileClient{})
+	ctx := context.Background()
+	forged := map[string]string{
+		"invoiceId":                   "inv-1",
+		"product":                     "widget",
+		business.MetaDuplicateOf:      "s-other",
+		collection.SessionDuplicateOf: "s-other",
+		" CHECKOUT_DUPLICATE_OF":      "s-other",
+		"_route":                      "dodo",
+		business.MetaPaidContactID:    "c-forged",
+		"_settle_pending":             "true",
+	}
+	want := data.JSONMap{"invoiceId": "inv-1", "product": "widget"}
+
+	session, err := b.CreateSession(ctx, business.CreateSessionInput{
+		Name: "Order", Amount: "10.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+		OrderRef: "ORDER-1", ReturnURL: "https://example.com/return", Metadata: forged,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, want, session.Metadata)
+
+	link, err := b.CreateLink(ctx, business.CreateLinkInput{
+		Name: "Link", Amount: "10.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+		ReturnURL: "https://example.com/return", Metadata: forged,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, want, link.Metadata)
+	spawned, err := b.SpawnSession(ctx, link.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, want, spawned.Metadata)
+
+	only, err := b.CreateSession(ctx, business.CreateSessionInput{
+		Name: "Order", Amount: "10.00", Currency: "KES", AmountOption: models.AmountOptionFixed,
+		OrderRef: "ORDER-2", ReturnURL: "https://example.com/return",
+		Metadata: map[string]string{collection.SessionDuplicateOf: "s-other"},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, only.Metadata)
 }

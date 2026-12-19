@@ -138,3 +138,29 @@ func positiveDecimal(s string) bool {
 	d, _, err := apd.NewFromString(strings.TrimSpace(s))
 	return err == nil && d.Sign() > 0
 }
+
+// checkoutDuplicatePrefix starts the reference of the refund checkout asks
+// for a purchase's second payment (CheckoutDuplicateReference).
+const checkoutDuplicatePrefix = "checkout-duplicate:"
+
+// CheckoutDuplicateReference is the refund reference checkout sends for a
+// duplicate payment: it names the checkout session the prompt was paid in
+// and the prompt itself, so the payment service refunds only that payment.
+func CheckoutDuplicateReference(sessionRef, promptID string) string {
+	return checkoutDuplicatePrefix + sessionRef + ":" + promptID
+}
+
+// ParseCheckoutDuplicateReference reads a reference CheckoutDuplicateReference
+// wrote. isDuplicate reports the checkout-duplicate prefix; ok is false when
+// such a reference does not name both a session and a prompt.
+func ParseCheckoutDuplicateReference(reference string) (sessionRef, promptID string, isDuplicate, ok bool) {
+	rest, found := strings.CutPrefix(reference, checkoutDuplicatePrefix)
+	if !found {
+		return "", "", false, false
+	}
+	sessionRef, promptID, cut := strings.Cut(rest, ":")
+	if !cut || sessionRef == "" || promptID == "" || strings.Contains(promptID, ":") {
+		return "", "", true, false
+	}
+	return sessionRef, promptID, true, true
+}

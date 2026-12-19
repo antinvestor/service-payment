@@ -19,6 +19,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -126,6 +127,19 @@ type fakeDodoClient struct {
 	event     *client.WebhookEvent
 	sub       *client.Subscription
 	cancelled []string
+	// subData is the full subscription object, or dataErr why it cannot be read.
+	subData map[string]any
+	dataErr error
+}
+
+func (f *fakeDodoClient) GetSubscriptionData(_ context.Context, _ *client.DodoCredentials, id string) (map[string]any, error) {
+	if f.dataErr != nil {
+		return nil, f.dataErr
+	}
+	if f.subData != nil {
+		return f.subData, nil
+	}
+	return map[string]any{"subscription_id": id, "status": "active", "next_billing_date": "2027-01-19T00:00:00Z"}, nil
 }
 
 func (f *fakeDodoClient) CancelSubscription(_ context.Context, _ *client.DodoCredentials, id string, _ bool) (*client.Subscription, error) {
@@ -243,7 +257,8 @@ func TestPaymentSucceeded_SubscriptionSignupSettlesPrompt(t *testing.T) {
 	pay, bill := &fakePaymentClient{}, &fakeBillingClient{}
 	rr := postWebhook(t, newWebhookServer(pay, bill, event))
 	require.Equal(t, http.StatusOK, rr.Code)
-	assert.Empty(t, bill.syncReqs, "the first charge is reported by subscription.active, not as a renewal")
+	require.Len(t, bill.syncReqs, 1)
+	assert.Equal(t, collection.SubscriptionEventUpdated, bill.syncReqs[0].GetEvent(), "the first charge is not a renewal")
 	require.NotNil(t, pay.last())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
 	assert.Equal(t, "sub_1", pay.last().GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
@@ -743,4 +758,59 @@ func TestWebhook_MissingSignatureHeadersAreRejectedApart(t *testing.T) {
 	}
 	assert.Empty(t, outcomes, "a rejected request is never reported as handled")
 	assert.Nil(t, pay.last(), "nothing reaches payment")
+}
+
+// TestPaymentSucceeded_FirstPaidSubscriptionTakesThePlan: a first charge
+// claims the plan at billing before its prompt settles, and what billing
+// answers decides whether the charge is kept.
+func TestPaymentSucceeded_FirstPaidSubscriptionTakesThePlan(t *testing.T) {
+	meta := map[string]any{"prompt_id": "p1", "subscription_id": "bsub"}
+	for _, tc := range []struct {
+		name    string
+		syncErr error
+		sub     map[string]any
+		dataErr error
+		code    int
+		claims  int
+		period  string
+		prompt  commonv1.STATUS // UNKNOWN: not updated
+	}{
+		{name: "taken", code: http.StatusOK, claims: 1, period: "2027-01-19T00:00:00Z", prompt: commonv1.STATUS_SUCCESSFUL},
+		{name: "Dodo still shows it pending", sub: map[string]any{"status": "pending"}, code: http.StatusOK, claims: 1,
+			prompt: commonv1.STATUS_SUCCESSFUL},
+		{name: "Dodo cannot be read", dataErr: errors.New("timeout"), code: http.StatusOK, claims: 1, prompt: commonv1.STATUS_SUCCESSFUL},
+		{name: "already over at Dodo", sub: map[string]any{"status": "cancelled"}, code: http.StatusOK, prompt: commonv1.STATUS_SUCCESSFUL},
+		{name: "lost to another one, not visible yet", syncErr: connect.NewError(connect.CodeAlreadyExists, "duplicate"),
+			code: http.StatusInternalServerError, claims: 1},
+		{name: "billing refuses it as not its own", syncErr: connect.NewError(connect.CodeFailedPrecondition, "mismatch"),
+			code: http.StatusOK, claims: 1, prompt: commonv1.STATUS_SUCCESSFUL},
+		{name: "billing is down", syncErr: connect.NewError(connect.CodeUnavailable, "down"),
+			code: http.StatusInternalServerError, claims: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payments, billing := &fakePaymentClient{}, &fakeBillingClient{err: tc.syncErr}
+			cfg := &config.DodoConfig{WebhookSecret: "test-secret", APIKey: "dodo_test_key", Environment: "test_mode"}
+			dodo := &fakeDodoClient{event: paymentEvent("payment.succeeded", "pay_1", "new", "sub_1", meta),
+				subData: tc.sub, dataErr: tc.dataErr}
+
+			rr := postWebhook(t, handlers.NewDodoWebhookServer(payments, billing, dodo, cfg))
+
+			require.Equal(t, tc.code, rr.Code)
+			require.Len(t, billing.syncReqs, tc.claims)
+			if tc.claims > 0 {
+				claim := billing.syncReqs[0]
+				assert.Equal(t, collection.SubscriptionStatusActive, claim.GetStatus())
+				assert.Equal(t, "sub_1", claim.GetExternalSubscriptionId())
+				assert.Equal(t, "bsub", claim.GetSubscriptionId())
+				if tc.syncErr == nil {
+					assert.Equal(t, tc.period, claim.GetCurrentPeriodEnd())
+				}
+			}
+			if tc.prompt == commonv1.STATUS_UNKNOWN {
+				assert.Empty(t, payments.statusReqs, "nothing settles until it is known who holds the plan")
+				return
+			}
+			assert.Equal(t, tc.prompt, payments.last().GetStatus())
+		})
+	}
 }

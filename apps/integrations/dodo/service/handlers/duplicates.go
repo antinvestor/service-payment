@@ -77,42 +77,43 @@ const (
 // or expired) without this charge being its own. The bound subscription's
 // own charge, or one whose prompt already settled SUCCESSFUL (a redelivery
 // after the subscription was activated and then cancelled), is kept. A
-// billing or payment error is returned so Dodo redelivers.
+// billing or payment error is returned so Dodo redelivers. open is true while
+// no paid Dodo subscription holds billing's subscription, so this one may.
 func (d *duplicateSubscriptions) holdReason(
 	ctx context.Context, billingCli collectionv1connect.CollectionServiceClient,
 	paymentCli paymentv1connect.PaymentServiceClient,
 	billingSubID, promptID, subID string,
-) (string, error) {
+) (reason string, open bool, err error) {
 	if billingCli == nil || billingSubID == "" {
-		return "", nil
+		return "", false, nil
 	}
 	found, err := billingCli.ProviderCheckout(ctx, &collectionv1.ProviderCheckoutRequest{
 		Provider: providerName, SubscriptionId: billingSubID, PromptId: promptID, LookupOnly: true,
 	})
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeNotFound {
-			return "", nil
+			return "", false, nil
 		}
-		return "", err
+		return "", false, err
 	}
 	bound := found.GetExternalSubscriptionId()
 	if endedBillingState(found.GetSubscriptionState()) {
 		if bound != "" && bound == subID {
-			return "", nil
+			return "", false, nil
 		}
 		settled, sErr := promptSucceeded(ctx, paymentCli, promptID)
 		if sErr != nil {
-			return "", sErr
+			return "", false, sErr
 		}
 		if settled {
-			return "", nil
+			return "", false, nil
 		}
-		return heldEnded, nil
+		return heldEnded, false, nil
 	}
 	if bound != "" && bound != subID && liveBillingState(found.GetSubscriptionState()) {
-		return heldDuplicate, nil
+		return heldDuplicate, false, nil
 	}
-	return "", nil
+	return "", bound == "" || !liveBillingState(found.GetSubscriptionState()), nil
 }
 
 // promptSucceeded reports whether our prompt already settled SUCCESSFUL. A
@@ -156,6 +157,79 @@ func (d *duplicateSubscriptions) held(
 	}
 	logger.Warn("Dodo charge held and refunded")
 	return nil
+}
+
+// claimFirstCharge decides whether a subscription's first charge is kept,
+// before its prompt settles. The first paid subscription takes the plan at
+// once, without waiting for its subscription.active: otherwise a second tab
+// paid in between would settle its own prompt as well, and a charge a prompt
+// recorded is not refunded here. It returns why the charge is not kept ("" when
+// it is).
+func (s *DodoWebhookServer) claimFirstCharge(
+	ctx context.Context, event *client.WebhookEvent, billingSubID, promptID, subID string,
+) (string, error) {
+	reason, open, err := s.duplicates.holdReason(ctx, s.billingCli, s.paymentCli, billingSubID, promptID, subID)
+	if err != nil || reason != "" || !open {
+		return reason, err
+	}
+	req := s.activationOf(ctx, event, billingSubID, subID)
+	if req == nil {
+		return "", nil
+	}
+	_, err = s.billingCli.SyncProviderSubscription(ctx, req)
+	switch connect.CodeOf(err) {
+	case connect.CodeAlreadyExists:
+		// Another one took the plan, or it ended, since it was read.
+		reason, _, holdErr := s.duplicates.holdReason(ctx, s.billingCli, s.paymentCli, billingSubID, promptID, subID)
+		if holdErr != nil {
+			return "", holdErr
+		}
+		if reason == "" {
+			return "", err // redelivered: the next read shows who holds it
+		}
+		return reason, nil
+	case connect.CodeNotFound, connect.CodeFailedPrecondition, connect.CodeInvalidArgument:
+		util.Log(ctx).WithError(err).WithField("subscription_id", billingSubID).
+			WithField("external_subscription_id", subID).
+			Warn("billing did not take the paid Dodo subscription; its charge is recorded as before")
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// activationOf is the paid subscription as an activation for billing; nil
+// when Dodo shows it already over. A subscription Dodo still shows pending
+// is active: its first charge was just paid. When Dodo cannot be read the
+// activation carries no period, which subscription.active brings. It carries
+// no time of its own, so no later event is taken for an older one.
+func (s *DodoWebhookServer) activationOf(
+	ctx context.Context, event *client.WebhookEvent, billingSubID, subID string,
+) *collectionv1.SyncProviderSubscriptionRequest {
+	d := map[string]any{}
+	if creds, err := s.apiCredentials(); err == nil {
+		sub, readErr := s.dodoCli.GetSubscriptionData(ctx, creds, subID)
+		if readErr != nil {
+			util.Log(ctx).WithError(client.Redact(readErr)).WithField("external_subscription_id", subID).
+				Warn("cannot read the paid Dodo subscription; activating without its period")
+		} else if sub != nil {
+			d = sub
+		}
+	}
+	req := subscriptionUpdate(d, "")
+	switch req.GetStatus() {
+	case "", collection.SubscriptionStatusIncomplete, collection.SubscriptionStatusActive:
+		req.Status = collection.SubscriptionStatusActive
+	default:
+		return nil
+	}
+	metadata := getMetadata(event.Data)
+	req.ExternalSubscriptionId, req.SubscriptionId = subID, billingSubID
+	req.ExternalCustomerId = firstNonEmpty(req.GetExternalCustomerId(), getCustomer(event.Data).CustomerID)
+	req.ProfileId, req.PlanId, req.Metadata = metadata["profile_id"], metadata["plan_id"], metadata
+	return req
 }
 
 // liveBillingState is a billing state whose bound provider subscription went

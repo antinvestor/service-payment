@@ -153,6 +153,9 @@ const (
 	// SubDataCheckoutSessionRef links the hosted checkout that opened the
 	// subscription (provider-managed plans have no signup invoice).
 	SubDataCheckoutSessionRef = "checkoutSessionRef"
+	// SubDataCheckoutSessionOpenedAt is when that hosted checkout was opened
+	// (RFC3339): its buyer is paying, so the purchase is not abandoned.
+	SubDataCheckoutSessionOpenedAt = "checkoutSessionOpenedAt"
 	// SubDataCancelRequestedAt is when billing asked the provider to cancel
 	// at period end (RFC3339). Reconciliation re-sends a lost cancel only
 	// when this is newer than the last provider event, so a later un-cancel

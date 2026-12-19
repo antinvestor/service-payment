@@ -247,7 +247,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	}
 	if status == commonv1.STATUS_SUCCESSFUL && subID != "" {
 		billingSubID := metadata[collection.ExtraSubscriptionID]
-		reason, err := s.duplicates.holdReason(ctx, s.billingCli, s.paymentCli, billingSubID, promptID, subID)
+		reason, err := s.claimFirstCharge(ctx, event, billingSubID, promptID, subID)
 		if err != nil {
 			return err
 		}
@@ -337,6 +337,27 @@ func (s *DodoWebhookServer) updatePrompt(
 
 // ─── subscription events → billing ───────────────────────────────────────────
 
+// subscriptionUpdate is a Dodo subscription object as a billing update.
+func subscriptionUpdate(d map[string]any, occurredAt string) *collectionv1.SyncProviderSubscriptionRequest {
+	metadata := getMetadata(d)
+	return &collectionv1.SyncProviderSubscriptionRequest{
+		Provider:               providerName,
+		Event:                  collection.SubscriptionEventUpdated,
+		ExternalSubscriptionId: getStringField(d, "subscription_id"),
+		ExternalCustomerId:     getCustomer(d).CustomerID,
+		ExternalProductId:      getStringField(d, "product_id"),
+		Status:                 normalizeSubscriptionStatus(getStringField(d, "status")),
+		CancelAtPeriodEnd:      getBoolField(d, "cancel_at_next_billing_date"),
+		CurrentPeriodStart:     getStringField(d, "previous_billing_date"),
+		CurrentPeriodEnd:       getStringField(d, "next_billing_date"),
+		SubscriptionId:         metadata[collection.ExtraSubscriptionID],
+		ProfileId:              metadata["profile_id"],
+		PlanId:                 metadata["plan_id"],
+		OccurredAt:             occurredAt,
+		Metadata:               metadata,
+	}
+}
+
 // handleSubscriptionEvent mirrors subscription.* into billing. Activation
 // also marks the prompt that opened the subscription successful, so a
 // checkout session completes even when payment.succeeded was missed.
@@ -344,30 +365,10 @@ func (s *DodoWebhookServer) updatePrompt(
 func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *client.WebhookEvent) error {
 	metadata := getMetadata(event.Data)
 	ctx = injectTenantContext(ctx, metadata)
-	subID := getStringField(event.Data, "subscription_id")
-	status := normalizeSubscriptionStatus(getStringField(event.Data, "status"))
-	cancelAtPeriodEnd := getBoolField(event.Data, "cancel_at_next_billing_date")
+	req := subscriptionUpdate(event.Data, firstNonEmpty(event.Timestamp, getStringField(event.Data, "created_at")))
+	subID, status := req.GetExternalSubscriptionId(), req.GetStatus()
+	periodStart, periodEnd, occurredAt := req.GetCurrentPeriodStart(), req.GetCurrentPeriodEnd(), req.GetOccurredAt()
 	customer := getCustomer(event.Data)
-	periodStart := getStringField(event.Data, "previous_billing_date")
-	periodEnd := getStringField(event.Data, "next_billing_date")
-	occurredAt := firstNonEmpty(event.Timestamp, getStringField(event.Data, "created_at"))
-
-	req := &collectionv1.SyncProviderSubscriptionRequest{
-		Provider:               providerName,
-		Event:                  collection.SubscriptionEventUpdated,
-		ExternalSubscriptionId: subID,
-		ExternalCustomerId:     customer.CustomerID,
-		ExternalProductId:      getStringField(event.Data, "product_id"),
-		Status:                 status,
-		CancelAtPeriodEnd:      cancelAtPeriodEnd,
-		CurrentPeriodStart:     periodStart,
-		CurrentPeriodEnd:       periodEnd,
-		SubscriptionId:         metadata[collection.ExtraSubscriptionID],
-		ProfileId:              metadata["profile_id"],
-		PlanId:                 metadata["plan_id"],
-		OccurredAt:             occurredAt,
-		Metadata:               metadata,
-	}
 	synced, err := s.syncBillingResp(ctx, req)
 	if errors.Is(err, errDuplicateHandled) {
 		// A duplicate's prompt is not settled: its charge is not ours to keep.

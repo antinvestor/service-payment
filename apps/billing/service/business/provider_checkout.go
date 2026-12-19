@@ -58,7 +58,8 @@ type ProviderCheckout struct {
 	// no longer PENDING, or is not this provider's).
 	Open bool
 	// ExternalSubscriptionID is the provider subscription the row is bound
-	// to (empty while none is); State is the row's state.
+	// to (empty while none is, or while an active row's never started);
+	// State is the row's state.
 	ExternalSubscriptionID string
 	State                  string
 }
@@ -90,7 +91,11 @@ func (b *providerSubscriptionBusiness) ProviderCheckout(
 			return &ProviderCheckout{Open: false, State: sub.State}, nil
 		}
 		if sub.State != models.SubscriptionStatePending {
-			return &ProviderCheckout{Open: false, State: sub.State, ExternalSubscriptionID: ExternalSubscriptionID(sub)}, nil
+			bound := ExternalSubscriptionID(sub)
+			if !subscriptionEnded(sub) {
+				bound = liveBinding(sub)
+			}
+			return &ProviderCheckout{Open: false, State: sub.State, ExternalSubscriptionID: bound}, nil
 		}
 		if in.LookupOnly {
 			return checkoutOf(sub), nil

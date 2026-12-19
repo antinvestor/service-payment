@@ -121,6 +121,10 @@ const (
 	// SubDataProviderEventAt is the provider timestamp of the last applied
 	// status event (RFC3339); older events are ignored.
 	SubDataProviderEventAt = "providerEventAt"
+	// SubDataProviderFailedSubscriptions lists the provider subscriptions
+	// that failed before their first charge (a declined card): late events
+	// about them change nothing.
+	SubDataProviderFailedSubscriptions = "providerFailedSubscriptions"
 	// SubDataLastProviderOrderID is the last provider charge recorded.
 	SubDataLastProviderOrderID = "lastProviderOrderId"
 	// SubDataProviderRefundedOrders lists the provider charges whose full

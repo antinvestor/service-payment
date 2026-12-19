@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
 	billingTests "github.com/antinvestor/service-payments/apps/billing/tests"
@@ -204,5 +205,59 @@ func (ts *CollectionProviderSuite) TestConfirmPayment_RefusesUnboundOrForeignSes
 			ProfileID: util.IDString(), PlanID: planID, CatalogVersionID: cvID, Currency: "KES", Methods: []string{"mpesa"},
 		})
 		require.Error(t, err)
+	})
+}
+
+// A buyer whose card was declined starts the plan again from the product:
+// the same billing subscription is paid on a fresh session, since a failed
+// one takes only a few attempts. An attempt that succeeded late on the old
+// session activates the plan instead of opening another page to pay.
+func (ts *CollectionProviderSuite) TestStartSubscription_AfterADeclineOpensAFreshSession() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		for _, tc := range []struct {
+			name     string
+			latePaid bool
+		}{{"declined", false}, {"paid late", true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, _, resources := ts.CreateService(t, dep)
+				ch := newCheckoutTestHarness(t)
+				profileID := util.IDString()
+				ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+				cvID, planID := makeProviderPlan(t, ctx, resources)
+				coll := newProviderCollectionBiz(resources, ch, &recordingCommands{})
+				in := business.StartSubscriptionInput{
+					ProfileID: profileID, PlanID: planID, CatalogVersionID: cvID, Currency: "KES",
+				}
+				first, err := coll.StartSubscription(ctx, in)
+				require.NoError(t, err)
+
+				sess := ch.sessionRepo.sessions[first.SessionRef]
+				sess.Status, sess.Attempts = checkoutModels.SessionStatusFailed, 3
+				_, err = resources.ProviderSubscriptionBusiness.MirrorSubscriptionState(ctx, business.MirrorInput{
+					Provider: "dodo", SubscriptionID: first.SubscriptionID, ProviderSubscriptionID: "psub_declined",
+					ProviderStatus: collection.SubscriptionStatusIncompleteExpired, OccurredAt: rfc3339In(0),
+				})
+				require.NoError(t, err)
+				if tc.latePaid {
+					sess.PromptID = "prompt-test-id"
+					ch.payments.statusResp = &commonv1.StatusResponse{Id: sess.PromptID,
+						State: commonv1.STATE_ACTIVE, Status: commonv1.STATUS_SUCCESSFUL}
+				}
+
+				again, err := coll.StartSubscription(ctx, in)
+				require.NoError(t, err)
+				assert.Equal(t, first.SubscriptionID, again.SubscriptionID, "one subscription for one purchase")
+				assert.Equal(t, tc.latePaid, again.AlreadyComplete)
+				if tc.latePaid {
+					return
+				}
+				assert.NotEqual(t, first.SessionRef, again.SessionRef, "the spent session is not offered again")
+				assert.Equal(t, checkoutModels.SessionStatusExpired, sess.Status, "and takes no payment any more")
+				ch.sessionRepo.sessions[again.SessionRef].Status = checkoutModels.SessionStatusCompleted
+				confirmed, err := coll.ConfirmPayment(ctx, again.SessionRef)
+				require.NoError(t, err)
+				assert.True(t, confirmed.Paid)
+			})
+		}
 	})
 }

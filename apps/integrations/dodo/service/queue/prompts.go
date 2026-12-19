@@ -155,6 +155,13 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		h.metrics.QueueFailed(ctx, "prompt", "provider_error")
 		return client.Redact(err)
 	}
+	if open.ended {
+		// Nothing charged on it would be kept: no card page is opened.
+		logger.WithField("subscription_id", billingSubID).
+			Warn("the billing subscription already ended; no Dodo checkout opened")
+		h.metrics.QueueFailed(ctx, "prompt", "rejected")
+		return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, payerMessage(), nil)
+	}
 	if open.reuse != nil {
 		if !open.own {
 			logger.WithField("checkout_id", open.reuse.SessionID).
@@ -270,6 +277,9 @@ type openCheckoutResult struct {
 	replace string
 	// own is true when this prompt opened the checkout (a redelivery).
 	own bool
+	// ended is true when the billing subscription is cancelled or expired:
+	// it is never paid again, the buyer starts a new one.
+	ended bool
 }
 
 // openCheckout asks billing for the Dodo checkout already open for the
@@ -290,6 +300,10 @@ func (h *promptHandler) openCheckout(
 		util.Log(ctx).WithError(err).WithField("subscription_id", billingSubID).
 			Warn("open checkout lookup failed; opening a new checkout")
 		return openCheckoutResult{}, nil
+	}
+	switch strings.ToUpper(found.GetSubscriptionState()) {
+	case "CANCELLED", "EXPIRED":
+		return openCheckoutResult{ended: true}, nil
 	}
 	if !found.GetOpen() || found.GetCheckoutId() == "" {
 		return openCheckoutResult{}, nil

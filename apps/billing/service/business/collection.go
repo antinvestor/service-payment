@@ -1295,8 +1295,10 @@ func (b *collectionBusiness) startProviderSubscription(
 	// A pending subscription whose hosted session is still open is sent
 	// back to that session: one open checkout per subscription, and the
 	// session bound on the row stays the one ConfirmPayment accepts.
+	// A failed session is replaced: it takes a bounded number of attempts,
+	// and a buyer whose card was declined must be able to try again.
 	if ref, _ := sub.Data[models.SubDataCheckoutSessionRef].(string); ref != "" {
-		if state, stateErr := b.checkout.SessionState(ctx, ref); stateErr == nil {
+		if state, stateErr := b.openSessionState(ctx, ref); stateErr == nil {
 			switch state.Status {
 			case "pending", "processing", "failed":
 				return &CollectionResult{PageURL: state.PageURL, SessionRef: ref, SubscriptionID: sub.GetID()}, nil
@@ -1338,6 +1340,25 @@ func (b *collectionBusiness) startProviderSubscription(
 		SessionRef:     checkout.SessionRef,
 		SubscriptionID: sub.GetID(),
 	}, nil
+}
+
+// openSessionState reads the hosted session a pending subscription is being
+// paid on. A failed session is closed first, so it takes no payment once
+// another replaces it; it comes back completed when an attempt on it
+// succeeded late, and stays failed (so it is kept) while one still may or
+// when it could not be closed.
+func (b *collectionBusiness) openSessionState(ctx context.Context, ref string) (*CheckoutSessionState, error) {
+	state, err := b.checkout.SessionState(ctx, ref)
+	if err != nil || state.Status != "failed" {
+		return state, err
+	}
+	closed, err := b.checkout.CancelSession(ctx, ref)
+	if err != nil {
+		util.Log(ctx).WithError(err).WithField("session_ref", ref).
+			Warn("failed checkout session not closed; keeping it")
+		return state, nil
+	}
+	return closed, nil
 }
 
 // ErrCheckoutSessionNotBound is returned when a completed session does not

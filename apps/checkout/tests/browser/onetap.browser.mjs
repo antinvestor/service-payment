@@ -430,6 +430,28 @@ async function zeroScreen(browser, kind) {
   hops = await done('zs-choose');
   assert.deepEqual(hops, ['Upgrade (product)', '/c/zs-choose', 'dashboard (product)']);
 
+  // Back from the card page with a payment being confirmed: polling never
+  // brings the link to the card page back, and a slow confirmation says so.
+  const linkShown = () => {
+    const link = document.getElementById('continue-link');
+    return !!link && !link.classList.contains('hidden');
+  };
+  const polled = (path) => Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/c/zs-cancelled/status')), page.goto(base + path),
+  ]);
+  await fetch(`${base}/c/zs-cancelled?reset`, { redirect: 'manual' });
+  await polled('/c/zs-cancelled/return?payment_id=pay_1&status=succeeded');
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 25000; });
+  await until(page, () => !document.getElementById('slow-note').classList.contains('hidden'));
+  assert.match(await page.textContent('#slow-note'), /still confirming your payment.*don't need to pay again/);
+  assert.equal(await page.evaluate(linkShown), false, 'no second way to pay while confirming');
+  await shot(page, p('z5-confirming-slow'));
+
+  // Back without a payment: the way to the card page stays.
+  await polled('/c/zs-cancelled/return');
+  assert.equal(await page.evaluate(linkShown), true, 'an unpaid payer can continue');
+  await shot(page, p('z6-returned-unpaid'));
+
   // The card page is not open yet: a short branded interstitial.
   await open(page, 'zs-opening');
   await until(page, () => /Opening the secure payment page/.test(document.body.textContent));

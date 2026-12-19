@@ -279,10 +279,10 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 
 func TestHeadlineContactsFromPrefill_KeepsVerifiedFlagAndOrder(t *testing.T) {
 	prefill := map[string]any{"contacts": []any{
-		map[string]any{"contactId": "p1", "detail": "+254712345678", "kind": "phone", "verified": true, "preferred": true},
+		map[string]any{"contactId": "p1", "detail": "+254712345678", "kind": "phone", "verified": true, "linkSource": "verified", "preferred": true},
 		map[string]any{"contactId": "e1", "detail": "a@example.com", "kind": "email", "verified": false},
-		map[string]any{"contactId": "", "detail": "+254700000000", "kind": "phone", "verified": true},
-		map[string]any{"contactId": "x", "detail": "not a contact", "verified": true},
+		map[string]any{"contactId": "", "detail": "+254700000000", "kind": "phone", "verified": true, "linkSource": "verified"},
+		map[string]any{"contactId": "x", "detail": "not a contact", "verified": true, "linkSource": "verified"},
 		"garbage",
 	}}
 

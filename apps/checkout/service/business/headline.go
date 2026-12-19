@@ -216,7 +216,7 @@ func HeadlineContactsFromPrefill(prefill map[string]any) []HeadlineContact {
 		if kind == contactKindUnknown {
 			continue
 		}
-		verified, _ := m["verified"].(bool)
+		verified := PrefillContactTrusted(m)
 		lastUsed, _ := m["preferred"].(bool)
 		out = append(out, HeadlineContact{
 			ContactID: id, Detail: detail, Kind: contactKindString(kind),

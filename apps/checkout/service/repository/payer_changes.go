@@ -162,3 +162,19 @@ func (r *payerChangeRepository) ClaimCodeCheck(ctx context.Context, id, status s
 	}
 	return res.RowsAffected == 1, nil
 }
+
+// ReleaseCodeCheck implements PayerChangeRepository.
+func (r *payerChangeRepository) ReleaseCodeCheck(ctx context.Context, id, status string) (bool, error) {
+	res := r.Pool().DB(ctx, false).
+		Table((&models.PayerChange{}).TableName()).
+		Where("id = ? AND status = ? AND deleted_at IS NULL AND code_checks > 0", id, status).
+		Updates(map[string]any{
+			"code_checks": gorm.Expr("code_checks - 1"),
+			"modified_at": time.Now(),
+			"version":     gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return false, fmt.Errorf("release a payer change code check: %w", res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}

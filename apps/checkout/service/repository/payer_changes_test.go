@@ -181,5 +181,35 @@ func (rs *RepositorySuite) TestPayerChange_CodeChecksAreCounted() {
 		got, err := repo.ListForSession(ctx, change.SessionRef)
 		require.NoError(t, err)
 		assert.Equal(t, 3, got[0].CodeChecks)
+
+		// An unanswered check is given back, then may be claimed again.
+		ok, err = repo.ReleaseCodeCheck(ctx, change.GetID(), models.PayerChangeOpen)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		ok, err = repo.ClaimCodeCheck(ctx, change.GetID(), models.PayerChangeOpen, 3)
+		require.NoError(t, err)
+		assert.True(t, ok, "the given-back check may be used")
+
+		ok, err = repo.ReleaseCodeCheck(ctx, change.GetID(), models.PayerChangeAbandoned)
+		require.NoError(t, err)
+		assert.False(t, ok, "not on a case that moved on")
+	})
+}
+
+// TestPayerChange_ReleaseNeverGoesBelowZero: a release with nothing
+// claimed changes nothing.
+func (rs *RepositorySuite) TestPayerChange_ReleaseNeverGoesBelowZero() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PayerChangeRepository
+		change, _, err := repo.Raise(ctx, newChange(util.RandomAlphaNumericString(32), "profile-5", "contact-d"))
+		require.NoError(t, err)
+
+		ok, err := repo.ReleaseCodeCheck(ctx, change.GetID(), models.PayerChangeOpen)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		got, err := repo.ListForSession(ctx, change.SessionRef)
+		require.NoError(t, err)
+		assert.Equal(t, 0, got[0].CodeChecks)
 	})
 }

@@ -62,11 +62,11 @@ func TestCreateSession_SignedInPayer_ContactsOnlyFromProfile(t *testing.T) {
 		Properties: props,
 		Contacts: []*profilev1.ContactObject{
 			{Id: "p-unverified", Type: profilev1.ContactType_MSISDN, Detail: "254700000001"},
-			{Id: "e-verified", Type: profilev1.ContactType_EMAIL, Detail: "amina@example.com", Verified: true},
+			{Id: "e-verified", Type: profilev1.ContactType_EMAIL, Detail: "amina@example.com", Verified: true, Extra: verifiedLink()},
 			{Id: "p-deleted", Type: profilev1.ContactType_MSISDN, Detail: "254700000002", State: commonv1.STATE_DELETED},
 			{Id: "p-inactive", Type: profilev1.ContactType_MSISDN, Detail: "254700000003", State: commonv1.STATE_INACTIVE},
 			{Id: "p-pref", Type: profilev1.ContactType_MSISDN, Detail: "254700000004"},
-			{Id: "p-verified", Type: profilev1.ContactType_MSISDN, Detail: "254700000005", Verified: true},
+			{Id: "p-verified", Type: profilev1.ContactType_MSISDN, Detail: "254700000005", Verified: true, Extra: verifiedLink()},
 		},
 	}}
 
@@ -191,7 +191,7 @@ func pendingSignedIn(ref string, contacts []any) *models.CheckoutSession {
 
 func TestPay_SignedInPayer_ContactChoices(t *testing.T) {
 	profileContacts := []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true, "linkSource": "verified"},
 	}
 	tests := []struct {
 		name        string
@@ -273,7 +273,7 @@ func TestPay_EarlierAttemptContactIsNotCarriedOver(t *testing.T) {
 	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), &fakePaymentClient{},
 		&fakeProfileClient{createContactID: "standalone-1"})
 	s := pendingSignedIn("sess-stale", []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true, "linkSource": "verified"},
 	})
 	s.Metadata = map[string]any{"_contact_id": "cid-1", "_phone_contact_id": "cid-1"}
 	sessionRepo.sessions[s.Ref] = s
@@ -373,7 +373,7 @@ func TestPay_OneOffKeepsSavedPhoneClueAndResolvesContactOnlyAfterPrompt(t *testi
 	profCli := &fakeProfileClient{createContactID: "standalone-1"}
 	b := newBusiness(defaultConfig(), defaultRegistry(), sessionRepo, newFakeLinkRepo(), payCli, profCli)
 	s := pendingSignedIn("sess-oneoff-clue", []any{
-		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "kind": "phone", "verified": true, "linkSource": "verified"},
 	})
 	s.Prefill["cluePhoneContactId"] = "cid-1"
 	sessionRepo.sessions[s.Ref] = s
@@ -397,4 +397,56 @@ func TestPay_OneOffContactNotResolvedWhenPromptFails(t *testing.T) {
 		business.PayInput{MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "254722222222"})
 	require.Error(t, err)
 	assert.Empty(t, profCli.createdContacts, "no contact is created for a payment that never started")
+}
+
+// verifiedLink marks a test contact as linked after a code check, the way the
+// profile service records it (Extra["link_source"]).
+func verifiedLink() *structpb.Struct {
+	return &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}}
+}
+
+func linkedFrom(source string) *structpb.Struct {
+	return &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue(source)}}
+}
+
+// Only contacts the profile service linked after a code check (verified)
+// or by a platform service (service) are trusted. The old verified flag
+// alone is not enough: legacy links (before proof was recorded) carry it.
+func TestCreateSession_TrustFollowsTheLinkSource(t *testing.T) {
+	tests := []struct {
+		name    string
+		contact *profilev1.ContactObject
+		trusted bool
+	}{
+		{"linked after a code check", &profilev1.ContactObject{Verified: true, Extra: linkedFrom("verified")}, true},
+		{"linked by a platform service", &profilev1.ContactObject{Verified: true, Extra: linkedFrom("service")}, true},
+		{"legacy link with the verified flag", &profilev1.ContactObject{Verified: true, Extra: linkedFrom("legacy")}, false},
+		{"verified flag with no link source", &profilev1.ContactObject{Verified: true}, false},
+		{"unknown link source", &profilev1.ContactObject{Verified: true, Extra: linkedFrom("imported")}, false},
+		{"link source verified, flag off", &profilev1.ContactObject{Extra: linkedFrom("verified")}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.contact
+			c.Id, c.Type, c.Detail = "p1", profilev1.ContactType_MSISDN, "254700000005"
+			session := signedInSession(t, &fakeProfileClient{profile: &profilev1.ProfileObject{
+				Contacts: []*profilev1.ContactObject{c},
+			}}, &business.PayerInput{ProfileID: "profile-1"})
+
+			_, found := business.FindVerifiedContact(session.Prefill, "p1")
+			assert.Equal(t, tc.trusted, found, "trusted for prefill and default charging")
+			heads := business.HeadlineContactsFromPrefill(session.Prefill)
+			require.Len(t, heads, 1)
+			assert.Equal(t, tc.trusted, heads[0].Verified)
+		})
+	}
+}
+
+// A session written before the link source was recorded carries only the
+// verified flag: it is not trusted.
+func TestPrefillContactTrusted_NeedsTheLinkSource(t *testing.T) {
+	assert.False(t, business.PrefillContactTrusted(map[string]any{"verified": true}))
+	assert.False(t, business.PrefillContactTrusted(map[string]any{"verified": true, "linkSource": "legacy"}))
+	assert.True(t, business.PrefillContactTrusted(map[string]any{"linkSource": "service"}))
+	assert.True(t, business.PrefillContactTrusted(map[string]any{"linkSource": "verified"}))
 }

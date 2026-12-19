@@ -47,10 +47,10 @@ type chainCase struct {
 //
 //nolint:funlen // one table of payers and currencies
 func TestPayPage_FallbackChain(t *testing.T) {
-	ghana := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}
-	kenya := map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone", "verified": true}
-	nigeria := map[string]any{"contactId": "c-ng", "msisdn": "2348031234567", "kind": "phone", "verified": true}
-	southAfrica := map[string]any{"contactId": "c-za", "msisdn": "27821234567", "kind": "phone", "verified": true}
+	ghana := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true, "linkSource": "verified"}
+	kenya := map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"}
+	nigeria := map[string]any{"contactId": "c-ng", "msisdn": "2348031234567", "kind": "phone", "verified": true, "linkSource": "verified"}
+	southAfrica := map[string]any{"contactId": "c-za", "msisdn": "27821234567", "kind": "phone", "verified": true, "linkSource": "verified"}
 	tests := []chainCase{
 		{
 			name: "pawaPay serves the number", currency: "GHS",
@@ -139,7 +139,7 @@ func TestPayPage_UnavailableRailLeadsToTheNextMethod(t *testing.T) {
 			s := h.addPendingSession("sess-failed-" + tt.code)
 			s.Currency, s.Amount = "GHS", "150"
 			s.Methods = map[string]any{"keys": []any{"mobile_money"}}
-			s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}}
+			s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true, "linkSource": "verified"}}
 			s.Prefill["clueContactId"] = "c-gh"
 			s.Prefill["clueProvider"] = ""
 			s.Status = models.SessionStatusFailed

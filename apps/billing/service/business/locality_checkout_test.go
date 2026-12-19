@@ -68,8 +68,8 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 				ch := newCheckoutTestHarnessWithRoutes(t, "pawapay,paysafe", localityCheckoutMethods)
 				ch.profiles.profile = &profilev1.ProfileObject{Contacts: []*profilev1.ContactObject{
 					// Verified: checkout pays only from contacts the profile verified.
-					{Id: "c-phone", Type: profilev1.ContactType_MSISDN, Detail: "254712345678", Verified: true},
-					{Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com", Verified: true},
+					{Id: "c-phone", Type: profilev1.ContactType_MSISDN, Detail: "254712345678", Verified: true, Extra: verifiedLink()},
+					{Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com", Verified: true, Extra: verifiedLink()},
 				}}
 				profileID := util.IDString()
 				tctx := ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
@@ -133,4 +133,10 @@ func (ts *CollectionSuite) TestStartSubscription_LocalCurrencyThroughCheckout() 
 			})
 		}
 	})
+}
+
+// verifiedLink marks a test contact as linked after a code check, the way the
+// profile service records it (Extra["link_source"]).
+func verifiedLink() *structpb.Struct {
+	return &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}}
 }

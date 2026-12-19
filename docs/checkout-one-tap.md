@@ -48,17 +48,24 @@ the payer still saw everything.
 `headline_test.go`. Its inputs are:
 
 - the profile's contacts, as captured in the session prefill. Each contact
-  has its kind, its verified flag, and whether it was used last.
+  has its kind, whether checkout trusts it (its link source, below), and
+  whether it was used last.
 - the methods the session may use (`MethodRegistry.Resolve`): the
   partition's methods, the session restriction, the currency and the amount,
   pawaPay's live capability (countries, prefixes and currencies), and the
   product reference. Rails that failed to take this payment rank last.
 - the rails that failed (`FailedRails`) and the last-used method.
 
-**Only verified contacts** take part in the headline decision. A contact
-the profile has not verified, such as a legacy link or one added before
-verification was required, is never prefilled. Such a payer types the
-number, and the payment counts as a changed number (section 4).
+**Only trusted contacts** take part in the headline decision. "Trusted"
+means the profile service recorded how the contact was linked
+(`ContactObject.extra["link_source"]`, service-profile #748) and it is
+`verified` (linked after a code check) or `service` (linked by a platform
+service, such as a sign-in). The old `verified` flag alone is not enough:
+contacts linked before 2026-12-18 15:33 UTC carry `legacy` and are never
+prefilled, nor is a contact with no link source, nor a session prefill
+written before the link source was captured (`business.PrefillContactTrusted`).
+Such a payer types the number, and the payment counts as a changed number
+(section 4).
 
 | # | Payer has (verified) | Offered methods | Headline | Taps to pay |
 |---|---|---|---|---|
@@ -176,14 +183,28 @@ automatic redirect back to the product is held while the offer is shown.
    - If the number belongs to **another** profile, nothing is linked. The
      case is marked `conflict`, and the payer is told the number can't be
      added here (whose account it is, is never revealed).
-3. **Link and verify.**
-   - `AddContact(profile, number)`, as the checkout platform service,
-     links the number. The profile service then sends its own code to the
-     new number.
-   - The payer enters it, and `CheckVerification` marks the contact
-     verified.
-   - From the next checkout on, the number is a verified profile contact
-     and is prefilled.
+3. **The new number proves itself.**
+   - Checkout asks the profile service for a code to the new number
+     (`CreateContactVerification` on its standalone contact). The payer
+     enters it and `CheckVerification` must succeed.
+   - **Nothing is linked to the profile, before or after this code.** A
+     code a platform service issues carries no profile, so checking it
+     proves who holds the number and can never link it (or move it from
+     another profile). Linking an unproven number would let an account
+     owner plant someone else's number on their own profile, and that
+     person's next sign-in would land in the owner's account.
+   - The conflict check runs again before the case is confirmed.
+   - The case ends `confirmed`: both the account owner and the holder of
+     the number proved themselves. The payer is told the number is
+     confirmed and will be added to their account; it is not claimed as
+     added.
+   - Linking itself belongs to the profile service's pending-claim flow
+     (#748: a contact pending for a profile is linked only when a code the
+     claimer requested, sent to that contact, is checked). That flow is
+     reachable only by a person's own token; checkout calls as a platform
+     service and the hosted page carries no person token, so checkout
+     cannot start it today (see decision 8). Until it can, `confirmed`
+     cases wait in the support list.
 4. **No verified owner contact** (legacy profile): the number cannot be
    saved here. The case is marked `needs_support`, and the payer is pointed
    to account settings.
@@ -197,7 +218,11 @@ and the new number together, with conditional updates (no locks):
   called, so a failed send still counts);
 - at least **1 minute between codes** (`?e=wait` tells the payer to wait;
   nothing is sent);
-- at most **5 codes checked** per case.
+- at most **5 codes checked** per case. A check the profile service does
+  not answer is given back (`ReleaseCodeCheck`): codes are issued
+  asynchronously, so a check before the verification is stored (`NotFound`)
+  tells the payer "your code is still on its way" (`?e=notready`) and uses
+  no attempt; the same holds when the profile service is unreachable.
 
 Past either limit the case is closed as `abandoned` with a note for
 support, and the payer is told the change was not saved. The code sent
@@ -219,7 +244,7 @@ under the session's tenancy.
 Every step updates the case's status:
 
 ```
-open → owner_code_sent → linked_unverified → linked
+open → owner_code_sent → new_code_sent → confirmed (not linked)
      ↘ conflict | needs_support | abandoned (attempts used up)
 ```
 
@@ -246,8 +271,9 @@ case is:
   - `GET /internal/v1/payer-changes?status=&profile_id=&limit=`, behind
     the same `X-Checkout-Internal-Token` as the internal session API.
   - No proto change and no new permission.
-- **cascaded to the profile** only by the verified flow above. The profile
-  service's own verification records and audit trail keep the rest.
+- **cascaded to the profile** only through the profile service's
+  pending-claim flow, never by checkout directly. The profile service's own
+  verification records and audit trail keep the rest.
 
 Not built (owner decision): emailing the partition's `support_email` on each
 case. Checkout has no notification client. Adding one means a new service
@@ -301,42 +327,38 @@ decision.
 
 These are listed with a recommendation each.
 
-1. **Phone before card when both are possible.**
-   - Recommended: phone first, in regions where a rail serves the number.
-   - Alternative: honour a payer whose last successful payment was by card.
-2. **Unverified (legacy) contacts are not prefilled.**
-   - Recommended: keep this strict rule. Those payers type their number
-     once, and the verified save then fixes the profile for good.
-   - Cost: more first-time support cases for legacy profiles.
-3. **Paying from a different number.**
-   - Recommended: allow it, flagged with a case, with no verification
-     before paying. PIN approval protects the merchant.
-   - Stricter alternative: an SMS code to the new number before the prompt
-     (one more step).
-4. **Who is told about a case.**
-   - Recommended next step: email the partition's `support_email`. This
-     needs a notification client and a grant.
-   - Today: the admin list endpoint plus audit logs.
-5. **Pre-tap operator name.** This needs a `predict` endpoint on the
+1. **Phone before card when both are possible.** Decided: yes, phone first
+   where a rail serves the number.
+2. **Only trusted contacts are prefilled.** Decided: trusted means link
+   source `verified` or `service`; legacy links are not prefilled.
+3. **Paying from a different number.** Decided: allowed, flagged with a
+   case, no verification before paying (the PIN protects the merchant).
+4. **Who is told about a case.** Decided for now: the admin list endpoint
+   plus audit logs. Emailing the partition's `support_email` is a follow-up
+   (needs a notification client and a grant).
+5. **Pre-tap operator name.** Follow-up: needs a `predict` endpoint on the
    pawaPay worker, outside apps/checkout.
 6. **Card is off for Stawi CV** until Dodo is configured live.
    - Email-only Stawi CV payers land on "enter a mobile money number"
      (row 7). Once card is turned on for the partition they get row 6
      (card, one tap) with no code change.
 7. **Guests, variable amounts (layaway) and embedded card forms keep the
-   classic form.**
-   - Recommended: keep it. There is no verified profile to prefill from,
-     or the payer must type an amount or card anyway.
-8. **The platform `AddContact` links the new number before its own code
-   is confirmed** (the profile service's platform-service path), but only
-   after the owner proved the change with a code sent to a contact the
-   profile already verified. The case shows `linked_unverified` until the
-   second code is entered.
-   - Recommended: accept, or ask the profile service for a
-     "link on verification" mode for platform callers.
-9. **Guest typed numbers** are not normalised (a local `07…` reaches the
-   payment service as typed), as before this change.
-   - Recommended: apply `NormalizeTypedPhone` to guests too, in a follow-up.
+   classic form.** Decided: keep.
+8. **Linking a confirmed number to the profile.** Decided: never before the
+   number's own code is checked for that profile. Checkout no longer calls
+   `AddContact`. The profile service's pending-claim flow (#748) needs a
+   person's token (a platform caller links at once, and its codes carry no
+   profile), so checkout cannot use it. What the profile service would need
+   (a profile-service change, possibly a proto field and a permission; not
+   done here):
+   - a platform-callable "add pending for profile P" (sets
+     `PendingProfileID = P` and issues the code with `RequestedBy = P`, so
+     the attempt queue links it on a successful check), allowed only to
+     named services such as checkout; or
+   - a support/admin action that links a `confirmed` case's contact.
+   Until then `confirmed` cases are resolved by support.
+9. **Guest typed numbers.** Done: normalised with `NormalizeTypedPhone`
+   like a signed-in payer's typed number.
 
 ## 8. Proof
 
@@ -351,8 +373,11 @@ desktop):
 **Browser walk** (`make checkout-onetap-browser-test`): every row of the
 decision table on a Pixel 5 and a 1280 px desktop; failure and one-tap
 retry; "Pay another way"; the changed number through payment, receipt offer,
-wrong code, resend wait, owner code, new number code and "Number added";
+wrong code, resend wait, owner code, new number code and "Number
+confirmed";
 expired; already paid; dark mode. A keyboard-only walk reaches every
 control with a visible focus ring and pays with Enter alone; axe-core
 (WCAG 2 A/AA + best practice) reports no violations on the one-tap pages,
-the number form, the "nothing can take this" page and the approve page.
+the number form, the "nothing can take this" page, the approve page, the
+receipt's save offer and every step of the code page (owner code, wrong
+code, new number code, confirmed), walked by keyboard.

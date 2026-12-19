@@ -45,6 +45,9 @@ var (
 	// ErrSaveTooSoon: a code was sent moments ago; the payer waits before
 	// asking for another.
 	ErrSaveTooSoon = errors.New("a code was sent moments ago")
+	// ErrSaveNotReady: the code is not issued yet (codes are sent
+	// asynchronously); the payer tries again, no attempt is used.
+	ErrSaveNotReady = errors.New("the code is not ready yet")
 	// ErrSaveProfile: the profile service failed; the payer may retry.
 	ErrSaveProfile = errors.New("the profile service could not be reached")
 )
@@ -216,7 +219,7 @@ func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models
 			continue
 		}
 		switch c.Status {
-		case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeLinkedUnverified:
+		case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent:
 			return c
 		}
 		return nil
@@ -237,7 +240,7 @@ func (b *CheckoutBusiness) StartPayerChangeSave(ctx context.Context, ref string)
 		return nil, ErrSaveUnavailable
 	}
 	ctx = saveFlowContext(ctx, session)
-	if change.Status == models.PayerChangeLinkedUnverified {
+	if change.Status == models.PayerChangeNewCodeSent {
 		return b.resendNewContactCode(ctx, change)
 	}
 	owner := ownerProofContact(session.Prefill)
@@ -274,7 +277,7 @@ func (b *CheckoutBusiness) StartPayerChangeSave(ctx context.Context, ref string)
 	}, nil
 }
 
-// resendNewContactCode sends the linked number a new code, under the same
+// resendNewContactCode sends the new number a new code, under the same
 // case limits as the owner proof.
 func (b *CheckoutBusiness) resendNewContactCode(ctx context.Context, change *models.PayerChange) (*PayerChangeView, error) {
 	if claimErr := b.claimCodeSend(ctx, change); claimErr != nil {
@@ -301,8 +304,9 @@ func (b *CheckoutBusiness) resendNewContactCode(ctx context.Context, change *mod
 }
 
 // ConfirmPayerChangeSave checks the code the payer entered: the owner
-// proof code (then the contact is linked and its own code sent), or the
-// new contact's code (then it is verified).
+// proof code (then a code goes to the new contact itself), or the new
+// contact's code (then the case is confirmed). Nothing is linked to the
+// profile here: see confirmChangedContact.
 func (b *CheckoutBusiness) ConfirmPayerChangeSave(ctx context.Context, ref, code string) (*PayerChangeView, error) {
 	session, err := b.GetSessionByRef(ctx, ref)
 	if err != nil {
@@ -322,25 +326,22 @@ func (b *CheckoutBusiness) ConfirmPayerChangeSave(ctx context.Context, ref, code
 		if checkErr := b.checkCode(ctx, change, change.OwnerVerificationID, code); checkErr != nil {
 			return nil, checkErr
 		}
-		return b.linkChangedContact(ctx, session, change)
-	case models.PayerChangeLinkedUnverified:
+		return b.sendNewContactCode(ctx, session, change)
+	case models.PayerChangeNewCodeSent:
 		if checkErr := b.checkCode(ctx, change, change.NewVerificationID, code); checkErr != nil {
 			return nil, checkErr
 		}
-		if _, advErr := b.payerChanges.Advance(ctx, change.GetID(), change.Status, models.PayerChangeLinked,
-			map[string]any{"note": "contact added to the profile and verified"}); advErr != nil {
-			return nil, fmt.Errorf("record the verified contact: %w", advErr)
-		}
-		b.obs.RecordPayerChange(ctx, models.PayerChangeLinked)
-		util.Log(ctx).WithField("case_id", change.GetID()).Info("audit: changed payer contact verified on the profile")
-		return &PayerChangeView{ID: change.GetID(), Status: models.PayerChangeLinked, NewMasked: change.NewMasked}, nil
+		return b.confirmChangedContact(ctx, session, change)
 	default:
 		return nil, ErrSaveUnavailable
 	}
 }
 
 // checkCode checks a code against a profile verification; a wrong code
-// past the attempt limit closes the case.
+// past the attempt limit closes the case. The check is counted on the case
+// before the profile service sees the code, and given back when the
+// profile service gave no answer (the code is not issued yet, or it could
+// not be reached): only a real comparison uses up an attempt.
 func (b *CheckoutBusiness) checkCode(ctx context.Context, change *models.PayerChange, verificationID, code string) error {
 	claimed, err := b.payerChanges.ClaimCodeCheck(ctx, change.GetID(), change.Status, maxSaveCodeChecks)
 	if err != nil {
@@ -355,6 +356,12 @@ func (b *CheckoutBusiness) checkCode(ctx context.Context, change *models.PayerCh
 	}
 	resp, err := b.profileCli.CheckVerification(profileContext(ctx), &profilev1.CheckVerificationRequest{Id: verificationID, Code: code})
 	if err != nil {
+		b.releaseCodeCheck(ctx, change)
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			// Codes are issued asynchronously: the verification is not
+			// stored yet.
+			return ErrSaveNotReady
+		}
 		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not check a contact change code")
 		return ErrSaveProfile
 	}
@@ -366,6 +373,13 @@ func (b *CheckoutBusiness) checkCode(ctx context.Context, change *models.PayerCh
 		return ErrSaveAttemptsUsed
 	}
 	return ErrSaveCodeWrong
+}
+
+// releaseCodeCheck gives back a check the profile service did not answer.
+func (b *CheckoutBusiness) releaseCodeCheck(ctx context.Context, change *models.PayerChange) {
+	if _, err := b.payerChanges.ReleaseCodeCheck(ctx, change.GetID(), change.Status); err != nil {
+		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not give back an unanswered code check")
+	}
 }
 
 // claimCodeSend counts a code about to be sent on the case: refused within
@@ -386,65 +400,91 @@ func (b *CheckoutBusiness) claimCodeSend(ctx context.Context, change *models.Pay
 	return ErrSaveTooSoon
 }
 
-// linkChangedContact links the new contact to the profile once the owner
-// proved the change (step 2 and 3): never a contact of another profile.
-func (b *CheckoutBusiness) linkChangedContact(
+// ownedElsewhere reports the new contact belongs to another profile (the
+// case is then closed as a conflict), or that it cannot be told.
+func (b *CheckoutBusiness) ownedElsewhere(
 	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange,
-) (*PayerChangeView, error) {
+) error {
 	detail, err := b.contactDetail(ctx, change.NewContactID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if detail == "" {
 		b.closeChange(ctx, change, models.PayerChangeNeedsSupport, "the new contact is no longer known to the profile service")
-		return nil, ErrSaveNeedsSupport
+		return ErrSaveNeedsSupport
 	}
 	owner, err := b.profileCli.GetByContact(profileContext(ctx), &profilev1.GetByContactRequest{Contact: detail})
 	switch {
 	case err == nil && owner.GetData().GetId() != "" && owner.GetData().GetId() != session.PayerProfileID:
 		b.closeChange(ctx, change, models.PayerChangeConflict, "the number belongs to another profile")
 		util.Log(ctx).WithField("case_id", change.GetID()).Warn("audit: changed payer contact belongs to another profile")
-		return nil, ErrSaveConflict
+		return ErrSaveConflict
 	case err != nil && connect.CodeOf(err) != connect.CodeNotFound:
 		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not look up the owner of a changed contact")
-		return nil, ErrSaveProfile
+		return ErrSaveProfile
 	}
+	return nil
+}
 
-	added, err := b.profileCli.AddContact(profileContext(ctx), &profilev1.AddContactRequest{Id: session.PayerProfileID, Contact: detail})
-	if err != nil {
-		if connect.CodeOf(err) == connect.CodeAlreadyExists {
-			b.closeChange(ctx, change, models.PayerChangeConflict, "the profile service refused the number: already registered")
-			return nil, ErrSaveConflict
-		}
-		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not add a changed contact to the profile")
+// sendNewContactCode sends the new contact its own code once the owner
+// proved the change (step 2). The contact stays a standalone contact: a
+// code a platform service issues carries no profile, so checking it
+// proves who holds the number and can never link it (or move it from
+// another profile). Never a contact of another profile.
+func (b *CheckoutBusiness) sendNewContactCode(
+	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange,
+) (*PayerChangeView, error) {
+	if err := b.ownedElsewhere(ctx, session, change); err != nil {
+		return nil, err
+	}
+	resp, err := b.profileCli.CreateContactVerification(profileContext(ctx), &profilev1.CreateContactVerificationRequest{
+		ContactId: change.NewContactID,
+	})
+	if err != nil || resp.GetId() == "" {
+		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not send a code to the changed contact")
 		return nil, ErrSaveProfile
 	}
-	verificationID := added.GetVerificationId()
-	if verificationID == "" {
-		// Already on the profile (unverified): send it a code.
-		resp, verifyErr := b.profileCli.CreateContactVerification(profileContext(ctx), &profilev1.CreateContactVerificationRequest{
-			ContactId: change.NewContactID,
-		})
-		if verifyErr != nil || resp.GetId() == "" {
-			util.Log(ctx).WithError(verifyErr).WithField("case_id", change.GetID()).Warn("could not send a code to the changed contact")
-			return nil, ErrSaveProfile
-		}
-		verificationID = resp.GetId()
-	}
-	moved, err := b.payerChanges.Advance(ctx, change.GetID(), models.PayerChangeOwnerCodeSent, models.PayerChangeLinkedUnverified,
+	moved, err := b.payerChanges.Advance(ctx, change.GetID(), models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent,
 		map[string]any{
-			"new_verification_id": verificationID, "note": "owner confirmed; contact added, code sent to it",
+			"new_verification_id": resp.GetId(), "note": "owner confirmed; code sent to the new contact",
 			"last_code_sent_at": b.now(), // a resend waits for this code too
 		})
 	if err != nil {
-		return nil, fmt.Errorf("record the linked contact: %w", err)
+		return nil, fmt.Errorf("record the new contact code: %w", err)
 	}
 	if !moved {
 		return nil, ErrSaveUnavailable
 	}
-	b.obs.RecordPayerChange(ctx, models.PayerChangeLinkedUnverified)
-	util.Log(ctx).WithField("case_id", change.GetID()).Info("audit: changed payer contact added to the profile by the owner")
-	return &PayerChangeView{ID: change.GetID(), Status: models.PayerChangeLinkedUnverified, NewMasked: change.NewMasked}, nil
+	b.obs.RecordPayerChange(ctx, models.PayerChangeNewCodeSent)
+	util.Log(ctx).WithField("case_id", change.GetID()).Info("audit: owner confirmed a payer contact change; code sent to the new contact")
+	return &PayerChangeView{ID: change.GetID(), Status: models.PayerChangeNewCodeSent, NewMasked: change.NewMasked}, nil
+}
+
+// confirmChangedContact closes the flow once the holder of the new contact
+// checked its code (step 3). The contact is NOT linked: linking a number
+// to a profile before that number's own code is checked for that profile
+// would let an account owner plant someone else's number on their account
+// (that person's sign-in would then land in it). The profile service links
+// a contact only through its pending-claim flow, which a platform service
+// (this checkout) cannot start for a profile; until it can, the confirmed
+// case waits for the profile-side link (or support).
+func (b *CheckoutBusiness) confirmChangedContact(
+	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange,
+) (*PayerChangeView, error) {
+	if err := b.ownedElsewhere(ctx, session, change); err != nil {
+		return nil, err
+	}
+	moved, err := b.payerChanges.Advance(ctx, change.GetID(), change.Status, models.PayerChangeConfirmed,
+		map[string]any{"note": "owner and new contact both confirmed by code; waiting to be linked to the profile"})
+	if err != nil {
+		return nil, fmt.Errorf("record the confirmed contact: %w", err)
+	}
+	if !moved {
+		return nil, ErrSaveUnavailable
+	}
+	b.obs.RecordPayerChange(ctx, models.PayerChangeConfirmed)
+	util.Log(ctx).WithField("case_id", change.GetID()).Info("audit: payer contact change confirmed by both codes; not linked")
+	return &PayerChangeView{ID: change.GetID(), Status: models.PayerChangeConfirmed, NewMasked: change.NewMasked}, nil
 }
 
 func (b *CheckoutBusiness) contactDetail(ctx context.Context, contactID string) (string, error) {

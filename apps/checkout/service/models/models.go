@@ -155,11 +155,14 @@ const (
 	// PayerChangeOwnerCodeSent: a code went to a verified profile contact
 	// to prove the account owner wants the change.
 	PayerChangeOwnerCodeSent = "owner_code_sent"
-	// PayerChangeLinkedUnverified: the owner proved it; the contact is on
-	// the profile and its own code was sent to it.
-	PayerChangeLinkedUnverified = "linked_unverified"
-	// PayerChangeLinked: the contact is on the profile and verified.
-	PayerChangeLinked = "linked"
+	// PayerChangeNewCodeSent: the owner proved it; a code went to the new
+	// contact itself (still a standalone contact: nothing is linked).
+	PayerChangeNewCodeSent = "new_code_sent"
+	// PayerChangeConfirmed: both codes checked (the account owner and the
+	// holder of the new contact). The contact is still not linked: linking
+	// needs the profile service's pending-claim flow for this profile, so
+	// the case waits for that (or for support).
+	PayerChangeConfirmed = "confirmed"
 	// PayerChangeConflict: the contact belongs to another profile; nothing
 	// was linked.
 	PayerChangeConflict = "conflict"

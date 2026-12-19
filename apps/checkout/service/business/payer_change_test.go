@@ -125,6 +125,15 @@ func (f *fakePayerChanges) ClaimCodeSend(
 	return true, nil
 }
 
+func (f *fakePayerChanges) ReleaseCodeCheck(_ context.Context, id, status string) (bool, error) {
+	c, ok := f.byID[id]
+	if !ok || c.Status != status || c.CodeChecks == 0 {
+		return false, nil
+	}
+	c.CodeChecks--
+	return true, nil
+}
+
 func (f *fakePayerChanges) ClaimCodeCheck(_ context.Context, id, status string, maxChecks int) (bool, error) {
 	c, ok := f.byID[id]
 	if !ok || c.Status != status || c.CodeChecks >= maxChecks {
@@ -149,9 +158,8 @@ type verifyingProfile struct {
 	addedContacts []string
 	owners        map[string]string // contact detail -> profile id
 	details       map[string]string // contact id -> detail
-	addVerifyID   string            // AddContact verification id ("" = none)
 	failVerify    bool
-	failAdd       error
+	notReady      int // checks answered NotFound (code not issued yet)
 }
 
 func newVerifyingProfile() *verifyingProfile {
@@ -160,7 +168,6 @@ func newVerifyingProfile() *verifyingProfile {
 		checks:            map[string]int{},
 		owners:            map[string]string{},
 		details:           map[string]string{"contact-new": "254799000111"},
-		addVerifyID:       "ver-new",
 	}
 }
 
@@ -180,6 +187,10 @@ func (p *verifyingProfile) CreateContactVerification(
 func (p *verifyingProfile) CheckVerification(
 	_ context.Context, req *profilev1.CheckVerificationRequest,
 ) (*profilev1.CheckVerificationResponse, error) {
+	if p.notReady > 0 {
+		p.notReady--
+		return nil, connect.NewError(connect.CodeNotFound, "verification not found")
+	}
 	p.checks[req.GetId()]++
 	return &profilev1.CheckVerificationResponse{
 		Id: req.GetId(), CheckAttempts: int32(p.checks[req.GetId()]), Success: req.GetCode() == "1234",
@@ -207,20 +218,19 @@ func (p *verifyingProfile) GetByContact(
 	return nil, connect.NewError(connect.CodeNotFound, "no profile")
 }
 
+// AddContact records any call: the save flow must never link a contact
+// (docs/checkout-one-tap.md §4).
 func (p *verifyingProfile) AddContact(
 	_ context.Context, req *profilev1.AddContactRequest,
 ) (*profilev1.AddContactResponse, error) {
-	if p.failAdd != nil {
-		return nil, p.failAdd
-	}
 	p.addedContacts = append(p.addedContacts, req.GetId()+"|"+req.GetContact())
-	return &profilev1.AddContactResponse{VerificationId: p.addVerifyID}, nil
+	return &profilev1.AddContactResponse{VerificationId: "ver-linked"}, nil
 }
 
 func signedInContacts() []any {
 	return []any{
-		map[string]any{"contactId": "cid-phone", "msisdn": "254711111111", "detail": "254711111111", "kind": "phone", "verified": true, "preferred": true},
-		map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true},
+		map[string]any{"contactId": "cid-phone", "msisdn": "254711111111", "detail": "254711111111", "kind": "phone", "verified": true, "linkSource": "verified", "preferred": true},
+		map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
 		map[string]any{"contactId": "cid-legacy", "detail": "254700000999", "kind": "phone", "verified": false},
 	}
 }
@@ -374,14 +384,16 @@ func TestSavePayerChange_VerifiedFlow(t *testing.T) {
 
 	view, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
 	require.NoError(t, err)
-	assert.Equal(t, models.PayerChangeLinkedUnverified, view.Status)
-	assert.Equal(t, []string{"profile-xyz|254799000111"}, profile.addedContacts)
-	assert.Equal(t, "ver-new", changes.only(t).NewVerificationID)
+	assert.Equal(t, models.PayerChangeNewCodeSent, view.Status)
+	assert.Empty(t, profile.addedContacts, "the owner's code alone never links the number")
+	assert.Equal(t, []string{"cid-email", "contact-new"}, profile.codesSentTo, "then the new number gets its own code")
+	assert.Equal(t, "ver-contact-new-2", changes.only(t).NewVerificationID)
 
 	view, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
 	require.NoError(t, err)
-	assert.Equal(t, models.PayerChangeLinked, view.Status)
-	assert.Equal(t, models.PayerChangeLinked, changes.only(t).Status)
+	assert.Equal(t, models.PayerChangeConfirmed, view.Status)
+	assert.Equal(t, models.PayerChangeConfirmed, changes.only(t).Status)
+	assert.Empty(t, profile.addedContacts, "confirmed, still not linked: linking is the profile service's pending-claim flow")
 	assert.Nil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)), "nothing left to do")
 
 	_, err = b.StartPayerChangeSave(ctx, ref)
@@ -401,7 +413,6 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 		wantStart  error
 		wantErr    error
 		wantStatus string
-		wantAdded  int
 		wantSentTo []string
 	}{
 		{
@@ -416,20 +427,22 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			wantStatus: models.PayerChangeConflict, wantSentTo: []string{"cid-email"},
 		},
 		{
-			name:     "the profile service refuses the number as registered: conflict",
+			name:     "already on this profile (unproven): a code is sent to it",
 			contacts: signedInContacts(),
-			setup: func(p *verifyingProfile) {
-				p.failAdd = connect.NewError(connect.CodeAlreadyExists, "taken")
-			},
-			codes: []string{"1234"}, wantErr: business.ErrSaveConflict,
-			wantStatus: models.PayerChangeConflict, wantSentTo: []string{"cid-email"},
+			setup:    func(p *verifyingProfile) { p.owners["254799000111"] = "profile-xyz" },
+			codes:    []string{"1234"}, wantStatus: models.PayerChangeNewCodeSent,
+			wantSentTo: []string{"cid-email", "contact-new"},
 		},
 		{
-			name:     "already on the profile unverified: a code is sent to it",
-			contacts: signedInContacts(),
-			setup:    func(p *verifyingProfile) { p.owners["254799000111"] = "profile-xyz"; p.addVerifyID = "" },
-			codes:    []string{"1234"}, wantStatus: models.PayerChangeLinkedUnverified, wantAdded: 1,
+			name: "both codes right: confirmed, never linked", contacts: signedInContacts(),
+			codes: []string{"1234", "1234"}, wantStatus: models.PayerChangeConfirmed,
 			wantSentTo: []string{"cid-email", "contact-new"},
+		},
+		{
+			name: "the code is not issued yet: try again, case unchanged", contacts: signedInContacts(),
+			setup: func(p *verifyingProfile) { p.notReady = 1 },
+			codes: []string{"1234"}, wantErr: business.ErrSaveNotReady,
+			wantStatus: models.PayerChangeOwnerCodeSent, wantSentTo: []string{"cid-email"},
 		},
 		{
 			name: "wrong codes until the attempts are used: abandoned", contacts: signedInContacts(),
@@ -473,7 +486,7 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			}
 
 			assert.Equal(t, tc.wantStatus, changes.only(t).Status)
-			assert.Len(t, profile.addedContacts, tc.wantAdded)
+			assert.Empty(t, profile.addedContacts, "nothing is ever linked by the checkout")
 			sent := append([]string{}, profile.codesSentTo...)
 			sort.Strings(sent)
 			want := append([]string{}, tc.wantSentTo...)
@@ -638,6 +651,39 @@ func TestPay_TypedNumberIsNormalisedForTheRail(t *testing.T) {
 	}
 }
 
+// A guest's typed number reaches the rail in the same international form
+// as a signed-in payer's.
+func TestPay_GuestTypedNumberIsNormalised(t *testing.T) {
+	tests := []struct {
+		name, typed, want string
+		wantErr           error
+	}{
+		{name: "local with trunk zero", typed: "0799 000 111", want: "254799000111"},
+		{name: "international with plus", typed: "+254 799-000-111", want: "254799000111"},
+		{name: "international with 00", typed: "00254799000111", want: "254799000111"},
+		{name: "no digits at all", typed: "call me", wantErr: business.ErrContactRequired},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b, sessions, payCli, _ := payerChangeBusiness(newVerifyingProfile())
+			s := pendingSignedIn("sess-guest", nil)
+			s.PayerProfileID, s.Prefill = "", map[string]any{}
+			sessions.sessions[s.Ref] = s
+
+			_, err := b.Pay(context.Background(), s.Ref, business.PayInput{MethodKey: "mpesa", PhoneNumber: tc.typed})
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, payCli.lastPrompt)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, payCli.lastPrompt)
+			assert.Equal(t, tc.want, payCli.lastPrompt.GetSource().GetContactId())
+		})
+	}
+}
+
 func TestNormalizeTypedPhone(t *testing.T) {
 	kenya := business.Method{Key: "mpesa", Prefixes: []string{"254"}}
 	multi := business.Method{Key: "multi", Prefixes: []string{"254", "256"}}
@@ -674,7 +720,7 @@ func TestSavePayerChange_NewNumberCodeCanBeResent(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
 	require.NoError(t, err)
-	require.Equal(t, models.PayerChangeLinkedUnverified, changes.only(t).Status)
+	require.Equal(t, models.PayerChangeNewCodeSent, changes.only(t).Status)
 
 	_, err = b.StartPayerChangeSave(ctx, ref)
 	require.ErrorIs(t, err, business.ErrSaveTooSoon, "the code sent at linking counts for the wait")
@@ -682,13 +728,13 @@ func TestSavePayerChange_NewNumberCodeCanBeResent(t *testing.T) {
 	*now = now.Add(business.SaveResendWait)
 	view, err := b.StartPayerChangeSave(ctx, ref)
 	require.NoError(t, err)
-	assert.Equal(t, models.PayerChangeLinkedUnverified, view.Status)
+	assert.Equal(t, models.PayerChangeNewCodeSent, view.Status)
 	assert.Equal(t, "contact-new", profile.codesSentTo[len(profile.codesSentTo)-1], "the code goes to the new number")
 	assert.Equal(t, fmt.Sprintf("ver-contact-new-%d", len(profile.codesSentTo)), changes.only(t).NewVerificationID)
 
 	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
 	require.NoError(t, err)
-	assert.Equal(t, models.PayerChangeLinked, changes.only(t).Status)
+	assert.Equal(t, models.PayerChangeConfirmed, changes.only(t).Status)
 }
 
 // TestSavePayerChange_NotOfferedWhenPaidFromAVerifiedContact: a typed
@@ -732,7 +778,7 @@ func TestPay_CardWithUnverifiedClueContact(t *testing.T) {
 		WithPayerChanges(newFakePayerChanges())
 	s := pendingSignedIn("sess-legacy-card", []any{
 		map[string]any{"contactId": "cid-legacy", "msisdn": "254700000999", "detail": "254700000999", "kind": "phone", "verified": false},
-		map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true},
+		map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
 	})
 	s.Prefill["clueContactId"] = "cid-legacy"
 	sessions.sessions[s.Ref] = s
@@ -741,4 +787,45 @@ func TestPay_CardWithUnverifiedClueContact(t *testing.T) {
 
 	require.NoError(t, err, "the card the page offered goes through")
 	require.NotNil(t, payCli.lastPrompt)
+}
+
+// The number is registered to another profile between the two codes: the
+// case ends as a conflict at the last step, nothing linked.
+func TestSavePayerChange_ConflictFoundAtTheLastStep(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	_, err := b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+	require.NoError(t, err)
+
+	profile.owners["254799000111"] = "someone-else"
+	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+
+	require.ErrorIs(t, err, business.ErrSaveConflict)
+	assert.Equal(t, models.PayerChangeConflict, changes.only(t).Status)
+	assert.Empty(t, profile.addedContacts)
+}
+
+// Codes are issued asynchronously: a check before the verification is
+// stored is not an attempt, however often it happens.
+func TestSavePayerChange_NotReadyDoesNotUseAnAttempt(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+	_, err := b.StartPayerChangeSave(ctx, ref)
+	require.NoError(t, err)
+
+	profile.notReady = 8
+	for i := 0; i < 8; i++ {
+		_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+		require.ErrorIs(t, err, business.ErrSaveNotReady, "check %d", i+1)
+	}
+	assert.Equal(t, 0, changes.only(t).CodeChecks, "no attempt used")
+	assert.Equal(t, models.PayerChangeOwnerCodeSent, changes.only(t).Status)
+
+	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
+	require.NoError(t, err, "the code works once it is issued")
+	assert.Equal(t, 1, changes.only(t).CodeChecks)
 }

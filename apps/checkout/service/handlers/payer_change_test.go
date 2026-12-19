@@ -107,6 +107,15 @@ func (m *memPayerChanges) ClaimCodeSend(
 	return true, nil
 }
 
+func (m *memPayerChanges) ReleaseCodeCheck(_ context.Context, id, status string) (bool, error) {
+	c, ok := m.byID[id]
+	if !ok || c.Status != status || c.CodeChecks == 0 {
+		return false, nil
+	}
+	c.CodeChecks--
+	return true, nil
+}
+
 func (m *memPayerChanges) ClaimCodeCheck(_ context.Context, id, status string, maxChecks int) (bool, error) {
 	c, ok := m.byID[id]
 	if !ok || c.Status != status || c.CodeChecks >= maxChecks {
@@ -166,7 +175,7 @@ func newSaveHarness(t *testing.T) *saveHarness {
 		Prefill: map[string]any{
 			"displayName": "Amina", "language": "en",
 			"contacts": []any{
-				map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true},
+				map[string]any{"contactId": "cid-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
 			},
 		},
 	}
@@ -300,8 +309,10 @@ func TestContactSave_Pages(t *testing.T) {
 			want: []string{"Give it a minute"}},
 		{name: "wrong code message", path: "/contact?e=wrong", status: models.PayerChangeOwnerCodeSent,
 			want: []string{"That code isn"}},
-		{name: "final: linked", path: "/contact?done=linked&to=%2B254+7%E2%80%A2%E2%80%A2", status: models.PayerChangeLinked,
-			want: []string{"Number added"}},
+		{name: "not ready message", path: "/contact?e=notready", status: models.PayerChangeNewCodeSent,
+			want: []string{"still on its way", "did not count as an attempt"}},
+		{name: "final: confirmed, never claimed as added", path: "/contact?done=confirmed&to=%2B254+7%E2%80%A2%E2%80%A2", status: models.PayerChangeConfirmed,
+			want: []string{"Number confirmed", "added to your account shortly"}},
 		{name: "final: attempts used", path: "/contact?done=attempts", status: models.PayerChangeAbandoned,
 			want: []string{"Too many wrong codes"}},
 		{name: "an open case has no code step yet: back to the receipt", path: "/contact",

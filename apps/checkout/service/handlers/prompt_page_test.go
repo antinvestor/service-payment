@@ -45,8 +45,8 @@ func (h *testHarness) addPhonePrompt(ref string, sentAgo time.Duration) *models.
 	s.LastAttemptAt = &sent
 	s.Attempts = 1
 	s.Prefill["contacts"] = []any{
-		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true},
-		map[string]any{"contactId": "contact-2", "msisdn": "254733000111", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
+		map[string]any{"contactId": "contact-2", "msisdn": "254733000111", "kind": "phone", "verified": true, "linkSource": "verified"},
 	}
 	s.Metadata = map[string]any{
 		"_method": "mpesa", "_route": "mpesa", "_prompt_to": "+254 7•• ••678",
@@ -329,7 +329,7 @@ func TestPayAnother(t *testing.T) {
 func TestPayAnother_OneOffWhenNoOtherPhone(t *testing.T) {
 	h := newHarness(t)
 	s := h.addPhonePrompt("sess-oo", 130*time.Second)
-	s.Prefill["contacts"] = []any{map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true}}
+	s.Prefill["contacts"] = []any{map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"}}
 
 	body := getPage(t, h, "/c/sess-oo?another=number").Body.String()
 

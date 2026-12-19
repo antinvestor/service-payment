@@ -61,7 +61,7 @@ func ghanaSession(h *testHarness, ref string) *models.CheckoutSession {
 	s.Currency, s.Amount = "GHS", "150"
 	s.ReturnURL = "https://merchant.example.com/return"
 	s.Methods = map[string]any{"keys": []any{"mobile_money", "card"}}
-	s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}}
+	s.Prefill["contacts"] = []any{map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true, "linkSource": "verified"}}
 	s.Prefill["clueContactId"] = "c-gh"
 	s.Prefill["clueProvider"] = ""
 	return s

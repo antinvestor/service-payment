@@ -384,7 +384,7 @@ func extractContacts(prefill map[string]any, clueContactID string) (
 				cluePhone = msisdn
 			}
 		}
-		verified, _ := m["verified"].(bool)
+		verified := business.PrefillContactTrusted(m)
 		contacts = append(contacts, ContactChoice{
 			ContactID: cid,
 			Masked:    masked,

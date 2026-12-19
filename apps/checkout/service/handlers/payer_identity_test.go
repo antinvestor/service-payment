@@ -54,7 +54,7 @@ func TestHandlePage_SignedInPayer_OffersOneOffNumberAndVerifiedBadge(t *testing.
 	h := newHarness(t)
 	s := h.addPendingSession("sess-signed-in")
 	s.Prefill["contacts"] = []any{
-		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true},
+		map[string]any{"contactId": "contact-1", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
 	}
 
 	body := h.classicPage(t, s.Ref)

@@ -113,8 +113,8 @@ func TestPay_SignedInPayer_ChosenContactMustBeServedInTheCurrency(t *testing.T) 
 			s.Prefill["clueProvider"] = ""
 			s.Prefill["clueContactId"] = "c-ke"
 			s.Prefill["contacts"] = []any{
-				map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone", "verified": true},
-				map[string]any{"contactId": "c-cd", "msisdn": "243812345678", "kind": "phone", "verified": true},
+				map[string]any{"contactId": "c-ke", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
+				map[string]any{"contactId": "c-cd", "msisdn": "243812345678", "kind": "phone", "verified": true, "linkSource": "verified"},
 			}
 			keys, _ := renderedMethods(h.page(t, s.Ref))
 			require.Contains(t, keys, "mobile_money")

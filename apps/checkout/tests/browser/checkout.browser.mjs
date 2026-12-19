@@ -197,18 +197,13 @@ try {
     await page.context().close();
   });
 
-  await check('every rail failed: the page says so, leads with card and keeps the methods to retry', async () => {
+  await check('every rail failed: the page says so, points at card and keeps the methods to retry', async () => {
     const page = await newPage();
     await page.goto(base + '/c/pv-all-failed');
     assert.match(await page.textContent('#pay-error'), /None of these methods could take this payment/);
     assert.match(await page.textContent('#pay-error'), /Pay by card below/);
-    const order = await page.evaluate(() => {
-      const paths = document.getElementById('payment-paths');
-      const methods = document.getElementById('method-chips');
-      return Boolean(paths && methods && (paths.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING));
-    });
-    assert.equal(order, true, 'the card path comes before the methods');
-    assert.match(await page.getAttribute('#payment-paths a.payment-path', 'href'), /currency=USD/);
+    // Only the session's own methods (no cross-currency payment paths since #456).
+    assert.equal(await page.$('#payment-paths'), null);
     assert.deepEqual(await page.$$eval('input[name=method]', (els) => els.map((e) => e.value)), ['mpesa', 'card']);
     assert.equal(await page.isEnabled('#pay-btn'), true, 'the payer may try a method again');
     assert.equal(await page.$$eval('input[name=method]:checked', (els) => els.length), 0,

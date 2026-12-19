@@ -30,13 +30,14 @@ import (
 // Outcomes of the verified save flow, carried on the redirect after a POST
 // (?done= for a final outcome, ?e= for a code problem).
 const (
-	saveDoneLinked   = "linked"
-	saveDoneConflict = "conflict"
-	saveDoneSupport  = "support"
-	saveDoneAttempts = "attempts"
-	saveErrWrong     = "wrong"
-	saveErrFailed    = "failed"
-	saveErrWait      = "wait"
+	saveDoneConfirmed = "confirmed"
+	saveDoneConflict  = "conflict"
+	saveDoneSupport   = "support"
+	saveDoneAttempts  = "attempts"
+	saveErrWrong      = "wrong"
+	saveErrFailed     = "failed"
+	saveErrWait       = "wait"
+	saveErrNotReady   = "notready"
 )
 
 // HandleContactStart sends the owner proof code (POST /c/{ref}/contact/start).
@@ -56,8 +57,8 @@ func (s *WebServer) HandleContactConfirm(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	view, err := s.business.ConfirmPayerChangeSave(r.Context(), ref, r.FormValue("code"))
-	if err == nil && view != nil && view.Status == models.PayerChangeLinked {
-		s.redirect(w, r, "/c/"+ref+"/contact?done="+saveDoneLinked+"&to="+url.QueryEscape(view.NewMasked))
+	if err == nil && view != nil && view.Status == models.PayerChangeConfirmed {
+		s.redirect(w, r, "/c/"+ref+"/contact?done="+saveDoneConfirmed+"&to="+url.QueryEscape(view.NewMasked))
 		return
 	}
 	s.redirectAfterSave(w, r, ref, err)
@@ -90,7 +91,7 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step := &SaveStep{Step: "owner", To: change.OwnerMasked}
-	if change.Status == models.PayerChangeLinkedUnverified {
+	if change.Status == models.PayerChangeNewCodeSent {
 		step = &SaveStep{Step: "new", To: change.NewMasked}
 	}
 	switch q.Get("e") {
@@ -100,6 +101,8 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 		step.Error = T(data.Lang, "save_failed")
 	case saveErrWait:
 		step.Error = T(data.Lang, "save_wait")
+	case saveErrNotReady:
+		step.Error = T(data.Lang, "save_not_ready")
 	}
 	data.Save = step
 	s.renderPage(w, r, http.StatusOK, "verify", data)
@@ -134,6 +137,8 @@ func (s *WebServer) redirectAfterSave(w http.ResponseWriter, r *http.Request, re
 		s.redirect(w, r, base+"?e="+saveErrWrong)
 	case errors.Is(err, business.ErrSaveTooSoon):
 		s.redirect(w, r, base+"?e="+saveErrWait)
+	case errors.Is(err, business.ErrSaveNotReady):
+		s.redirect(w, r, base+"?e="+saveErrNotReady)
 	case errors.Is(err, business.ErrSaveProfile):
 		s.redirect(w, r, base+"?e="+saveErrFailed)
 	case errors.Is(err, business.ErrSaveConflict):
@@ -163,7 +168,7 @@ func (s *WebServer) redirect(w http.ResponseWriter, r *http.Request, target stri
 func finalSaveStep(lang, done, to string) *SaveStep {
 	step := &SaveStep{Step: "done", Final: true}
 	switch done {
-	case saveDoneLinked:
+	case saveDoneConfirmed:
 		step.Success = true
 		step.Title = T(lang, "save_done_title")
 		step.Hint = fill(T(lang, "save_done_hint"), "to", maskedOnly(to))

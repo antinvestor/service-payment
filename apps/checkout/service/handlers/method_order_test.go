@@ -109,10 +109,10 @@ func renderedMethods(body string) ([]string, string) {
 //
 //nolint:funlen // one table of payer contacts
 func TestPayPage_PayerContactDecidesTheDefaultMethod(t *testing.T) {
-	kenyanPhone := map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true}
-	ghanaPhone := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true}
-	usPhone := map[string]any{"contactId": "c-us", "msisdn": "14155550100", "kind": "phone", "verified": true}
-	email := map[string]any{"contactId": "c-email", "detail": "wanjiru@example.com", "kind": "email", "verified": true}
+	kenyanPhone := map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"}
+	ghanaPhone := map[string]any{"contactId": "c-gh", "msisdn": "233241234567", "kind": "phone", "verified": true, "linkSource": "verified"}
+	usPhone := map[string]any{"contactId": "c-us", "msisdn": "14155550100", "kind": "phone", "verified": true, "linkSource": "verified"}
+	email := map[string]any{"contactId": "c-email", "detail": "wanjiru@example.com", "kind": "email", "verified": true, "linkSource": "verified"}
 
 	tests := []struct {
 		name         string

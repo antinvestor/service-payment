@@ -309,11 +309,13 @@ func unifiedProfileContacts(
 			continue
 		}
 		id := c.GetId()
+		source, trusted := contactLinkTrust(c)
 		m := map[string]any{
-			"contactId": id,
-			"detail":    detail,
-			"kind":      contactKindString(kind),
-			"verified":  c.GetVerified(),
+			"contactId":  id,
+			"detail":     detail,
+			"kind":       contactKindString(kind),
+			"verified":   trusted,
+			"linkSource": source,
 		}
 		if kind == contactKindPhone {
 			m["msisdn"] = detail
@@ -325,13 +327,44 @@ func unifiedProfileContacts(
 		case isPref:
 			m["preferred"] = true
 			preferred = append(preferred, m)
-		case c.GetVerified():
+		case trusted:
 			verified = append(verified, m)
 		default:
 			rest = append(rest, m)
 		}
 	}
 	return append(append(preferred, verified...), rest...)
+}
+
+// Link sources the profile service records on a linked contact (its
+// Extra["link_source"]). Only a contact proven by a code (verified) or
+// linked by a platform service (service) is trusted; contacts linked
+// before the profile service recorded proof (legacy), and contacts with no
+// source at all, are shown but never prefilled or charged by default.
+const (
+	contactLinkSourceKey      = "link_source"
+	contactLinkSourceVerified = "verified"
+	contactLinkSourceService  = "service"
+)
+
+// contactLinkTrust reads the link source of a profile contact and whether
+// checkout may trust it.
+func contactLinkTrust(c *profilev1.ContactObject) (string, bool) {
+	source := strings.TrimSpace(c.GetExtra().GetFields()[contactLinkSourceKey].GetStringValue())
+	return source, trustedLinkSource(source)
+}
+
+func trustedLinkSource(source string) bool {
+	return source == contactLinkSourceVerified || source == contactLinkSourceService
+}
+
+// PrefillContactTrusted reports a session prefill contact checkout may
+// trust: one whose recorded link source is verified or service. The plain
+// verified flag alone is not enough (sessions written before the link
+// source was recorded are not trusted).
+func PrefillContactTrusted(m map[string]any) bool {
+	source, _ := m["linkSource"].(string)
+	return trustedLinkSource(source)
 }
 
 // prefillContact is a resolved entry from session prefill contacts[].

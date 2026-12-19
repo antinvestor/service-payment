@@ -92,4 +92,7 @@ type PayerChangeRepository interface {
 	// has checked fewer than maxChecks codes. It reports whether the check
 	// may go ahead.
 	ClaimCodeCheck(ctx context.Context, id, status string, maxChecks int) (bool, error)
+	// ReleaseCodeCheck gives back a claimed code check the profile service
+	// did not answer, on a case still in status (never below zero).
+	ReleaseCodeCheck(ctx context.Context, id, status string) (bool, error)
 }

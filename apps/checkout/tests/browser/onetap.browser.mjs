@@ -189,9 +189,10 @@ async function walk(browser, kind) {
   await shot(page, p('11-verify-new-number-code'));
   await page.fill('#code', '1234');
   await page.click('.code-form button[type="submit"]');
-  await page.waitForURL(/done=linked/);
-  assert.match(await page.textContent('#verify-title'), /Number added/);
-  await shot(page, p('12-number-added'));
+  await page.waitForURL(/done=confirmed/);
+  assert.match(await page.textContent('#verify-title'), /Number confirmed/);
+  assert.match(await page.textContent('.result-hint'), /added to your account shortly/);
+  await shot(page, p('12-number-confirmed'));
 
   // Rows 7, 8, 9 and Uganda.
   await open(page, 'ot-card-off');
@@ -266,6 +267,36 @@ async function keyboard(browser) {
   await page.keyboard.press('Enter');
   await until(page, () => !!document.querySelector('.approve'));
   results.keyboard.push({ ref: 'keyboard payments', ok: true });
+
+  // The receipt's save offer and every step of the code page, by keyboard
+  // (another session than the walks: the save forms are rate limited per
+  // session).
+  await open(page, 'ot-two-phones');
+  await page.click('[data-open-number]');
+  await page.fill('#other-number', '0799000111');
+  await page.press('#other-number', 'Enter');
+  await until(page, () => !!document.querySelector('.save-offer'), 45000);
+  await axe(page, 'receipt-save-offer');
+  await page.focus('.save-offer button[type="submit"]');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(/\/contact$/);
+  await axe(page, 'verify-owner-code');
+  await page.focus('#code');
+  await page.keyboard.type('0000');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(/e=wrong/);
+  await axe(page, 'verify-wrong-code');
+  await page.focus('#code');
+  await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
+  await until(page, () => /Last step/.test(document.querySelector('.result-hint')?.textContent || ''));
+  await axe(page, 'verify-new-number-code');
+  await page.focus('#code');
+  await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(/done=confirmed/);
+  await axe(page, 'verify-confirmed');
+  results.keyboard.push({ ref: 'keyboard save flow', ok: true });
   await ctx.close();
 }
 

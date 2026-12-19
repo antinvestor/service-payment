@@ -35,8 +35,8 @@ func phonePromptSession(ref string, sentAgo time.Duration) *models.CheckoutSessi
 	s.PayerProfileID = "profile-1"
 	s.Prefill = map[string]any{
 		"contacts": []any{
-			map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true},
-			map[string]any{"contactId": "c-phone-2", "msisdn": "254733000111", "kind": "phone", "verified": true},
+			map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
+			map[string]any{"contactId": "c-phone-2", "msisdn": "254733000111", "kind": "phone", "verified": true, "linkSource": "verified"},
 		},
 	}
 	s.Metadata["_method"] = "mpesa"

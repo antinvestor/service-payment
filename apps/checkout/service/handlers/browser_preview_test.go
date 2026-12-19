@@ -276,8 +276,8 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 		s.Prefill = map[string]any{
 			"displayName": "Amina Wanjiru",
 			"contacts": []any{
-				map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true},
-				map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true},
+				map[string]any{"contactId": "c-phone", "msisdn": "254712345678", "kind": "phone", "verified": true, "linkSource": "verified"},
+				map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
 			},
 		}
 	}
@@ -386,6 +386,12 @@ func seedPreviewSessions(repo *fakeSessionRepo, payments *scriptedPayments) map[
 // layawayPlan makes s instalment 3 of 4 of a KES 12,000 plan with 6,000
 // paid; overdue: the instalment was missed and grace runs to 21 Dec.
 func layawayPlan(s *models.CheckoutSession, overdue bool) {
+	// Billing opens a layaway explicitly (business.SessionLayaway reads
+	// this metadata flag); without it the plan is not shown.
+	if s.Metadata == nil {
+		s.Metadata = map[string]any{}
+	}
+	s.Metadata["_layaway"] = true
 	s.Name = "Galaxy A15 smartphone"
 	s.Description = "Reserved for you until 25 Dec 2026."
 	s.AmountOption = models.AmountOptionVariable
@@ -432,9 +438,13 @@ func seedOneTapSessions(seeds map[string]func(), repo *fakeSessionRepo, changes 
 		return s
 	}
 	phone := func(id, msisdn string, verified bool) map[string]any {
-		return map[string]any{"contactId": id, "msisdn": msisdn, "detail": msisdn, "kind": "phone", "verified": verified}
+		source := "legacy" // linked before the profile service recorded proof
+		if verified {
+			source = "verified"
+		}
+		return map[string]any{"contactId": id, "msisdn": msisdn, "detail": msisdn, "kind": "phone", "verified": verified, "linkSource": source}
 	}
-	email := map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true}
+	email := map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"}
 	mobileOnly := map[string]any{"keys": []any{"mpesa", "pawapay"}}
 
 	// Row 1: verified Kenyan phone (and email) → M-PESA prefilled.

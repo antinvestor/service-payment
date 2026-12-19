@@ -1207,7 +1207,7 @@ func TestPay_RecognizedPayer(t *testing.T) {
 		PayerProfileID: "profile-xyz",
 		Prefill: map[string]any{
 			"contacts": []any{
-				map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "verified": true},
+				map[string]any{"contactId": "cid-1", "msisdn": "254711111111", "verified": true, "linkSource": "verified"},
 			},
 		},
 	}
@@ -1748,7 +1748,7 @@ func TestPay_RecognizedPayer_UnknownContactID_NoPhone_Error(t *testing.T) {
 		PayerProfileID: "profile-xyz",
 		Prefill: map[string]any{
 			"contacts": []any{
-				map[string]any{"contactId": "cid-known", "msisdn": "254711111111", "verified": true},
+				map[string]any{"contactId": "cid-known", "msisdn": "254711111111", "verified": true, "linkSource": "verified"},
 			},
 		},
 	}
@@ -1791,8 +1791,8 @@ func TestPay_EmailContact_RejectsMobileMoney(t *testing.T) {
 		Prefill: map[string]any{
 			"requireProfileContacts": true,
 			"contacts": []any{
-				map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email", "verified": true},
-				map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true},
+				map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
+				map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true, "linkSource": "verified"},
 			},
 		},
 	}
@@ -1830,7 +1830,7 @@ func TestPay_PhoneContact_AllowsMobileMoney(t *testing.T) {
 		Prefill: map[string]any{
 			"requireProfileContacts": true,
 			"contacts": []any{
-				map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true},
+				map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true, "linkSource": "verified"},
 			},
 		},
 	}
@@ -2515,8 +2515,8 @@ func TestPay_RecordsInstrumentClassAndPhoneContact(t *testing.T) {
 				Prefill: map[string]any{
 					"requireProfileContacts": true,
 					"contacts": []any{
-						map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email", "verified": true},
-						map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true},
+						map[string]any{"contactId": "em1", "detail": "bob@example.com", "kind": "email", "verified": true, "linkSource": "verified"},
+						map[string]any{"contactId": "ph1", "detail": "254700000001", "msisdn": "254700000001", "kind": "phone", "verified": true, "linkSource": "verified"},
 					},
 				},
 			}

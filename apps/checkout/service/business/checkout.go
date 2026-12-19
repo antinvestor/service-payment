@@ -1651,7 +1651,9 @@ func (b *CheckoutBusiness) resolvePayContact(
 
 	// Guest / no profile contacts: phone free-text only for non-card rails.
 	if !IsCardMethod(method) {
-		phone := strings.TrimSpace(in.PhoneNumber)
+		// Typed numbers reach the rail in international form, as for a
+		// signed-in payer's one-off number.
+		phone := NormalizeTypedPhone(in.PhoneNumber, method, session.Currency)
 		if phone == "" {
 			return payContactResolved{}, ErrContactRequired
 		}

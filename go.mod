@@ -36,6 +36,7 @@ require (
 	github.com/pitabwire/util/moneyx v0.9.0
 	github.com/rs/xid v1.6.0
 	github.com/signintech/gopdf v0.39.1
+	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	go.opentelemetry.io/otel v1.48.0

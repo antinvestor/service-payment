@@ -57,6 +57,10 @@ type RefundRequest struct {
 	Amount   string `json:"amount"`
 	Currency string `json:"currency"`
 	Full     bool   `json:"full"`
+	// Paid is what the prompt collected, a major-units decimal in Currency:
+	// an integration whose provider charged another figure (tax on top)
+	// refunds the same share of what it charged.
+	Paid string `json:"paid,omitempty"`
 	// Reason is the operator's note, for the provider's records.
 	Reason string `json:"reason,omitempty"`
 	// Payment holds the extras of the prompt's successful status: the

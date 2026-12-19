@@ -17,15 +17,12 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -34,12 +31,12 @@ import (
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
 	frameclient "github.com/pitabwire/frame/v3/client"
 	"github.com/pitabwire/util"
+	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 )
 
 const (
-	httpClientTimeout         = 30 * time.Second
-	webhookTimestampTolerance = 300 // seconds
-	maxResponseBytes          = 1 << 20
+	httpClientTimeout = 30 * time.Second
+	maxResponseBytes  = 1 << 20
 )
 
 // APIError is a Dodo answer with a non-2xx status.
@@ -60,6 +57,43 @@ func RefusalStatus(err error) int {
 		return apiErr.StatusCode
 	}
 	return 0
+}
+
+// IsCredentialsError reports whether Dodo refused the API key (401 or
+// 403): a configuration problem, never the payer's.
+func IsCredentialsError(err error) bool {
+	status := RefusalStatus(err)
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+// IsIdempotencyKeyReused reports Dodo refusing a request because its
+// Idempotency-Key was used before (code IDEMPOTENCY_KEY_REUSED): the request
+// under that key already reached Dodo, so its result is looked up rather
+// than treated as a refusal.
+func IsIdempotencyKeyReused(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	var body struct {
+		Code      string `json:"code"`
+		ErrorCode string `json:"error_code"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &body) == nil &&
+		(strings.EqualFold(body.Code, idempotencyKeyReused) || strings.EqualFold(body.ErrorCode, idempotencyKeyReused)) {
+		return true
+	}
+	return strings.Contains(strings.ToUpper(apiErr.Body), idempotencyKeyReused)
+}
+
+const idempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
+
+// CheckWebhookSecrets reports a webhook secret list that cannot verify
+// anything (empty, or a secret that does not decode), so it fails at
+// startup rather than on the first webhook.
+func CheckWebhookSecrets(secrets string) error {
+	_, err := webhookVerifiers(secrets)
+	return err
 }
 
 // isRetryLater reports a refusal that asks the caller to come back: 408
@@ -233,7 +267,7 @@ func (c *dodoClient) GetSubscription(
 	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_subscription")
 	defer func() { done(retErr) }()
 	var out Subscription
-	if err := c.do(ctx, creds, http.MethodGet, "/subscriptions/"+subscriptionID, nil, &out); err != nil {
+	if err := c.do(ctx, creds, http.MethodGet, "/subscriptions/"+url.PathEscape(subscriptionID), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -262,56 +296,162 @@ func (c *dodoClient) CancelSubscription(
 	return &out, nil
 }
 
-// VerifyWebhookSignature implements Standard Webhooks verification:
-// base64(HMAC-SHA256(secret, "{id}.{timestamp}.{body}")) must match one of
-// the "v1,<sig>" entries of webhook-signature, and the timestamp must be
-// within five minutes of now.
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetPayment(
+	ctx context.Context,
+	creds *DodoCredentials,
+	paymentID string,
+) (_ *Payment, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_payment")
+	defer func() { done(retErr) }()
+	var out Payment
+	if err := c.do(ctx, creds, http.MethodGet, "/payments/"+url.PathEscape(paymentID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) ListSubscriptionPayments(
+	ctx context.Context,
+	creds *DodoCredentials,
+	subscriptionID string,
+) (_ []Payment, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "list_payments")
+	defer func() { done(retErr) }()
+	q := url.Values{}
+	q.Set("subscription_id", subscriptionID)
+	q.Set("status", "succeeded")
+	q.Set("page_size", "100")
+	var out PaymentList
+	if err := c.do(ctx, creds, http.MethodGet, "/payments?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetPaymentLineItems(
+	ctx context.Context,
+	creds *DodoCredentials,
+	paymentID, currency string,
+) (_ *LineItems, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_payment_line_items")
+	defer func() { done(retErr) }()
+	path := "/payments/" + url.PathEscape(paymentID) + "/line-items"
+	if currency != "" {
+		path += "?currency=" + url.QueryEscape(currency)
+	}
+	var out LineItems
+	if err := c.do(ctx, creds, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) CreateRefund(
+	ctx context.Context,
+	creds *DodoCredentials,
+	req *RefundRequest,
+) (_ *Refund, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "create_refund")
+	defer func() { done(retErr) }()
+	if strings.TrimSpace(req.PaymentID) == "" {
+		return nil, errors.New("dodo refund needs a payment id")
+	}
+	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
+		// The refund's own key (its refund id) is the one Dodo keeps.
+		ctx = WithIdempotencyKey(ctx, key)
+	}
+	var out Refund
+	if err := c.do(ctx, creds, http.MethodPost, "/refunds", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetProduct(
+	ctx context.Context,
+	creds *DodoCredentials,
+	productID string,
+) (_ *Product, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_product")
+	defer func() { done(retErr) }()
+	var out Product
+	if err := c.do(ctx, creds, http.MethodGet, "/products/"+url.PathEscape(productID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetRefund(
+	ctx context.Context,
+	creds *DodoCredentials,
+	refundID string,
+) (_ *Refund, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_refund")
+	defer func() { done(retErr) }()
+	var out Refund
+	if err := c.do(ctx, creds, http.MethodGet, "/refunds/"+url.PathEscape(refundID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+//nolint:nonamedreturns // named retErr captured by deferred metrics done callback
+func (c *dodoClient) GetDispute(
+	ctx context.Context,
+	creds *DodoCredentials,
+	disputeID string,
+) (_ *Dispute, retErr error) {
+	ctx, done := c.metrics.ObserveProviderCall(ctx, "get_dispute")
+	defer func() { done(retErr) }()
+	var out Dispute
+	if err := c.do(ctx, creds, http.MethodGet, "/disputes/"+url.PathEscape(disputeID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// VerifyWebhookSignature checks a Standard Webhooks signature with the
+// official standardwebhooks library: HMAC-SHA256 over
+// "{id}.{timestamp}.{raw body}", any "v1,<sig>" entry of webhook-signature,
+// and a timestamp within five minutes of now. webhookSecrets is one secret
+// or a comma-separated list (the new secret beside the old one while it is
+// rotated); the event is accepted when any of them verifies it.
 func (c *dodoClient) VerifyWebhookSignature(
 	payload []byte,
 	headers map[string]string,
-	webhookSecret string,
+	webhookSecrets string,
 ) (*WebhookEvent, error) {
-	webhookID := headerValue(headers, "webhook-id")
-	timestamp := headerValue(headers, "webhook-timestamp")
-	signature := headerValue(headers, "webhook-signature")
+	webhookID := headerValue(headers, standardwebhooks.HeaderWebhookID)
+	timestamp := headerValue(headers, standardwebhooks.HeaderWebhookTimestamp)
+	signature := headerValue(headers, standardwebhooks.HeaderWebhookSignature)
 	if webhookID == "" || timestamp == "" || signature == "" {
 		return nil, errors.New("missing required webhook headers (webhook-id, webhook-timestamp, webhook-signature)")
 	}
-	secretBytes, err := decodeWebhookSecret(webhookSecret)
+	verifiers, err := webhookVerifiers(webhookSecrets)
 	if err != nil {
 		return nil, err
 	}
+	h := http.Header{}
+	h.Set(standardwebhooks.HeaderWebhookID, webhookID)
+	h.Set(standardwebhooks.HeaderWebhookTimestamp, timestamp)
+	h.Set(standardwebhooks.HeaderWebhookSignature, signature)
 
-	ts, err := parseTimestamp(timestamp)
-	if err != nil {
-		return nil, fmt.Errorf("invalid webhook timestamp: %w", err)
-	}
-	if math.Abs(time.Since(ts).Seconds()) > webhookTimestampTolerance {
-		return nil, errors.New("webhook timestamp too old or too new")
-	}
-
-	mac := hmac.New(sha256.New, secretBytes)
-	mac.Write([]byte(webhookID + "." + timestamp + "."))
-	mac.Write(payload)
-	expected := mac.Sum(nil)
-
+	var verifyErr error
 	verified := false
-	for _, sig := range strings.Fields(signature) {
-		version, value, ok := strings.Cut(sig, ",")
-		if !ok || version != "v1" {
-			continue
-		}
-		got, decErr := base64.StdEncoding.DecodeString(value)
-		if decErr != nil {
-			continue
-		}
-		if hmac.Equal(got, expected) {
+	for _, wh := range verifiers {
+		if verifyErr = wh.Verify(payload, h); verifyErr == nil {
 			verified = true
 			break
 		}
 	}
 	if !verified {
-		return nil, errors.New("webhook signature verification failed")
+		return nil, fmt.Errorf("webhook signature verification failed: %w", verifyErr)
 	}
 
 	var event WebhookEvent
@@ -320,7 +460,9 @@ func (c *dodoClient) VerifyWebhookSignature(
 	}
 	event.ID = webhookID
 	if event.Timestamp == "" {
-		event.Timestamp = ts.UTC().Format(time.RFC3339)
+		if epoch, parseErr := strconv.ParseInt(strings.TrimSpace(timestamp), 10, 64); parseErr == nil {
+			event.Timestamp = time.Unix(epoch, 0).UTC().Format(time.RFC3339)
+		}
 	}
 	return &event, nil
 }
@@ -334,28 +476,43 @@ func headerValue(headers map[string]string, name string) string {
 	return ""
 }
 
-func parseTimestamp(ts string) (time.Time, error) {
-	epoch, err := strconv.ParseInt(strings.TrimSpace(ts), 10, 64)
-	if err != nil {
-		return time.Time{}, err
+// SplitWebhookSecrets reads a comma-separated list of webhook secrets,
+// dropping blanks.
+func SplitWebhookSecrets(secrets string) []string {
+	var out []string
+	for _, s := range strings.Split(secrets, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
 	}
-	return time.Unix(epoch, 0), nil
+	return out
 }
 
-// decodeWebhookSecret returns the HMAC key. Dodo's dashboard shows a Standard
-// Webhooks "whsec_" secret whose remainder is the base64 key; a plain value is
-// used byte for byte. An empty secret is refused: it would verify any payload.
-func decodeWebhookSecret(secret string) ([]byte, error) {
-	secret = strings.TrimSpace(secret)
-	if secret == "" {
+// webhookVerifiers builds one verifier per configured secret. Dodo's
+// dashboard shows a Standard Webhooks "whsec_" secret whose remainder is the
+// base64 key; a value without the prefix is used byte for byte, as before.
+// No secret is refused: it would verify nothing.
+func webhookVerifiers(secrets string) ([]*standardwebhooks.Webhook, error) {
+	list := SplitWebhookSecrets(secrets)
+	if len(list) == 0 {
 		return nil, errors.New("webhook secret is not configured")
 	}
-	if rest, ok := strings.CutPrefix(secret, "whsec_"); ok {
-		key, err := base64.StdEncoding.DecodeString(rest)
-		if err != nil {
-			return nil, fmt.Errorf("decode whsec_ webhook secret: %w", err)
+	out := make([]*standardwebhooks.Webhook, 0, len(list))
+	for i, secret := range list {
+		var (
+			wh  *standardwebhooks.Webhook
+			err error
+		)
+		if strings.HasPrefix(secret, "whsec_") {
+			wh, err = standardwebhooks.NewWebhook(secret)
+		} else {
+			wh, err = standardwebhooks.NewWebhookRaw([]byte(secret))
 		}
-		return key, nil
+		if err != nil {
+			// The position, never the value: secrets stay out of logs.
+			return nil, fmt.Errorf("webhook secret %d of %d is invalid: %w", i+1, len(list), err)
+		}
+		out = append(out, wh)
 	}
-	return []byte(secret), nil
+	return out, nil
 }

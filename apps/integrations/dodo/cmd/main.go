@@ -98,6 +98,11 @@ func main() {
 		// Not fatal: the worker still runs, but commands can be lost.
 		logger.WithError(durErr).Error("QUEUE_DODO_SUBSCRIPTION_URI names a queue that can drop provider commands")
 	}
+	refundWorker := queue.NewRefundHandler(eventsMan, dodoCli, settingsCli, &cfg)
+	// A held charge (a duplicate provider subscription, or one billed on an
+	// ended row) is refunded in full; the charge that settled the prompt
+	// never is.
+	webhookServer.SetDuplicateRefunder(queue.NewDuplicateRefunder(dodoCli, paymentCli, &cfg))
 
 	serviceOptions := []frame.Option{
 		frame.WithHTTPHandler(webhookServer.NewRouterV1()),
@@ -105,6 +110,7 @@ func main() {
 		frame.WithRegisterSubscriber(cfg.QueuePaymentName, cfg.QueuePaymentURI, paymentWorker),
 		frame.WithRegisterSubscriber(cfg.QueuePromptName, cfg.QueuePromptURI, promptWorker),
 		frame.WithRegisterSubscriber(cfg.QueueSubscriptionName, cfg.QueueSubscriptionURI, subscriptionWorker),
+		frame.WithRegisterSubscriber(cfg.QueueRefundName, cfg.QueueRefundURI, refundWorker),
 	}
 
 	svc.Init(ctx, serviceOptions...)

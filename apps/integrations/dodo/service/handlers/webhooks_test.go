@@ -123,7 +123,21 @@ func (f *fakeBillingClient) SyncProviderSubscription(
 
 type fakeDodoClient struct {
 	client.DodoClient
-	event *client.WebhookEvent
+	event     *client.WebhookEvent
+	sub       *client.Subscription
+	cancelled []string
+}
+
+func (f *fakeDodoClient) CancelSubscription(_ context.Context, _ *client.DodoCredentials, id string, _ bool) (*client.Subscription, error) {
+	f.cancelled = append(f.cancelled, id)
+	return &client.Subscription{SubscriptionID: id, Status: "cancelled"}, nil
+}
+
+func (f *fakeDodoClient) GetSubscription(_ context.Context, _ *client.DodoCredentials, id string) (*client.Subscription, error) {
+	if f.sub != nil {
+		return f.sub, nil
+	}
+	return &client.Subscription{SubscriptionID: id, Currency: "USD", RecurringPreTaxAmount: 1999}, nil
 }
 
 func (f *fakeDodoClient) VerifyWebhookSignature(_ []byte, _ map[string]string, _ string) (*client.WebhookEvent, error) {
@@ -131,7 +145,7 @@ func (f *fakeDodoClient) VerifyWebhookSignature(_ []byte, _ map[string]string, _
 }
 
 func newWebhookServer(paymentCli *fakePaymentClient, billingCli *fakeBillingClient, event *client.WebhookEvent) *handlers.DodoWebhookServer {
-	cfg := &config.DodoConfig{WebhookSecret: "test-secret"}
+	cfg := &config.DodoConfig{WebhookSecret: "test-secret", APIKey: "dodo_test_key", Environment: "test_mode"}
 	var billing collectionv1connect.CollectionServiceClient
 	if billingCli != nil {
 		billing = billingCli
@@ -233,6 +247,7 @@ func TestPaymentSucceeded_SubscriptionSignupSettlesPrompt(t *testing.T) {
 	require.NotNil(t, pay.last())
 	assert.Equal(t, commonv1.STATUS_SUCCESSFUL, pay.last().GetStatus())
 	assert.Equal(t, "sub_1", pay.last().GetExtras().AsMap()[collection.ExtraExternalSubscriptionID])
+	assert.Equal(t, "19.99", pay.last().GetExtras().AsMap()["Amount"], "the subscription's pre-tax price")
 }
 
 // The first charge of a Dodo subscription whose billing subscription is live
@@ -389,9 +404,12 @@ func TestSubscriptionActive_DuplicateDoesNotSettlePrompt(t *testing.T) {
 	})
 	pay := &fakePaymentClient{}
 	bill := &fakeBillingClient{err: connect.NewError(connect.CodeAlreadyExists, "duplicate")}
-	rr := postWebhook(t, newWebhookServer(pay, bill, event))
+	dodo := &fakeDodoClient{event: event}
+	cfg := &config.DodoConfig{WebhookSecret: "test-secret", APIKey: "dodo_test_key", Environment: "test_mode"}
+	rr := postWebhook(t, handlers.NewDodoWebhookServer(pay, bill, dodo, cfg))
 	require.Equal(t, http.StatusOK, rr.Code)
 	assert.Nil(t, pay.last())
+	assert.Equal(t, []string{"sub_2"}, dodo.cancelled, "the duplicate is cancelled at Dodo")
 }
 
 func TestPayment_StatusMapping(t *testing.T) {
@@ -605,7 +623,7 @@ func TestSubscriptionEvent_WithoutBillingClientIsAcknowledged(t *testing.T) {
 }
 
 func TestWebhook_UnknownTypeAcknowledged_PaymentServiceErrorRetries(t *testing.T) {
-	rr := postWebhook(t, newWebhookServer(&fakePaymentClient{}, nil, &client.WebhookEvent{Type: "refund.succeeded", Data: map[string]any{}}))
+	rr := postWebhook(t, newWebhookServer(&fakePaymentClient{}, nil, &client.WebhookEvent{Type: "license_key.created", Data: map[string]any{}}))
 	assert.Equal(t, http.StatusOK, rr.Code)
 
 	event := paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "prompt-c"})
@@ -680,7 +698,7 @@ func TestWebhook_OutcomeReflectsWhatHappened(t *testing.T) {
 		{"settles the prompt", paymentEvent("payment.succeeded", "pay_1", "", "", map[string]any{"prompt_id": "p1"}), nil, "prompt_updated"},
 		{"payment without our prompt id", paymentEvent("payment.succeeded", "pay_2", "", "", map[string]any{}), nil, "no_prompt_id"},
 		{"unhandled payment type", paymentEvent("payment.dispute", "pay_3", "", "", map[string]any{"prompt_id": "p1"}), nil, "ignored_payment_type"},
-		{"unhandled event family", &client.WebhookEvent{Type: "refund.succeeded", Data: map[string]any{}}, nil, "ignored_event_type"},
+		{"unhandled event family", &client.WebhookEvent{Type: "license_key.created", Data: map[string]any{}}, nil, "ignored_event_type"},
 		{"renewal mirrored", paymentEvent("payment.succeeded", "pay_4", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{}, "billing_mirrored"},
 		{"renewal billing did not apply", paymentEvent("payment.succeeded", "pay_6", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{unapplied: true}, "billing_not_applied"},
 		{"renewal still processing", paymentEvent("payment.processing", "pay_7", "renewal", "sub_1", map[string]any{}), &fakeBillingClient{}, "ignored_renewal_status"},

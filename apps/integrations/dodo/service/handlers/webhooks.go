@@ -17,6 +17,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -28,7 +29,9 @@ import (
 	collectionv1 "github.com/antinvestor/service-payments/apps/billing/gen/collection/v1"
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/config"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/amounts"
 	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/report"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/antinvestor/service-payments/pkg/events"
 	"github.com/antinvestor/service-payments/pkg/integrationobs"
@@ -62,6 +65,8 @@ type DodoWebhookServer struct {
 	webhookSecret string
 	metrics       *integrationobs.Metrics
 	duplicates    *duplicateSubscriptions
+	// apiCreds read payments, subscriptions and disputes the webhooks name.
+	apiCreds *client.DodoCredentials
 	// onOutcome, when set, receives the outcome logged for each handled webhook (tests).
 	onOutcome func(string)
 }
@@ -86,6 +91,7 @@ func NewDodoWebhookServer(
 		billingCli:    billingCli,
 		dodoCli:       dodoCli,
 		webhookSecret: cfg.WebhookSecret,
+		apiCreds:      &client.DodoCredentials{APIKey: cfg.APIKey, Environment: cfg.Environment},
 		metrics:       integrationobs.NewMetrics(providerName),
 		duplicates:    newDuplicateSubscriptions(dodoCli, cfg),
 	}
@@ -148,7 +154,7 @@ func (s *DodoWebhookServer) HandleWebhook(w http.ResponseWriter, r *http.Request
 	ctx, rec = withOutcomeRecorder(ctx)
 
 	if handleErr := s.ApplyEvent(ctx, event); handleErr != nil {
-		logger.WithError(handleErr).WithField("outcome", "retry_requested").
+		logger.WithError(report.Redact(handleErr)).WithField("outcome", "retry_requested").
 			Error("webhook not applied; asking Dodo to retry")
 		s.metrics.WebhookRejected(ctx, providerName, "status_update_error")
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -170,6 +176,10 @@ func (s *DodoWebhookServer) ApplyEvent(ctx context.Context, event *client.Webhoo
 		return s.handlePaymentEvent(ctx, event)
 	case strings.HasPrefix(event.Type, "subscription."):
 		return s.handleSubscriptionEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "refund."):
+		return s.handleRefundEvent(ctx, event)
+	case strings.HasPrefix(event.Type, "dispute."):
+		return s.handleDisputeEvent(ctx, event)
 	default:
 		recordOutcome(ctx, "ignored_event_type")
 		return nil
@@ -187,7 +197,6 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 	subID := getStringField(event.Data, "subscription_id")
 	chargeType := strings.ToLower(getStringField(event.Data, "charge_type"))
 	customer := getCustomer(event.Data)
-	amount, currency, hasAmount := paymentAmount(event.Data)
 
 	var status commonv1.STATUS
 	switch event.Type {
@@ -218,7 +227,7 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		switch status {
 		case commonv1.STATUS_SUCCESSFUL:
 			req.Event = collection.SubscriptionEventBilled
-			if hasAmount {
+			if amount, _, ok := paymentAmount(event.Data); ok {
 				req.Amount = amount
 			}
 		case commonv1.STATUS_FAILED:
@@ -273,7 +282,12 @@ func (s *DodoWebhookServer) handlePaymentEvent(ctx context.Context, event *clien
 		extras["checkout_id"] = sessionID
 	}
 	if status == commonv1.STATUS_SUCCESSFUL {
-		// The payment reports what it charged; the checkout session verifies it.
+		// The listed price Dodo charged, in the product's currency; the
+		// checkout session verifies it against what it asked for.
+		amount, currency, hasAmount, err := s.chargedPrice(ctx, event.Data, subID, metadata)
+		if err != nil {
+			return err
+		}
 		if hasAmount {
 			extras["Amount"] = collection.DecimalString(amount)
 			extras["Currency"] = currency
@@ -398,7 +412,18 @@ func (s *DodoWebhookServer) handleSubscriptionEvent(ctx context.Context, event *
 			collection.ExtraCustomerID:             customer.CustomerID,
 			"current_period_end":                   periodEnd,
 		}
-		if err = s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, base); err != nil {
+		// The subscription's price on the opener's prompt, so its checkout
+		// session is verified whichever of this and payment.succeeded
+		// arrives first.
+		extras := data.JSONMap{}
+		for k, v := range base {
+			extras[k] = v
+		}
+		if amt, currency, ok := subscriptionAmount(event.Data); ok {
+			extras["Amount"] = collection.DecimalString(amt)
+			extras["Currency"] = currency
+		}
+		if err = s.updatePrompt(ctx, promptID, subID, commonv1.STATUS_SUCCESSFUL, extras); err != nil {
 			return err
 		}
 		for _, id := range synced.GetLinkedPromptIds() {
@@ -478,6 +503,17 @@ func (s *DodoWebhookServer) syncBillingResp(
 			return nil, nil //nolint:nilnil // dropped on purpose
 		}
 		if errors.As(err, &connectErr) && connectErr.Code() == connect.CodeAlreadyExists {
+			if accessSignal(req.GetEvent()) {
+				// A refund or dispute on a duplicate's charge: the money is
+				// already returned or contested, so cancelling and refunding
+				// here could pay it back twice (a refund and a chargeback).
+				util.Log(ctx).WithField("event", req.GetEvent()).
+					WithField("external_subscription_id", req.GetExternalSubscriptionId()).
+					WithField("payment_id", req.GetExternalOrderId()).
+					Warn("billing refused a refund or dispute sync for a duplicate Dodo subscription; acknowledged, nothing cancelled or refunded")
+				recordOutcome(ctx, "duplicate_subscription_signal_acknowledged")
+				return nil, nil //nolint:nilnil // acknowledged on purpose
+			}
 			recordOutcome(ctx, "duplicate_subscription_cancelled")
 			if dupErr := s.duplicates.handle(ctx, req); dupErr != nil {
 				return nil, dupErr
@@ -499,6 +535,18 @@ func (s *DodoWebhookServer) syncBillingResp(
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
+
+// accessSignal reports a sync that only signals a refund or dispute of a
+// charge already taken: such a sync never cancels or refunds a duplicate.
+func accessSignal(event string) bool {
+	switch event {
+	case collection.SubscriptionEventRefunded, collection.SubscriptionEventSuspended,
+		collection.SubscriptionEventReinstated:
+		return true
+	default:
+		return false
+	}
+}
 
 // normalizeSubscriptionStatus maps Dodo's status vocabulary onto the
 // portable set in pkg/collection.
@@ -532,6 +580,167 @@ func normalizeSubscriptionStatus(status string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(status))
 	}
+}
+
+// chargedPrice is the listed price a first charge paid for, in the
+// product's currency, for checkout to compare with what it asked:
+//   - a subscription: its recurring_pre_tax_amount, which Dodo documents as
+//     the listed price (tax included when the product is tax inclusive),
+//     read from the subscription since the payment does not carry it;
+//   - a one-time payment: total_amount for a tax-inclusive product, else
+//     total_amount less tax, with the product's tax mode and currency read
+//     from the product (the payment's product_cart, else our metadata).
+//
+// When Dodo cannot be read (other than a refused API key, which is
+// retried and counted) the price is taken from the payload alone; see
+// payloadPrice. Recording the payment never waits on those reads.
+func (s *DodoWebhookServer) chargedPrice(
+	ctx context.Context, d map[string]any, subID string, metadata map[string]string,
+) (*commonv1.Money, string, bool, error) {
+	creds, err := s.apiCredentials()
+	if err != nil {
+		// Validate requires the key at startup; without one, the payload.
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+	if subID != "" {
+		sub, subErr := s.dodoCli.GetSubscription(ctx, creds, subID)
+		switch {
+		case subErr == nil && strings.TrimSpace(sub.Currency) != "":
+			currency := strings.ToUpper(strings.TrimSpace(sub.Currency))
+			if want, asked := askedMinor(metadata, currency); asked && want != sub.RecurringPreTaxAmount {
+				// The subscription's price differs from what the prompt
+				// asked (a plan priced tax-inclusive, or changed since):
+				// the payment's own figures decide before it is refused.
+				if amount, payCurrency, ok := payloadPrice(d, metadata); ok && payCurrency == currency {
+					if minor, mErr := collection.MinorUnits(amount); mErr == nil && minor == want {
+						return amount, payCurrency, true, nil
+					}
+				}
+			}
+			return collection.FromMinorUnits(sub.RecurringPreTaxAmount, currency), currency, true, nil
+		case subErr != nil:
+			if err = s.priceReadFailed(ctx, "subscription "+subID, subErr); err != nil {
+				return nil, "", false, err
+			}
+		}
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+
+	productID := cartProduct(d, metadata)
+	if productID == "" {
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+	product, err := s.dodoCli.GetProduct(ctx, creds, productID)
+	if err != nil {
+		if err = s.priceReadFailed(ctx, "product "+productID, err); err != nil {
+			return nil, "", false, err
+		}
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+	inclusive, known := product.IsTaxInclusive()
+	if !known {
+		amount, currency, ok := payloadPrice(d, metadata)
+		return amount, currency, ok, nil
+	}
+	amount, currency, ok := listedPrice(d, strings.ToUpper(strings.TrimSpace(product.Price.Currency)), inclusive)
+	return amount, currency, ok, nil
+}
+
+// priceReadFailed decides what a failed price read does: a refused API key
+// is counted and returned (Dodo redelivers once the key is fixed); anything
+// else is logged and the payload price used.
+// reasonCredentialsError counts a webhook not applied because Dodo refused
+// the API key (webhook_callbacks_rejected_total{reason}).
+const reasonCredentialsError = "credentials_error"
+
+func (s *DodoWebhookServer) priceReadFailed(ctx context.Context, what string, err error) error {
+	if client.IsCredentialsError(err) {
+		s.metrics.WebhookRejected(ctx, providerName, reasonCredentialsError)
+		return fmt.Errorf("read %s: %w", what, report.Redact(err))
+	}
+	util.Log(ctx).WithError(report.Redact(err)).WithField("read", what).
+		Warn("listed price not read from Dodo; using the payment's own figures")
+	return nil
+}
+
+// listedPrice is a payment's listed price in productCurrency: the figures
+// in that currency (the charge's, or the settlement's under Adaptive
+// Currency), with tax kept for a tax-inclusive product and taken off
+// otherwise. A charge in neither currency is reported in its own, so
+// checkout sees the mismatch.
+func listedPrice(d map[string]any, productCurrency string, taxInclusive bool) (*commonv1.Money, string, bool) {
+	currency := strings.ToUpper(getStringField(d, "currency"))
+	totalKey, taxKey := "total_amount", "tax"
+	if productCurrency != "" && currency != productCurrency &&
+		strings.EqualFold(getStringField(d, "settlement_currency"), productCurrency) {
+		currency, totalKey, taxKey = productCurrency, "settlement_amount", "settlement_tax"
+	}
+	total, ok := getIntField(d, totalKey)
+	if !ok || currency == "" {
+		return nil, "", false
+	}
+	if !taxInclusive {
+		tax, _ := getIntField(d, taxKey)
+		total -= tax
+	}
+	return collection.FromMinorUnits(total, currency), currency, true
+}
+
+// payloadPrice is the listed price from the payment alone, when its tax
+// mode is unknown: the price is either total_amount (tax inclusive) or
+// total_amount less tax (tax exclusive). The one equal to the amount the
+// prompt asked (checkout metadata) is reported, else total less tax, which
+// checkout then refuses as a mismatch.
+// askedMinor is what the prompt asked, in minor units, when the checkout
+// metadata carries it in currency.
+func askedMinor(metadata map[string]string, currency string) (int64, bool) {
+	asked := strings.TrimSpace(metadata[report.MetaPromptAmount])
+	if asked == "" || !strings.EqualFold(metadata[report.MetaPromptCurrency], currency) {
+		return 0, false
+	}
+	want, err := amounts.ToMinor(asked, currency)
+	return want, err == nil
+}
+
+func payloadPrice(d map[string]any, metadata map[string]string) (*commonv1.Money, string, bool) {
+	exclusive, currency, ok := listedPrice(d, "", false)
+	if !ok {
+		return nil, "", false
+	}
+	total, _ := getIntField(d, "total_amount")
+	if want, asked := askedMinor(metadata, currency); asked && want == total {
+		return collection.FromMinorUnits(total, currency), currency, true
+	}
+	return exclusive, currency, true
+}
+
+// cartProduct is the product a one-time payment bought: its product_cart
+// (one product), else the product our checkout metadata names.
+func cartProduct(d map[string]any, metadata map[string]string) string {
+	if cart, ok := d["product_cart"].([]any); ok && len(cart) == 1 {
+		if item, isMap := cart[0].(map[string]any); isMap {
+			if id := getStringField(item, "product_id"); id != "" {
+				return id
+			}
+		}
+	}
+	return strings.TrimSpace(metadata[report.MetaProductID])
+}
+
+// legacyPaidAmount is what a first charge from before the checkout
+// metadata carried prompt_amount was reported as: its amount less tax, in
+// the settlement currency under Adaptive Currency.
+func legacyPaidAmount(p *client.Payment) (int64, string) {
+	currency := strings.ToUpper(strings.TrimSpace(p.Currency))
+	settlement := strings.ToUpper(strings.TrimSpace(p.SettlementCurrency))
+	if settlement != "" && currency != "" && settlement != currency {
+		return p.SettlementAmount - p.SettlementTax, settlement
+	}
+	return p.TotalAmount - p.Tax, currency
 }
 
 func paymentAmount(d map[string]any) (*commonv1.Money, string, bool) {

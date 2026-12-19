@@ -249,7 +249,7 @@ func (r *Reconciler) reconcilePayment(ctx context.Context, item map[string]any, 
 	if _, ok := item["metadata"]; !ok {
 		// A list item without metadata: read the full payment.
 		fetchedAt = r.now().UTC()
-		full, err := r.dodoCli.GetPayment(ctx, r.creds, paymentID)
+		full, err := r.dodoCli.GetPaymentData(ctx, r.creds, paymentID)
 		if err != nil {
 			c.Errors++
 			util.Log(ctx).WithError(client.Redact(err)).WithField("payment_id", paymentID).Warn("reconcile: cannot read Dodo payment")

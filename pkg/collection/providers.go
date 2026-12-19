@@ -164,7 +164,7 @@ var Providers = []Provider{
 		// catalog products: a session needs a product_id to use this rail.
 		Route: "dodo", Name: "Dodo Payments", MethodKey: "card",
 		MethodType: PaymentMethodTypeCard, Flow: FlowRedirect,
-		Collect: true, Subscriptions: true, RequiresProductID: true,
+		Collect: true, Subscriptions: true, RequiresProductID: true, Refunds: true,
 	},
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/billing/gen/collection/v1/collectionv1connect"
 	"github.com/antinvestor/service-payments/apps/billing/service/business"
 	"github.com/antinvestor/service-payments/apps/billing/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
 )
 
 // CollectionServer implements the simplified CollectionService Connect RPC handler.
@@ -71,6 +72,11 @@ func (s *CollectionServer) SyncProviderSubscription(
 		CurrentPeriodEnd:       req.GetCurrentPeriodEnd(),
 		ExternalOrderID:        req.GetExternalOrderId(),
 		OccurredAt:             req.GetOccurredAt(),
+		RefundedAmount:         refundedAmount(req),
+		RefundCurrency:         req.GetAmount().GetCurrencyCode(),
+		RefundReason:           req.GetMetadata()[collection.ExtraRefundReason],
+		RefundID:               req.GetMetadata()[collection.ExtraRefundID],
+		DisputeID:              req.GetMetadata()[collection.ExtraDisputeID],
 	})
 	if err != nil {
 		if errors.Is(err, business.ErrStaleProviderEvent) && sub != nil {
@@ -289,4 +295,13 @@ func collectionResultToProto(r *business.CollectionResult) *collectionv1.Collect
 		SubscriptionId:  r.SubscriptionID,
 		AlreadyComplete: r.AlreadyComplete,
 	}
+}
+
+// refundedAmount is a refunded charge's amount as a decimal; empty when the
+// request carries none or it is not a refund.
+func refundedAmount(req *collectionv1.SyncProviderSubscriptionRequest) string {
+	if req.GetEvent() != collection.SubscriptionEventRefunded || req.GetAmount() == nil {
+		return ""
+	}
+	return collection.DecimalString(req.GetAmount())
 }

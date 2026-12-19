@@ -198,6 +198,10 @@ func TestRefreshStatus_AmountAndCurrencyChecks(t *testing.T) {
 		{name: "mtn currency differs", extras: map[string]any{"amount": "100", "currency": "UGX"}, wantStatus: models.SessionStatusFailed},
 		{name: "airtel requested amount matches", extras: map[string]any{"requested_amount": "100", "requested_currency": "kes"}, wantStatus: models.SessionStatusCompleted},
 		{name: "unparsable amount is not accepted", extras: map[string]any{"amount": "one hundred"}, wantStatus: models.SessionStatusFailed},
+		{name: "dodo price and currency match", extras: map[string]any{"Amount": "100.00", "Currency": "KES"}, wantStatus: models.SessionStatusCompleted},
+		{name: "dodo lower-case currency matches", extras: map[string]any{"Amount": "100.00", "Currency": "kes"}, wantStatus: models.SessionStatusCompleted},
+		{name: "dodo same figure in another currency", extras: map[string]any{"Amount": "100.00", "Currency": "USD"}, wantStatus: models.SessionStatusFailed},
+		{name: "dodo price differs", extras: map[string]any{"Amount": "86.00", "Currency": "KES"}, wantStatus: models.SessionStatusFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

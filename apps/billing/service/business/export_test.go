@@ -76,3 +76,5 @@ func RetiredAfterFailedWriteForTest(state data.JSONMap, outcomes map[string]stri
 	}
 	return retiredWatchNext(retiredAfterFailedWrite(retiredSessionsOf(state), o), now)
 }
+
+func MirrorRefusalReasonForTest(err error) string { return mirrorRefusalReason(err) }

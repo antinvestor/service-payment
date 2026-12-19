@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/pitabwire/frame/v3/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -57,6 +58,7 @@ type Metrics struct {
 	providerSubscriptionsMirrored telemetry.Counter
 	providerStateActive           telemetry.Counter
 	providerStateCancelled        telemetry.Counter
+	providerMirrorRefused         telemetry.Counter
 	providerMirrorConflicts       telemetry.Counter
 	providerCheckoutsReused       telemetry.Counter
 
@@ -142,6 +144,11 @@ func NewMetrics() *Metrics {
 		providerStateCancelled: bm.Counter(
 			pkgName+"/provider_state_cancelled_total",
 			"Provider subscriptions transitioned to CANCELLED or EXPIRED state",
+		),
+		// The name is fixed: alerts select it as is.
+		providerMirrorRefused: bm.Counter(
+			"billing_provider_mirror_refused_total",
+			"Provider events (subscription changes, refunds, disputes) billing refused or could not mirror, by provider and reason",
 		),
 		providerMirrorConflicts: bm.Counter(
 			pkgName+"/provider_mirror_conflicts_total",
@@ -305,6 +312,19 @@ func (m *Metrics) RecordProviderStateActive(ctx context.Context) {
 		return
 	}
 	m.providerStateActive.Add(ctx, 1)
+}
+
+// RecordProviderMirrorRefused counts a provider event billing refused or
+// could not apply. reason is a bounded code (see business.mirrorRefusalReason).
+func (m *Metrics) RecordProviderMirrorRefused(ctx context.Context, provider, reason string) {
+	if m == nil {
+		return
+	}
+	if provider == "" {
+		provider = "unknown"
+	}
+	m.providerMirrorRefused.Add(ctx, 1,
+		attribute.String("provider", provider), attribute.String("reason", reason))
 }
 
 // RecordProviderMirrorConflict counts a mirror write that lost the version

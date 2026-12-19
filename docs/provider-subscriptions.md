@@ -84,12 +84,13 @@ serves both one-time products and subscription products; the product decides.
 
 | Variable | Purpose |
 |----------|---------|
-| `DODO_API_KEY` | API key (`dodo_test_…` or `dodo_live_…`; the prefix must match `DODO_ENVIRONMENT`) |
-| `DODO_WEBHOOK_SECRET` | Signing secret from Developer > Webhooks (required; `whsec_…` base64 or a raw value) |
+| `DODO_API_KEY` | API key (`dodo_test_…` or `dodo_live_…`; the prefix must match `DODO_ENVIRONMENT`). Required at startup: the webhook reads payments, subscriptions, products and refunds back from Dodo |
+| `DODO_WEBHOOK_SECRET` | Signing secret from Developer > Webhooks (required; `whsec_…` base64 or a raw value). A comma-separated list is accepted while rotating: a webhook signed by any of them is accepted. A secret that does not decode fails at startup |
 | `DODO_ENVIRONMENT` | `test_mode` (default) or `live_mode`; keys, products and webhooks never cross modes |
 | `BILLING_SERVICE_URI` | Billing Connect target for `SyncProviderSubscription` (empty = subscription webhooks acknowledged, not mirrored) |
 | `QUEUE_DODO_PROMPT_URI` | Must be the `dodo` entry in the payment service's `INITIATE_PROMPT_ROUTE_URIS` |
 | `QUEUE_DODO_SUBSCRIPTION_URI` | Must be the `dodo` entry in billing's `BILLING_PROVIDER_COMMAND_URIS` |
+| `QUEUE_DODO_REFUND_URI` / `QUEUE_DODO_REFUND_NAME` | Refund worker queue (default `mem://dodo.refunds.dequeue`); must be the `dodo` entry in the payment service's `REFUND_ROUTE_URIS` |
 
 Per-message overrides: headers `X-DODO_API_KEY`, `X-DODO_WEBHOOK_SECRET`,
 `X-DODO_ENVIRONMENT`, or a settings connection named in
@@ -106,10 +107,31 @@ Dodo's hosted page is prefilled. Dodo matches an existing customer by email; a
 stored Dodo customer id is attached only when no email is known (token-only
 renewals).
 
-Webhook: `POST /webhook/dodo` (Standard Webhooks signature over the raw body).
-Subscribe to `payment.*` and `subscription.*`. The checkout metadata carries
-`prompt_id`, `session_ref`, `subscription_id`, `profile_id`, `tenant_id` and
-`partition_id`; Dodo copies it onto the payment and the subscription.
+Webhook: `POST /webhook/dodo`. The signature is checked over the raw body
+with the Standard Webhooks library, with a 5-minute timestamp window.
+Subscribe to `payment.*`, `subscription.*`, `refund.*` and `dispute.*`. The
+checkout metadata carries `prompt_id`, `session_ref`, `subscription_id`,
+`profile_id`, `tenant_id`, `partition_id`, `product_id`, `prompt_amount` and
+`prompt_currency`; Dodo copies it onto the payment and the subscription.
+
+Amounts: the amount reported for a first charge is the product's listed
+price, in the product's currency, which checkout compares with the session
+amount. For a subscription it is the subscription's `recurring_pre_tax_amount`
+(Dodo's listed price: tax included when the product is tax inclusive), and
+`subscription.active` carries the same figure, so checkout verifies whichever
+event arrives first. When that price differs from the checkout metadata
+`prompt_amount` but the payment's own figure (as for a payload price, below)
+equals it, the payment's figure is reported. For a one-time payment it is `total_amount` for a
+tax-inclusive product and `total_amount - tax` otherwise, read in the product's
+currency (the settlement figures under Adaptive Currency); the product comes
+from the payment's `product_cart`, else the checkout metadata `product_id`.
+When Dodo cannot be read, the payment is still recorded: of `total_amount` and
+`total_amount - tax`, the one equal to the checkout metadata `prompt_amount` is
+reported (else the second, which checkout refuses). A refused API key is
+retried and counted as `webhook_callbacks_rejected_total{reason="credentials_error"}`.
+
+The webhook serves one Dodo account, the platform's: per-message credential
+overrides apply to the queue workers only.
 
 Event handling:
 
@@ -122,6 +144,45 @@ Event handling:
 | `subscription.active` | `subscription.updated` (active) and prompt SUCCESSFUL |
 | `subscription.renewed` | `subscription.updated` plus `subscription.billed` with the period dates (same payment id, billing dedups) |
 | other `subscription.*` | `subscription.updated` with the normalized status |
+| `refund.succeeded` (first charge) | refund reported on the prompt (SUCCESSFUL with refund id, amount, reason): ledger reversal and the payment service's refund records |
+| `refund.succeeded` (subscription payment, full refund) | `subscription.refunded` (payment id as order id, once per payment); billing emits the lifecycle `subscription.refunded` |
+| `refund.failed` for a refund the worker issued | the refund is reported FAILED; one issued on Dodo's dashboard is only logged |
+| `dispute.lost` / `dispute.accepted` / `dispute.expired` | a full refund with reason `chargeback` (both effects above) |
+| `dispute.opened` / `dispute.challenged` (subscription charge) | `subscription.suspended` to billing; billing emits the lifecycle `subscription.suspended` once per dispute and the product withholds access. A disputed one-time payment is only logged |
+| `dispute.won` / `dispute.cancelled` (subscription charge) | `subscription.reinstated`; billing emits it once, only for a dispute that suspended access |
+
+Refunds: the payment service's `Refund` RPC publishes to the `dodo` entry of
+`REFUND_ROUTE_URIS`. The worker finds the Dodo payment (by payment id, the
+subscription's first charge, or the checkout session) and calls
+`POST /refunds`. A full refund of an untouched payment refunds the whole
+payment; a partial one is the same share of what the customer paid
+(tax included) spread over the payment's line items. Before each attempt it
+reads the payment's existing refunds and settles the one carrying the same
+`refund_id` metadata, and sends the refund id as Dodo's `Idempotency-Key`, so
+a redelivered or concurrent message never refunds twice. If Dodo answers
+`IDEMPOTENCY_KEY_REUSED`, the worker reads the payment again and settles the
+refund carrying that `refund_id`; until Dodo lists it the message is
+redelivered (`reason="idempotency_pending"`). A 401/403 from Dodo
+is redelivered (`queue_messages_failed_total{kind="refund",
+reason="credentials_error"}`), never reported as a failed refund. A refund
+issued on Dodo's dashboard is recorded from its `refund.succeeded` webhook.
+Renewal payments are not on a prompt: only a full refund of one is reported,
+to billing.
+
+Duplicate subscriptions: a second Dodo subscription for one purchase has its
+charge refunded in full (`refund_kind=duplicate`, key `duplicate-<payment>`),
+and that refund's webhook records nothing. The charge that settled the prompt
+(the prompt's `payment_id`, or its `external_subscription_id` when activation
+settled it) is never refunded this way: it is logged and counted
+(`queue_messages_failed_total{kind="duplicate_refund",reason="recorded_charge"}`,
+or `unknown_settling_charge` when the prompt's latest status does not say)
+for staff to resolve on the Dodo dashboard. While the prompt is not settled
+the duplicate refund is retried.
+
+Refund reports are capped per prompt at what it collected. The cap reads,
+then writes; two reports for different refunds of one prompt arriving at
+once can both pass it, and the reconciler reports the result as
+`over_refunded`.
 
 Status mapping: `pending`→`incomplete`, `active`→`active`, `past_due` and
 `on_hold`→`past_due` (on_hold is recoverable; billing keeps the row and emits

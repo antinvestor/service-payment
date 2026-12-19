@@ -124,8 +124,18 @@ type MirrorInput struct {
 	CancelAtPeriodEnd  bool
 	CurrentPeriodStart string // RFC3339 or empty
 	CurrentPeriodEnd   string // RFC3339 or empty
-	// ExternalOrderID identifies the charge for billed events.
+	// ExternalOrderID identifies the charge for billed and refunded events.
 	ExternalOrderID string
+	// RefundedAmount / RefundCurrency / RefundReason describe a refunded
+	// charge (collection.SubscriptionEventRefunded); its period comes in
+	// CurrentPeriodStart/End and never moves the subscription's own period.
+	RefundedAmount string
+	RefundCurrency string
+	RefundReason   string
+	// RefundID is the provider's refund, or the dispute of a chargeback.
+	RefundID string
+	// DisputeID names the dispute of a suspended or reinstated event.
+	DisputeID string
 	// OccurredAt is the provider timestamp; stale events are ignored.
 	OccurredAt string
 
@@ -299,8 +309,11 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 	ctx, span := b.obs.StartSpan(ctx, "MirrorSubscriptionState")
 	defer func() {
 		b.obs.EndSpan(ctx, span, err)
-		if err == nil {
+		switch {
+		case err == nil:
 			b.obs.RecordProviderSubscriptionMirrored(ctx)
+		case !errors.Is(err, ErrStaleProviderEvent):
+			b.obs.RecordProviderMirrorRefused(ctx, in.Provider, mirrorRefusalReason(err))
 		}
 	}()
 
@@ -314,20 +327,60 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 		(in.ProfileID == "" || in.PlanID == "") {
 		return nil, ErrProviderMirrorProfileRequired
 	}
+	var refunded *refundedCharge
+	if (in.Event == collection.SubscriptionEventSuspended || in.Event == collection.SubscriptionEventReinstated) &&
+		strings.TrimSpace(in.DisputeID) == "" {
+		return nil, ErrProviderDisputeRequired
+	}
+	if in.Event == collection.SubscriptionEventSuspended || in.Event == collection.SubscriptionEventReinstated {
+		// The charge's period, not the subscription's.
+		in.CurrentPeriodStart, in.CurrentPeriodEnd = "", ""
+	}
+	if in.Event == collection.SubscriptionEventRefunded {
+		if strings.TrimSpace(in.ExternalOrderID) == "" {
+			return nil, ErrProviderRefundOrderRequired
+		}
+		// The period is the refunded charge's, not the subscription's now.
+		refunded = &refundedCharge{periodStart: in.CurrentPeriodStart, periodEnd: in.CurrentPeriodEnd}
+		in.CurrentPeriodStart, in.CurrentPeriodEnd = "", ""
+	}
 
 	var (
-		sub    *models.Subscription
-		events []string
+		sub       *models.Subscription
+		events    []string
+		published string // the access signal already published, if any
 	)
 	for attempt := 1; ; attempt++ {
 		sub, err = b.findSubscriptionForMirror(ctx, in)
 		if err != nil {
 			return nil, err
 		}
-		var stale bool
-		events, stale = b.applyMirror(ctx, sub, in)
-		if stale {
+		reinstated, reinstateErr := b.reinstateLostSuspension(ctx, sub, in, published)
+		if reinstateErr != nil {
+			return nil, reinstateErr
+		}
+		if reinstated {
+			published = models.SubscriptionEventReinstated
+		}
+		decided := b.applyMirror(ctx, sub, in)
+		if decided.stale {
 			return sub, ErrStaleProviderEvent
+		}
+		if decided.unchanged {
+			return sub, nil
+		}
+		events = decided.events
+		// An access signal (refund, dispute) is published before the row
+		// records it: a failed publish is returned, so the provider
+		// delivers the event again. A write that loses the version check is
+		// decided again on the fresh row, and the same decision is not
+		// published twice. A failed save after a publish publishes again on
+		// the provider's redelivery (at least once).
+		if decided.signal != "" && decided.signal != published {
+			if err = b.publishAccessSignal(ctx, sub, in, decided.signal, refunded); err != nil {
+				return nil, err
+			}
+			published = decided.signal
 		}
 		// Conditional on the version read: a concurrent webhook that wrote
 		// first makes this write miss, and the event is applied again on the
@@ -366,12 +419,25 @@ func (b *providerSubscriptionBusiness) MirrorSubscriptionState(
 	return sub, nil
 }
 
-// applyMirror applies one provider event to sub in memory and returns the
-// lifecycle events to publish once it is stored; stale is true when the event
-// is older than the state already applied.
+// mirrorOutcome is what applying one provider event decided.
+type mirrorOutcome struct {
+	// events are the lifecycle events published once the row is stored.
+	events []string
+	// signal is the lifecycle event that changes access (refunded,
+	// suspended, reinstated), published before the row is stored.
+	signal string
+	// stale: the event is older than the state already applied.
+	stale bool
+	// unchanged: the event was applied already; nothing to store.
+	unchanged bool
+}
+
+// applyMirror applies one provider event to sub in memory and decides what
+// to publish. It only changes sub: it is run again on the fresh row when a
+// concurrent write wins.
 func (b *providerSubscriptionBusiness) applyMirror(
 	ctx context.Context, sub *models.Subscription, in MirrorInput,
-) (events []string, stale bool) {
+) mirrorOutcome {
 	if sub.Data == nil {
 		sub.Data = make(map[string]any)
 	}
@@ -381,7 +447,7 @@ func (b *providerSubscriptionBusiness) applyMirror(
 		if last := parseRFC3339(stringData(sub.Data, models.SubDataProviderEventAt)); !last.IsZero() && occurredAt.Before(last) {
 			util.Log(ctx).WithField("subscription_id", sub.GetID()).
 				WithField("event_at", in.OccurredAt).Debug("ignoring stale provider event")
-			return nil, true
+			return mirrorOutcome{stale: true}
 		}
 	}
 
@@ -405,17 +471,87 @@ func (b *providerSubscriptionBusiness) applyMirror(
 
 	switch in.Event {
 	case collection.SubscriptionEventBilled:
-		return b.applyBilled(sub, in), false
+		return mirrorOutcome{events: b.applyBilled(sub, in)}
 	case collection.SubscriptionEventPaymentFailed:
-		return []string{models.SubscriptionEventPaymentFailed}, false
+		return mirrorOutcome{events: []string{models.SubscriptionEventPaymentFailed}}
+	case collection.SubscriptionEventRefunded:
+		return applyRefunded(ctx, sub, in)
+	case collection.SubscriptionEventSuspended, collection.SubscriptionEventReinstated:
+		publish, evt := disputeTransition(sub, in)
+		if !publish {
+			util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("dispute_id", in.DisputeID).
+				WithField("event", in.Event).Debug("provider dispute event already applied")
+			if evt == "" {
+				return mirrorOutcome{unchanged: true}
+			}
+			applyDispute(sub, in)
+			return mirrorOutcome{}
+		}
+		applyDispute(sub, in)
+		return mirrorOutcome{signal: evt}
 	default:
 		in.providerResumed = recordProviderCancelFlag(sub, in, occurredAt)
-		events = b.applyProviderStatus(ctx, sub, in)
+		events := b.applyProviderStatus(ctx, sub, in)
 		if !occurredAt.IsZero() {
 			sub.Data[models.SubDataProviderEventAt] = occurredAt.UTC().Format(time.RFC3339)
 		}
-		return events, false
+		return mirrorOutcome{events: events}
 	}
+}
+
+// applyRefunded records a charge's full refund once: the first time it
+// publishes subscription.refunded; a repeat changes nothing, except that a
+// chargeback arriving after an ordinary refund closes its dispute (so a late
+// opened event for it withholds nothing).
+func applyRefunded(ctx context.Context, sub *models.Subscription, in MirrorInput) mirrorOutcome {
+	chargeback := in.RefundReason == collection.RefundReasonChargeback && in.RefundID != ""
+	if refundedOrderMarked(sub, in.ExternalOrderID) {
+		util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("order_id", in.ExternalOrderID).
+			Debug("provider charge refund already published")
+		if !chargeback || listHas(sub.Data, models.SubDataProviderClosedDisputes, in.RefundID) {
+			return mirrorOutcome{unchanged: true}
+		}
+		closeDispute(sub, in.RefundID)
+		return mirrorOutcome{}
+	}
+	markRefundedOrder(sub, in.ExternalOrderID)
+	if chargeback {
+		// A lost dispute ends here: a later won or withdrawn event for it
+		// restores nothing.
+		closeDispute(sub, in.RefundID)
+	}
+	return mirrorOutcome{signal: models.SubscriptionEventRefunded}
+}
+
+// publishAccessSignal publishes the access-changing lifecycle event decided
+// for in.
+// reinstateLostSuspension: an earlier attempt published a suspension whose
+// write lost to a concurrent close of the same dispute (won or cancelled,
+// which recorded it closed without a reinstatement since it was not open
+// then). The re-decision finds the dispute closed and changes nothing, so
+// the suspension would stand: publish the reinstatement now. A dispute
+// closed by a refund of its charge stays revoked with the refund.
+func (b *providerSubscriptionBusiness) reinstateLostSuspension(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, published string,
+) (bool, error) {
+	if published != models.SubscriptionEventSuspended ||
+		!listHas(sub.Data, models.SubDataProviderClosedDisputes, in.DisputeID) ||
+		refundedOrderMarked(sub, in.ExternalOrderID) {
+		return false, nil
+	}
+	if err := b.notifyDispute(ctx, sub, in, models.SubscriptionEventReinstated); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (b *providerSubscriptionBusiness) publishAccessSignal(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, signal string, refunded *refundedCharge,
+) error {
+	if signal == models.SubscriptionEventRefunded {
+		return b.notifyRefunded(ctx, sub, in, refunded)
+	}
+	return b.notifyDispute(ctx, sub, in, signal)
 }
 
 // findSubscriptionForMirror resolves the billing subscription for an event.
@@ -499,6 +635,222 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 		}
 	}
 	return nil
+}
+
+// mirrorRefusalReason names why a provider event was not mirrored, as a
+// bounded metric label.
+func mirrorRefusalReason(err error) string {
+	switch {
+	case errors.Is(err, ErrProviderSubscriptionNotFound):
+		return "subscription_not_found"
+	case errors.Is(err, ErrProviderSubscriptionMismatch):
+		return "subscription_mismatch"
+	case errors.Is(err, ErrConcurrentSubscriptionUpdate):
+		return "conflict"
+	case errors.Is(err, ErrProviderMirrorStatusRequired),
+		errors.Is(err, ErrProviderMirrorProfileRequired),
+		errors.Is(err, ErrProviderRefundOrderRequired),
+		errors.Is(err, ErrProviderDisputeRequired):
+		return "invalid_event"
+	default:
+		return "error"
+	}
+}
+
+// ErrProviderRefundOrderRequired: a refunded event must name the charge.
+var ErrProviderRefundOrderRequired = errors.New("a provider refund names the refunded charge (external_order_id)")
+
+// maxRefundedOrders bounds the refunded-charge list kept on a subscription.
+const maxRefundedOrders = 50
+
+// refundedCharge is the period a refunded provider charge paid for.
+type refundedCharge struct {
+	periodStart, periodEnd string
+}
+
+// ErrProviderDisputeRequired: a dispute event must name its dispute.
+var ErrProviderDisputeRequired = errors.New("a provider dispute event names its dispute (metadata dispute_id)")
+
+// disputeTransition decides what a dispute event does. It returns whether to
+// publish, and the lifecycle event (empty: nothing to record either).
+//   - suspended: published once, unless the dispute is open or closed already
+//     (a repeat, or a won/lost event that came first);
+//   - reinstated: published when the dispute had suspended access; a dispute
+//     never seen is only recorded closed, so a late opened event is ignored.
+func disputeTransition(sub *models.Subscription, in MirrorInput) (bool, string) {
+	open := listHas(sub.Data, models.SubDataProviderOpenDisputes, in.DisputeID)
+	closed := listHas(sub.Data, models.SubDataProviderClosedDisputes, in.DisputeID)
+	if refundedOrderMarked(sub, in.ExternalOrderID) {
+		// The disputed charge is refunded already: its access went with the
+		// refund, so a dispute neither suspends nor restores it.
+		if in.Event == collection.SubscriptionEventSuspended || closed {
+			return false, ""
+		}
+		return false, models.SubscriptionEventReinstated // record it closed
+	}
+	switch in.Event {
+	case collection.SubscriptionEventSuspended:
+		if open || closed {
+			return false, ""
+		}
+		return true, models.SubscriptionEventSuspended
+	default:
+		switch {
+		case open:
+			return true, models.SubscriptionEventReinstated
+		case closed:
+			return false, ""
+		default:
+			return false, models.SubscriptionEventReinstated // record it closed
+		}
+	}
+}
+
+// applyDispute records a dispute event on the subscription.
+func applyDispute(sub *models.Subscription, in MirrorInput) {
+	if in.Event == collection.SubscriptionEventSuspended {
+		sub.Data[models.SubDataProviderOpenDisputes] = listAdd(sub.Data, models.SubDataProviderOpenDisputes, in.DisputeID)
+		return
+	}
+	closeDispute(sub, in.DisputeID)
+}
+
+// closeDispute moves disputeID from the open disputes to the closed ones.
+func closeDispute(sub *models.Subscription, disputeID string) {
+	var open []any
+	for _, o := range listOf(sub.Data, models.SubDataProviderOpenDisputes) {
+		if s, _ := o.(string); s != disputeID {
+			open = append(open, o)
+		}
+	}
+	sub.Data[models.SubDataProviderOpenDisputes] = open
+	if !listHas(sub.Data, models.SubDataProviderClosedDisputes, disputeID) {
+		sub.Data[models.SubDataProviderClosedDisputes] = listAdd(sub.Data, models.SubDataProviderClosedDisputes, disputeID)
+	}
+}
+
+func listOf(d map[string]any, key string) []any {
+	var out []any
+	switch v := d[key].(type) {
+	case []any:
+		out = v
+	case []string:
+		for _, s := range v {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func listHas(d map[string]any, key, value string) bool {
+	for _, o := range listOf(d, key) {
+		if s, _ := o.(string); s == value {
+			return true
+		}
+	}
+	return false
+}
+
+// listAdd appends value, keeping the newest maxRefundedOrders entries.
+func listAdd(d map[string]any, key, value string) []any {
+	out := append(listOf(d, key), value)
+	if len(out) > maxRefundedOrders {
+		out = out[len(out)-maxRefundedOrders:]
+	}
+	return out
+}
+
+// notifyDispute publishes subscription.suspended or .reinstated for one
+// dispute of a provider charge.
+func (b *providerSubscriptionBusiness) notifyDispute(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, event string,
+) error {
+	evt := EventFromSubscription(event, sub, in.ExternalOrderID)
+	evt.Data["reason"] = "dispute"
+	evt.Data[collection.ExtraDisputeID] = in.DisputeID
+	if err := b.notifier.Notify(ctx, evt); err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).WithField("event", event).
+			Warn("dispute lifecycle notify failed; the provider event is retried")
+		return fmt.Errorf("publish %s for dispute %s: %w", event, in.DisputeID, err)
+	}
+	util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("dispute_id", in.DisputeID).
+		WithField("order_id", in.ExternalOrderID).WithField("event", event).Info("provider dispute published")
+	return nil
+}
+
+// refundedOrderMarked reports orderID recorded as refunded.
+func refundedOrderMarked(sub *models.Subscription, orderID string) bool {
+	for _, o := range refundedOrders(sub) {
+		if s, _ := o.(string); s == orderID {
+			return true
+		}
+	}
+	return false
+}
+
+func refundedOrders(sub *models.Subscription) []any {
+	var orders []any
+	switch v := sub.Data[models.SubDataProviderRefundedOrders].(type) {
+	case []any:
+		orders = v
+	case []string:
+		for _, o := range v {
+			orders = append(orders, o)
+		}
+	}
+	return orders
+}
+
+// markRefundedOrder records orderID as refunded; false when it already was.
+func markRefundedOrder(sub *models.Subscription, orderID string) bool {
+	if refundedOrderMarked(sub, orderID) {
+		return false
+	}
+	orders := append(refundedOrders(sub), orderID)
+	if len(orders) > maxRefundedOrders {
+		orders = orders[len(orders)-maxRefundedOrders:]
+	}
+	sub.Data[models.SubDataProviderRefundedOrders] = orders
+	return true
+}
+
+// notifyRefunded publishes subscription.refunded for one fully refunded
+// provider charge: the invoice id is the provider's charge id, and the data
+// carries the period it paid for, as for a refunded billing invoice.
+// Billing only signals; the product ends the period and cancels.
+func (b *providerSubscriptionBusiness) notifyRefunded(
+	ctx context.Context, sub *models.Subscription, in MirrorInput, rc *refundedCharge,
+) error {
+	evt := EventFromSubscription(models.SubscriptionEventRefunded, sub, in.ExternalOrderID)
+	evt.Data["refund_state"] = collection.RefundStateFull
+	evt.Data["refunded_amount"] = in.RefundedAmount
+	evt.Data["currency"] = firstNonBlank(in.RefundCurrency, sub.Currency)
+	if in.RefundReason != "" {
+		evt.Data["refund_reason"] = in.RefundReason
+	}
+	if rc.periodStart != "" {
+		evt.Data["period_start"] = rc.periodStart
+	}
+	if rc.periodEnd != "" {
+		evt.Data["period_end"] = rc.periodEnd
+	}
+	if err := b.notifier.Notify(ctx, evt); err != nil {
+		util.Log(ctx).WithError(err).WithField("subscription_id", sub.GetID()).
+			Warn("subscription.refunded notify failed; the provider event is retried")
+		return fmt.Errorf("publish subscription.refunded of %s: %w", in.ExternalOrderID, err)
+	}
+	util.Log(ctx).WithField("subscription_id", sub.GetID()).WithField("order_id", in.ExternalOrderID).
+		WithField("reason", in.RefundReason).Info("provider charge fully refunded: subscription.refunded sent")
+	return nil
+}
+
+func firstNonBlank(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // recordProviderCancelFlag keeps the provider's own period-end cancel flag

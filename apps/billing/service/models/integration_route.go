@@ -44,6 +44,15 @@ const (
 	// not cancel the subscription: the product decides, typically by ending
 	// the refunded period's access and calling CancelSubscription.
 	SubscriptionEventRefunded = "subscription.refunded"
+	// SubscriptionEventSuspended is emitted once per dispute opened on a
+	// provider charge (data: reason "dispute", dispute_id; invoice_id is the
+	// charge). The product withholds access while it is open; billing's
+	// state is unchanged.
+	SubscriptionEventSuspended = "subscription.suspended"
+	// SubscriptionEventReinstated is emitted once when a dispute that
+	// suspended access is won or withdrawn (same data): the product gives
+	// access back. A lost dispute is subscription.refunded instead.
+	SubscriptionEventReinstated = "subscription.reinstated"
 )
 
 // Well-known Subscription.Data keys for external-entity integration.
@@ -114,6 +123,14 @@ const (
 	SubDataProviderEventAt = "providerEventAt"
 	// SubDataLastProviderOrderID is the last provider charge recorded.
 	SubDataLastProviderOrderID = "lastProviderOrderId"
+	// SubDataProviderRefundedOrders lists the provider charges whose full
+	// refund billing has published (subscription.refunded once per charge).
+	SubDataProviderRefundedOrders = "providerRefundedOrders"
+	// SubDataProviderOpenDisputes lists the disputes that suspended access
+	// and are still open; SubDataProviderClosedDisputes those closed (won,
+	// withdrawn or lost), so a late or repeated event changes nothing.
+	SubDataProviderOpenDisputes   = "providerOpenDisputes"
+	SubDataProviderClosedDisputes = "providerClosedDisputes"
 	// SubDataLastBilledPeriodEnd / SubDataLastBilledAt identify the last
 	// provider charge recorded, so the two events Dodo sends for one renewal
 	// are billed once.

@@ -31,6 +31,10 @@ func TestValidate(t *testing.T) {
 		{"live key in live mode", config.DodoConfig{APIKey: "dodo_live_x", Environment: " Live_Mode ", WebhookSecret: "s"}, false},
 		{"unknown environment", config.DodoConfig{APIKey: "dodo_test_x", Environment: "sandbox", WebhookSecret: "s"}, true},
 		{"missing webhook secret", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode"}, true},
+		{"only separators as webhook secret", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: " , ,"}, true},
+		{"two webhook secrets while rotating", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: "whsec_bmV3,whsec_b2xk"}, false},
+		{"rotating to a secret that does not decode", config.DodoConfig{APIKey: "dodo_test_x", Environment: "test_mode", WebhookSecret: "whsec_bmV3,whsec_%%%"}, true},
+		{"no API key: webhooks cannot be confirmed", config.DodoConfig{Environment: "test_mode", WebhookSecret: "s"}, true},
 		{"test key in live mode", config.DodoConfig{APIKey: "dodo_test_x", Environment: "live_mode", WebhookSecret: "s"}, true},
 		{"live key in test mode", config.DodoConfig{APIKey: "dodo_live_x", Environment: "test_mode", WebhookSecret: "s"}, true},
 	}

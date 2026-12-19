@@ -16,9 +16,12 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/pitabwire/frame/v3/config"
+
+	"github.com/antinvestor/service-payments/apps/integrations/dodo/service/client"
 )
 
 const (
@@ -54,7 +57,10 @@ type DodoConfig struct {
 
 	// Dodo API credentials: the service's own account, used unless a queue
 	// message names a settings connection.
-	APIKey        string `env:"DODO_API_KEY"`
+	APIKey string `env:"DODO_API_KEY"`
+	// WebhookSecret is the endpoint's signing secret, or a comma-separated
+	// list while it is rotated (new and old both verify until the old one
+	// is removed).
 	WebhookSecret string `env:"DODO_WEBHOOK_SECRET"`
 
 	// Environment: test_mode (default) or live_mode. A missing value never
@@ -74,6 +80,11 @@ type DodoConfig struct {
 	// (BILLING_PROVIDER_COMMAND_URIS["dodo"] must be this queue).
 	QueueSubscriptionName string `envDefault:"dodo.subscriptions.dequeue"       env:"QUEUE_DODO_SUBSCRIPTION_NAME"`
 	QueueSubscriptionURI  string `envDefault:"mem://dodo.subscriptions.dequeue" env:"QUEUE_DODO_SUBSCRIPTION_URI"`
+
+	// Queue configuration - refund requests from the payment service
+	// (REFUND_ROUTE_URIS["dodo"] there must be this queue).
+	QueueRefundName string `envDefault:"dodo.refunds.dequeue"       env:"QUEUE_DODO_REFUND_NAME"`
+	QueueRefundURI  string `envDefault:"mem://dodo.refunds.dequeue" env:"QUEUE_DODO_REFUND_URI"`
 }
 
 // Validate refuses a configuration that would accept forged webhooks or
@@ -84,8 +95,16 @@ func (c *DodoConfig) Validate() error {
 		return errors.New("DODO_ENVIRONMENT must be test_mode or live_mode")
 	}
 	c.Environment = env
-	if strings.TrimSpace(c.WebhookSecret) == "" {
+	if strings.TrimSpace(strings.ReplaceAll(c.WebhookSecret, ",", "")) == "" {
 		return errors.New("DODO_WEBHOOK_SECRET is required: unsigned webhooks are never accepted")
+	}
+	if err := client.CheckWebhookSecrets(c.WebhookSecret); err != nil {
+		return fmt.Errorf("DODO_WEBHOOK_SECRET: %w", err)
+	}
+	if strings.TrimSpace(c.APIKey) == "" {
+		// The webhook reads payments, subscriptions, products and refunds
+		// back from Dodo, with this key: the platform's one Dodo account.
+		return errors.New("DODO_API_KEY is required: webhooks are confirmed against Dodo's API")
 	}
 	if env == EnvironmentLive && strings.HasPrefix(strings.TrimSpace(c.APIKey), "dodo_test_") {
 		return errors.New("DODO_API_KEY is a test key but DODO_ENVIRONMENT is live_mode")

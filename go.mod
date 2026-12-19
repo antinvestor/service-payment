@@ -1,23 +1,23 @@
 module github.com/antinvestor/service-payments
 
-go 1.27.0
+go 1.27.5
 
 require (
-	buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.1.0-20261210210056-dbae9434e2fa.1
-	buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261210210056-dbae9434e2fa.2
+	buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261218204837-67d955c42821.1
+	buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261218204837-67d955c42821.2
 	buf.build/gen/go/antinvestor/common/protocolbuffers/go v1.36.12-20261210190408-e1a7c9965ee3.2
-	buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2 v2.1.0-20261210210056-e93025f93e28.1
-	buf.build/gen/go/antinvestor/ledger/protocolbuffers/go v1.36.12-20261210210056-e93025f93e28.2
-	buf.build/gen/go/antinvestor/notification/protocolbuffers/go v1.36.12-20261209161736-5ff61fb5fde9.2
+	buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2 v2.2.0-20261218204837-081a7ead35ae.1
+	buf.build/gen/go/antinvestor/ledger/protocolbuffers/go v1.36.12-20261218204837-081a7ead35ae.2
+	buf.build/gen/go/antinvestor/notification/protocolbuffers/go v1.36.12-20261219001158-e027451ab335.2
 	buf.build/gen/go/antinvestor/payment/connectrpc/go/v2 v2.2.0-20261218204837-4203277faa35.1
 	buf.build/gen/go/antinvestor/payment/protocolbuffers/go v1.36.12-20261218204837-4203277faa35.2
-	buf.build/gen/go/antinvestor/profile/connectrpc/go/v2 v2.1.0-20261210210529-525c00d878aa.1
-	buf.build/gen/go/antinvestor/profile/protocolbuffers/go v1.36.12-20261210210529-525c00d878aa.2
-	buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2 v2.1.0-20261210075028-497a40a6902c.1
-	buf.build/gen/go/antinvestor/settingz/protocolbuffers/go v1.36.12-20261210210529-76ef121f4788.2
-	buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2 v2.1.0-20261210192230-57cf9ebb5537.1
+	buf.build/gen/go/antinvestor/profile/connectrpc/go/v2 v2.2.0-20261219044045-f90d94f7f3d9.1
+	buf.build/gen/go/antinvestor/profile/protocolbuffers/go v1.36.12-20261219044045-f90d94f7f3d9.2
+	buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2 v2.2.0-20261219044045-9a0ca38302c3.1
+	buf.build/gen/go/antinvestor/settingz/protocolbuffers/go v1.36.12-20261219044045-9a0ca38302c3.2
+	buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2 v2.2.0-20261210192230-57cf9ebb5537.1
 	buf.build/gen/go/antinvestor/tenancy/protocolbuffers/go v1.36.12-20261210192230-57cf9ebb5537.2
-	buf.build/gen/go/antinvestor/workflow/connectrpc/go/v2 v2.1.0-20260511135803-9b0e411394e1.1
+	buf.build/gen/go/antinvestor/workflow/connectrpc/go/v2 v2.2.0-20260511135803-9b0e411394e1.1
 	buf.build/gen/go/antinvestor/workflow/protocolbuffers/go v1.36.12-20260511135803-9b0e411394e1.2
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	connectrpc.com/connect/v2 v2.2.0
@@ -35,7 +35,7 @@ require (
 	github.com/pitabwire/util/decimalx v0.7.2
 	github.com/pitabwire/util/moneyx v0.9.0
 	github.com/rs/xid v1.6.0
-	github.com/signintech/gopdf v0.39.1
+	github.com/signintech/gopdf v0.40.0
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
@@ -172,9 +172,9 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	gocloud.dev v0.50.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

@@ -891,11 +891,19 @@ func (b *CheckoutBusiness) finalizeSessionRead(
 	if session.PromptID != "" &&
 		(session.Status == models.SessionStatusProcessing ||
 			session.Status == models.SessionStatusExpired) {
-		if refreshed, refreshErr := b.RefreshStatus(ctx, session); refreshErr == nil {
+		refreshed, refreshErr := b.RefreshStatus(ctx, session)
+		if refreshErr == nil {
 			session = refreshed
 			if session.Status == models.SessionStatusCompleted {
 				return session, nil
 			}
+		} else {
+			// The page keeps showing the stored state; say why it did not move
+			// on (a payment status read that fails looks like a stuck payment).
+			util.Log(ctx).WithError(refreshErr).
+				WithField("session_ref", session.Ref).
+				WithField("prompt_id", session.PromptID).
+				Warn("checkout session status refresh failed; showing the stored state")
 		}
 	}
 

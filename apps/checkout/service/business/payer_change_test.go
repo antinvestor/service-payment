@@ -183,6 +183,8 @@ type verifyingProfile struct {
 	profileContacts []any
 	// lookups counts GetById and GetByContact calls (none on the Pay path).
 	lookups int
+	// getCalls counts every GetById call, failed ones included.
+	getCalls int
 }
 
 func newVerifyingProfile() *verifyingProfile {
@@ -224,6 +226,7 @@ func (p *verifyingProfile) CheckVerification(
 func (p *verifyingProfile) GetById(
 	_ context.Context, _ *profilev1.GetByIdRequest,
 ) (*profilev1.GetByIdResponse, error) {
+	p.getCalls++
 	if p.getErr != nil {
 		return nil, p.getErr
 	}
@@ -512,9 +515,9 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 			wantStart: business.ErrSaveProfile, wantStatus: models.PayerChangeOpen,
 		},
 		{
-			name: "the new contact is no longer known: support when settled, never offered", contacts: signedInContacts(),
+			name: "the new contact is not known yet: not offered, left open for a later read", contacts: signedInContacts(),
 			setup:     func(p *verifyingProfile) { delete(p.details, "contact-new") },
-			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeNeedsSupport,
+			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeOpen,
 		},
 		{
 			name: "the new contact is gone after the owner proof: support", contacts: signedInContacts(),

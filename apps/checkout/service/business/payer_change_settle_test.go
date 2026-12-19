@@ -119,7 +119,6 @@ func TestSettleEvent_Outcomes(t *testing.T) {
 	tests := []struct {
 		name       string
 		setup      func(p *verifyingProfile, changes *fakePayerChanges, c *models.PayerChange)
-		wantErr    bool
 		wantStatus string
 		wantSettle bool
 	}{
@@ -132,17 +131,16 @@ func TestSettleEvent_Outcomes(t *testing.T) {
 			wantStatus: models.PayerChangeOwnNumber, wantSettle: true,
 		},
 		{
-			name: "profile service down on a young case: retried by the queue",
+			name: "profile service down: not retried, left open and unsettled for the fallbacks",
 			setup: func(p *verifyingProfile, _ *fakePayerChanges, _ *models.PayerChange) {
 				p.getErr = connect.NewError(connect.CodeUnavailable, "down")
 			},
-			wantErr: true, wantStatus: models.PayerChangeOpen,
+			wantStatus: models.PayerChangeOpen,
 		},
 		{
-			name: "profile service down on an old case: left to the fallbacks",
-			setup: func(p *verifyingProfile, _ *fakePayerChanges, c *models.PayerChange) {
-				p.getErr = connect.NewError(connect.CodeUnavailable, "down")
-				c.CreatedAt = fixedNow().Add(-time.Hour)
+			name: "new contact not known yet: left open and unsettled, never closed by the event",
+			setup: func(p *verifyingProfile, _ *fakePayerChanges, _ *models.PayerChange) {
+				delete(p.details, "contact-new")
 			},
 			wantStatus: models.PayerChangeOpen,
 		},
@@ -172,11 +170,7 @@ func TestSettleEvent_Outcomes(t *testing.T) {
 
 			err := business.NewSettlePayerChangeEvent(b).Execute(context.Background(), emitter.payloads[0])
 
-			if tc.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, err, "the event never asks the queue to redeliver")
 			if tc.wantStatus == "" {
 				return
 			}
@@ -254,4 +248,41 @@ func TestSettle_LoserReReadsTheCase(t *testing.T) {
 	require.Len(t, list, 1)
 	assert.Equal(t, models.PayerChangeOwnerCodeSent, list[0].Status)
 	assert.Equal(t, models.PayerChangeOwnerCodeSent, stored.Status, "the winner's write stands")
+}
+
+// A new contact the profile service still does not know once the grace
+// window has passed is closed as needs_support by the fallbacks.
+func TestListPayerChanges_UnknownContactAfterTheGraceNeedsSupport(t *testing.T) {
+	profile := newVerifyingProfile()
+	b, changes, _ := payWithEvents(t, profile, &recordingEmitter{})
+	delete(profile.details, "contact-new")
+	changes.only(t).CreatedAt = fixedNow().Add(-time.Hour)
+
+	list, err := b.ListPayerChanges(context.Background(), repository.PayerChangeFilter{})
+
+	require.NoError(t, err)
+	assert.Equal(t, models.PayerChangeNeedsSupport, list[0].Status)
+	assert.NotNil(t, changes.only(t).SettledAt)
+}
+
+// After the first profile service failure the support list stops settling
+// the rest of its page: they would only wait on it too.
+func TestListPayerChanges_StopsSettlingAfterAProfileError(t *testing.T) {
+	profile := newVerifyingProfile()
+	profile.profileContacts = signedInContacts()
+	b, _, _, changes := payerChangeBusiness(profile)
+	for i := range 3 {
+		_, _, err := changes.Raise(context.Background(), &models.PayerChange{
+			SessionRef: fmt.Sprintf("s-%d", i), NewNumberKey: "k", ProfileID: "profile-xyz",
+			NewContactID: "contact-new", Status: models.PayerChangeOpen,
+		})
+		require.NoError(t, err)
+	}
+	profile.getErr = connect.NewError(connect.CodeUnavailable, "down")
+
+	list, err := b.ListPayerChanges(context.Background(), repository.PayerChangeFilter{})
+
+	require.NoError(t, err)
+	assert.Len(t, list, 3, "every row is still listed, as stored")
+	assert.Equal(t, 1, profile.getCalls, "one failed lookup, then no more")
 }

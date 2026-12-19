@@ -55,6 +55,10 @@ var (
 	ErrSaveProfile = errors.New("the profile service could not be reached")
 )
 
+// errContactNotReady: the profile service does not return the new contact
+// yet; the case is left open and unsettled.
+var errContactNotReady = errors.New("the new contact is not known to the profile service yet")
+
 // Limits on the save flow, counted over the whole case (owner proof and
 // new contact together) so asking for a new code never resets them: past
 // either the case is closed as abandoned and left for support.
@@ -185,6 +189,10 @@ func (b *CheckoutBusiness) settleNewChange(ctx context.Context, change *models.P
 		return change, err
 	}
 	if detail == "" {
+		if b.now().Sub(change.CreatedAt) < unknownContactGrace {
+			// Possibly not stored yet: not settled, a later read decides.
+			return change, errContactNotReady
+		}
 		// The profile service no longer knows the contact: nothing can be
 		// confirmed, support follows it up.
 		return b.settleAs(ctx, change, models.PayerChangeNeedsSupport,
@@ -396,7 +404,10 @@ func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models
 	if c == nil {
 		return nil
 	}
-	c, _ = b.settleNewChange(saveFlowContext(ctx, session), c) // soft: the event or the next read retries
+	c, err := b.settleNewChange(saveFlowContext(ctx, session), c) // soft: the next read retries
+	if errors.Is(err, errContactNotReady) {
+		return nil // nothing to confirm until the profile service knows the number
+	}
 	switch c.Status {
 	case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent:
 		return c
@@ -717,7 +728,13 @@ func (b *CheckoutBusiness) ListPayerChanges(
 		budget--
 		// Shown as it now stands, even when that no longer matches a
 		// status filter: support sees the truth, not the read.
-		changes[i], _ = b.settleNewChange(changeContext(ctx, c), c)
+		settled, err := b.settleNewChange(changeContext(ctx, c), c)
+		changes[i] = settled
+		if err != nil && !errors.Is(err, errContactNotReady) {
+			// The profile service or the store is failing: the rest of
+			// the page would only wait on it too.
+			break
+		}
 	}
 	return changes, nil
 }

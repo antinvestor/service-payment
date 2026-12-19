@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pitabwire/frame/v3/data"
+	"github.com/pitabwire/frame/v3/queue"
 	"github.com/pitabwire/util"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
@@ -29,11 +30,11 @@ import (
 // the payment's response path (settleNewChange).
 const EventNameSettlePayerChange = "checkout.payer_change.settle"
 
-// settleRetryWindow bounds the queue's retries of a settle that failed
-// for now. The queue redelivers a failed event at once, so retrying is
-// limited to young cases; an older one is left to the fallbacks (the
-// first read of the case and the support list).
-const settleRetryWindow = 5 * time.Minute
+// unknownContactGrace is how long a case whose new contact the profile
+// service does not return yet is left open (the contact may still be on
+// its way): only a read or the support list after it closes the case as
+// needs_support.
+const unknownContactGrace = 5 * time.Minute
 
 // SettlePayerChange names the case to settle and the tenancy it lives in.
 type SettlePayerChange struct {
@@ -91,12 +92,14 @@ func (e *SettlePayerChangeEvent) Validate(_ context.Context, payload any) error 
 	return nil
 }
 
-// Execute settles the case. It returns an error (the queue retries) only
-// for a failure that may pass, on a case younger than settleRetryWindow.
+// Execute settles the case once. It never hands a failure back to the
+// queue: frame's queues redeliver a failed event at once, so a profile
+// service outage would spin. A case that could not be settled stays open
+// and unsettled, and the first read or the support list settles it.
 func (e *SettlePayerChangeEvent) Execute(ctx context.Context, payload any) error {
 	p, ok := payload.(*SettlePayerChange)
 	if !ok {
-		return errors.New("payload is not a SettlePayerChange")
+		return errors.Join(queue.ErrNotRetryable, errors.New("payload is not a SettlePayerChange"))
 	}
 	if e.b.payerChanges == nil {
 		return nil
@@ -107,17 +110,13 @@ func (e *SettlePayerChangeEvent) Execute(ctx context.Context, payload any) error
 	if err != nil {
 		if data.ErrorIsNoRows(err) {
 			log.Warn("payer change to settle not found")
-			return nil
+		} else {
+			log.WithError(err).Warn("could not read the payer change to settle; left to its first read")
 		}
-		log.WithError(err).Warn("could not read the payer change to settle; will retry")
-		return err
-	}
-	if _, err = e.b.settleNewChange(cctx, change); err == nil {
 		return nil
 	}
-	if e.b.now().Sub(change.CreatedAt) > settleRetryWindow {
+	if _, err = e.b.settleNewChange(cctx, change); err != nil {
 		log.WithError(err).Warn("payer change not settled; left to its first read")
-		return nil
 	}
-	return err
+	return nil
 }

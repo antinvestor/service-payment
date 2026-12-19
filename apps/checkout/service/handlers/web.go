@@ -891,10 +891,17 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 					data.OtherMethodURL = "/c/" + ref + "?another=" + anotherMethod
 				}
 			}
-			if page, ok := session.Metadata["_redirect_url"].(string); ok &&
+			data.ProviderUnpaid = !data.ProviderCancelled && returnedUnpaid(r, session)
+			// The way back to the provider is a second chance to pay: only
+			// for a payer who left without paying, never while a payment is
+			// being confirmed.
+			if page, ok := session.Metadata["_redirect_url"].(string); ok && data.ProviderResume() &&
 				business.IsExternalAuthRedirect(page, publicBase) {
 				data.ProviderURL = page
 			}
+			// A refresh stays on the return page: the session's own page
+			// sends a direct start to the provider again.
+			data.RefreshURL = returnRefreshURL(r, ref)
 		}
 		if data.Opening || data.ProviderLeft {
 			w.Header().Set("Cache-Control", "no-store")
@@ -929,6 +936,48 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 // provider's page: the return path, or its cancel link.
 func providerReturn(r *http.Request) bool {
 	return strings.HasSuffix(r.URL.Path, business.ReturnPathSuffix) || r.URL.Query().Get("cancelled") == "1"
+}
+
+// providerRouteDodo is the route of the provider whose return link always
+// names the payment once there is one.
+const providerRouteDodo = "dodo"
+
+// returnedUnpaid reports that the provider sent the payer back without a
+// payment being made. The return link is the payer's to edit, so this only
+// chooses what the page says: the session's state never follows from it, and
+// anything unclear counts as a payment being confirmed.
+func returnedUnpaid(r *http.Request, session *models.CheckoutSession) bool {
+	q := r.URL.Query()
+	switch strings.ToLower(q.Get("status")) {
+	case "cancelled", "canceled", "expired", "requires_payment_method":
+		return true
+	case "":
+		// Dodo adds payment_id or subscription_id, and status, to every
+		// return that has a payment behind it.
+		route, _ := session.Metadata["_route"].(string)
+		return route == providerRouteDodo && q.Get("payment_id") == "" && q.Get("subscription_id") == ""
+	default:
+		return false
+	}
+}
+
+// returnRefreshURL is the page a returned payer is on, with what the
+// provider said on it.
+func returnRefreshURL(r *http.Request, ref string) string {
+	u := "/c/" + ref
+	if strings.HasSuffix(r.URL.Path, business.ReturnPathSuffix) {
+		u += business.ReturnPathSuffix
+	}
+	keep := url.Values{}
+	for _, key := range []string{"cancelled", "status", "payment_id", "subscription_id"} {
+		if v := r.URL.Query().Get(key); v != "" {
+			keep.Set(key, v)
+		}
+	}
+	if len(keep) > 0 {
+		u += "?" + keep.Encode()
+	}
+	return u
 }
 
 // publicBaseURL is the page's own origin ("" when not configured).

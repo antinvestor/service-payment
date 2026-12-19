@@ -41,7 +41,7 @@ This repository contains the Service Payment application, a robust platform buil
 Contributions are welcome! Please fork the repository and submit a pull request for any enhancements or bug fixes.
 
 ## License
-This project is licensed under the MIT License.
+This project is licensed under the [Apache License 2.0](LICENSE).
 
 ## Contact
 For questions or support, please contact the maintainers or open an issue in the repository.

@@ -302,7 +302,8 @@
     if (leaving) return;
     leaving = true;
     poller.stop();
-    location.replace(location.pathname);
+    // Keep what the provider said on its return link: the page reads it.
+    location.replace(location.pathname + (/\/return$/.test(location.pathname) ? location.search : ''));
   }
 
   function setInstruction(text) {
@@ -338,8 +339,9 @@
       var link = $('continue-link');
       if (config.left) {
         // Back from the provider (or cancelled there): never bounced to it
-        // again; the link takes them back if they want.
-        if (link) { link.href = url; show(link, true); }
+        // again. The link back is only for a payer who left without paying,
+        // never while a payment is being confirmed.
+        if (link && config.resume) { link.href = url; show(link, true); }
         return;
       }
       if (config.opening) {
@@ -587,6 +589,8 @@
   var poller = (function () {
     var url = body && body.dataset.poll;
     var MIN = 1500, MAX = 10000, PROMPT_MAX = 4000, ERR_MAX = 20000, SLOW_AFTER = 120000;
+    // Back from paying, "a few seconds" was promised: reassure them sooner.
+    if (config.left && !config.resume) SLOW_AFTER = 20000;
     // Opening a provider page the payer is about to use: ask often (it is
     // usually ready within a second or two), then back off as usual.
     var OPEN_EVERY = 600, OPEN_FOR = 20000;

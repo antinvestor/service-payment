@@ -155,6 +155,10 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		h.metrics.QueueFailed(ctx, "prompt", "provider_error")
 		return client.Redact(err)
 	}
+	if open.closed != "" {
+		// Nothing charged on it would be kept: no card page is opened.
+		return h.refuseClosed(ctx, promptID, billingSubID, open.closed)
+	}
 	if open.reuse != nil {
 		if !open.own {
 			logger.WithField("checkout_id", open.reuse.SessionID).
@@ -197,8 +201,12 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 	logger.WithField("checkout_id", resp.SessionID).WithField("outcome", "created").
 		Info("Dodo checkout created")
 
-	if kept := h.recordCheckout(ctx, billingSubID, promptID, resp, open.replace); kept != nil &&
-		kept.SessionID != resp.SessionID {
+	kept, closed := h.recordCheckout(ctx, billingSubID, promptID, resp, open.replace)
+	if closed != "" {
+		// It closed while Dodo opened the checkout: the page is never shown.
+		return h.refuseClosed(ctx, promptID, billingSubID, closed)
+	}
+	if kept != nil && kept.SessionID != resp.SessionID {
 		// Another attempt recorded its checkout first: show that one, so
 		// the payer can only ever start one Dodo subscription.
 		logger.WithField("checkout_id", kept.SessionID).Info("another attempt opened a checkout first; showing it")
@@ -206,6 +214,19 @@ func (h *promptHandler) Handle(ctx context.Context, headers map[string]string, p
 		resp = kept
 	}
 	return h.emitOpened(ctx, promptID, productID, creds, resp)
+}
+
+// refuseClosed fails a prompt for a billing subscription that takes no
+// payment any more.
+func (h *promptHandler) refuseClosed(ctx context.Context, promptID, billingSubID string, why closedReason) error {
+	util.Log(ctx).WithField("prompt_id", promptID).WithField("subscription_id", billingSubID).
+		WithField("reason", string(why)).Warn("the billing subscription takes no payment any more; no Dodo checkout shown")
+	h.metrics.QueueFailed(ctx, "prompt", "rejected")
+	message := payerMessage()
+	if why == closedPaid {
+		message = alreadyPaidMessage
+	}
+	return h.emitter.Fail(ctx, events.EntityTypePrompt, promptID, message, nil)
 }
 
 func (h *promptHandler) emitOpened(
@@ -270,6 +291,34 @@ type openCheckoutResult struct {
 	replace string
 	// own is true when this prompt opened the checkout (a redelivery).
 	own bool
+	// closed says why the billing subscription takes no payment ("" while it
+	// does).
+	closed closedReason
+}
+
+// closedReason is why a billing subscription takes no payment any more.
+type closedReason string
+
+const (
+	// closedEnded: cancelled or expired, the buyer starts a new one.
+	closedEnded closedReason = "ended"
+	// closedPaid: a Dodo subscription already pays for it (another tab).
+	closedPaid closedReason = "already_paid"
+)
+
+// closedToPayment reads billing's answer. Only a subscription bound to a
+// Dodo one is already paid: any other ACTIVE one may be paying by prompt
+// for its next period.
+func closedToPayment(found *collectionv1.ProviderCheckoutResponse) closedReason {
+	switch strings.ToUpper(found.GetSubscriptionState()) {
+	case "CANCELLED", "EXPIRED":
+		return closedEnded
+	case "ACTIVE", "SUSPENDED":
+		if found.GetExternalSubscriptionId() != "" {
+			return closedPaid
+		}
+	}
+	return ""
 }
 
 // openCheckout asks billing for the Dodo checkout already open for the
@@ -290,6 +339,9 @@ func (h *promptHandler) openCheckout(
 		util.Log(ctx).WithError(err).WithField("subscription_id", billingSubID).
 			Warn("open checkout lookup failed; opening a new checkout")
 		return openCheckoutResult{}, nil
+	}
+	if closed := closedToPayment(found); closed != "" {
+		return openCheckoutResult{closed: closed}, nil
 	}
 	if !found.GetOpen() || found.GetCheckoutId() == "" {
 		return openCheckoutResult{}, nil
@@ -317,12 +369,13 @@ func (h *promptHandler) openCheckout(
 }
 
 // recordCheckout stores the checkout just opened on the billing subscription
-// and returns the checkout billing kept (nil when nothing was recorded).
+// and returns the checkout billing kept (nil when nothing was recorded), or
+// why the subscription takes no payment any more.
 func (h *promptHandler) recordCheckout(
 	ctx context.Context, billingSubID, promptID string, resp *client.CheckoutResponse, replace string,
-) *client.CheckoutResponse {
+) (*client.CheckoutResponse, closedReason) {
 	if h.billingCli == nil || billingSubID == "" {
-		return nil
+		return nil, ""
 	}
 	kept, err := h.billingCli.ProviderCheckout(ctx, &collectionv1.ProviderCheckoutRequest{
 		Provider: providerName, SubscriptionId: billingSubID, PromptId: promptID,
@@ -331,12 +384,15 @@ func (h *promptHandler) recordCheckout(
 	if err != nil {
 		util.Log(ctx).WithError(err).WithField("subscription_id", billingSubID).
 			Warn("could not record the Dodo checkout on the billing subscription")
-		return nil
+		return nil, ""
+	}
+	if closed := closedToPayment(kept); closed != "" {
+		return nil, closed
 	}
 	if !kept.GetOpen() || kept.GetCheckoutId() == "" || kept.GetCheckoutUrl() == "" {
-		return nil
+		return nil, ""
 	}
-	return &client.CheckoutResponse{SessionID: kept.GetCheckoutId(), CheckoutURL: kept.GetCheckoutUrl()}
+	return &client.CheckoutResponse{SessionID: kept.GetCheckoutId(), CheckoutURL: kept.GetCheckoutUrl()}, ""
 }
 
 // openedCheckoutID returns the checkout session id already recorded on the
@@ -405,6 +461,9 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// alreadyPaidMessage is what a payer sees for a plan another tab paid.
+const alreadyPaidMessage = "This plan is already paid. You have not been charged again."
 
 // payerMessage is the only failure text a payer sees for a Dodo problem: it carries no Dodo response body, status
 // code or internal error (those stay in the server log).

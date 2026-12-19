@@ -121,6 +121,10 @@ const (
 	// SubDataProviderEventAt is the provider timestamp of the last applied
 	// status event (RFC3339); older events are ignored.
 	SubDataProviderEventAt = "providerEventAt"
+	// SubDataProviderFailedSubscriptions lists the provider subscriptions
+	// that failed before their first charge (a declined card): late events
+	// about them change nothing.
+	SubDataProviderFailedSubscriptions = "providerFailedSubscriptions"
 	// SubDataLastProviderOrderID is the last provider charge recorded.
 	SubDataLastProviderOrderID = "lastProviderOrderId"
 	// SubDataProviderRefundedOrders lists the provider charges whose full
@@ -149,6 +153,9 @@ const (
 	// SubDataCheckoutSessionRef links the hosted checkout that opened the
 	// subscription (provider-managed plans have no signup invoice).
 	SubDataCheckoutSessionRef = "checkoutSessionRef"
+	// SubDataCheckoutSessionOpenedAt is when that hosted checkout was opened
+	// (RFC3339): its buyer is paying, so the purchase is not abandoned.
+	SubDataCheckoutSessionOpenedAt = "checkoutSessionOpenedAt"
 	// SubDataCancelRequestedAt is when billing asked the provider to cancel
 	// at period end (RFC3339). Reconciliation re-sends a lost cancel only
 	// when this is newer than the last provider event, so a later un-cancel

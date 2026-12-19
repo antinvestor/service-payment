@@ -443,7 +443,7 @@ func (b *providerSubscriptionBusiness) applyMirror(
 	}
 
 	occurredAt := parseRFC3339(in.OccurredAt)
-	if in.Event == collection.SubscriptionEventUpdated && !occurredAt.IsZero() {
+	if in.Event == collection.SubscriptionEventUpdated && !occurredAt.IsZero() && aboutBoundAttempt(sub, in) {
 		if last := parseRFC3339(stringData(sub.Data, models.SubDataProviderEventAt)); !last.IsZero() && occurredAt.Before(last) {
 			util.Log(ctx).WithField("subscription_id", sub.GetID()).
 				WithField("event_at", in.OccurredAt).Debug("ignoring stale provider event")
@@ -451,13 +451,19 @@ func (b *providerSubscriptionBusiness) applyMirror(
 		}
 	}
 
+	if outcome, handled := applyAttempt(ctx, sub, in); handled {
+		return outcome
+	}
+
 	// Provider identity: stamped when the event names one (idempotent).
 	sub.Data[models.SubDataCollectionMode] = models.CollectionModeProvider
 	if in.Provider != "" {
 		sub.Data[models.SubDataPaymentProvider] = in.Provider
 	}
-	if in.ProviderSubscriptionID != "" {
-		sub.Data[models.SubDataExternalSubscriptionID] = in.ProviderSubscriptionID
+	if !subscriptionEnded(sub) {
+		// An ended purchase takes no new binding: a try paid after the end
+		// would look like the purchase's own charge and never be refunded.
+		bindAttempt(sub, in.ProviderSubscriptionID)
 	}
 	if in.ExternalCustomerID != "" {
 		sub.Data[models.SubDataProviderCustomerID] = in.ExternalCustomerID
@@ -612,20 +618,22 @@ func providerBindingMatches(sub *models.Subscription, in MirrorInput) error {
 	if p := SubscriptionProvider(sub); p != "" && in.Provider != "" && p != in.Provider {
 		return ErrProviderSubscriptionMismatch
 	}
-	if (sub.State == models.SubscriptionStateCancelled || sub.State == models.SubscriptionStateExpired) &&
-		providerStatusLive(in.ProviderStatus) && !olderThanApplied(sub, in) {
+	if subscriptionEnded(sub) && providerStatusLive(in.ProviderStatus) && !olderThanApplied(sub, in) {
 		// A provider subscription going (or still) live on a subscription
 		// that already ended here, whether it ended normally or was cancelled
 		// while pending: nothing it charges is kept, so it is handled like a
 		// duplicate (cancelled at the provider, its charge refunded).
 		return ErrProviderSubscriptionDuplicate
 	}
-	if stored := ExternalSubscriptionID(sub); stored != "" &&
-		in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID &&
+	stored := ExternalSubscriptionID(sub)
+	if !subscriptionEnded(sub) {
+		stored = liveBinding(sub)
+	}
+	if stored != "" && in.ProviderSubscriptionID != "" && stored != in.ProviderSubscriptionID &&
 		sub.State != models.SubscriptionStatePending {
 		// Bound to another provider subscription that went live (or ended):
-		// this one is a duplicate. While the row is still PENDING the bound
-		// one never went live, so the event rebinds the row instead.
+		// this one is a duplicate. While the row is still PENDING, or the
+		// bound one never went live, the event rebinds the row instead.
 		return ErrProviderSubscriptionDuplicate
 	}
 	if in.ExternalProductID != "" {
@@ -876,6 +884,9 @@ func recordProviderCancelFlag(sub *models.Subscription, in MirrorInput, occurred
 // olderThanApplied reports an event older than the last provider event the
 // row applied (a late delivery, handled as stale rather than as live).
 func olderThanApplied(sub *models.Subscription, in MirrorInput) bool {
+	if !aboutBoundAttempt(sub, in) {
+		return false
+	}
 	occurredAt := parseRFC3339(in.OccurredAt)
 	last := parseRFC3339(stringData(sub.Data, models.SubDataProviderEventAt))
 	return !occurredAt.IsZero() && !last.IsZero() && occurredAt.Before(last)
@@ -1067,6 +1078,8 @@ func (b *providerSubscriptionBusiness) applyProviderStatus(
 			terminate(models.SubscriptionStateCancelled)
 		}
 	case collection.SubscriptionStatusIncompleteExpired:
+		// The plan's own subscription, or a purchase with no try left; one
+		// failed try of several is handled by applyAttempt.
 		terminate(models.SubscriptionStateCancelled)
 	case collection.SubscriptionStatusRevoked, collection.SubscriptionStatusUnpaid:
 		terminate(models.SubscriptionStateExpired)

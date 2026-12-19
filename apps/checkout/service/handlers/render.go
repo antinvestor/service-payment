@@ -180,14 +180,25 @@ type PageData struct {
 	Opening bool
 	// ProviderLeft: the payer came back from the provider's page (or
 	// cancelled there); the page never sends them to it again by itself.
-	// ProviderURL is that page, offered as a link while it is unpaid.
+	// ProviderURL is that page, offered as a link only to a payer who left
+	// it without paying (ProviderResume).
 	ProviderLeft bool
 	ProviderURL  string
 	// ProviderCancelled: the payer cancelled on the provider's page; the
 	// page says so and offers another way at once (OtherMethodURL).
 	ProviderCancelled bool
 	OtherMethodURL    string
+	// ProviderUnpaid: the payer came back from the provider's page and no
+	// payment was made there.
+	ProviderUnpaid bool
+	// RefreshURL is the "Refresh status" link of a returned payer ("" for
+	// the session's own page).
+	RefreshURL string
 }
+
+// ProviderResume reports that a returned payer may go back to the
+// provider's page. False while their payment is being confirmed.
+func (d PageData) ProviderResume() bool { return d.ProviderCancelled || d.ProviderUnpaid }
 
 // SaveStep is the code page of the verified flow saving a changed contact.
 type SaveStep struct {
@@ -317,6 +328,7 @@ func (d PageData) ClientConfig() map[string]any {
 	}
 	if d.ProviderLeft {
 		cfg["left"] = true
+		cfg["resume"] = d.ProviderResume()
 	}
 	return cfg
 }
@@ -505,7 +517,10 @@ var translations = map[string]map[string]string{
 		"opening_hint":         "You pay on our payment partner's secure page, then come straight back here.",
 		"opening_continue":     "Continue to the secure page",
 		"returned_title":       "Confirming your payment…",
-		"returned_hint":        "This takes a few seconds. Didn't finish paying? Go back to the secure page.",
+		"returned_hint":        "This usually takes a few seconds. You don't need to pay again. This page updates by itself.",
+		"returned_slow":        "We're still confirming your payment. It can take a few minutes. You don't need to pay again.",
+		"unpaid_title":         "Your payment isn't finished",
+		"unpaid_hint":          "We haven't received a payment yet. Continue to the secure page to pay.",
 		"choose_title":         "How would you like to pay?",
 		"choose_hint":          "Pick one. It takes a single tap.",
 		"choose_trust":         "Nothing is charged until you approve on your phone or confirm on the card page.",
@@ -750,7 +765,10 @@ var translations = map[string]map[string]string{
 		"opening_hint":                 "Vous payez sur la page sécurisée de notre partenaire de paiement, puis vous revenez ici.",
 		"opening_continue":             "Continuer vers la page sécurisée",
 		"returned_title":               "Confirmation de votre paiement…",
-		"returned_hint":                "Cela prend quelques secondes. Paiement non terminé ? Revenez à la page sécurisée.",
+		"returned_hint":                "Cela prend généralement quelques secondes. Inutile de payer à nouveau. Cette page se met à jour toute seule.",
+		"returned_slow":                "Nous confirmons toujours votre paiement. Cela peut prendre quelques minutes. Inutile de payer à nouveau.",
+		"unpaid_title":                 "Votre paiement n'est pas terminé",
+		"unpaid_hint":                  "Nous n'avons pas encore reçu de paiement. Continuez vers la page sécurisée pour payer.",
 		"choose_title":                 "Comment souhaitez-vous payer ?",
 		"choose_hint":                  "Choisissez une option. Un seul geste suffit.",
 		"choose_trust":                 "Rien n'est débité avant votre approbation sur le téléphone ou votre confirmation sur la page carte.",

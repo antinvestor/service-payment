@@ -94,7 +94,8 @@ type Summary struct {
 	Payments      Counts    `json:"payments"`
 	Subscriptions Counts    `json:"subscriptions"`
 	// Checkouts are subscription checkouts past their lifetime: matched when
-	// their prompts are settled, recovered when abandoned prompts were failed.
+	// their prompts are settled, recovered when abandoned prompts were failed
+	// or a declined purchase nobody paid was ended.
 	Checkouts Counts `json:"checkouts"`
 	// Truncated is true when a list walk stopped at its page bound.
 	Truncated bool `json:"truncated"`
@@ -162,7 +163,7 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (*Summary, error) {
 		return sum, err
 	}
 	if r.billingCli != nil {
-		known, complete, err := r.reconcileBillingSubscriptions(ctx, opts, sum)
+		walk, complete, err := r.reconcileBillingSubscriptions(ctx, opts, sum)
 		if err != nil {
 			return sum, err
 		}
@@ -170,7 +171,7 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (*Summary, error) {
 			// Without every subscription billing knows, a known one would
 			// look unknown: the Dodo-side phase waits for a complete walk.
 			util.Log(ctx).Warn("reconcile: billing walk stopped at its page bound; Dodo-side subscription phase skipped")
-		} else if err = r.reconcileDodoSubscriptions(ctx, opts, known, sum); err != nil {
+		} else if err = r.reconcileDodoSide(ctx, opts, walk, sum); err != nil {
 			return sum, err
 		}
 	}
@@ -342,6 +343,13 @@ func tenantContext(ctx context.Context, obj map[string]any) context.Context {
 	return claims.ClaimsToContext(ctx)
 }
 
+// ownerContext scopes ctx to the tenancy of a billing subscription.
+func ownerContext(ctx context.Context, sub *collectionv1.ProviderSubscription) context.Context {
+	return tenantContext(ctx, map[string]any{"metadata": map[string]any{
+		"tenant_id": sub.GetTenantId(), "partition_id": sub.GetPartitionId(),
+	}})
+}
+
 func paymentEventType(status string) (string, bool) {
 	switch strings.ToLower(status) {
 	case "succeeded":
@@ -366,37 +374,79 @@ func laterCharge(payment map[string]any) bool {
 
 // ─── subscriptions ───────────────────────────────────────────────────────────
 
+// billingWalk is what the walk of billing's subscriptions found.
+type billingWalk struct {
+	// known are the Dodo subscription ids billing names.
+	known map[string]bool
+	// declined are purchases that may be over: their card was declined and
+	// nobody came back. They are ended last (endDeclinedPurchase).
+	declined []*collectionv1.ProviderSubscription
+}
+
+// reconcileDodoSide mirrors the Dodo subscriptions billing does not know,
+// then ends the declined purchases nobody paid. The order matters: a buyer
+// may have paid on an older checkout than the newest one, and only Dodo's
+// list shows that payment when its webhooks were lost. An incomplete list
+// ends nothing.
+func (r *Reconciler) reconcileDodoSide(ctx context.Context, opts Options, walk *billingWalk, sum *Summary) error {
+	since := r.now().Add(-opts.Window)
+	for _, sub := range walk.declined {
+		// Any checkout of the purchase may have been paid since it began.
+		if from := lastActivity(sub).Add(-declinedLookback); from.Before(since) {
+			since = from
+		}
+	}
+	live, complete, err := r.reconcileDodoSubscriptions(ctx, since, walk.known, sum)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		if len(walk.declined) > 0 {
+			util.Log(ctx).Warn("reconcile: Dodo subscription walk stopped at its page bound; no declined purchase ended")
+		}
+		return nil
+	}
+	for _, sub := range walk.declined {
+		if !live[sub.GetSubscriptionId()] {
+			r.endDeclinedPurchase(ctx, sub, &sum.Checkouts)
+		}
+	}
+	return nil
+}
+
 // reconcileBillingSubscriptions compares the billing subscriptions Dodo
 // charges (live ones, and those that ended inside the window) with Dodo's
-// state. It returns the Dodo subscription ids billing knows, and whether the
-// walk covered them all.
+// state. It returns what it found, and whether the walk covered them all.
 func (r *Reconciler) reconcileBillingSubscriptions(
 	ctx context.Context, opts Options, sum *Summary,
-) (map[string]bool, bool, error) {
-	known := map[string]bool{}
+) (*billingWalk, bool, error) {
+	walk := &billingWalk{known: map[string]bool{}}
 	cursor := ""
 	endedSince := r.now().Add(-opts.Window).UTC().Format(time.RFC3339)
 	for page := 0; ; page++ {
 		if page >= r.maxPages {
 			sum.Truncated = true
-			return known, false, nil
+			return walk, false, nil
 		}
 		resp, err := r.billingCli.ListProviderSubscriptions(ctx, &collectionv1.ListProviderSubscriptionsRequest{
 			Provider: providerName, Cursor: cursor, Limit: int32(r.pageSize), EndedSince: endedSince,
 		})
 		if err != nil {
-			return known, false, fmt.Errorf("list billing provider subscriptions: %w", err)
+			return walk, false, fmt.Errorf("list billing provider subscriptions: %w", err)
 		}
 		for _, sub := range resp.GetData() {
-			r.closeAbandonedCheckout(ctx, opts, sub, &sum.Checkouts)
+			declined := r.closeAbandonedCheckout(ctx, opts, sub, &sum.Checkouts)
+			if r.declinedLongAgo(sub, declined) {
+				walk.declined = append(walk.declined, sub)
+			}
 			if ext := sub.GetExternalSubscriptionId(); ext != "" {
-				known[ext] = true
+				walk.known[ext] = true
 				r.reconcileSubscription(ctx, sub, &sum.Subscriptions)
 			}
 		}
 		cursor = resp.GetNextCursor()
 		if cursor == "" {
-			return known, true, nil
+			return walk, true, nil
 		}
 	}
 }
@@ -459,47 +509,43 @@ func (r *Reconciler) reconcileSubscription(ctx context.Context, sub *collectionv
 // checkout that can no longer be paid: opened more than checkoutLifetime ago
 // (inside the window, so each is examined a bounded number of times), and
 // Dodo shows no payment for it (verified with a GET). A checkout with a
-// payment is left to the payment phase.
+// payment is left to the payment phase. It reports whether Dodo shows the
+// checkout's last payment failed.
 func (r *Reconciler) closeAbandonedCheckout(
 	ctx context.Context, opts Options, sub *collectionv1.ProviderSubscription, c *Counts,
-) {
+) bool {
 	if r.paymentCli == nil || sub.GetCheckoutId() == "" || len(sub.GetCheckoutPromptIds()) == 0 {
-		return
+		return false
 	}
 	if sub.GetState() != billingPending && sub.GetState() != billingCancelled {
-		return
+		return false
 	}
 	opened := parseTime(sub.GetCheckoutOpenedAt())
 	now := r.now()
 	if opened.IsZero() || now.Sub(opened) < checkoutLifetime || now.Sub(opened) > checkoutLifetime+opts.Window {
-		return
+		return false
 	}
 	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
 		WithField("checkout_id", sub.GetCheckoutId())
-	session, err := r.dodoCli.GetCheckoutSession(ctx, r.creds, sub.GetCheckoutId())
-	if err != nil && !client.IsNotFound(err) {
+	last, err := r.lastPayment(ctx, sub.GetCheckoutId())
+	if err != nil {
 		c.Errors++
 		logger.WithError(client.Redact(err)).Warn("reconcile: cannot read Dodo checkout session")
-		return
+		return false
 	}
-	if session != nil && session.PaymentID != "" {
-		switch strings.ToLower(session.PaymentStatus) {
-		case "failed", "cancelled", "expired":
-		default:
-			c.Matched++ // paid or settling: the payment phase applies it
-			return
-		}
+	if last == paymentOpen {
+		c.Matched++ // paid or settling: the payment phase applies it
+		return false
 	}
-	pctx := tenantContext(ctx, map[string]any{"metadata": map[string]any{
-		"tenant_id": sub.GetTenantId(), "partition_id": sub.GetPartitionId(),
-	}})
+	declined := last == paymentFailed
+	pctx := ownerContext(ctx, sub)
 	failed := 0
 	for _, promptID := range sub.GetCheckoutPromptIds() {
 		status, _, known, statusErr := r.promptStatus(pctx, promptID)
 		if statusErr != nil {
 			c.Errors++
 			logger.WithError(statusErr).WithField("prompt_id", promptID).Warn("reconcile: prompt status unreadable")
-			return
+			return declined
 		}
 		if !known || (status != commonv1.STATUS_IN_PROCESS && status != commonv1.STATUS_QUEUED) {
 			continue
@@ -515,16 +561,137 @@ func (r *Reconciler) closeAbandonedCheckout(
 		}); err != nil {
 			c.Errors++
 			logger.WithError(err).WithField("prompt_id", promptID).Warn("reconcile: could not fail an abandoned prompt")
-			return
+			return declined
 		}
 		failed++
 		logger.WithField("prompt_id", promptID).Info("reconcile: failed a prompt whose Dodo checkout expired unpaid")
 	}
 	if failed > 0 {
 		c.Recovered++
-		return
+		return declined
 	}
 	c.Matched++
+	return declined
+}
+
+// checkoutPayment is what Dodo shows for a checkout's last payment.
+type checkoutPayment int
+
+const (
+	paymentNone   checkoutPayment = iota // none, or Dodo no longer knows the checkout
+	paymentFailed                        // declined, cancelled or expired
+	paymentOpen                          // paid, or still settling
+)
+
+func (r *Reconciler) lastPayment(ctx context.Context, checkoutID string) (checkoutPayment, error) {
+	session, err := r.dodoCli.GetCheckoutSession(ctx, r.creds, checkoutID)
+	if err != nil {
+		if client.IsNotFound(err) {
+			return paymentNone, nil
+		}
+		return paymentNone, err
+	}
+	if session == nil || session.PaymentID == "" {
+		return paymentNone, nil
+	}
+	switch strings.ToLower(session.PaymentStatus) {
+	case "failed", "cancelled", "expired":
+		return paymentFailed, nil
+	default:
+		return paymentOpen, nil
+	}
+}
+
+// declinedLookback is how far before a declined purchase's last activity
+// Dodo's subscriptions are read for one that paid it.
+const declinedLookback = 7 * 24 * time.Hour
+
+// lastActivity is the later of a purchase's newest checkout and its last
+// provider event (the decline).
+func lastActivity(sub *collectionv1.ProviderSubscription) time.Time {
+	last := parseTime(sub.GetCheckoutOpenedAt())
+	if failedAt := parseTime(sub.GetProviderEventAt()); failedAt.After(last) {
+		last = failedAt
+	}
+	return last
+}
+
+// declinedLongAgo reports a PENDING billing subscription whose card was
+// declined and whose buyer did not come back: the decline and the newest
+// checkout are older than checkoutLifetime, so no Dodo page can still be paid
+// for it. declined is true when the checkout itself shows the decline (its
+// subscription.failed was lost). There is no upper age: a purchase ends once,
+// however late the pass runs.
+func (r *Reconciler) declinedLongAgo(sub *collectionv1.ProviderSubscription, declined bool) bool {
+	if sub.GetState() != billingPending || sub.GetExternalSubscriptionId() != "" ||
+		(!declined && sub.GetProviderStatus() != collection.SubscriptionStatusIncompleteExpired) {
+		return false
+	}
+	last := lastActivity(sub)
+	return !last.IsZero() && r.now().Sub(last) >= checkoutLifetime
+}
+
+// endDeclinedPurchase ends a purchase declinedLongAgo reported, unless its
+// newest Dodo checkout shows a payment or one of its prompts succeeded.
+// Billing keeps it too while its buyer has a recent pay page.
+func (r *Reconciler) endDeclinedPurchase(ctx context.Context, sub *collectionv1.ProviderSubscription, c *Counts) {
+	logger := util.Log(ctx).WithField("subscription_id", sub.GetSubscriptionId()).
+		WithField("checkout_id", sub.GetCheckoutId())
+	fail := func(err error) {
+		c.Errors++
+		logger.WithError(client.Redact(err)).Warn("reconcile: could not end a declined purchase")
+	}
+	if sub.GetCheckoutId() != "" {
+		payment, err := r.lastPayment(ctx, sub.GetCheckoutId())
+		if err != nil {
+			fail(err)
+			return
+		}
+		if payment == paymentOpen {
+			return // the payment phase applies it
+		}
+	}
+	ctx = ownerContext(ctx, sub)
+	for _, promptID := range sub.GetCheckoutPromptIds() {
+		status, _, _, err := r.promptStatus(ctx, promptID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if status == commonv1.STATUS_SUCCESSFUL {
+			// Paid, with no live Dodo subscription to show for it.
+			logger.WithField("prompt_id", promptID).
+				Warn("reconcile: a declined purchase has a paid prompt; it is kept for staff to look at")
+			return
+		}
+	}
+	// The list page may be minutes old: the buyer may be trying again.
+	now, err := r.billingCli.ProviderCheckout(ctx, &collectionv1.ProviderCheckoutRequest{
+		Provider: providerName, SubscriptionId: sub.GetSubscriptionId(), PromptId: "reconcile", LookupOnly: true,
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	if now.GetSubscriptionState() != billingPending || now.GetExternalSubscriptionId() != "" ||
+		now.GetCheckoutId() != sub.GetCheckoutId() {
+		return
+	}
+	// Naming no Dodo subscription: no try is left. Billing applies it only
+	// to a subscription still PENDING and unbound.
+	resp, err := r.billingCli.SyncProviderSubscription(ctx, &collectionv1.SyncProviderSubscriptionRequest{
+		Provider: providerName, Event: collection.SubscriptionEventUpdated,
+		SubscriptionId: sub.GetSubscriptionId(), Status: collection.SubscriptionStatusIncompleteExpired,
+		OccurredAt: r.now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		fail(err)
+		return
+	}
+	if resp.GetSubscriptionState() == billingCancelled {
+		c.Recovered++
+		logger.Info("reconcile: ended a declined purchase nobody paid")
+	}
 }
 
 // providerFlagChangedAfterCancel reports whether Dodo changed its period-end
@@ -605,32 +772,40 @@ func (r *Reconciler) applySubscription(
 	logger.WithField("event_type", eventType).Info("reconcile: mirrored a Dodo subscription state billing had missed")
 }
 
-// reconcileDodoSubscriptions mirrors active Dodo subscriptions of the window
-// that carry our metadata but that billing does not know: a lost activation
-// (billing binds it) or a duplicate (the webhook path cancels it).
-func (r *Reconciler) reconcileDodoSubscriptions(ctx context.Context, opts Options, known map[string]bool, sum *Summary) error {
+// reconcileDodoSubscriptions mirrors active Dodo subscriptions created since
+// the given time that carry our metadata but that billing does not know: a
+// lost activation (billing binds it) or a duplicate (the webhook path cancels
+// it). It returns the billing subscriptions the list names, and whether the
+// walk covered it all.
+func (r *Reconciler) reconcileDodoSubscriptions(
+	ctx context.Context, since time.Time, known map[string]bool, sum *Summary,
+) (map[string]bool, bool, error) {
+	live := map[string]bool{}
 	q := client.ListQuery{
-		CreatedAtGte: r.now().Add(-opts.Window), CreatedAtLte: r.now().Add(-settleGrace),
+		CreatedAtGte: since, CreatedAtLte: r.now().Add(-settleGrace),
 		Status: "active", PageSize: r.pageSize,
 	}
 	for page := 0; ; page++ {
 		if page >= r.maxPages {
 			sum.Truncated = true
-			return nil
+			return live, false, nil
 		}
 		q.PageNumber = page
 		items, err := r.dodoCli.ListSubscriptions(ctx, r.creds, q)
 		if err != nil {
-			return fmt.Errorf("list Dodo subscriptions: %w", err)
+			return live, false, fmt.Errorf("list Dodo subscriptions: %w", err)
 		}
 		for _, item := range items {
-			extID := str(item, "subscription_id")
-			if extID == "" || known[extID] || metadataValue(item, collection.ExtraSubscriptionID) == "" {
+			extID, billingSubID := str(item, "subscription_id"), metadataValue(item, collection.ExtraSubscriptionID)
+			if billingSubID != "" {
+				live[billingSubID] = true
+			}
+			if extID == "" || known[extID] || billingSubID == "" {
 				continue
 			}
 			sum.Subscriptions.Missing++
 			logger := util.Log(ctx).WithField("external_subscription_id", extID).
-				WithField("subscription_id", metadataValue(item, collection.ExtraSubscriptionID))
+				WithField("subscription_id", billingSubID)
 			// The list item may lack fields (the period-end cancel flag):
 			// mirror the full object.
 			fetchedAt := r.now().UTC()
@@ -643,7 +818,7 @@ func (r *Reconciler) reconcileDodoSubscriptions(ctx context.Context, opts Option
 			r.applySubscription(ctx, logger, true, full, fetchedAt, &sum.Subscriptions)
 		}
 		if len(items) < r.pageSize {
-			return nil
+			return live, true, nil
 		}
 	}
 }

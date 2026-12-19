@@ -1,6 +1,6 @@
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
 import 'package:antinvestor_ui_core/widgets/money_helpers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A card widget displaying account balances: balance, uncleared, and reserved.
 class AccountBalanceCard extends StatelessWidget {

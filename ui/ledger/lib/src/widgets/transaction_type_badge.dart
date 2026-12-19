@@ -1,6 +1,6 @@
 import 'package:antinvestor_api_ledger/antinvestor_api_ledger.dart';
 import 'package:antinvestor_ui_core/widgets/status_badge.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Displays a colored badge for transaction type (NORMAL, REVERSAL, RESERVATION).
 class TransactionTypeBadge extends StatelessWidget {

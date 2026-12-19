@@ -1,5 +1,5 @@
 import 'package:antinvestor_ui_core/widgets/form_field_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A composite form field for entering account details:
 /// account number, country code, and account name.

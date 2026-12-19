@@ -1,6 +1,6 @@
 import 'package:antinvestor_api_billing/antinvestor_api_billing.dart';
 import 'package:antinvestor_ui_core/widgets/money_helpers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A list tile displaying an invoice line: description, quantity, unit price, amount.
 class InvoiceLineTile extends StatelessWidget {

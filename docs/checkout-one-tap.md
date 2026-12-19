@@ -473,3 +473,171 @@ control with a visible focus ring and pays with Enter alone; axe-core
 the number form, the "nothing can take this" page, the approve page, the
 receipt's save offer and every step of the code page (owner code, wrong
 code, new number code, confirmed), walked by keyboard.
+
+## 9. Zero-screen start (payer's tap on the product)
+
+The product's own Upgrade tap starts the payment, so most payers never
+tap anything on the checkout page. The product (Stawi CV) creates the
+session as before, then calls
+
+    POST /internal/v1/sessions/{ref}/start      (X-Checkout-Internal-Token)
+
+and sends the payer to the `page_url` it answers. `business.StartDirect`
+decides the route on the server from the payer's profile contacts
+(prefill from the profile service, never browser input) with
+`business.DecideDirect`:
+
+| Payer (profile contacts) | Session currency | Route | What the payer sees |
+|---|---|---|---|
+| Email only (verified or not) | card currency (USD) | card | the card processor's page (303 from `/c/{ref}`) |
+| One phone pawaPay serves (verified or legacy) | its local currency | push | "Approve on your phone" (resend, another number, another way) |
+| One phone pawaPay does not serve (e.g. +44, Kenya today) | USD | card | the card processor's page |
+| Phone pawaPay serves, but session in USD | USD | card | the card processor's page |
+| Coverage lookup failed / unknown | any | card when the currency allows | the card processor's page |
+| More than one **verified** contact, and more than one one-tap option | any | choose | the chooser: one tap per contact, card included |
+| More than one verified contact, only one option payable | any | that option | as above, no chooser |
+| Legacy/unverified contacts | — | never counted for "more than one" | — |
+| Guest, variable amount / layaway, embedded card fields, profile unreadable, nothing payable | — | page | the pay page as before |
+| Mobile money refused (no channel, operator down) at start | — | next rail (card), failed rail recorded | the card page |
+| Every rail refused / provider error / guard unreadable | — | page | the pay page with its recovery |
+| Session paid / expired / already attempted | — | nothing sent | paid → product, expired → gone page, attempted → the live attempt |
+
+Rules that make it safe:
+
+- **No payment from a GET.** `/c/{ref}`, `/c/{ref}/return` and
+  `/c/{ref}/status` only read (a status read may capture the provider's
+  page URL). Previews, prefetch, refresh and back never send a prompt.
+- **Idempotent.** The attempt claim (`ClaimAttempt` compare-and-set) makes
+  a second start on the same session answer `started`; a second Upgrade
+  that made a second session is held off by `checkout_direct_starts`
+  (one row per partition+profile, unique key, version compare-and-set;
+  held for the prompt window). Double tap, two tabs, retry: one push, one
+  card session.
+- **Provider pages.** A direct card attempt's success URL is
+  `/c/{ref}/return`; cancel is `/c/{ref}?cancelled=1`. `/c/{ref}` 303s to
+  the processor's page once it is open, and shows a short "Opening the
+  secure payment page" interstitial (polls every 0.6 s for 20 s, then
+  `location.replace`) when the processor is still creating it. The return
+  and cancel paths never bounce the payer back to the processor; a paid
+  session forwards straight to the product.
+- **Access** is still granted only from the processor's verified webhook.
+
+**Swapping or adding a card processor** is configuration: the card rail is
+a method (`{"key":"card","route":"<processor>","method_type":"card",
+"redirect":true}`) in `CHECKOUT_METHODS` or a partition's methods setting.
+The routing only asks for "a card method that takes this currency"; the
+processor's integration (today `apps/integrations/dodo`) answers the prompt
+with `checkout_url`. A second processor is another method on another route.
+
+**Latency.** `checkout/provider_page/wait` (histogram, route + direct) and
+the "provider page ready" log measure prompt sent → page URL known. The page
+read itself refreshes the status, so when the processor is quick the
+payer's first GET already 303s.
+
+### Switching rail while an attempt is live
+
+The approve screen is now many payers' first screen, so "Pay by card
+instead" works **while the push is still pending** (`business/switch.go`):
+
+- A live attempt may be followed by one attempt on the **other kind of
+  rail** (push → card page, or card page → push). The same kind is still
+  refused with "payment in progress", so choosing card never sends a
+  second push and a second push never opens a second card session.
+- Only one switch per live attempt (`_switched_from` metadata records the
+  prompt, its kind and when it was sent). The cooldown does not apply to a
+  switch. Switching to a card page sets the direct route, so `/c/{ref}`
+  303s to the processor.
+- The earlier prompt stays in `_prompt_ids`. `RefreshStatus` polls every
+  prompt, so a late approval of the push still completes the session.
+- A card attempt that fails after a switch fails the session as any failed
+  attempt does; a later success of the push still completes it.
+
+### Two payments for one purchase
+
+Two rails live at once, or a second session for the same invoice after
+the 180 s direct-start guard, can both be paid. Checkout fulfils exactly
+once and gives the later payment back:
+
+- **What is a payment.** A successful prompt is a payment of its own only
+  when it collected money. The card integration reuses one open checkout
+  per billing subscription, so several attempts can be shown the same
+  checkout. When it is paid, the opener succeeds and every other attempt
+  succeeds with `funds_collected=false` and `superseded_by_prompt=<opener>`.
+  Checkout reads that as **one payment, the opener's**: the session
+  completes with the opener (`prompt_id` and `payment_id`), and the
+  superseded attempt is never a duplicate and never refunded. A success
+  with `funds_collected=false` and no opener (a trial started, a card
+  saved) is not refunded either.
+- **One claim per purchase.** `completeSession` first claims a
+  `checkout_settlements` row (unique `settle_key`) for the payment that
+  collected: `order:<partition>:<order ref>` for fixed-amount billing
+  sessions (invoice or subscription), else `session:<ref>`. The first
+  payment to claim it is kept.
+- **Same session, second payment collected:** the session stays completed
+  with the first payment; the later one is a duplicate.
+- **Another session of the same order, same payment** (a reused card
+  checkout across sessions): the session completes, marked with
+  `_duplicate_of`, and nothing is refunded.
+- **Another session of the same order, its own payment:** that session
+  still completes (its payer did pay and must see success), is marked with
+  `_duplicate_of`, and its payment is a duplicate.
+- **Billing never receipts a marked session.** `GetCheckoutSession` exposes
+  the mark as public metadata `checkout_duplicate_of`
+  (`collection.SessionDuplicateOf`). `SettleFromCheckout` leaves the invoice
+  as it is for such a session (no receipt, no overpaid flag), and
+  `PaymentEvidence` refuses it (`ErrCheckoutDuplicatePayment`). Checkout
+  owns the duplicate's refund.
+- **Late approvals.** A completed session with more than one prompt gets a
+  `checkout_payment_watches` row. The Trustage-fired sweep keeps checking
+  the other prompts for 24 h, then the watch ends. Only a prompt whose own
+  success collected money is refunded.
+- **Each duplicate** raises one `checkout_duplicate_payments` case (unique
+  per prompt) and asks the payment service to refund it (reference
+  `checkout-duplicate:<prompt id>`, idempotent). Checkout never asks for a
+  refund of a prompt that collected nothing of its own, or of the kept
+  prompt. The payment service would apply a superseded prompt's refund to
+  the opener, which is the kept payment.
+- **Case states.**
+  - `refund_requested`: the refund is queued.
+  - `refund_failed`: the request was refused and support refunds by hand.
+    Today every automatic refund fails this way because checkout's service
+    account lacks `payment_refund` on `service_payment`; see the
+    service-authentication grant.
+  - `needs_review`: see below.
+  Support lists cases with `GET /internal/v1/duplicate-payments?status=...`
+  (`X-Checkout-Support-Token`). Metric: `checkout/duplicate_payments`
+  (scope, outcome); rail switches: `checkout/rail_switches` (from, to).
+- **Claim store unavailable.** The payment still completes (a payer is
+  never blocked by the guard) and the session is marked `settle_pending`.
+  Each sweep retries the claim. Billing may have receipted such a session
+  meanwhile, so if another payment of the purchase claimed it first, the
+  case is raised as `needs_review` and nothing is refunded automatically.
+  While the store is down nothing is refunded at all.
+- **Edge: a kept payment refunded and its purchase paid again.** Billing
+  credits an invoice on refund (CREDITED); it does not reopen it, so today
+  a refunded purchase is never paid again under the same order ref. If a
+  flow ever did reopen one, the old claim would still hold the purchase,
+  and the new payment would be refunded as a duplicate. Support releases
+  the purchase by soft-deleting its `checkout_settlements` row. The
+  partial unique index makes that safe; the next payment claims it afresh.
+  A product flow that reopens purchases must release the claim the same
+  way.
+
+### Cancelled on the card page
+
+The processor's cancel link returns to `/c/{ref}?cancelled=1`. The page
+shows "Payment cancelled — nothing was charged", a link back to the secure
+page, and "Pay another way" right away when another payable method exists
+(no link that would lead to a dead end, e.g. a USD session with no second
+method).
+
+### Soft-deleted rows
+
+The unique indexes on `checkout_direct_starts`, `checkout_settlements`,
+`checkout_payment_watches` and `checkout_duplicate_payments` are partial
+(`WHERE deleted_at IS NULL`), so a soft-deleted row never holds a payer
+or a purchase.
+
+Screenshots: `docs/checkout/screenshots/zero-screen-card-instead-*.png`
+(approve screen with "Pay by card instead") and
+`zero-screen-cancelled-*.png` (back from the card page after cancelling).

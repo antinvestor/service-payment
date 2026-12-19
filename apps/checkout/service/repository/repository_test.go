@@ -136,6 +136,37 @@ func (rs *RepositorySuite) TestListExpiredBefore() {
 	})
 }
 
+// TestListSettlePending: only sessions still to be claimed are listed;
+// clearing the mark (a field update) takes a session off the list.
+func (rs *RepositorySuite) TestListSettlePending() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		sessionRepo := resources.SessionRepository
+		mk := func(pending bool) *models.CheckoutSession {
+			s := &models.CheckoutSession{
+				Ref: util.RandomAlphaNumericString(32), Name: "order", Amount: "10", Currency: "USD",
+				Status: models.SessionStatusCompleted, ExpiresAt: time.Now().Add(time.Hour), SettlePending: pending,
+			}
+			require.NoError(t, sessionRepo.Create(ctx, s))
+			return s
+		}
+		pending := mk(true)
+		mk(false)
+
+		got, err := sessionRepo.ListSettlePending(ctx, 50)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, pending.Ref, got[0].Ref)
+
+		got[0].SettlePending = false
+		_, err = sessionRepo.Update(ctx, got[0], "settle_pending")
+		require.NoError(t, err)
+		got, err = sessionRepo.ListSettlePending(ctx, 50)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
 func (rs *RepositorySuite) TestLinkSaveAndGetByRef() {
 	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
 		ctx, _, resources := rs.CreateService(t, dep)

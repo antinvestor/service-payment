@@ -59,6 +59,14 @@ type OneTapView struct {
 	ChooseURL string
 	// Reason documents the decision (data attribute, tests).
 	Reason string
+	// Choose lists the lead and the alternatives as equal options (payers
+	// with several verified contacts, before their first attempt).
+	Choose bool
+}
+
+// Options are the lead and the alternatives, in order (the chooser).
+func (v *OneTapView) Options() []OneTapOption {
+	return append([]OneTapOption{v.Lead}, v.Alternatives...)
 }
 
 // IsMobileMoney / IsCard / IsNumber / IsNone name the lead mode for templates.
@@ -97,13 +105,14 @@ func (s *WebServer) oneTapFor(
 		return nil
 	}
 	resolved := s.registry.Resolve(filter)
-	headline := business.DecideHeadline(business.HeadlineInput{
+	input := business.HeadlineInput{
 		Contacts:   business.HeadlineContactsFromPrefill(session.Prefill),
 		Methods:    resolved.Available,
 		Avoid:      filter.Avoid,
 		Currency:   session.Currency,
 		ClueMethod: filter.ClueMethod,
-	})
+	}
+	headline := business.DecideHeadline(input)
 	switch headline.Mode {
 	case business.HeadlineChoose:
 		return nil
@@ -116,6 +125,13 @@ func (s *WebServer) oneTapFor(
 		Mode:   string(headline.Mode),
 		Lead:   oneTapOption(headline.Lead),
 		Reason: headline.Reason,
+	}
+	// Several verified contacts and several ways to pay: before the first
+	// attempt the payer chooses among equal options (zero-screen routing
+	// starts nothing for them; business.DecideDirect).
+	if session.Status == models.SessionStatusPending && session.Attempts == 0 &&
+		business.DecideDirect(input).Route == business.DirectChoose {
+		view.Choose = true
 	}
 	if headline.NeedsChoice {
 		view.ChooseURL = "/c/" + session.Ref + "?choose=1"

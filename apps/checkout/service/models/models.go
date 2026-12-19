@@ -70,6 +70,10 @@ type CheckoutSession struct {
 	LastAttemptAt *time.Time   `                                                         json:"last_attempt_at"`
 	Status        string       `gorm:"type:varchar(20);not null;default:'pending';index" json:"status"`
 	ExpiresAt     time.Time    `gorm:"index"                                             json:"expires_at"`
+	// SettlePending marks a session completed while the store that keeps
+	// one payment per purchase could not be written: the sweep claims its
+	// purchase once the store is back (business.reconcileSettlement).
+	SettlePending bool `gorm:"not null;default:false;index" json:"settle_pending"`
 }
 
 func (*CheckoutSession) TableName() string { return "checkout_sessions" }
@@ -230,3 +234,89 @@ type PayerChange struct {
 
 // TableName names the payer change table.
 func (*PayerChange) TableName() string { return "checkout_payer_changes" }
+
+// DirectStart is the latest direct start of one payer in one partition
+// (zero-screen checkout): while it may still be paid, another session of
+// the same payer does not start a second payment on its own. One row per
+// payer; a new start takes the row over once the window has passed.
+type DirectStart struct {
+	data.BaseModel
+
+	// PayerKey is the partition and the payer profile ("partition:profile").
+	// Unique among live rows only: a soft-deleted row never holds a payer.
+	PayerKey   string    `gorm:"type:varchar(120);not null;uniqueIndex:uq_checkout_direct_start_payer,where:deleted_at IS NULL" json:"payer_key"`
+	SessionRef string    `gorm:"type:varchar(64);not null"                                                                       json:"session_ref"`
+	StartedAt  time.Time `gorm:"not null"                                                                                        json:"started_at"`
+}
+
+// TableName returns the table name.
+func (*DirectStart) TableName() string { return "checkout_direct_starts" }
+
+// Settlement is the payment that settles one purchase: the first prompt
+// that succeeded for it. A purchase is a billing order (its invoice or
+// subscription, across every checkout session opened for it) or, for any
+// other session, the session itself. A second prompt that succeeds for the
+// same purchase is a duplicate payment (DuplicatePayment).
+type Settlement struct {
+	data.BaseModel
+
+	// SettleKey names the purchase ("order:partition:ref" or "session:ref").
+	SettleKey  string `gorm:"type:varchar(320);not null;uniqueIndex:uq_checkout_settlement_key,where:deleted_at IS NULL" json:"settle_key"`
+	SessionRef string `gorm:"type:varchar(64);not null"                                                                    json:"session_ref"`
+	PromptID   string `gorm:"type:varchar(50);not null"                                                                    json:"prompt_id"`
+}
+
+// TableName returns the table name.
+func (*Settlement) TableName() string { return "checkout_settlements" }
+
+// PaymentWatch keeps a completed session's other prompts checked until
+// WatchUntil: a push approved, or a card page paid, after another attempt
+// already paid the session is a duplicate payment.
+type PaymentWatch struct {
+	data.BaseModel
+
+	SessionRef string    `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payment_watch_session,where:deleted_at IS NULL" json:"session_ref"`
+	WatchUntil time.Time `gorm:"not null;index"                                                                                 json:"watch_until"`
+}
+
+// TableName returns the table name.
+func (*PaymentWatch) TableName() string { return "checkout_payment_watches" }
+
+// Duplicate payment case states.
+const (
+	// DuplicateRefundRequested: the payment service accepted the refund.
+	DuplicateRefundRequested = "refund_requested"
+	// DuplicateRefundFailed: the refund could not be requested (no
+	// integration refunds that route, or the request failed); support
+	// refunds it by hand.
+	DuplicateRefundFailed = "refund_failed"
+	// DuplicateNeedsReview: a second payment found only after the fact (a
+	// session completed while the store was unavailable). Billing may have
+	// receipted it, so it is never refunded automatically; support decides.
+	DuplicateNeedsReview = "needs_review"
+)
+
+// DuplicatePayment is the support case raised when a purchase was paid
+// twice (two rails of one session, or two sessions of one billing order):
+// the first payment is kept, the later one is refunded automatically, and
+// the case records both and the refund.
+type DuplicatePayment struct {
+	data.BaseModel
+
+	// PromptID is the later (refunded) payment; one case per payment.
+	PromptID       string `gorm:"type:varchar(50);not null;uniqueIndex:uq_checkout_duplicate_prompt,where:deleted_at IS NULL" json:"prompt_id"`
+	SessionRef     string `gorm:"type:varchar(64);not null;index"                                                              json:"session_ref"`
+	KeptPromptID   string `gorm:"type:varchar(50);not null"                                                                    json:"kept_prompt_id"`
+	KeptSessionRef string `gorm:"type:varchar(64);not null"                                                                    json:"kept_session_ref"`
+	ProfileID      string `gorm:"type:varchar(50);index"                                                                       json:"profile_id"`
+	OrderRef       string `gorm:"type:varchar(250)"                                                                            json:"order_ref"`
+	Amount         string `gorm:"type:varchar(40)"                                                                             json:"amount"`
+	Currency       string `gorm:"type:varchar(10)"                                                                             json:"currency"`
+	Route          string `gorm:"type:varchar(50)"                                                                             json:"route"`
+	RefundID       string `gorm:"type:varchar(50)"                                                                             json:"refund_id"`
+	Status         string `gorm:"type:varchar(30);not null;index"                                                              json:"status"`
+	Note           string `gorm:"type:varchar(255)"                                                                            json:"note"`
+}
+
+// TableName returns the table name.
+func (*DuplicatePayment) TableName() string { return "checkout_duplicate_payments" }

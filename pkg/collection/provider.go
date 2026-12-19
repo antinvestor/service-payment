@@ -196,6 +196,12 @@ const ExtraFundsCollected = "funds_collected"
 // so the charge is received, routed and reported once.
 const ExtraSupersededByPrompt = "superseded_by_prompt"
 
+// SessionDuplicateOf, in a completed checkout session's public metadata,
+// names the session whose payment settled the same purchase first. The
+// session's own payment, if it collected any, was a duplicate that checkout
+// refunds itself (or leaves to support): billing never receipts it.
+const SessionDuplicateOf = "checkout_duplicate_of"
+
 // ExtraChargeHeld, on a failed prompt status, says the provider charged the
 // payer but the charge is not kept (a duplicate subscription, or a billing
 // subscription that had already ended): it is refunded, never received.

@@ -29,6 +29,9 @@ type SessionRepository interface {
 	// GetByOrderRef returns the newest session for a product order_ref (e.g. chk_*).
 	GetByOrderRef(ctx context.Context, orderRef string) (*models.CheckoutSession, error)
 	ListByStatus(ctx context.Context, status string, limit int) ([]*models.CheckoutSession, error)
+	// ListSettlePending returns completed sessions whose purchase claim is
+	// still to be recorded (SettlePending), least recently modified first.
+	ListSettlePending(ctx context.Context, limit int) ([]*models.CheckoutSession, error)
 	// ListUnexpiredWithPrompt returns sessions in status that have a prompt
 	// and expire after now, least recently modified first.
 	ListUnexpiredWithPrompt(

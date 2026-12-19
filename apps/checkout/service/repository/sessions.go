@@ -101,6 +101,21 @@ func (r *sessionRepository) ListByStatus(
 	return sessions, nil
 }
 
+func (r *sessionRepository) ListSettlePending(
+	ctx context.Context, limit int,
+) ([]*models.CheckoutSession, error) {
+	var sessions []*models.CheckoutSession
+	err := r.Pool().DB(ctx, true).
+		Where("settle_pending = ? AND deleted_at IS NULL", true).
+		Order("modified_at ASC").
+		Limit(limit).
+		Find(&sessions).Error
+	if err != nil {
+		return nil, fmt.Errorf("list settle-pending checkout sessions: %w", err)
+	}
+	return sessions, nil
+}
+
 func (r *sessionRepository) ListExpiredBefore(
 	ctx context.Context, statuses []string, now time.Time, limit int,
 ) ([]*models.CheckoutSession, error) {

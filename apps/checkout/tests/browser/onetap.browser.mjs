@@ -69,7 +69,7 @@ async function until(page, fn, ms = 30000, arg) {
 }
 
 const settle = (page) => page.waitForTimeout(700); // entry animations
-const results = { clicks: {}, a11y: [], keyboard: [], shots: [] };
+const results = { clicks: {}, hops: {}, a11y: [], keyboard: [], shots: [] };
 
 async function shot(page, name) {
   await settle(page);
@@ -120,7 +120,7 @@ async function walk(browser, kind) {
     : { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 };
   const ctx = await browser.newContext({ ...ctxOpts, locale: 'en-GB' });
   // Never leave the preview (return URLs point at the product).
-  await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  await ctx.route(/^https?:\/\/(?!127\.0\.0\.1|partner\.test)/, (route) => route.abort());
   const page = await ctx.newPage();
   const p = (n) => `${kind}-${n}`;
 
@@ -157,13 +157,22 @@ async function walk(browser, kind) {
   await page.click('.btn-pay');
   await until(page, () => !!document.querySelector('.approve'));
 
-  // Pay another way: quiet, one tap away.
+  // Several verified contacts: the chooser, one tap per contact (and card);
+  // a typed number stays one tap away behind "Pay another way".
   await open(page, 'ot-two-phones');
-  assert.equal(await page.isVisible('.another-list'), false, 'alternatives are not the headline');
+  assert.ok(await page.isVisible('[data-chooser]'), 'two verified phones get the chooser');
+  assert.equal(await page.locator('[data-chooser] .option-lg').count(), 3, 'two phones and card');
+  assert.equal(await page.isVisible('#number-form'), false, 'the typed number is not the headline');
   await page.click('.another-toggle');
   await until(page, () => document.getElementById('another').open);
-  assert.ok(await page.isVisible('.another-list .option'));
+  assert.ok(await page.isVisible('#number-form'));
   await shot(page, p('06-pay-another-way'));
+  await open(page, 'ot-choose');
+  assert.equal(await page.locator('[data-chooser] .option-lg').count(), 2, 'phone and card');
+  await shot(page, p('06b-chooser-phone-or-card'));
+  const tapChoose = tapper(page, `${kind}: chooser → mobile money`);
+  await tapChoose('[data-chooser] li:first-child .option-lg');
+  await until(page, () => !!document.querySelector('.approve'));
 
   // Changed number → payment → receipt offer → owner code → new code.
   await open(page, 'ot-momo');
@@ -240,7 +249,7 @@ async function keyboard(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, bypassCSP: true });
   await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   const page = await ctx.newPage();
-  for (const ref of ['ot-momo', 'ot-card', 'ot-card-off', 'ot-none']) {
+  for (const ref of ['ot-momo', 'ot-choose', 'ot-card', 'ot-card-off', 'ot-none']) {
     await open(page, ref);
     await settle(page);
     const stops = [];
@@ -278,7 +287,7 @@ async function keyboard(browser) {
   // (another session than the walks: the save forms are rate limited per
   // session).
   await open(page, 'ot-two-phones');
-  await page.click('[data-open-number]');
+  await page.click('.another-toggle');
   await page.fill('#other-number', '0799000111');
   await page.press('#other-number', 'Enter');
   await until(page, () => !!document.querySelector('.save-offer'), 45000);
@@ -304,6 +313,136 @@ async function keyboard(browser) {
   await axe(page, 'verify-confirmed');
   results.keyboard.push({ ref: 'keyboard save flow', ok: true });
   await ctx.close();
+}
+
+// Zero-screen: the product's Upgrade tap starts the payment
+// (POST /internal/v1/sessions/{ref}/start, as Stawi CV does), then sends
+// the payer to the page URL it answered. Records every page the payer
+// lands on and every tap, Upgrade to back on the product.
+const internalToken = 'test-secret-for-web-handlers';
+async function upgrade(ref) {
+  await fetch(`${base}/c/${ref}?reset`, { redirect: 'manual' }); // seed afresh
+  const r = await fetch(`${base}/internal/v1/sessions/${ref}/start`, {
+    method: 'POST', headers: { 'X-Checkout-Internal-Token': internalToken },
+  });
+  assert.equal(r.status, 200, 'start ' + ref);
+  return r.json();
+}
+
+async function zeroScreen(browser, kind) {
+  const ctxOpts = kind === 'phone'
+    ? { ...devices['Pixel 5'] }
+    : { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 };
+  const ctx = await browser.newContext({ ...ctxOpts, locale: 'en-GB' });
+  await ctx.route(/^https?:\/\/(?!127\.0\.0\.1|partner\.test)/, (route) => route.abort());
+  const page = await ctx.newPage();
+  const p = (n) => `${kind}-${n}`;
+  const back = (ref) => `https://stawi.org/thanks?session=${ref}&status=completed`;
+
+  // Every top-level page the payer is shown, as host+path.
+  const track = (label) => {
+    const seen = ['Upgrade (product)'];
+    const on = (f) => {
+      if (f !== page.mainFrame() || !/^https?:/.test(f.url())) return;
+      const u = new URL(f.url());
+      const at = (u.host === 'partner.test' ? 'card processor ' : '') + u.pathname;
+      if (seen[seen.length - 1] !== at) seen.push(at);
+    };
+    page.on('framenavigated', on);
+    return async (ref) => {
+      await page.waitForEvent('requestfailed', { predicate: (r) => r.url() === back(ref), timeout: 45000 });
+      page.off('framenavigated', on);
+      seen.push('dashboard (product)');
+      results.hops[label] = seen;
+      await until(page, () => location.protocol === 'chrome-error:', 10000).catch(() => {});
+      await page.waitForLoadState('load').catch(() => {});
+      return seen;
+    };
+  };
+
+  // One phone pawaPay serves: the push went out on the Upgrade tap; the
+  // payer only approves on the phone.
+  let started = await upgrade('zs-push');
+  assert.equal(started.outcome, 'push');
+  assert.equal((await upgrade_again('zs-push')).outcome, 'started', 'a second Upgrade tap sends nothing new');
+  let done = track(`${kind}: single supported phone`);
+  results.clicks[`${kind}: zero-screen phone`] = 0; // nothing to tap on our pages
+  await page.goto(started.page_url);
+  await until(page, () => !!document.querySelector('.approve'));
+  assert.equal(await page.isVisible('.btn-pay'), false, 'no pay button: the push was sent');
+  await shot(page, p('z1-approve-on-phone'));
+  let hops = await done('zs-push');
+  assert.deepEqual(hops, ['Upgrade (product)', '/c/zs-push', 'dashboard (product)']);
+
+  // The push waits, the payer picks card instead: the card page opens at
+  // once and no second push is sent.
+  started = await upgrade('zs-switch');
+  assert.equal(started.outcome, 'push');
+  done = track(`${kind}: card instead while the push waits`);
+  const tapSwitch = tapper(page, `${kind}: card instead`);
+  await page.goto(started.page_url);
+  await until(page, () => !!document.querySelector('#card-instead'));
+  await shot(page, p('z1b-approve-card-instead'));
+  await tapSwitch('#card-instead button');
+  await page.waitForURL(/partner\.test/);
+  await tapSwitch('#partner-pay');
+  hops = await done('zs-switch');
+  assert.equal(hops[1], '/c/zs-switch');
+  assert.match(hops[2], /^card processor /, 'card instead opens the card page directly');
+  assert.equal(results.clicks[`${kind}: card instead`], 2, 'card instead, then the processor\'s Pay');
+
+  // Cancelled on the card page: said plainly, another way one tap away.
+  await open(page, 'zs-cancelled', 'cancelled=1');
+  await until(page, () => /Payment cancelled/.test(document.getElementById('confirm-title')?.textContent || ''));
+  assert.ok(await page.isVisible('#cancelled-other-method'));
+  await shot(page, p('z4-card-page-cancelled'));
+  await page.click('#cancelled-other-method');
+  await until(page, () => !!document.querySelector('form[action="/c/zs-cancelled/pay"]'));
+
+  // Email only: the card processor's page opens from the Upgrade tap.
+  started = await upgrade('zs-card');
+  assert.equal(started.outcome, 'card');
+  done = track(`${kind}: email only`);
+  const tapCard = tapper(page, `${kind}: zero-screen card`);
+  await page.goto(started.page_url);
+  await page.waitForURL(/partner\.test/);
+  await tapCard('#partner-pay'); // the processor's own Pay
+  hops = await done('zs-card');
+  assert.match(hops[1], /^card processor \/partner\/session\//, 'straight to the card page');
+  // Paid by the time the payer is back: the return path forwards straight
+  // to the product. (Before the provider confirms, /c/{ref}/return shows
+  // "Confirming your payment" and moves on by itself.)
+  assert.deepEqual(hops.filter((h) => h.startsWith('/c/') && h !== '/c/zs-card/return'), [],
+    'no checkout screen before or after the card page');
+  assert.equal(hops.length, 3, 'Upgrade → card page → dashboard: ' + hops.join(' → '));
+  assert.equal(results.clicks[`${kind}: zero-screen card`], 1);
+
+  // Two verified contacts: the chooser; one tap sends the push.
+  started = await upgrade('zs-choose');
+  assert.equal(started.outcome, 'choose');
+  done = track(`${kind}: several verified contacts`);
+  const tapPick = tapper(page, `${kind}: zero-screen chooser`);
+  await page.goto(started.page_url);
+  assert.ok(await page.isVisible('[data-chooser]'));
+  await shot(page, p('z3-chooser'));
+  await tapPick('[data-chooser] li:first-child .option-lg');
+  await until(page, () => !!document.querySelector('.approve'));
+  hops = await done('zs-choose');
+  assert.deepEqual(hops, ['Upgrade (product)', '/c/zs-choose', 'dashboard (product)']);
+
+  // The card page is not open yet: a short branded interstitial.
+  await open(page, 'zs-opening');
+  await until(page, () => /Opening the secure payment page/.test(document.body.textContent));
+  await shot(page, p('z2-opening-card-page'));
+  await ctx.close();
+}
+
+async function upgrade_again(ref) {
+  const r = await fetch(`${base}/internal/v1/sessions/${ref}/start`, {
+    method: 'POST', headers: { 'X-Checkout-Internal-Token': internalToken },
+  });
+  assert.equal(r.status, 200);
+  return r.json();
 }
 
 // After a one-tap submit the buttons stay locked (no timer unlocks them;
@@ -341,8 +480,10 @@ try {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     // The product (return URLs) is never contacted: its navigation fails
     // locally and is recorded instead (a route() cannot see a redirect target).
-    args: ['--host-resolver-rules=MAP stawi.org ~NOTFOUND'],
+    args: [`--host-resolver-rules=MAP stawi.org ~NOTFOUND, MAP partner.test ${new URL(base).host}`],
   });
+  await zeroScreen(browser, 'phone');
+  await zeroScreen(browser, 'desktop');
   await walk(browser, 'phone');
   await walk(browser, 'desktop');
   await keyboard(browser);

@@ -175,6 +175,18 @@ type PageData struct {
 	// (receipt page) and Save the step of that flow.
 	PayerChange *business.PayerChangeView
 	Save        *SaveStep
+	// Opening: a direct start opened the payer's provider page and it is
+	// not ready yet; the page moves on to it by itself (zero-screen).
+	Opening bool
+	// ProviderLeft: the payer came back from the provider's page (or
+	// cancelled there); the page never sends them to it again by itself.
+	// ProviderURL is that page, offered as a link while it is unpaid.
+	ProviderLeft bool
+	ProviderURL  string
+	// ProviderCancelled: the payer cancelled on the provider's page; the
+	// page says so and offers another way at once (OtherMethodURL).
+	ProviderCancelled bool
+	OtherMethodURL    string
 }
 
 // SaveStep is the code page of the verified flow saving a changed contact.
@@ -235,6 +247,15 @@ type PromptPage struct {
 	// number or the method once the prompt is over.
 	OtherNumberURL string
 	OtherMethodURL string
+	// SwitchNow: another way may be chosen now, while this prompt waits
+	// (the other kind of rail; business.CanSwitch).
+	SwitchNow bool
+	// CardInstead is the card method the payer may switch to while the
+	// prompt waits ("Pay by card instead"); empty when none.
+	CardInstead     string
+	CardInsteadName string
+	// SwitchURL is where the switch posts (the pay step).
+	SwitchURL string
 }
 
 // Ring is the stroke offset of the countdown ring (circumference 100):
@@ -291,6 +312,12 @@ func (d PageData) ClientConfig() map[string]any {
 	if d.Prompt != nil && d.PollURL != "" {
 		cfg["prompt"] = promptPayload(d.Prompt)
 	}
+	if d.Opening {
+		cfg["opening"] = true
+	}
+	if d.ProviderLeft {
+		cfg["left"] = true
+	}
 	return cfg
 }
 
@@ -305,7 +332,7 @@ func clientStrings(lang string) map[string]string {
 		"prompt_status_sent", "prompt_status_waiting", "prompt_status_confirming", "prompt_status_confirming_any",
 		"prompt_status_expired", "prompt_status_success", "prompt_hint_waiting", "prompt_hint_waiting_any",
 		"prompt_hint_confirming", "prompt_hint_expired", "timer_left", "timer_closed", "resend_wait", "resend_soon",
-		"announce_help", "offline",
+		"announce_help", "offline", "opening_title", "opening_hint", "returned_title", "returned_hint",
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
@@ -441,35 +468,47 @@ var translations = map[string]map[string]string{
 		"onetap_none_hint":    "None of our payment methods can take this amount and currency at the moment. You have not been charged.",
 		"contact_support":     "Contact support",
 		// Saving a changed number (receipt page)
-		"save_title":          "Add {to} to your account?",
-		"save_hint":           "You paid from a number that isn't on your account yet. Confirm it's you and that the number is yours, and we'll add it to your account.",
-		"save_start":          "Add this number",
-		"save_skip":           "Not now",
-		"save_continue":       "Enter your code",
-		"save_code_title":     "Enter your code",
-		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Entering it confirms that you want {new} added to your account.",
-		"save_new_hint":       "Last step: we sent a code to {to}. Enter it to show the number is yours.",
-		"save_code_label":     "Code",
-		"save_confirm":        "Confirm",
-		"save_resend":         "Send a new code",
-		"save_code_wrong":     "That code isn't right, or it has expired. Check it and try again.",
-		"save_attempts_used":  "Too many wrong codes. For your security this change was not saved; our support team has been told and you can add the number in your account settings.",
-		"save_conflict_title": "This number can't be added here",
-		"save_conflict_hint":  "It is already registered to another account. Our support team has been told. If you think this is a mistake, contact support.",
-		"save_support_title":  "We couldn't confirm this change here",
-		"save_support_hint":   "Your account has no confirmed email or phone to check this change with. Our support team has been told; you can also add the number in your account settings.",
-		"save_failed":         "We couldn't reach your account just now. Your payment is complete; please try again in a moment.",
-		"save_done_title":     "Number confirmed",
-		"save_done_hint":      "Thanks, {to} is confirmed. It will be added to your account shortly, and filled in for you once it is.",
-		"save_back":           "Back to your receipt",
-		"save_wait":           "We sent a code moments ago. Give it a minute to arrive before asking for a new one.",
-		"save_not_ready":      "Your code is still on its way. Wait a few seconds, then enter it again. This did not count as an attempt.",
-		"contact_verified":    "Verified",
-		"cancel_return":       "Cancel and go back",
-		"cancelled_title":     "Payment cancelled — you can try again",
+		"save_title":               "Add {to} to your account?",
+		"save_hint":                "You paid from a number that isn't on your account yet. Confirm it's you and that the number is yours, and we'll add it to your account.",
+		"save_start":               "Add this number",
+		"save_skip":                "Not now",
+		"save_continue":            "Enter your code",
+		"save_code_title":          "Enter your code",
+		"save_owner_hint":          "To keep your account safe, we sent a code to {to}. Entering it confirms that you want {new} added to your account.",
+		"save_new_hint":            "Last step: we sent a code to {to}. Enter it to show the number is yours.",
+		"save_code_label":          "Code",
+		"save_confirm":             "Confirm",
+		"save_resend":              "Send a new code",
+		"save_code_wrong":          "That code isn't right, or it has expired. Check it and try again.",
+		"save_attempts_used":       "Too many wrong codes. For your security this change was not saved; our support team has been told and you can add the number in your account settings.",
+		"save_conflict_title":      "This number can't be added here",
+		"save_conflict_hint":       "It is already registered to another account. Our support team has been told. If you think this is a mistake, contact support.",
+		"save_support_title":       "We couldn't confirm this change here",
+		"save_support_hint":        "Your account has no confirmed email or phone to check this change with. Our support team has been told; you can also add the number in your account settings.",
+		"save_failed":              "We couldn't reach your account just now. Your payment is complete; please try again in a moment.",
+		"save_done_title":          "Number confirmed",
+		"save_done_hint":           "Thanks, {to} is confirmed. It will be added to your account shortly, and filled in for you once it is.",
+		"save_back":                "Back to your receipt",
+		"save_wait":                "We sent a code moments ago. Give it a minute to arrive before asking for a new one.",
+		"save_not_ready":           "Your code is still on its way. Wait a few seconds, then enter it again. This did not count as an attempt.",
+		"contact_verified":         "Verified",
+		"cancel_return":            "Cancel and go back",
+		"cancelled_title":          "Payment cancelled — you can try again",
+		"provider_cancelled_title": "Payment cancelled",
+		"provider_cancelled_hint":  "Nothing was charged. Go back to the secure page, or pay another way.",
+		"back_to_provider":         "Back to the secure page",
+		"card_instead":             "Pay by card instead",
 		// Confirm page
 		"confirm_title":        "Confirm payment",
 		"waiting_title":        "Waiting for your approval",
+		"opening_title":        "Opening the secure payment page…",
+		"opening_hint":         "You pay on our payment partner's secure page, then come straight back here.",
+		"opening_continue":     "Continue to the secure page",
+		"returned_title":       "Confirming your payment…",
+		"returned_hint":        "This takes a few seconds. Didn't finish paying? Go back to the secure page.",
+		"choose_title":         "How would you like to pay?",
+		"choose_hint":          "Pick one. It takes a single tap.",
+		"choose_trust":         "Nothing is charged until you approve on your phone or confirm on the card page.",
 		"waiting_hint":         "Approve the payment on your phone or in the secure window. Keep this page open — it updates by itself.",
 		"confirm_hint":         "Complete any bank prompts. You stay on this secure page whenever possible.",
 		"reconnecting":         "Connection lost. Reconnecting…",
@@ -701,8 +740,20 @@ var translations = map[string]map[string]string{
 		"contact_verified":             "Vérifié",
 		"cancel_return":                "Annuler et revenir",
 		"cancelled_title":              "Paiement annulé — vous pouvez réessayer",
+		"provider_cancelled_title":     "Paiement annulé",
+		"provider_cancelled_hint":      "Rien n'a été débité. Revenez à la page sécurisée ou payez autrement.",
+		"back_to_provider":             "Revenir à la page sécurisée",
+		"card_instead":                 "Payer par carte à la place",
 		"confirm_title":                "Confirmer le paiement",
 		"waiting_title":                "En attente de votre validation",
+		"opening_title":                "Ouverture de la page de paiement sécurisée…",
+		"opening_hint":                 "Vous payez sur la page sécurisée de notre partenaire de paiement, puis vous revenez ici.",
+		"opening_continue":             "Continuer vers la page sécurisée",
+		"returned_title":               "Confirmation de votre paiement…",
+		"returned_hint":                "Cela prend quelques secondes. Paiement non terminé ? Revenez à la page sécurisée.",
+		"choose_title":                 "Comment souhaitez-vous payer ?",
+		"choose_hint":                  "Choisissez une option. Un seul geste suffit.",
+		"choose_trust":                 "Rien n'est débité avant votre approbation sur le téléphone ou votre confirmation sur la page carte.",
 		"waiting_hint":                 "Validez le paiement sur votre téléphone ou dans la fenêtre sécurisée. Gardez cette page ouverte : elle se met à jour toute seule.",
 		"confirm_hint":                 "Suivez les instructions de votre banque. Vous restez sur cette page sécurisée autant que possible.",
 		"reconnecting":                 "Connexion perdue. Reconnexion…",

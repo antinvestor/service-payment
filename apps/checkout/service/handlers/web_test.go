@@ -83,6 +83,16 @@ func (f *fakeSessionRepo) Update(
 	return 1, nil
 }
 
+func (f *fakeSessionRepo) ListSettlePending(_ context.Context, limit int) ([]*models.CheckoutSession, error) {
+	var out []*models.CheckoutSession
+	for _, s := range f.sessions {
+		if s != nil && s.SettlePending && len(out) < limit {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // ExpireUnattempted is the compare-and-set close against ClaimAttempt.
 func (f *fakeSessionRepo) ExpireUnattempted(_ context.Context, ref string, readAttempts int) (bool, error) {
 	s, ok := f.sessions[ref]

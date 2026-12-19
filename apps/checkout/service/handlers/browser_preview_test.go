@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
+	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -67,8 +69,14 @@ func TestBrowserPreview(t *testing.T) {
 	require.NoError(t, err)
 	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithPresentation(previewPresentations())
 
+	ln, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	// The page's own origin: provider pages send the payer back here.
+	cfg.PublicBaseURL = "http://" + ln.Addr().String()
+
 	seed := seedPreviewSessions(sessions, payments)
 	seedOneTapSessions(seed, sessions, changes)
+	seedZeroScreenSessions(seed, sessions)
 	for _, fn := range seed {
 		fn()
 	}
@@ -94,11 +102,13 @@ func TestBrowserPreview(t *testing.T) {
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, partnerPath) {
+			payments.servePartnerPage(w, r)
+			return
+		}
 		router.ServeHTTP(w, r)
 	})
 
-	ln, err := net.Listen("tcp", addr)
-	require.NoError(t, err)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(ln) }()
 	t.Logf("checkout preview on http://%s", ln.Addr())
@@ -212,16 +222,63 @@ type scriptedPayments struct {
 
 func (s *scriptedPayments) InitiatePrompt(
 	_ context.Context,
-	_ *paymentv1.InitiatePromptRequest,
+	req *paymentv1.InitiatePromptRequest,
 ) (*paymentv1.InitiatePromptResponse, error) {
 	s.prompts++
 	id := "prompt-new-" + strconv.Itoa(s.prompts)
+	if req.GetRoute() == "dodo" {
+		// The card processor opens its hosted page; it is paid when the
+		// payer taps Pay there (servePartnerPage).
+		back := req.GetExtra().GetFields()[collection.ExtraSuccessURL].GetStringValue()
+		s.flows[id] = &scriptedFlow{extras: map[string]any{
+			"checkout_url": partnerOrigin + partnerPath + id + "?return=" + url.QueryEscape(back),
+		}}
+		return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: id}}, nil
+	}
+	if req.GetRoute() == "pawapay" {
+		// pawaPay names the operator by code; the payer approves a little
+		// later (long enough to see the approve view).
+		s.flows[id] = &scriptedFlow{
+			extras: map[string]any{"network": "MTN_MOMO_UGA"}, doneAfter: 8, final: commonv1.STATUS_SUCCESSFUL,
+		}
+		return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: id}}, nil
+	}
 	s.flows[id] = &scriptedFlow{
 		extras:    map[string]any{"payment_instruction": "Check your phone and enter your M-PESA PIN to pay KES 1,500."},
 		doneAfter: 3,
 		final:     commonv1.STATUS_SUCCESSFUL,
 	}
 	return &paymentv1.InitiatePromptResponse{Data: &commonv1.StatusResponse{Id: id}}, nil
+}
+
+// The card processor's hosted page in the preview: a host the browser walk
+// maps to the preview server (--host-resolver-rules).
+const (
+	partnerOrigin = "http://partner.test"
+	partnerPath   = "/partner/session/"
+)
+
+// servePartnerPage is the card processor's page: one Pay button that
+// settles the prompt and sends the payer to the return URL.
+func (s *scriptedPayments) servePartnerPage(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, partnerPath)
+	id, paid := strings.CutSuffix(rest, "/pay")
+	flow, ok := s.flows[id]
+	back := r.URL.Query().Get("return")
+	if !ok || !strings.HasPrefix(back, "http://127.0.0.1:") {
+		http.NotFound(w, r)
+		return
+	}
+	if paid && r.Method == http.MethodPost {
+		flow.final, flow.doneAfter = commonv1.STATUS_SUCCESSFUL, flow.polls+1
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(`<!doctype html><title>Card partner (preview)</title>` +
+		`<h1 id="partner">Card partner (preview)</h1>` +
+		`<form method="post" action="` + partnerPath + id + `/pay?return=` + url.QueryEscape(back) + `">` +
+		`<button id="partner-pay" type="submit">Pay</button></form>`))
 }
 
 func (s *scriptedPayments) Status(_ context.Context, req *commonv1.StatusRequest) (*commonv1.StatusResponse, error) {
@@ -458,11 +515,14 @@ func seedOneTapSessions(seeds map[string]func(), repo *fakeSessionRepo, changes 
 	email := map[string]any{"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified"}
 	mobileOnly := map[string]any{"keys": []any{"mpesa", "pawapay"}}
 
-	// Row 1: verified Kenyan phone (and email) → M-PESA prefilled.
-	seeds["ot-momo"] = func() { session("ot-momo", "KES", "1500.00", []any{phone("c-phone", "254712345678", true), email}) }
+	// Row 1: one verified Kenyan phone → M-PESA prefilled. (With a
+	// verified email too the payer has two proven contacts: the chooser.)
+	seeds["ot-momo"] = func() { session("ot-momo", "KES", "1500.00", []any{phone("c-phone", "254712345678", true)}) }
+	// Verified phone and verified email: one tap each, the payer chooses.
+	seeds["ot-choose"] = func() { session("ot-choose", "KES", "1500.00", []any{phone("c-phone", "254712345678", true), email}) }
 	// Row 1, Uganda: verified Ugandan phone → pawaPay mobile money.
 	seeds["ot-ug"] = func() { session("ot-ug", "UGX", "55000", []any{phone("c-ug", "256772123321", true)}) }
-	// Two verified phones: the other one is a tap away.
+	// Two verified phones (and an email): the chooser, one tap per contact.
 	seeds["ot-two-phones"] = func() {
 		session("ot-two-phones", "KES", "1500.00", []any{
 			phone("c-phone", "254712345678", true), phone("c-phone-2", "254733456789", true), email,
@@ -495,5 +555,67 @@ func seedOneTapSessions(seeds map[string]func(), repo *fakeSessionRepo, changes 
 		}
 		c.ID = "case-" + s.Ref
 		changes.byID[c.ID] = c
+	}
+}
+
+// seedZeroScreenSessions are sessions the product starts on the payer's
+// Upgrade tap (POST /internal/v1/sessions/{ref}/start), as Stawi CV does.
+func seedZeroScreenSessions(seeds map[string]func(), repo *fakeSessionRepo) {
+	session := func(ref, currency, amount string, contacts ...map[string]any) {
+		list := make([]any, 0, len(contacts))
+		for _, c := range contacts {
+			list = append(list, c)
+		}
+		s := &models.CheckoutSession{
+			Ref: ref, Name: "Stawi CV Pro — monthly", Description: "Job alerts, CV review and priority matching.",
+			Amount: amount, Currency: currency, AmountOption: models.AmountOptionFixed,
+			Status: models.SessionStatusPending, ReturnURL: "https://stawi.org/thanks", OrderRef: "INV-" + ref,
+			ExpiresAt: time.Now().Add(25 * time.Minute), PayerProfileID: "profile-" + ref,
+			PartitionID: "partition-preview",
+			Prefill:     map[string]any{"profileLoaded": true, "displayName": "Amina Wanjiru", "contacts": list},
+		}
+		s.ModifiedAt = time.Now()
+		repo.sessions[ref] = s
+	}
+	ugPhone := map[string]any{
+		"contactId": "c-ug", "msisdn": "256772123321", "detail": "256772123321", "kind": "phone",
+		"verified": true, "linkSource": "verified",
+	}
+	email := map[string]any{
+		"contactId": "c-email", "detail": "amina@example.com", "kind": "email", "verified": true, "linkSource": "verified",
+	}
+	// One phone pawaPay serves: the push goes out on the Upgrade tap.
+	seeds["zs-push"] = func() { session("zs-push", "UGX", "55000", ugPhone) }
+	// Email only: straight to the card processor's page.
+	seeds["zs-card"] = func() { session("zs-card", "USD", "15.00", email) }
+	// One phone pawaPay serves; the payer picks card while the push waits.
+	seeds["zs-switch"] = func() { session("zs-switch", "UGX", "55000", ugPhone) }
+	// Back from the card page's cancel link.
+	seeds["zs-cancelled"] = func() {
+		session("zs-cancelled", "UGX", "55000", ugPhone)
+		s := repo.sessions["zs-cancelled"]
+		s.Status = models.SessionStatusProcessing
+		s.PromptID = "prompt-zs-cancelled"
+		s.Attempts = 1
+		sent := time.Now()
+		s.LastAttemptAt = &sent
+		s.Metadata = map[string]any{
+			"_direct": "card", "_method": "card", "_route": "dodo",
+			"_redirect_url": partnerOrigin + partnerPath + "prompt-zs-cancelled", business.MetaRedirectKind: business.RedirectKindPage,
+		}
+	}
+	// Two verified contacts: the payer chooses, nothing is sent first.
+	seeds["zs-choose"] = func() { session("zs-choose", "UGX", "55000", ugPhone, email) }
+	// A direct card start whose provider page is not open yet: the
+	// "Opening the secure payment page" interstitial.
+	seeds["zs-opening"] = func() {
+		session("zs-opening", "USD", "15.00", email)
+		s := repo.sessions["zs-opening"]
+		s.Status = models.SessionStatusProcessing
+		s.PromptID = "prompt-zs-opening"
+		s.Attempts = 1
+		sent := time.Now()
+		s.LastAttemptAt = &sent
+		s.Metadata = map[string]any{"_direct": "card", "_method": "card", "_route": "dodo"}
 	}
 }

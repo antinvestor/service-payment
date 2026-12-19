@@ -804,6 +804,70 @@ func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_LegacyPaidInvoice() {
 	})
 }
 
+// TestSettleFromCheckout_DuplicateSessionNotReceipted: a second session of
+// a paid invoice whose payment checkout found to be a duplicate (it
+// refunds it) is never receipted, and the invoice is not flagged overpaid.
+func (ts *CheckoutIntegrationSuite) TestSettleFromCheckout_DuplicateSessionNotReceipted() {
+	ts.WithTestDependencies(ts.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := ts.CreateService(t, dep)
+		ch := newCheckoutTestHarness(t)
+		profileID := util.IDString()
+		ctx = ts.WithAuthClaims(ctx, util.IDString(), util.IDString(), profileID)
+		invoice := makeIssuedInvoice(t, ctx, resources, profileID, "75.00")
+		integ := business.NewCheckoutIntegration(ch.client, resources.InvoiceRepo, resources.InvoiceEngine, "")
+
+		completed := func(prompt string) (string, *checkoutModels.CheckoutSession) {
+			resp, err := ch.client.CreateCheckoutSession(ctx, &checkoutv1.CreateCheckoutSessionRequest{
+				Name: "Invoice payment", Amount: &commonv1.Money{CurrencyCode: invoice.Currency, Units: 75},
+				OrderRef: invoice.GetID(),
+			})
+			require.NoError(t, err)
+			ref := resp.GetData().GetRef()
+			stored := ch.sessionRepo.sessions[ref]
+			require.NotNil(t, stored)
+			stored.Status = checkoutModels.SessionStatusCompleted
+			stored.PromptID = prompt
+			if stored.Metadata == nil {
+				stored.Metadata = data.JSONMap{}
+			}
+			return ref, stored
+		}
+		keptRef, _ := completed("prompt-kept")
+		dupRef, dup := completed("prompt-dup")
+		dup.Metadata[checkoutBusiness.MetaDuplicateOf] = keptRef
+
+		paid, err := integ.SettleFromCheckout(ctx, keptRef)
+		require.NoError(t, err)
+		require.Equal(t, models.InvoiceStatePaid, paid.State)
+
+		again, err := integ.SettleFromCheckout(ctx, dupRef)
+		require.NoError(t, err)
+		assert.False(t, again.Overpaid, "checkout refunds the duplicate; billing never books it")
+		receipts, err := resources.InvoiceEngine.ListReceipts(ctx, invoice.GetID())
+		require.NoError(t, err)
+		require.Len(t, receipts, 1)
+		assert.Equal(t, "prompt-kept", receipts[0].PromptID)
+
+		_, err = integ.PaymentEvidence(ctx, dupRef, paid)
+		require.ErrorIs(t, err, business.ErrCheckoutDuplicatePayment)
+
+		// The duplicate settles first (billing heard of it before the kept
+		// session): still nothing is receipted for it.
+		invoice2 := makeIssuedInvoice(t, ctx, resources, profileID, "75.00")
+		invoice = invoice2
+		keptRef2, _ := completed("prompt-kept-2")
+		dupRef2, dup2 := completed("prompt-dup-2")
+		dup2.Metadata[checkoutBusiness.MetaDuplicateOf] = keptRef2
+		open, err := integ.SettleFromCheckout(ctx, dupRef2)
+		require.NoError(t, err)
+		assert.NotEqual(t, models.InvoiceStatePaid, open.State, "a duplicate never pays the invoice")
+		paid2, err := integ.SettleFromCheckout(ctx, keptRef2)
+		require.NoError(t, err)
+		assert.Equal(t, models.InvoiceStatePaid, paid2.State)
+		assert.False(t, paid2.Overpaid)
+	})
+}
+
 // draftInvoice generates an invoice that stays a draft.
 //
 //nolint:revive // t first is idiomatic for test helpers; ctx follows

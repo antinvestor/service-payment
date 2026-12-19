@@ -198,6 +198,9 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 	})))
 	mux.HandleFunc("GET /theme/{key}", s.HandleTheme)
 	mux.HandleFunc("GET /c/{ref}", s.HandlePage)
+	// Where a provider's hosted page sends the payer back: the page there
+	// never sends them to the provider again.
+	mux.HandleFunc("GET /c/{ref}/return", s.HandlePage)
 	mux.HandleFunc("POST /c/{ref}/pay", s.HandlePay)
 	mux.HandleFunc("GET /c/{ref}/status", s.HandleStatus)
 	mux.HandleFunc("GET /c/{ref}/crypto", s.HandleCardCrypto)
@@ -213,8 +216,12 @@ func (s *WebServer) NewRouter() *http.ServeMux {
 	mux.HandleFunc("POST /internal/v1/sessions", s.HandleInternalCreateSession)
 	mux.HandleFunc("GET /internal/v1/sessions/{ref}", s.HandleInternalGetSession)
 	mux.HandleFunc("GET /internal/v1/sessions", s.HandleInternalGetSession)
+	// The payer's tap on the product starts the payment (zero-screen).
+	mux.HandleFunc("POST /internal/v1/sessions/{ref}/start", s.HandleInternalStartSession)
 	// Support cases raised by changed payer contacts.
 	mux.HandleFunc("GET /internal/v1/payer-changes", s.HandleInternalPayerChanges)
+	// Purchases paid twice (the later payment refunded automatically).
+	mux.HandleFunc("GET /internal/v1/duplicate-payments", s.HandleInternalDuplicatePayments)
 	return mux
 }
 
@@ -856,14 +863,42 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 	case models.SessionStatusProcessing:
 		// Once the prompt is over the payer may change the number or the
 		// method (?another=); until then the waiting page stays.
-		if another := anotherParam(r); another != "" && !s.business.PromptLive(session) {
+		if another := anotherParam(r); another != "" &&
+			(!s.business.PromptLive(session) || (another == anotherMethod && s.business.CanSwitch(session))) {
 			s.renderPayAnother(w, r, session, another)
+			return
+		}
+		returned := providerReturn(r)
+		publicBase := s.publicBaseURL()
+		if page, ok := business.DirectProviderPage(session, publicBase); ok && !returned {
+			// A direct start opened the provider's page: the payer goes
+			// straight to it, no checkout screen. Reading only; the page
+			// was opened by the payer's own tap on the product.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, page, http.StatusSeeOther)
 			return
 		}
 		data := s.pageDataFor(session, r)
 		data.PollURL = "/c/" + ref + "/status"
 		data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
 		data.Prompt = s.promptPageFor(r, session)
+		data.Opening = !returned && business.DirectOpening(session, publicBase)
+		if returned {
+			data.ProviderLeft = true
+			if r.URL.Query().Get("cancelled") == "1" {
+				data.ProviderCancelled = true
+				if s.business.OtherWayAvailable(r.Context(), session) {
+					data.OtherMethodURL = "/c/" + ref + "?another=" + anotherMethod
+				}
+			}
+			if page, ok := session.Metadata["_redirect_url"].(string); ok &&
+				business.IsExternalAuthRedirect(page, publicBase) {
+				data.ProviderURL = page
+			}
+		}
+		if data.Opening || data.ProviderLeft {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		s.renderPage(w, r, http.StatusOK, "confirm", data)
 
 	case models.SessionStatusFailed:
@@ -888,6 +923,20 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 	}
+}
+
+// providerReturn reports a request from the payer coming back from a
+// provider's page: the return path, or its cancel link.
+func providerReturn(r *http.Request) bool {
+	return strings.HasSuffix(r.URL.Path, business.ReturnPathSuffix) || r.URL.Query().Get("cancelled") == "1"
+}
+
+// publicBaseURL is the page's own origin ("" when not configured).
+func (s *WebServer) publicBaseURL() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return s.cfg.PublicBaseURL
 }
 
 // renderPayAnother renders the pay page to change the number or the method

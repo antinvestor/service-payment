@@ -44,9 +44,11 @@ const (
 
 // ServiceResources holds the shared service dependencies for the test suite.
 type ServiceResources struct {
-	SessionRepository     repository.SessionRepository
-	LinkRepository        repository.LinkRepository
-	PayerChangeRepository repository.PayerChangeRepository
+	SessionRepository      repository.SessionRepository
+	LinkRepository         repository.LinkRepository
+	PayerChangeRepository  repository.PayerChangeRepository
+	DirectStartRepository  repository.DirectStartRepository
+	PaymentGuardRepository repository.PaymentGuardRepository
 }
 
 // BaseTestSuite is the frametests-backed suite for checkout repository tests.
@@ -170,9 +172,11 @@ func (bs *BaseTestSuite) CreateService(
 	linkRepo := repository.NewLinkRepository(ctx, dbPool, workMan)
 
 	resources := &ServiceResources{
-		SessionRepository:     sessionRepo,
-		LinkRepository:        linkRepo,
-		PayerChangeRepository: repository.NewPayerChangeRepository(ctx, dbPool, workMan),
+		SessionRepository:      sessionRepo,
+		LinkRepository:         linkRepo,
+		PayerChangeRepository:  repository.NewPayerChangeRepository(ctx, dbPool, workMan),
+		DirectStartRepository:  repository.NewDirectStartRepository(ctx, dbPool, workMan),
+		PaymentGuardRepository: repository.NewPaymentGuardRepository(ctx, dbPool, workMan),
 	}
 
 	err = repository.Migrate(ctx, dbManager, "../../migrations/0001")

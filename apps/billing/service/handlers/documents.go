@@ -46,7 +46,8 @@ func documentError(err error) error {
 		errors.Is(err, business.ErrPartPaymentNotAllowed),
 		errors.Is(err, business.ErrPaymentReceiptedElsewhere),
 		errors.Is(err, business.ErrSessionNotForInvoice),
-		errors.Is(err, business.ErrCheckoutNotCompleted):
+		errors.Is(err, business.ErrCheckoutNotCompleted),
+		errors.Is(err, business.ErrCheckoutDuplicatePayment):
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error())
 	default:
 		return toConnectError(err)

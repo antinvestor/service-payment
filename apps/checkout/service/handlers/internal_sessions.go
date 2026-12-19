@@ -226,3 +226,41 @@ func (s *WebServer) authorizeInternal(r *http.Request) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
+
+// HandleInternalStartSession starts the session's payment on the payer's
+// own tap on the product (zero-screen checkout, business.StartDirect):
+//
+//	POST /internal/v1/sessions/{ref}/start
+//
+// It answers {ref, outcome, reason, page_url}; the product sends the payer
+// to page_url, which then says "approve on your phone", sends them on to
+// the card page, shows the chooser, or the pay page as before. Idempotent:
+// a session that already has an attempt answers outcome "started".
+// Auth: X-Checkout-Internal-Token (same as create).
+func (s *WebServer) HandleInternalStartSession(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeInternal(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	ref := strings.TrimSpace(r.PathValue("ref"))
+	if ref == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ref_required"})
+		return
+	}
+	res, err := s.business.StartDirect(r.Context(), ref)
+	if err != nil {
+		if isNotFoundErr(err) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		util.Log(r.Context()).WithError(err).WithField("session_ref", ref).Warn("internal start session failed")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"ref":      ref,
+		"outcome":  string(res.Outcome),
+		"reason":   res.Reason,
+		"page_url": strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/c/" + ref,
+	})
+}

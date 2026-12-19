@@ -789,6 +789,16 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .option-detail { color: var(--ink-3); font-size: 0.84rem; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .option-go { color: var(--brand-ink); font-size: 0.88rem; font-weight: 700; white-space: nowrap; }
 .option-link { grid-template-columns: minmax(0, 1fr) auto; padding-left: 1rem; min-height: 52px; }
+/* Chooser: several verified contacts, every way to pay is one equal tap. */
+.chooser { display: grid; gap: 0.7rem; }
+.chooser-title { color: var(--ink); font-size: 1.12rem; font-weight: 700; letter-spacing: -0.015em; }
+.chooser-hint { color: var(--ink-3); font-size: 0.9rem; margin-top: -0.45rem; }
+.chooser-list { margin-top: 0.2rem; gap: 0.65rem; }
+.option-lg { min-height: 72px; padding-block: 0.8rem; border-width: 2px; }
+.option-lg:first-child, .chooser-list li:first-child .option-lg { border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); }
+.option-lg .option-go { padding: 0.45rem 0.75rem; border-radius: var(--pill); background: var(--tint); }
+@container (max-width: 340px) { .option-lg .option-go { display: none; } }
+.chooser .paycard-trust { margin-top: 0.3rem; }
 .another-number {
   padding: 0.95rem; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
 }
@@ -912,3 +922,8 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 @media (prefers-color-scheme: dark) {
   .instrument { box-shadow: none; }
 }
+
+/* Pay by card instead: under the approve view, while the prompt waits. */
+.card-instead { margin-top: 16px; }
+.card-instead .btn { gap: 8px; }
+#cancelled-other-method { margin-top: 10px; }

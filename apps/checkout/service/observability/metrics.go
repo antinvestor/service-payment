@@ -64,6 +64,19 @@ type Metrics struct {
 	// paidAmountMismatches counts SUCCESSFUL payments whose amount or
 	// currency differs from the session's (the session is not completed).
 	paidAmountMismatches telemetry.Counter
+
+	// Zero-screen checkout instruments.
+	directStarts telemetry.Counter
+	// providerPageWaitMs is how long a provider took to open its hosted page
+	// after the attempt was sent (prompt sent to checkout seeing the URL).
+	providerPageWaitMs telemetry.Histogram
+	// duplicatePayments counts purchases paid twice, by scope (session:
+	// two rails of one session; order: two sessions of one billing order)
+	// and by the refund outcome.
+	duplicatePayments telemetry.Counter
+	// railSwitches counts attempts on another rail while the previous one
+	// may still be paid (card while a push is pending, or the reverse).
+	railSwitches telemetry.Counter
 }
 
 // NewMetrics creates and registers all OTel instruments for the checkout service.
@@ -108,6 +121,23 @@ func NewMetrics() *Metrics {
 		outcomesFailed: bm.Counter(
 			pkgName+"/outcomes/failed",
 			"Number of checkout sessions that reached the failed status",
+		),
+
+		directStarts: bm.Counter(
+			pkgName+"/direct/starts",
+			"Direct starts on the payer's tap on the product, labelled by outcome and reason",
+		),
+		providerPageWaitMs: bm.Histogram(
+			pkgName+"/provider_page/wait",
+			"Milliseconds from sending an attempt to its provider page being known",
+		),
+		duplicatePayments: bm.Counter(
+			pkgName+"/duplicate_payments",
+			"Purchases paid twice, labelled by scope and refund outcome",
+		),
+		railSwitches: bm.Counter(
+			pkgName+"/rail_switches",
+			"Attempts on another rail while the previous attempt may still be paid, labelled by from and to",
 		),
 
 		sweepLatencyMs: bm.Histogram(
@@ -293,4 +323,42 @@ func (m *Metrics) RecordPayerChange(ctx context.Context, status string) {
 		return
 	}
 	m.payerChanges.Add(ctx, 1, attribute.String("status", status))
+}
+
+// RecordDirectStart counts one direct start by outcome and reason.
+func (m *Metrics) RecordDirectStart(ctx context.Context, outcome, reason string) {
+	if m == nil {
+		return
+	}
+	m.directStarts.Add(ctx, 1,
+		attribute.String("outcome", outcome),
+		attribute.String("reason", reason),
+	)
+}
+
+// RecordProviderPageWait records how long a provider took to open its page.
+func (m *Metrics) RecordProviderPageWait(ctx context.Context, elapsedMs float64, route string, direct bool) {
+	if m == nil {
+		return
+	}
+	m.providerPageWaitMs.Record(ctx, elapsedMs,
+		attribute.String("route", route),
+		attribute.Bool("direct", direct),
+	)
+}
+
+// RecordDuplicatePayment counts one duplicate payment.
+func (m *Metrics) RecordDuplicatePayment(ctx context.Context, scope, outcome string) {
+	if m == nil {
+		return
+	}
+	m.duplicatePayments.Add(ctx, 1, attribute.String("scope", scope), attribute.String("outcome", outcome))
+}
+
+// RecordRailSwitch counts one attempt on another rail mid-payment.
+func (m *Metrics) RecordRailSwitch(ctx context.Context, from, to string) {
+	if m == nil {
+		return
+	}
+	m.railSwitches.Add(ctx, 1, attribute.String("from", from), attribute.String("to", to))
 }

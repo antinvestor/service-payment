@@ -49,6 +49,11 @@ func (s *WebServer) promptPageFor(r *http.Request, session *models.CheckoutSessi
 	available := view.AttemptsLeft && !business.RailUnavailable(session) &&
 		(view.Resend == business.ResendContact || (view.Resend == business.ResendGuest && guestNumberKnown))
 	base := "/c/" + session.Ref
+	// Pay by card instead, while the prompt waits: never a second push.
+	cardKey, cardName := "", ""
+	if card, ok := s.business.CardInstead(r.Context(), session); ok {
+		cardKey, cardName = card.Key, card.Name
+	}
 	return &PromptPage{
 		Operator:        view.Operator,
 		To:              view.To,
@@ -65,6 +70,10 @@ func (s *WebServer) promptPageFor(r *http.Request, session *models.CheckoutSessi
 		ResendURL:       base + "/resend",
 		OtherNumberURL:  base + "?another=" + anotherNumber,
 		OtherMethodURL:  base + "?another=" + anotherMethod,
+		SwitchNow:       s.business.CanSwitch(session),
+		CardInstead:     cardKey,
+		CardInsteadName: cardName,
+		SwitchURL:       base + "/pay",
 	}
 }
 

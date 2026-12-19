@@ -22,7 +22,7 @@
 
       {{/* Waiting for the payer to approve (provider page, card). */}}
       <div class="step step-waiting{{if or (ne $step "waiting") .Prompt}} hidden{{end}}" id="step-waiting">
-        {{- if not .ProviderCancelled}}
+        {{- if not .ProviderResume}}
         <div class="pulse" aria-hidden="true"><span></span></div>
         {{- end}}
         {{- if .Opening}}
@@ -31,6 +31,9 @@
         {{- else if and .ProviderCancelled (not .Prompt)}}
         <h2 id="confirm-title" class="step-title">{{t .Lang "provider_cancelled_title"}}</h2>
         <p class="step-hint">{{t .Lang "provider_cancelled_hint"}}</p>
+        {{- else if and .ProviderUnpaid (not .Prompt)}}
+        <h2 id="confirm-title" class="step-title">{{t .Lang "unpaid_title"}}</h2>
+        <p class="step-hint">{{t .Lang "unpaid_hint"}}</p>
         {{- else if and .ProviderLeft (not .Prompt)}}
         <h2 id="confirm-title" class="step-title">{{t .Lang "returned_title"}}</h2>
         <p class="step-hint">{{t .Lang "returned_hint"}}</p>
@@ -42,7 +45,7 @@
         {{- if and .ProviderCancelled .OtherMethodURL}}
         <a class="btn btn-primary btn-block" id="cancelled-other-method" href="{{.OtherMethodURL}}"><span class="btn-label">{{t .Lang "other_method"}}</span>{{template "icon_arrow"}}</a>
         {{- end}}
-        <p class="step-note hidden" id="slow-note">{{t .Lang "still_waiting"}}</p>
+        <p class="step-note hidden" id="slow-note">{{if and .ProviderLeft (not .ProviderResume)}}{{t .Lang "returned_slow"}}{{else}}{{t .Lang "still_waiting"}}{{end}}</p>
       </div>
 
       {{/* Push payments: account details the payer transfers into. */}}
@@ -126,7 +129,7 @@
       </div>
 
       <p class="panel-foot">
-        <a href="/c/{{.SessionRef}}" class="link-quiet retry-link">{{t .Lang "refresh_status"}}</a>
+        <a href="{{if .RefreshURL}}{{.RefreshURL}}{{else}}/c/{{.SessionRef}}{{end}}" class="link-quiet retry-link">{{t .Lang "refresh_status"}}</a>
         {{- if .CancelURL}}
         <a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a>
         {{- end}}

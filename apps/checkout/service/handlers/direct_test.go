@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
+	"github.com/antinvestor/service-payments/apps/checkout/service/handlers"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
 )
@@ -204,9 +206,9 @@ func TestHandlePage_DirectCardGoesStraightToTheProvider(t *testing.T) {
 			code: http.StatusSeeOther, location: dodoPage, noStore: true},
 		{name: "provider page not open yet: opening interstitial", meta: opening, path: "/c/sess-card",
 			code: http.StatusOK, contains: []string{"Opening the secure payment page", `"opening":true`}, noStore: true},
-		{name: "back from the provider: waiting page, link back, no redirect", meta: ready, path: "/c/sess-card/return",
-			code: http.StatusOK, contains: []string{dodoPage, `"left":true`}, noStore: true,
-			notInBody: []string{`"opening":true`}},
+		{name: "back from the provider: confirming page, no redirect", meta: ready, path: "/c/sess-card/return",
+			code: http.StatusOK, contains: []string{"Confirming your payment", `"left":true`}, noStore: true,
+			notInBody: []string{`"opening":true`, dodoPage}},
 		{name: "cancelled on the provider: no redirect", meta: ready, path: "/c/sess-card?cancelled=1",
 			code: http.StatusOK, contains: []string{`"left":true`}, noStore: true},
 		{name: "attempt from the page: no redirect (the page opens it)", meta: fromThePage, path: "/c/sess-card",
@@ -346,6 +348,98 @@ func TestHandlePage_CancelledOnTheCardPage(t *testing.T) {
 	h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card?cancelled=1", nil))
 	assert.Contains(t, rec.Body.String(), "Back to the secure page")
 	assert.NotContains(t, rec.Body.String(), `id="cancelled-other-method"`)
+}
+
+// TestHandlePage_ReturnedFromTheCardPage: while a payment is being confirmed
+// the page never offers the card page again; a payer who came back without
+// paying is offered it.
+func TestHandlePage_ReturnedFromTheCardPage(t *testing.T) {
+	const (
+		confirming = "Confirming your payment"
+		slow       = "still confirming your payment. It can take a few minutes. You don&#39;t need to pay again."
+		unpaid     = "Your payment isn&#39;t finished"
+	)
+	for _, tc := range []struct {
+		name, route, path string
+		offered           bool
+		title, refresh    string
+	}{
+		{"paid", "dodo", "/return?payment_id=pay_1&status=succeeded&email=a%40example.com", false, confirming,
+			"/return?payment_id=pay_1&amp;status=succeeded"},
+		{"subscription active", "dodo", "/return?subscription_id=sub_1&status=active", false, confirming,
+			"/return?status=active&amp;subscription_id=sub_1"},
+		{"payment still processing", "dodo", "/return?payment_id=pay_1&status=processing", false, confirming,
+			"/return?payment_id=pay_1&amp;status=processing"},
+		{"bank step outstanding", "dodo", "/return?payment_id=pay_1&status=requires_customer_action", false, confirming,
+			"/return?payment_id=pay_1&amp;status=requires_customer_action"},
+		{"declined, failure not recorded yet", "dodo", "/return?payment_id=pay_1&status=failed", false, confirming,
+			"/return?payment_id=pay_1&amp;status=failed"},
+		{"payment without a status", "dodo", "/return?payment_id=pay_1", false, confirming, "/return?payment_id=pay_1"},
+		{"another provider says nothing", "pesapal", "/return", false, confirming, "/return"},
+		{"no payment started", "dodo", "/return", true, unpaid, "/return"},
+		{"no card given", "dodo", "/return?payment_id=pay_1&status=requires_payment_method", true, unpaid,
+			"/return?payment_id=pay_1&amp;status=requires_payment_method"},
+		{"cancelled, told by status", "pesapal", "/return?status=cancelled", true, unpaid, "/return?status=cancelled"},
+		{"cancel link", "dodo", "?cancelled=1", true, "Payment cancelled", "?cancelled=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWith(t, zeroScreenRegistry(t))
+			h.addProcessingSession("sess-card", map[string]any{
+				"_direct": "card", "_method": "card", "_route": tc.route,
+				"_redirect_url": dodoPage, business.MetaRedirectKind: business.RedirectKindPage,
+			})
+
+			rec := httptest.NewRecorder()
+			h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-card"+tc.path, nil))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			body := rec.Body.String()
+			assert.Contains(t, body, tc.title)
+			assert.Contains(t, body, `href="/c/sess-card`+tc.refresh+`" class="link-quiet retry-link"`,
+				"a refresh never sends the payer to the card page")
+			assert.Contains(t, body, `data-poll="/c/sess-card/status"`, "the page keeps checking")
+			assert.Contains(t, body, `"resume":`+strconv.FormatBool(tc.offered))
+			if tc.offered {
+				assert.Contains(t, body, `href="`+dodoPage+`"`)
+				assert.NotContains(t, body, slow)
+				return
+			}
+			assert.NotContains(t, body, dodoPage)
+			assert.Contains(t, body, `btn-block hidden" id="continue-link"`)
+			assert.Contains(t, body, slow)
+		})
+	}
+}
+
+// TestHandlePage_ReturnedPaymentOver: once the payment failed the payer can
+// try again from the return page; once the session expired unpaid they are
+// sent back to start again.
+func TestHandlePage_ReturnedPaymentOver(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   string
+		contains string
+	}{
+		{"failed", models.SessionStatusFailed, `action="/c/sess-card/pay"`},
+		{"expired unpaid", models.SessionStatusExpired, handlers.T("en", "gone_title")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWith(t, zeroScreenRegistry(t))
+			h.addProcessingSession("sess-card", map[string]any{
+				"_direct": "card", "_method": "card", "_route": "dodo",
+				"_redirect_url": dodoPage, business.MetaRedirectKind: business.RedirectKindPage,
+			})
+			h.sessionRepo.sessions["sess-card"].Status = tc.status
+
+			rec := httptest.NewRecorder()
+			h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+				"/c/sess-card/return?payment_id=pay_1&status=failed", nil))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), tc.contains)
+			assert.NotContains(t, rec.Body.String(), "Confirming your payment…</h2>")
+		})
+	}
 }
 
 // TestInternalDuplicatePayments_NeedsTheSupportToken: the duplicate payment

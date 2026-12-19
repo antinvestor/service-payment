@@ -61,7 +61,7 @@ func (r *payerChangeRepository) Raise(
 	}
 	var existing models.PayerChange
 	getErr := r.Pool().DB(ctx, false).
-		Where("session_ref = ? AND new_contact_id = ? AND deleted_at IS NULL", change.SessionRef, change.NewContactID).
+		Where("session_ref = ? AND new_number_key = ? AND deleted_at IS NULL", change.SessionRef, change.NewNumberKey).
 		First(&existing).Error
 	if getErr != nil {
 		return nil, false, fmt.Errorf("read raised payer change: %w", getErr)
@@ -75,7 +75,7 @@ func (r *payerChangeRepository) ListForSession(
 	var out []*models.PayerChange
 	err := r.Pool().DB(ctx, false).
 		Where("session_ref = ? AND deleted_at IS NULL", sessionRef).
-		Order("created_at ASC").
+		Order("created_at ASC").Order("id ASC"). // created_at ties within a second
 		Find(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("list payer changes for session: %w", err)
@@ -86,11 +86,7 @@ func (r *payerChangeRepository) ListForSession(
 func (r *payerChangeRepository) List(
 	ctx context.Context, filter PayerChangeFilter,
 ) ([]*models.PayerChange, error) {
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = defaultPayerChangeLimit
-	}
-	limit = min(limit, maxPayerChangeLimit)
+	limit := PayerChangePageSize(filter.Limit)
 	q := r.Pool().DB(ctx, true).Where("deleted_at IS NULL")
 	if filter.Status != "" {
 		q = q.Where("status = ?", filter.Status)
@@ -98,8 +94,14 @@ func (r *payerChangeRepository) List(
 	if filter.ProfileID != "" {
 		q = q.Where("profile_id = ?", filter.ProfileID)
 	}
+	if filter.PartitionID != "" {
+		q = q.Where("partition_id = ?", filter.PartitionID)
+	}
+	if a := filter.After; a != nil {
+		q = q.Where("created_at < ? OR (created_at = ? AND id < ?)", a.CreatedAt, a.CreatedAt, a.ID)
+	}
 	var out []*models.PayerChange
-	if err := q.Order("created_at DESC").Limit(limit).Find(&out).Error; err != nil {
+	if err := q.Order("created_at DESC").Order("id DESC").Limit(limit).Find(&out).Error; err != nil {
 		return nil, fmt.Errorf("list payer changes: %w", err)
 	}
 	return out, nil
@@ -177,4 +179,12 @@ func (r *payerChangeRepository) ReleaseCodeCheck(ctx context.Context, id, status
 		return false, fmt.Errorf("release a payer change code check: %w", res.Error)
 	}
 	return res.RowsAffected == 1, nil
+}
+
+// PayerChangePageSize is the page size List uses for a requested limit.
+func PayerChangePageSize(limit int) int {
+	if limit <= 0 {
+		return defaultPayerChangeLimit
+	}
+	return min(limit, maxPayerChangeLimit)
 }

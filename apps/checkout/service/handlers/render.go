@@ -184,6 +184,9 @@ type SaveStep struct {
 	Step string
 	// To is where the code went, masked.
 	To string
+	// New is the number being confirmed, masked (what the owner's code
+	// authorises).
+	New string
 	// Error is the payer-facing problem with the last code, if any.
 	Error string
 	// Final: the flow is over (saved, or it cannot be done here);
@@ -444,7 +447,7 @@ var translations = map[string]map[string]string{
 		"save_skip":           "Not now",
 		"save_continue":       "Enter your code",
 		"save_code_title":     "Enter your code",
-		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Enter it to confirm this change is yours.",
+		"save_owner_hint":     "To keep your account safe, we sent a code to {to}. Entering it confirms that you want {new} added to your account.",
 		"save_new_hint":       "Last step: we sent a code to {to}. Enter it to show the number is yours.",
 		"save_code_label":     "Code",
 		"save_confirm":        "Confirm",
@@ -678,7 +681,7 @@ var translations = map[string]map[string]string{
 		"save_skip":                    "Pas maintenant",
 		"save_continue":                "Saisir votre code",
 		"save_code_title":              "Saisissez votre code",
-		"save_owner_hint":              "Pour protéger votre compte, nous avons envoyé un code à {to}. Saisissez-le pour confirmer que ce changement vient de vous.",
+		"save_owner_hint":              "Pour protéger votre compte, nous avons envoyé un code à {to}. Le saisir confirme que vous voulez ajouter {new} à votre compte.",
 		"save_new_hint":                "Dernière étape : nous avons envoyé un code à {to}. Saisissez-le pour montrer que ce numéro vous appartient.",
 		"save_code_label":              "Code",
 		"save_confirm":                 "Confirmer",

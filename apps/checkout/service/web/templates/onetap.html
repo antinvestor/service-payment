@@ -83,7 +83,7 @@
         {{- end}}
         <button type="submit" class="btn btn-primary btn-block btn-pay">
           <span class="btn-label">{{if .FailureReason}}{{t .Lang "try_again"}} · {{else}}{{t .Lang "pay_button"}} {{end}}{{.AmountDisplay}}</span>
-          {{template "icon_arrow"}}
+          {{- if or $o.IsCard $o.IsHosted}}{{template "icon_arrow"}}{{end}}{{/* only when the payer leaves for a partner page */}}
         </button>
         <p class="paycard-trust">{{template "icon_lock"}}<span>{{if $o.IsCard}}{{t .Lang "onetap_trust_card"}}{{else}}{{t .Lang "onetap_trust_momo"}}{{end}}</span></p>
       </form>

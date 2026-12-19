@@ -44,6 +44,12 @@ proto-generate: proto-generate-dart proto-generate-checkout proto-generate-billi
 format: ## Format Go files (used by pre-commit hook)
 	gofmt -w .
 
+# Browser walks need Node 18+ with the playwright package (axe-core is
+# optional: the one-tap walk runs it when it resolves). When they are not
+# installed globally, point NODE_PATH at a node_modules that has them, and
+# CHROME_PATH at an installed Chrome if Playwright's own browser is missing:
+#   NODE_PATH=/path/to/node_modules CHROME_PATH=/usr/bin/google-chrome make checkout-onetap-browser-test
+# SCREENSHOT_DIR picks where screenshots go; BASE_URL reuses a running preview.
 .PHONY: checkout-browser-test
 checkout-browser-test: ## Browser tests + screenshots of the hosted checkout (needs Node + Playwright)
 	node apps/checkout/tests/browser/checkout.browser.mjs

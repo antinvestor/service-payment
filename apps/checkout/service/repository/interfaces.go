@@ -64,9 +64,19 @@ type LinkRepository interface {
 
 // PayerChangeFilter narrows the payer change list (empty fields match all).
 type PayerChangeFilter struct {
-	Status    string
-	ProfileID string
-	Limit     int
+	Status      string
+	ProfileID   string
+	PartitionID string
+	Limit       int
+	// After continues a list from the last case of the previous page (its
+	// created_at and id); newest first.
+	After *PayerChangeCursor
+}
+
+// PayerChangeCursor is a position in the payer change list.
+type PayerChangeCursor struct {
+	CreatedAt time.Time
+	ID        string
 }
 
 // PayerChangeRepository manages the payer change support cases.

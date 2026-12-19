@@ -186,7 +186,7 @@ const (
 type PayerChange struct {
 	data.BaseModel
 
-	SessionRef string `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payer_change" json:"session_ref"`
+	SessionRef string `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payer_change_number" json:"session_ref"`
 	ProfileID  string `gorm:"type:varchar(50);not null;index"                                json:"profile_id"`
 	Kind       string `gorm:"type:varchar(20);not null"                                      json:"kind"`
 	// PreviousContactID / PreviousMasked: the verified contact the page
@@ -195,7 +195,11 @@ type PayerChange struct {
 	PreviousMasked    string `gorm:"type:varchar(80)" json:"previous_masked"`
 	// NewContactID is the profile service's contact id for the contact the
 	// payer used (standalone until the verified flow links it).
-	NewContactID string `gorm:"type:varchar(50);not null;uniqueIndex:uq_checkout_payer_change" json:"new_contact_id"`
+	NewContactID string `gorm:"type:varchar(50);not null;default:''" json:"new_contact_id"`
+	// NewNumberKey identifies the number within the session (a hash of the
+	// session ref and the normalised number, never the number): distinct
+	// typed numbers stay distinct cases even without a contact id.
+	NewNumberKey string `gorm:"type:varchar(64);not null;uniqueIndex:uq_checkout_payer_change_number" json:"-"`
 	NewMasked    string `gorm:"type:varchar(80)"                                               json:"new_masked"`
 	MethodKey    string `gorm:"type:varchar(50)"                                               json:"method_key"`
 	Status       string `gorm:"type:varchar(30);not null;index"                                json:"status"`

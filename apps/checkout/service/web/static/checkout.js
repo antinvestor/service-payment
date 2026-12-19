@@ -97,6 +97,12 @@
       if (typeof f.checkValidity === 'function' && !f.checkValidity()) return;
       body.dataset.sent = '1';
       oneTapLock(true, f);
+      // A slow or lost response must not leave the page stuck: after 20 s
+      // the buttons work again (the server keeps a repeat idempotent).
+      window.setTimeout(function () {
+        body.dataset.sent = '';
+        oneTapLock(false);
+      }, 20000);
     });
   });
   window.addEventListener('pageshow', function (e) {

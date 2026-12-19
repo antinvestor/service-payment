@@ -56,18 +56,23 @@ the payer still saw everything.
   product reference. Rails that failed to take this payment rank last.
 - the rails that failed (`FailedRails`) and the last-used method.
 
-**Only trusted contacts** take part in the headline decision. "Trusted"
-means the profile service recorded how the contact was linked
-(`ContactObject.extra["link_source"]`, service-profile #748) and it is
-`verified` (linked after a code check) or `service` (linked by a platform
-service, such as a sign-in). The old `verified` flag alone is not enough:
-contacts linked before 2026-12-18 15:33 UTC carry `legacy` and are never
-prefilled, nor is a contact with no link source, nor a session prefill
-written before the link source was captured (`business.PrefillContactTrusted`).
-Such a payer types the number, and the payment counts as a changed number
-(section 4).
+**Every contact on the profile may pay.** The headline uses all of the
+profile's reachable contacts, whatever their link source, legacy links
+included: the mobile money prompt is approved with the operator PIN on the
+handset (or the card does the work), so the charge is protected, and
+nothing is ever linked from the page. A profile contact the payer pays
+from, or types, is the saved renewal contact (`_paid_contact_id`).
 
-| # | Payer has (verified) | Offered methods | Headline | Taps to pay |
+**Only a proven contact confirms the account owner.** The profile service
+records how a contact was linked (`ContactObject.extra["link_source"]`,
+service-profile #748). Only `verified` (linked after a code check) or
+`service` (linked by a platform service, such as a sign-in) may receive
+the owner proof code (section 4). Contacts linked before 2026-12-18
+15:33 UTC carry `legacy`; they, contacts with no link source, and session
+prefills written before the source was captured
+(`business.PrefillContactTrusted`) never confirm a change.
+
+| # | Payer has (on the profile) | Offered methods | Headline | Taps to pay |
 |---|---|---|---|---|
 | 1 | phone in a collected country, currency matches | mobile money rail serving it | **Mobile money, number prefilled** (masked) | 1 + approve on phone |
 | 2 | several such phones | — | the **last-used** phone a rail serves, else the first in profile order; others under "Pay another way" | 1 |
@@ -77,7 +82,7 @@ Such a payer types the number, and the payment counts as a changed number
 | 5 | phone, unsupported, card **off** | mobile money for the currency exists | **Mobile money, enter a number** (typed = changed number) | type + 1 |
 | 6 | email only | card on | **Card** (email shown as the receipt address) | 1 + provider page |
 | 7 | email only | card **off**, mobile money exists | **Mobile money, enter a number** | type + 1 |
-| 8 | nothing verified / profile unreadable | as 4–7 | card, else enter a number | 1 / type + 1 |
+| 8 | no contacts / profile unreadable (a legacy phone counts as a phone: rows 1–5) | as 4–7 | card, else enter a number | 1 / type + 1 |
 | 9 | anything | **no** method for the currency/amount | "This payment can't be taken online right now" with support link, no button | — |
 | 10 | headline rail failed to take the payment (no channel, operator closed) | others exist | next option leads (other phone/rail, then card, then enter a number) | 1 |
 | 11 | every rail failed | — | **Choose** (classic list, nothing preselected) | 2 |
@@ -151,12 +156,22 @@ platform-wide.
     before it's added to your account. For your security, our team is told
     about the change."
 - **The number is not written to the profile at pay time.**
-- **A support case is raised** as soon as the prompt to the new number
-  is really sent. Input that is refused raises no case. The case records:
+- **Typing a number already on the profile is not a change** (any link
+  source): it pays from that contact, raises no case, and stays the
+  renewal contact.
+- **A support case is raised** as soon as the prompt to a new number
+  is really sent. Input that is refused raises no case. The case is
+  settled at once where it can be, and then never offered on the receipt:
+  - the number is registered to another profile (`GetByContact`) → `conflict`;
+  - the profile (read fresh, not from the session) has no proven contact
+    for the owner proof → `needs_support`.
+  The case records:
   - profile, session, partition
   - the previous headline contact (id and masked value)
   - the new number, as the profile service's standalone `contact_id`, plus
-    a masked copy
+    a masked copy and a key (a hash of the session ref and the normalised
+    number), so distinct numbers stay distinct cases even when the profile
+    service gave no contact id
   - method, time, client IP and user agent
   - its status
 - **Receipt email changes are not offered on the page.** Receipts go to
@@ -170,11 +185,14 @@ The receipt page offers **"Add +254 7•• ••123 to your account"**. The
 automatic redirect back to the product is held while the offer is shown.
 
 1. **Owner proof.**
-   - The flow then needs a contact the profile has **already verified**.
+   - The flow then needs a **proven** profile contact (link source
+     `verified` or `service`), read from the profile at that moment.
      Checkout sends a code to it with
      `ProfileService.CreateContactVerification(contact_id)`. The profile
      service generates the code, so checkout never sees it.
-   - The page says "Enter the code we sent to a•••@example.com".
+   - The page says what the code authorises: "we sent a code to
+     a•••@example.com. Entering it confirms that you want +254 7•• ••123
+     added to your account."
    - `CheckVerification` must succeed.
    - Why this step is needed: proving control of the *new* number (which a
      PIN-approved payment already did) only proves the link holder owns
@@ -205,9 +223,12 @@ automatic redirect back to the product is held while the offer is shown.
      service and the hosted page carries no person token, so checkout
      cannot start it today (see decision 8). Until it can, `confirmed`
      cases wait in the support list.
-4. **No verified owner contact** (legacy profile): the number cannot be
-   saved here. The case is marked `needs_support`, and the payer is pointed
-   to account settings.
+4. **No proven owner contact** (legacy profile): the number cannot be
+   saved here. The case is `needs_support` from the start and the receipt
+   does not offer it.
+
+The code page shows final outcomes (confirmed, conflict, support,
+attempts used) from the case's status, never from the address.
 
 **Limits that a new code cannot reset.** The profile service counts wrong
 codes per verification, and every "Send a new code" creates a new
@@ -263,14 +284,20 @@ Neither is a general support queue. Rather than invent a ticket system, the
 case is:
 
 - **a durable row** in checkout's database: `checkout_payer_changes`, a
-  GORM model, AutoMigrate. A unique `(session_ref, new_contact_id)` makes
+  GORM model, AutoMigrate. A unique `(session_ref, new_number_key)` makes
   raising it idempotent.
 - **an audit log line**: `audit: payer contact change`, with ids and masked
   values only, and a metric `service_payment_checkout/payer_changes{status}`.
 - **an admin-visible list**:
-  - `GET /internal/v1/payer-changes?status=&profile_id=&limit=`, behind
-    the same `X-Checkout-Internal-Token` as the internal session API.
-  - No proto change and no new permission.
+  - `GET /internal/v1/payer-changes?status=&profile_id=&partition_id=&limit=&cursor=`,
+    newest first, paged by an opaque `(created_at, id)` cursor
+    (`next_cursor` on a full page).
+  - Its own credential: `CHECKOUT_SUPPORT_TOKEN`, sent as
+    `X-Checkout-Support-Token` or a bearer token. The internal session
+    token does not open it; without a support token (or with one that
+    repeats the internal or signing secret) the list is closed.
+  - No proto change and no new permission. Deploying it needs the
+    `CHECKOUT_SUPPORT_TOKEN` secret added to the checkout deployment.
 - **cascaded to the profile** only through the profile service's
   pending-claim flow, never by checkout directly. The profile service's own
   verification records and audit trail keep the rest.
@@ -329,8 +356,10 @@ These are listed with a recommendation each.
 
 1. **Phone before card when both are possible.** Decided: yes, phone first
    where a rail serves the number.
-2. **Only trusted contacts are prefilled.** Decided: trusted means link
-   source `verified` or `service`; legacy links are not prefilled.
+2. **Which contacts may pay and which may prove the owner.** Decided:
+   every profile contact (legacy links included) is prefilled, may pay, and
+   is kept as the renewal contact; only link source `verified` or `service`
+   may receive the owner proof code. Nothing is ever linked from here.
 3. **Paying from a different number.** Decided: allowed, flagged with a
    case, no verification before paying (the PIN protects the merchant).
 4. **Who is told about a case.** Decided for now: the admin list endpoint
@@ -370,7 +399,10 @@ desktop):
 | Verified phone → mobile money | **1** (Pay) | approve with the PIN on the phone |
 | Verified email → card | **1** (Pay) | card details on the card partner's page |
 
-**Browser walk** (`make checkout-onetap-browser-test`): every row of the
+**Browser walk** (`make checkout-onetap-browser-test`; set `NODE_PATH` to a
+`node_modules` with `playwright` (and optionally `axe-core`) and
+`CHROME_PATH` to an installed Chrome when Playwright's own browser is not
+installed): every row of the
 decision table on a Pixel 5 and a 1280 px desktop; failure and one-tap
 retry; "Pay another way"; the changed number through payment, receipt offer,
 wrong code, resend wait, owner code, new number code and "Number

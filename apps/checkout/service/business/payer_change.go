@@ -16,6 +16,8 @@ package business
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,9 +94,13 @@ func (b *CheckoutBusiness) WithPayerChanges(repo repository.PayerChangeRepositor
 }
 
 // raisePayerChange records the support case of a signed-in payer paying
-// from a contact that is not a verified contact of their profile. Called
-// once the prompt to it was really sent. Best effort: the payment never
-// fails because the case could not be stored, but that is logged loudly.
+// from a number that is not on their profile. Called once the prompt to it
+// was really sent. Best effort: the payment never fails because the case
+// could not be stored, but that is logged loudly.
+//
+// A new case is settled at once where it can be: a number registered to
+// another profile is a conflict, and a profile with no proven contact to
+// confirm the owner needs support. Neither is offered on the receipt.
 func (b *CheckoutBusiness) raisePayerChange(
 	ctx context.Context,
 	session *models.CheckoutSession,
@@ -110,6 +116,7 @@ func (b *CheckoutBusiness) raisePayerChange(
 		PreviousContactID: previous.ContactID,
 		PreviousMasked:    MaskContact(previous),
 		NewContactID:      newContactID,
+		NewNumberKey:      payerNumberKey(session.Ref, newPhone),
 		NewMasked:         MaskPhone(newPhone),
 		MethodKey:         method.Key,
 		Status:            models.PayerChangeOpen,
@@ -119,7 +126,7 @@ func (b *CheckoutBusiness) raisePayerChange(
 	change.TenantID, change.PartitionID = session.TenantID, session.PartitionID
 	if newContactID == "" {
 		// Without the profile service's id for the number nothing can be
-		// linked later: support follows it up.
+		// confirmed later: support follows it up.
 		change.Status = models.PayerChangeNeedsSupport
 		change.Note = "the profile service gave no contact id for the number"
 	}
@@ -136,15 +143,47 @@ func (b *CheckoutBusiness) raisePayerChange(
 		log.Warn("audit: payer contact change (no case store configured)")
 		return
 	}
-	stored, created, err := b.payerChanges.Raise(sessionTenancy(ctx, session), change)
+	caseCtx := saveFlowContext(ctx, session)
+	stored, created, err := b.payerChanges.Raise(caseCtx, change)
 	if err != nil {
 		log.WithError(err).Error("audit: payer contact change could not be stored as a case")
 		return
 	}
-	if created {
-		b.obs.RecordPayerChange(ctx, stored.Status)
-		log.WithField("case_id", stored.GetID()).Info("audit: payer contact change")
+	if !created {
+		return
 	}
+	b.obs.RecordPayerChange(ctx, stored.Status)
+	log.WithField("case_id", stored.GetID()).Info("audit: payer contact change")
+	if stored.Status == models.PayerChangeOpen {
+		b.settleNewChange(caseCtx, session, stored, newPhone)
+	}
+}
+
+// settleNewChange closes a just-raised case that cannot be confirmed on the
+// page. A profile service failure leaves it open: the save flow checks
+// both again before any code is sent.
+func (b *CheckoutBusiness) settleNewChange(
+	ctx context.Context, session *models.CheckoutSession, change *models.PayerChange, phone string,
+) {
+	owner, err := b.profileCli.GetByContact(profileContext(ctx), &profilev1.GetByContactRequest{Contact: phone})
+	if err == nil && owner.GetData().GetId() != "" && owner.GetData().GetId() != session.PayerProfileID {
+		b.closeChange(ctx, change, models.PayerChangeConflict, "the number belongs to another profile")
+		return
+	}
+	if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+		util.Log(ctx).WithError(err).WithField("case_id", change.GetID()).Warn("could not look up the owner of a changed contact")
+	}
+	proof, proofErr := b.freshOwnerProof(ctx, session)
+	if proofErr == nil && proof.ContactID == "" {
+		b.closeChange(ctx, change, models.PayerChangeNeedsSupport, "no proven contact to confirm the account owner")
+	}
+}
+
+// payerNumberKey identifies a typed number within a session without
+// storing it: a hash of the session ref and the normalised number.
+func payerNumberKey(ref, phone string) string {
+	sum := sha256.Sum256([]byte(ref + "|" + normalizePhone(phone)))
+	return hex.EncodeToString(sum[:])
 }
 
 // previousContact is the verified contact the page led with: the
@@ -152,20 +191,20 @@ func (b *CheckoutBusiness) raisePayerChange(
 // verified email.
 func previousContact(prefill map[string]any) HeadlineContact {
 	contacts := HeadlineContactsFromPrefill(prefill)
-	if phones := verifiedPhones(contacts); len(phones) > 0 {
+	if phones := profilePhones(contacts); len(phones) > 0 {
 		return phones[0]
 	}
-	return firstVerified(contacts, contactKindEmail)
+	return firstOfKind(contacts, contactKindEmail)
 }
 
-// verifiedProfilePhone returns the verified profile phone with the same
-// number as phone, if any: typing one's own number is not a change.
-func verifiedProfilePhone(prefill map[string]any, phone string) (HeadlineContact, bool) {
+// profilePhone returns the profile phone with the same number as phone,
+// if any (any link source): typing one's own number is not a change.
+func profilePhone(prefill map[string]any, phone string) (HeadlineContact, bool) {
 	n := normalizePhone(phone)
 	if n == "" {
 		return HeadlineContact{}, false
 	}
-	for _, c := range verifiedPhones(HeadlineContactsFromPrefill(prefill)) {
+	for _, c := range profilePhones(HeadlineContactsFromPrefill(prefill)) {
 		if normalizePhone(c.Detail) == n {
 			return c, true
 		}
@@ -195,9 +234,32 @@ func (b *CheckoutBusiness) PendingPayerChange(ctx context.Context, session *mode
 	}
 }
 
-func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models.CheckoutSession) *models.PayerChange {
+// SettledPayerChange returns the session's case for the number the payment
+// was made from, in whatever status (the code page shows a final outcome
+// from it, never from the address).
+func (b *CheckoutBusiness) SettledPayerChange(ctx context.Context, session *models.CheckoutSession) *PayerChangeView {
+	change := b.paidChange(ctx, session)
+	if change == nil {
+		return nil
+	}
+	return &PayerChangeView{
+		ID: change.GetID(), Status: change.Status,
+		NewMasked: change.NewMasked, OwnerMasked: change.OwnerMasked,
+	}
+}
+
+// paidChange is the latest case for the number a completed payment by a
+// signed-in payer was made from.
+func (b *CheckoutBusiness) paidChange(ctx context.Context, session *models.CheckoutSession) *models.PayerChange {
 	if b.payerChanges == nil || session == nil || session.PayerProfileID == "" ||
 		session.Status != models.SessionStatusCompleted {
+		return nil
+	}
+	// The contact the payment was actually made from: a session can hold
+	// cases for several typed numbers, only the paying one is saved. A
+	// payment from a profile contact or a card has none.
+	paid, _ := session.Metadata[metaOneOffContactID].(string)
+	if paid == "" {
 		return nil
 	}
 	changes, err := b.payerChanges.ListForSession(ctx, session.Ref)
@@ -205,24 +267,22 @@ func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models
 		util.Log(ctx).WithError(err).Warn("could not read the payer changes of a session")
 		return nil
 	}
-	// The contact the payment was actually made from: a session can hold
-	// cases for several typed numbers, only the paying one is saved.
-	paid, _ := session.Metadata[metaOneOffContactID].(string)
-	if paid == "" {
-		// The payment was made from a verified contact or a card: a case
-		// from an earlier attempt to another number is not offered.
+	for i := len(changes) - 1; i >= 0; i-- {
+		if changes[i].NewContactID == paid {
+			return changes[i]
+		}
+	}
+	return nil
+}
+
+func (b *CheckoutBusiness) actionableChange(ctx context.Context, session *models.CheckoutSession) *models.PayerChange {
+	c := b.paidChange(ctx, session)
+	if c == nil {
 		return nil
 	}
-	for i := len(changes) - 1; i >= 0; i-- {
-		c := changes[i]
-		if c.NewContactID != paid {
-			continue
-		}
-		switch c.Status {
-		case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent:
-			return c
-		}
-		return nil
+	switch c.Status {
+	case models.PayerChangeOpen, models.PayerChangeOwnerCodeSent, models.PayerChangeNewCodeSent:
+		return c
 	}
 	return nil
 }
@@ -243,7 +303,10 @@ func (b *CheckoutBusiness) StartPayerChangeSave(ctx context.Context, ref string)
 	if change.Status == models.PayerChangeNewCodeSent {
 		return b.resendNewContactCode(ctx, change)
 	}
-	owner := ownerProofContact(session.Prefill)
+	owner, err := b.freshOwnerProof(ctx, session)
+	if err != nil {
+		return nil, err
+	}
 	if owner.ContactID == "" {
 		b.closeChange(ctx, change, models.PayerChangeNeedsSupport, "no verified contact to confirm the account owner")
 		return nil, ErrSaveNeedsSupport
@@ -521,18 +584,34 @@ func (b *CheckoutBusiness) ListPayerChanges(
 	return b.payerChanges.List(ctx, filter)
 }
 
-// ownerProofContact is the verified profile contact the owner proof code
+// ownerProofContact is the proven profile contact the owner proof code
 // goes to: an email first (another channel than the phone being changed),
-// else a verified phone.
-func ownerProofContact(prefill map[string]any) HeadlineContact {
-	contacts := HeadlineContactsFromPrefill(prefill)
-	if e := firstVerified(contacts, contactKindEmail); e.ContactID != "" {
+// else a proven phone. Only link source verified or service proves the
+// owner; a legacy link may pay but never confirms a change.
+func ownerProofContact(contacts []HeadlineContact) HeadlineContact {
+	if e := firstTrusted(contacts, contactKindEmail); e.ContactID != "" {
 		return e
 	}
-	if phones := verifiedPhones(contacts); len(phones) > 0 {
+	if phones := trustedPhones(contacts); len(phones) > 0 {
 		return phones[0]
 	}
 	return HeadlineContact{}
+}
+
+// freshOwnerProof reads the profile now (not the session's prefill, which
+// may be stale) and picks the owner proof contact.
+func (b *CheckoutBusiness) freshOwnerProof(ctx context.Context, session *models.CheckoutSession) (HeadlineContact, error) {
+	resp, err := b.profileCli.GetById(profileContext(ctx), &profilev1.GetByIdRequest{Id: session.PayerProfileID})
+	if err != nil {
+		util.Log(ctx).WithError(err).Warn("could not read the profile for the owner proof")
+		return HeadlineContact{}, ErrSaveProfile
+	}
+	maps := unifiedProfileContacts(resp.GetData().GetContacts(), "", "", "")
+	list := make([]any, 0, len(maps))
+	for _, m := range maps {
+		list = append(list, m)
+	}
+	return ownerProofContact(HeadlineContactsFromPrefill(map[string]any{"contacts": list})), nil
 }
 
 // MaskContact masks a contact for pages and cases (never the raw value).

@@ -15,6 +15,7 @@
 package repository_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func newChange(ref, profileID, contactID string) *models.PayerChange {
 		ProfileID:    profileID,
 		Kind:         models.PayerChangeKindPhone,
 		NewContactID: contactID,
+		NewNumberKey: "key-" + contactID,
 		NewMasked:    "+254 7•• ••123",
 		MethodKey:    "mpesa",
 		Status:       models.PayerChangeOpen,
@@ -61,10 +63,60 @@ func (rs *RepositorySuite) TestPayerChange_RaiseIsIdempotent() {
 		require.NoError(t, err)
 		assert.True(t, created, "another number is another case")
 
+		// Without a contact id, distinct numbers stay distinct (keyed on
+		// the number, never collapsed on the empty id).
+		noID := func(key string) *models.PayerChange {
+			c := newChange(ref, "profile-1", "")
+			c.NewNumberKey = key
+			return c
+		}
+		_, created, err = repo.Raise(ctx, noID("key-a"))
+		require.NoError(t, err)
+		assert.True(t, created)
+		_, created, err = repo.Raise(ctx, noID("key-b"))
+		require.NoError(t, err)
+		assert.True(t, created, "another number without a contact id is another case")
+
 		got, err := repo.ListForSession(ctx, ref)
 		require.NoError(t, err)
-		require.Len(t, got, 2)
+		require.Len(t, got, 4)
 		assert.Equal(t, "contact-new", got[0].NewContactID, "oldest first")
+	})
+}
+
+// TestPayerChange_ListPagesByCursor: newest first, a page at a time, by
+// partition.
+func (rs *RepositorySuite) TestPayerChange_ListPagesByCursor() {
+	rs.WithTestDependencies(rs.T(), func(t *testing.T, dep *definition.DependencyOption) {
+		ctx, _, resources := rs.CreateService(t, dep)
+		repo := resources.PayerChangeRepository
+		profile := "profile-" + util.RandomAlphaNumericString(8)
+		for i := 0; i < 5; i++ {
+			c := newChange(util.RandomAlphaNumericString(32), profile, fmt.Sprintf("contact-%d", i))
+			_, _, err := repo.Raise(ctx, c)
+			require.NoError(t, err)
+		}
+
+		var seen []string
+		var after *repository.PayerChangeCursor
+		for page := 0; page < 4; page++ {
+			got, err := repo.List(ctx, repository.PayerChangeFilter{ProfileID: profile, Limit: 2, After: after})
+			require.NoError(t, err)
+			for _, c := range got {
+				seen = append(seen, c.NewContactID)
+			}
+			if len(got) < 2 {
+				break
+			}
+			last := got[len(got)-1]
+			after = &repository.PayerChangeCursor{CreatedAt: last.CreatedAt, ID: last.GetID()}
+		}
+		assert.Equal(t, []string{"contact-4", "contact-3", "contact-2", "contact-1", "contact-0"}, seen,
+			"every case once, newest first")
+
+		none, err := repo.List(ctx, repository.PayerChangeFilter{ProfileID: profile, PartitionID: "another-partition"})
+		require.NoError(t, err)
+		assert.Empty(t, none, "the partition filter applies")
 	})
 }
 

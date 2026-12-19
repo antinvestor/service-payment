@@ -433,11 +433,11 @@ func TestCreateSession_TrustFollowsTheLinkSource(t *testing.T) {
 				Contacts: []*profilev1.ContactObject{c},
 			}}, &business.PayerInput{ProfileID: "profile-1"})
 
-			_, found := business.FindVerifiedContact(session.Prefill, "p1")
-			assert.Equal(t, tc.trusted, found, "trusted for prefill and default charging")
+			_, found := business.FindProfileContact(session.Prefill, "p1")
+			assert.True(t, found, "every profile contact may pay, whatever its link source")
 			heads := business.HeadlineContactsFromPrefill(session.Prefill)
 			require.Len(t, heads, 1)
-			assert.Equal(t, tc.trusted, heads[0].Verified)
+			assert.Equal(t, tc.trusted, heads[0].Verified, "proven: may confirm the account owner")
 		})
 	}
 }

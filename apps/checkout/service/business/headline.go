@@ -24,16 +24,16 @@ import (
 type HeadlineMode string
 
 const (
-	// HeadlineMobileMoney: a verified profile phone a rail serves in the
-	// session currency; one tap sends the prompt to it.
+	// HeadlineMobileMoney: a profile phone a rail serves in the session
+	// currency; one tap sends the prompt to it.
 	HeadlineMobileMoney HeadlineMode = "mobile_money"
 	// HeadlineHosted: a provider-hosted page (not a card) charging a
-	// verified profile phone; one tap opens it.
+	// profile phone; one tap opens it.
 	HeadlineHosted HeadlineMode = "hosted"
 	// HeadlineCard: a card rail; one tap opens it.
 	HeadlineCard HeadlineMode = "card"
-	// HeadlineNumber: mobile money is offered but no verified profile phone
-	// can take it; the payer types the number (a changed number).
+	// HeadlineNumber: mobile money is offered but no profile phone can
+	// take it; the payer types the number (a changed number).
 	HeadlineNumber HeadlineMode = "number"
 	// HeadlineChoose: nothing can lead (every rail failed to take the
 	// payment); the payer picks from the full list.
@@ -47,7 +47,11 @@ type HeadlineContact struct {
 	ContactID string
 	Detail    string
 	Kind      string // "phone" | "email"
-	Verified  bool
+	// Verified: the profile service recorded the contact as proven (link
+	// source verified or service). Every profile contact may pay and be
+	// prefilled (the operator's PIN on the handset protects the charge);
+	// only a Verified one may prove the account owner.
+	Verified bool
 	// LastUsed marks the contact the payer's last successful payment used.
 	LastUsed bool
 }
@@ -74,7 +78,7 @@ type HeadlineInput struct {
 }
 
 // HeadlineOption is one way to pay: a method and, for mobile money, the
-// verified phone it charges.
+// profile phone it charges.
 type HeadlineOption struct {
 	Method  Method
 	Contact HeadlineContact
@@ -93,10 +97,10 @@ type Headline struct {
 	// when no mobile money rail is offered): the "Use a different number"
 	// row, and the lead in HeadlineNumber.
 	NumberMethod Method
-	// Email is the verified profile email (receipt address on card).
+	// Email is the profile email (receipt address on card).
 	Email HeadlineContact
-	// NeedsChoice: a rail is offered that no one-tap option covers (it
-	// needs a phone the profile has not verified): the full list has it.
+	// NeedsChoice: a rail is offered that no one-tap option covers (no
+	// profile phone fits it): the full list has it.
 	NeedsChoice bool
 	// Reason documents the decision (tests, metrics).
 	Reason string
@@ -106,18 +110,20 @@ type Headline struct {
 //
 //  1. no method → none
 //  2. every method failed to take the payment → choose
-//  3. a verified phone a mobile money rail serves in the currency (the
+//  3. a profile phone a mobile money rail serves in the currency (the
 //     last-used phone first, then profile order; the last-used rail among
 //     those serving it) → mobile money
-//  4. a provider-hosted rail (not a card) taking a verified phone → hosted
+//  4. a provider-hosted rail (not a card) taking a profile phone → hosted
 //  5. a card rail → card
 //  6. a mobile money rail for the currency → number (payer types it)
 //  7. otherwise → choose
 //
-// Only verified contacts are considered: an unverified (legacy) contact is
-// never prefilled.
+// Every contact on the profile is considered, legacy links included: the
+// charge is protected by the operator PIN (or the card), and nothing is
+// ever linked from here. Proof of the account owner is a separate, stricter
+// rule (ownerProofContact).
 func DecideHeadline(in HeadlineInput) Headline {
-	out := Headline{Email: firstVerified(in.Contacts, contactKindEmail)}
+	out := Headline{Email: firstOfKind(in.Contacts, contactKindEmail)}
 	if len(in.Methods) == 0 {
 		out.Mode, out.Reason = HeadlineNone, "no_method"
 		return out
@@ -134,7 +140,7 @@ func DecideHeadline(in HeadlineInput) Headline {
 	}
 
 	var momo, hosted, cards []HeadlineOption
-	phones := verifiedPhones(in.Contacts)
+	phones := profilePhones(in.Contacts)
 	for _, p := range phones {
 		for _, m := range orderClueFirst(usable, in.ClueMethod) {
 			if isPushRail(m) && railServesPhone(m, p.Detail, in.Currency) {
@@ -147,7 +153,7 @@ func DecideHeadline(in HeadlineInput) Headline {
 			continue
 		}
 		// Another rail (a provider-hosted page, a transfer) charges the
-		// payer's phone: the first verified phone it can take.
+		// payer's phone: the first profile phone it can take.
 		phone, ok := hostedPhone(m, phones, in.Currency)
 		if !ok {
 			out.NeedsChoice = true
@@ -170,9 +176,9 @@ func DecideHeadline(in HeadlineInput) Headline {
 	all := append(append(append([]HeadlineOption{}, momo...), hosted...), cards...)
 	switch {
 	case len(momo) > 0:
-		out.Mode, out.Reason = HeadlineMobileMoney, "verified_phone"
+		out.Mode, out.Reason = HeadlineMobileMoney, "profile_phone"
 	case len(hosted) > 0:
-		out.Mode, out.Reason = HeadlineHosted, "verified_phone_hosted"
+		out.Mode, out.Reason = HeadlineHosted, "profile_phone_hosted"
 	case len(cards) > 0:
 		out.Mode, out.Reason = HeadlineCard, cardReason(in.Contacts)
 	case out.NumberMethod.Key != "":
@@ -226,22 +232,32 @@ func HeadlineContactsFromPrefill(prefill map[string]any) []HeadlineContact {
 	return out
 }
 
-// FindVerifiedContact returns the verified prefill contact with id.
-func FindVerifiedContact(prefill map[string]any, id string) (HeadlineContact, bool) {
+// FindProfileContact returns the prefill contact with id: any contact on
+// the payer's profile may pay.
+func FindProfileContact(prefill map[string]any, id string) (HeadlineContact, bool) {
 	for _, c := range HeadlineContactsFromPrefill(prefill) {
-		if c.ContactID == id && c.Verified {
+		if c.ContactID == id {
 			return c, true
 		}
 	}
 	return HeadlineContact{}, false
 }
 
-// verifiedPhones are the verified phone contacts, the last-used one first.
-func verifiedPhones(contacts []HeadlineContact) []HeadlineContact {
+// profilePhones are the profile's phone contacts, the last-used one first.
+func profilePhones(contacts []HeadlineContact) []HeadlineContact {
+	return phonesWhere(contacts, func(HeadlineContact) bool { return true })
+}
+
+// trustedPhones are the Verified phone contacts, the last-used one first.
+func trustedPhones(contacts []HeadlineContact) []HeadlineContact {
+	return phonesWhere(contacts, func(c HeadlineContact) bool { return c.Verified })
+}
+
+func phonesWhere(contacts []HeadlineContact, keep func(HeadlineContact) bool) []HeadlineContact {
 	var last, rest []HeadlineContact
 	seen := map[string]bool{}
 	for _, c := range contacts {
-		if !c.Verified || !c.IsPhone() {
+		if !keep(c) || !c.IsPhone() {
 			continue
 		}
 		n := normalizePhone(c.Detail)
@@ -258,7 +274,16 @@ func verifiedPhones(contacts []HeadlineContact) []HeadlineContact {
 	return append(last, rest...)
 }
 
-func firstVerified(contacts []HeadlineContact, kind contactKind) HeadlineContact {
+func firstOfKind(contacts []HeadlineContact, kind contactKind) HeadlineContact {
+	for _, c := range contacts {
+		if c.Kind == contactKindString(kind) {
+			return c
+		}
+	}
+	return HeadlineContact{}
+}
+
+func firstTrusted(contacts []HeadlineContact, kind contactKind) HeadlineContact {
 	for _, c := range contacts {
 		if c.Verified && c.Kind == contactKindString(kind) {
 			return c
@@ -291,7 +316,7 @@ func railServesPhone(m Method, phone, currency string) bool {
 	return methodServesNumber(m, phone, currency)
 }
 
-// hostedPhone is the first verified phone a non-push rail can charge in
+// hostedPhone is the first profile phone a non-push rail can charge in
 // the currency (a rail without localities takes any number).
 func hostedPhone(m Method, phones []HeadlineContact, currency string) (HeadlineContact, bool) {
 	if !MethodAcceptsCurrency(m, currency) {
@@ -338,28 +363,25 @@ func dedupeOptions(options []HeadlineOption, lead HeadlineOption) []HeadlineOpti
 }
 
 func cardReason(contacts []HeadlineContact) string {
-	if hasKind(contacts, contactKindPhone, true) {
+	if hasKind(contacts, contactKindPhone) {
 		return "phone_not_served"
 	}
-	if hasKind(contacts, contactKindEmail, true) {
+	if hasKind(contacts, contactKindEmail) {
 		return "email_only"
 	}
-	return "no_verified_contact"
+	return "no_contact"
 }
 
 func numberReason(contacts []HeadlineContact) string {
-	if hasKind(contacts, contactKindPhone, true) {
+	if hasKind(contacts, contactKindPhone) {
 		return "phone_not_served"
 	}
-	if hasKind(contacts, contactKindPhone, false) {
-		return "phone_unverified"
-	}
-	return "no_verified_phone"
+	return "no_phone"
 }
 
-func hasKind(contacts []HeadlineContact, kind contactKind, verified bool) bool {
+func hasKind(contacts []HeadlineContact, kind contactKind) bool {
 	for _, c := range contacts {
-		if c.Kind == contactKindString(kind) && (!verified || c.Verified) {
+		if c.Kind == contactKindString(kind) {
 			return true
 		}
 	}

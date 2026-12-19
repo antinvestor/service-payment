@@ -13,7 +13,7 @@
       {{- else}}
       <div class="result-icon result-info" aria-hidden="true">{{template "icon_shield"}}</div>
       <h1 id="verify-title" class="result-title">{{t $.Lang "save_code_title"}}</h1>
-      <p class="result-hint">{{if eq .Step "new"}}{{fill (t $.Lang "save_new_hint") "to" .To}}{{else}}{{fill (t $.Lang "save_owner_hint") "to" .To}}{{end}}</p>
+      <p class="result-hint">{{if eq .Step "new"}}{{fill (t $.Lang "save_new_hint") "to" .To}}{{else}}{{fill (t $.Lang "save_owner_hint") "to" .To "new" .New}}{{end}}</p>
       {{- with .Error}}
       <div class="banner error" role="alert" tabindex="-1" id="pay-error">{{template "icon_alert"}}<div><span class="banner-text">{{.}}</span></div></div>
       {{- end}}

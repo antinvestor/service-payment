@@ -1693,10 +1693,9 @@ func resolveProfilePayContact(
 	hasContacts := prefillHasContacts(session.Prefill)
 	if cid == "" && hasContacts {
 		// Default to prefill preferred contact when form omitted radio
-		// (single contact), only when it is verified: an unverified clue
-		// would refuse a card the page offered (it needs no contact).
+		// (single contact), when it is still on the profile.
 		if v, _ := session.Prefill["clueContactId"].(string); v != "" {
-			if _, verified := FindVerifiedContact(session.Prefill, v); verified {
+			if _, onProfile := FindProfileContact(session.Prefill, v); onProfile {
 				cid = v
 			}
 		}
@@ -1708,11 +1707,6 @@ func resolveProfilePayContact(
 
 	pc, ok := findPrefillContact(session.Prefill, cid)
 	if !ok {
-		return payContactResolved{}, ErrContactNotOnProfile
-	}
-	// Only verified contacts pay from the profile: an unverified (legacy)
-	// contact is typed as another number, which raises a support case.
-	if _, verified := FindVerifiedContact(session.Prefill, cid); !verified {
 		return payContactResolved{}, ErrContactNotOnProfile
 	}
 	if !MethodAllowedForContact(method, pc.Kind) {
@@ -1755,9 +1749,10 @@ func resolveOneOffPayContact(
 		return payContactResolved{}, ErrContactRequired
 	}
 	phone := NormalizeTypedPhone(in.PhoneNumber, method, session.Currency)
-	// Typing one's own verified number is not a change: pay from that
-	// contact as if it had been chosen.
-	if own, isOwn := verifiedProfilePhone(session.Prefill, phone); isOwn {
+	// Typing a number already on the profile (any link source) is not a
+	// change: pay from that contact as if it had been chosen, so it is
+	// also the saved renewal contact.
+	if own, isOwn := profilePhone(session.Prefill, phone); isOwn {
 		return payContactResolved{
 			ContactID: own.ContactID, Phone: own.Detail, Kind: contactKindPhone,
 			Email: email, EmailContactID: emailContactID,

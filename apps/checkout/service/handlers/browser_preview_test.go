@@ -165,6 +165,17 @@ func (*previewProfiles) GetByContact(
 	return nil, connect.NewError(connect.CodeNotFound, "preview: nobody has it")
 }
 
+// GetById is the profile as the save flow reads it now: one proven email
+// to send the owner proof code to.
+func (*previewProfiles) GetById(
+	context.Context, *profilev1.GetByIdRequest,
+) (*profilev1.GetByIdResponse, error) {
+	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{Id: "profile-1", Contacts: []*profilev1.ContactObject{{
+		Id: "c-email", Type: profilev1.ContactType_EMAIL, Detail: "amina@example.com",
+		Extra: &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}},
+	}}}}, nil
+}
+
 func (p *previewProfiles) AddContact(
 	context.Context, *profilev1.AddContactRequest,
 ) (*profilev1.AddContactResponse, error) {
@@ -463,7 +474,8 @@ func seedOneTapSessions(seeds map[string]func(), repo *fakeSessionRepo, changes 
 	seeds["ot-card-off"] = func() {
 		session("ot-card-off", "KES", "1500.00", []any{email}).Methods = mobileOnly
 	}
-	// Row 8: only an unverified (legacy) phone, card off → type a number.
+	// Row 8: only a legacy (unproven) phone, card off → still prefilled:
+	// the PIN protects the charge.
 	seeds["ot-unverified"] = func() {
 		session("ot-unverified", "KES", "1500.00", []any{phone("c-legacy", "254700000999", false)}).Methods = mobileOnly
 	}

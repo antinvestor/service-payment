@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"google.golang.org/protobuf/types/known/structpb"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,7 +44,7 @@ type memPayerChanges struct {
 
 func (m *memPayerChanges) Raise(_ context.Context, c *models.PayerChange) (*models.PayerChange, bool, error) {
 	for _, e := range m.byID {
-		if e.SessionRef == c.SessionRef && e.NewContactID == c.NewContactID {
+		if e.SessionRef == c.SessionRef && e.NewNumberKey == c.NewNumberKey {
 			return e, false, nil
 		}
 	}
@@ -138,6 +139,16 @@ func (p *codeProfile) CreateContactVerification(
 	return &profilev1.CreateContactVerificationResponse{Id: fmt.Sprintf("ver-%d", p.sent), Success: true}, nil
 }
 
+// GetById returns the profile now: one proven email (the owner proof).
+func (p *codeProfile) GetById(
+	context.Context, *profilev1.GetByIdRequest,
+) (*profilev1.GetByIdResponse, error) {
+	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{Id: "profile-001", Contacts: []*profilev1.ContactObject{{
+		Id: "cid-email", Type: profilev1.ContactType_EMAIL, Detail: "amina@example.com",
+		Extra: &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}},
+	}}}}, nil
+}
+
 func (p *codeProfile) CheckVerification(
 	_ context.Context, req *profilev1.CheckVerificationRequest,
 ) (*profilev1.CheckVerificationResponse, error) {
@@ -159,6 +170,7 @@ func newSaveHarness(t *testing.T) *saveHarness {
 	changes := &memPayerChanges{byID: map[string]*models.PayerChange{}}
 	profile := &codeProfile{}
 	cfg := testConfig()
+	cfg.SupportToken = testSupportToken
 	reg := testRegistry()
 	biz := business.NewCheckoutBusiness(cfg, reg, sessions, newFakeLinkRepo(), &fakePaymentClient{}, profile, nil).
 		WithClock(fixedNow).WithPayerChanges(changes)
@@ -242,7 +254,7 @@ func TestContactSave_Routes(t *testing.T) {
 				c := h.changes.byID["case-1"]
 				c.Status, c.CodeSends, c.LastCodeSentAt = models.PayerChangeOwnerCodeSent, 3, &at
 			},
-			wantCode: http.StatusSeeOther, wantLoc: "/c/sess-paid/contact?done=attempts",
+			wantCode: http.StatusSeeOther, wantLoc: "/c/sess-paid/contact",
 		},
 		{
 			name: "a wrong code shows the code step again", path: "/contact/confirm",
@@ -260,7 +272,7 @@ func TestContactSave_Routes(t *testing.T) {
 				c := h.changes.byID["case-1"]
 				c.Status, c.OwnerVerificationID, c.CodeChecks = models.PayerChangeOwnerCodeSent, "ver-3", 4
 			},
-			wantCode: http.StatusSeeOther, wantLoc: "/c/sess-paid/contact?done=attempts",
+			wantCode: http.StatusSeeOther, wantLoc: "/c/sess-paid/contact",
 		},
 	}
 	for _, tc := range tests {
@@ -301,10 +313,15 @@ func TestContactSave_Pages(t *testing.T) {
 		path    string
 		status  string
 		want    []string
+		notWant []string
 		wantLoc string
 	}{
-		{name: "code step for the owner proof", path: "/contact", status: models.PayerChangeOwnerCodeSent,
-			want: []string{`autocomplete="one-time-code"`, "a•••@example.com"}},
+		{name: "code step for the owner proof says what it authorises", path: "/contact", status: models.PayerChangeOwnerCodeSent,
+			want: []string{`autocomplete="one-time-code"`, "a•••@example.com", "you want &#43;254 7•• ••111 added to your account"}},
+		{name: "a forged outcome in the address is ignored: the case decides", path: "/contact?done=confirmed&to=%2B999",
+			status: models.PayerChangeOwnerCodeSent, want: []string{`autocomplete="one-time-code"`}, notWant: []string{"Number confirmed", "+999"}},
+		{name: "a conflict shows from the case, without any query", path: "/contact", status: models.PayerChangeConflict,
+			want: []string{"This number can"}},
 		{name: "wait message", path: "/contact?e=wait", status: models.PayerChangeOwnerCodeSent,
 			want: []string{"Give it a minute"}},
 		{name: "wrong code message", path: "/contact?e=wrong", status: models.PayerChangeOwnerCodeSent,
@@ -336,6 +353,9 @@ func TestContactSave_Pages(t *testing.T) {
 			for _, w := range tc.want {
 				assert.Contains(t, body, w)
 			}
+			for _, w := range tc.notWant {
+				assert.NotContains(t, body, w)
+			}
 		})
 	}
 }
@@ -348,18 +368,60 @@ func TestContactSave_ReceiptOffersToSave(t *testing.T) {
 	assert.Contains(t, body, `action="/c/sess-paid/contact/start"`, "the receipt offers to add the number")
 }
 
-func TestInternalPayerChanges_NeedsTheToken(t *testing.T) {
+const testSupportToken = "support-token-for-tests"
+
+func (h *saveHarness) list(t *testing.T, query string, header, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/internal/v1/payer-changes"+query, nil)
+	if header != "" {
+		req.Header.Set(header, token)
+	}
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	return rec
+}
+
+// The support list takes its own token: the internal session token (or
+// none) is refused.
+func TestInternalPayerChanges_NeedsTheSupportToken(t *testing.T) {
 	h := newSaveHarness(t)
 
-	rec := h.get(t, "/internal/v1/payer-changes")
-	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, h.list(t, "", "", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, h.list(t, "", "X-Checkout-Internal-Token", string(testSecret)).Code,
+		"the internal token does not open the support list")
+	assert.Equal(t, http.StatusUnauthorized, h.list(t, "", "X-Checkout-Support-Token", "wrong").Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/internal/v1/payer-changes", nil)
-	req.Header.Set("X-Checkout-Internal-Token", string(testSecret))
-	rec = httptest.NewRecorder()
-	h.router.ServeHTTP(rec, req)
+	rec := h.list(t, "", "X-Checkout-Support-Token", testSupportToken)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Len(t, out["payer_changes"], 1)
 	assert.NotContains(t, rec.Body.String(), "owner_verification_id", "verification ids are not listed")
+	assert.NotContains(t, rec.Body.String(), "next_cursor", "a short page has no next page")
+
+	assert.Equal(t, http.StatusBadRequest, h.list(t, "?cursor=%25%25", "Authorization", "Bearer "+testSupportToken).Code)
+}
+
+// A full page carries the cursor of its last case.
+func TestInternalPayerChanges_FullPageHasACursor(t *testing.T) {
+	h := newSaveHarness(t)
+
+	rec := h.list(t, "?limit=1", "Authorization", "Bearer "+testSupportToken)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.NotEmpty(t, out["next_cursor"])
+}
+
+// A support token that repeats the internal or signing secret leaves the
+// list closed.
+func TestInternalPayerChanges_SupportTokenMustBeItsOwnSecret(t *testing.T) {
+	cfg := testConfig()
+	cfg.SupportToken = cfg.SigningSecret
+	assert.Empty(t, cfg.ResolvedSupportToken())
+	cfg.SupportToken, cfg.InternalToken = "same", "same"
+	assert.Empty(t, cfg.ResolvedSupportToken())
+	cfg.SupportToken = "own"
+	assert.Equal(t, "own", cfg.ResolvedSupportToken())
 }

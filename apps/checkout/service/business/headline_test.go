@@ -74,7 +74,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 			name:       "1 verified phone in a collected country leads with mobile money prefilled",
 			in:         business.HeadlineInput{Contacts: []business.HeadlineContact{ke}, Methods: []business.Method{mpesaKE, dodoCard}, Currency: "KES"},
 			mode:       business.HeadlineMobileMoney,
-			reason:     "verified_phone",
+			reason:     "profile_phone",
 			leadMethod: "mpesa", leadPhone: "p-ke",
 			alts:       []string{"card|"},
 			numberRail: "mpesa",
@@ -85,7 +85,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke, lastUsed(ke2)},
 				Methods:  []business.Method{mpesaKE, dodoCard}, Currency: "KES",
 			},
-			mode: business.HeadlineMobileMoney, reason: "verified_phone",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone",
 			leadMethod: "mpesa", leadPhone: "p-ke2",
 			alts:       []string{"mpesa|p-ke", "card|"},
 			numberRail: "mpesa",
@@ -96,7 +96,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke},
 				Methods:  []business.Method{mpesaKE, pawapay, dodoCard}, Currency: "KES", ClueMethod: "pawapay",
 			},
-			mode: business.HeadlineMobileMoney, reason: "verified_phone",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone",
 			leadMethod: "pawapay", leadPhone: "p-ke",
 			alts:       []string{"mpesa|p-ke", "card|"},
 			numberRail: "mpesa",
@@ -107,7 +107,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{mail, ke},
 				Methods:  []business.Method{dodoCard, mpesaKE}, Currency: "KES", ClueMethod: "card",
 			},
-			mode: business.HeadlineMobileMoney, reason: "verified_phone",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone",
 			leadMethod: "mpesa", leadPhone: "p-ke",
 			alts:       []string{"card|"},
 			numberRail: "mpesa",
@@ -154,29 +154,30 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{mail},
 				Methods:  []business.Method{pawapay}, Currency: "KES",
 			},
-			mode: business.HeadlineNumber, reason: "no_verified_phone", leadMethod: "pawapay",
+			mode: business.HeadlineNumber, reason: "no_phone", leadMethod: "pawapay",
 			numberRail: "pawapay", email: "e-1",
 		},
 		{
-			name: "8 an unverified phone is never prefilled (card on)",
+			name: "8 a legacy (unproven) phone is prefilled too: the PIN protects the charge",
 			in: business.HeadlineInput{
 				Contacts: []business.HeadlineContact{keUnverified, mailUnverified},
 				Methods:  []business.Method{mpesaKE, dodoCard}, Currency: "KES",
 			},
-			mode: business.HeadlineCard, reason: "no_verified_contact", leadMethod: "card", numberRail: "mpesa",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone", leadMethod: "mpesa", leadPhone: "p-ke-u",
+			alts: []string{"card|"}, numberRail: "mpesa", email: "e-u",
 		},
 		{
-			name: "8b an unverified phone is never prefilled (card off)",
+			name: "8b a legacy phone the rail does not serve: enter a number",
 			in: business.HeadlineInput{
-				Contacts: []business.HeadlineContact{lastUsed(keUnverified)},
+				Contacts: []business.HeadlineContact{lastUsed(phone("p-us-u", "+14155550100", false))},
 				Methods:  []business.Method{mpesaKE}, Currency: "KES",
 			},
-			mode: business.HeadlineNumber, reason: "phone_unverified", leadMethod: "mpesa", numberRail: "mpesa",
+			mode: business.HeadlineNumber, reason: "phone_not_served", leadMethod: "mpesa", numberRail: "mpesa",
 		},
 		{
 			name: "8c profile unreadable (no contacts): card, else a number",
 			in:   business.HeadlineInput{Methods: []business.Method{mpesaKE}, Currency: "KES"},
-			mode: business.HeadlineNumber, reason: "no_verified_phone", leadMethod: "mpesa", numberRail: "mpesa",
+			mode: business.HeadlineNumber, reason: "no_phone", leadMethod: "mpesa", numberRail: "mpesa",
 		},
 		{
 			name: "9 no method for the currency: none",
@@ -189,7 +190,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke},
 				Methods:  []business.Method{mpesaKE, pawapay, dodoCard}, Currency: "KES", Avoid: []string{"mpesa"},
 			},
-			mode: business.HeadlineMobileMoney, reason: "verified_phone",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone",
 			leadMethod: "pawapay", leadPhone: "p-ke",
 			alts:       []string{"card|"},
 			numberRail: "pawapay",
@@ -216,7 +217,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke},
 				Methods:  []business.Method{bank}, Currency: "KES",
 			},
-			mode: business.HeadlineHosted, reason: "verified_phone_hosted", leadMethod: "bank", leadPhone: "p-ke",
+			mode: business.HeadlineHosted, reason: "profile_phone_hosted", leadMethod: "bank", leadPhone: "p-ke",
 		},
 		{
 			name: "a hosted mobile money page ranks before card once the push rail failed",
@@ -224,7 +225,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke},
 				Methods:  []business.Method{pawapay, hostedMoMo, dodoCard}, Currency: "KES", Avoid: []string{"pawapay"},
 			},
-			mode: business.HeadlineHosted, reason: "verified_phone_hosted", leadMethod: "mobile_money_dodo", leadPhone: "p-ke",
+			mode: business.HeadlineHosted, reason: "profile_phone_hosted", leadMethod: "mobile_money_dodo", leadPhone: "p-ke",
 			alts: []string{"card|"},
 		},
 		{
@@ -236,12 +237,12 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 			mode: business.HeadlineChoose, reason: "no_one_tap_option", email: "e-1", needsChoice: true,
 		},
 		{
-			name: "only a transfer rail and no verified phone: choose",
+			name: "only a transfer rail and no phone: choose",
 			in: business.HeadlineInput{
-				Contacts: []business.HeadlineContact{keUnverified},
+				Contacts: []business.HeadlineContact{mailUnverified},
 				Methods:  []business.Method{bank}, Currency: "KES",
 			},
-			mode: business.HeadlineChoose, reason: "no_one_tap_option", needsChoice: true,
+			mode: business.HeadlineChoose, reason: "no_one_tap_option", needsChoice: true, email: "e-u",
 		},
 		{
 			name: "duplicate phone numbers on a profile are offered once",
@@ -249,7 +250,7 @@ func TestDecideHeadline_DecisionTable(t *testing.T) {
 				Contacts: []business.HeadlineContact{ke, phone("p-dup", "254 712 345 678", true)},
 				Methods:  []business.Method{mpesaKE}, Currency: "KES",
 			},
-			mode: business.HeadlineMobileMoney, reason: "verified_phone", leadMethod: "mpesa", leadPhone: "p-ke",
+			mode: business.HeadlineMobileMoney, reason: "profile_phone", leadMethod: "mpesa", leadPhone: "p-ke",
 			numberRail: "mpesa",
 		},
 	}
@@ -291,9 +292,10 @@ func TestHeadlineContactsFromPrefill_KeepsVerifiedFlagAndOrder(t *testing.T) {
 	require.Len(t, got, 2)
 	require.Equal(t, business.HeadlineContact{ContactID: "p1", Detail: "+254712345678", Kind: "phone", Verified: true, LastUsed: true}, got[0])
 	require.Equal(t, business.HeadlineContact{ContactID: "e1", Detail: "a@example.com", Kind: "email"}, got[1])
-	_, ok := business.FindVerifiedContact(prefill, "e1")
-	require.False(t, ok, "an unverified contact is not found as verified")
-	c, ok := business.FindVerifiedContact(prefill, "p1")
+	e, ok := business.FindProfileContact(prefill, "e1")
+	require.True(t, ok, "every profile contact may pay")
+	require.False(t, e.Verified, "but an unproven one is not marked proven")
+	c, ok := business.FindProfileContact(prefill, "p1")
 	require.True(t, ok)
 	require.Equal(t, "+254712345678", c.Detail)
 }

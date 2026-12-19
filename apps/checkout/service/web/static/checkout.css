@@ -753,6 +753,8 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 
 /* "Pay another way": present, never the headline. */
 .another { margin-top: 1.1rem; border-top: 1px solid var(--line); }
+/* A closed "Pay another way" sits close to the cancel link (no empty band). */
+.another:not([open]) + .panel-foot { margin-top: 0; }
 .another-toggle {
   display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 52px;
   color: var(--ink-2); font-size: 0.94rem; font-weight: 600; cursor: pointer; list-style: none;

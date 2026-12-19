@@ -51,7 +51,7 @@ func (f *fakePayerChanges) Raise(_ context.Context, c *models.PayerChange) (*mod
 		return nil, false, f.err
 	}
 	for _, id := range f.order {
-		if e := f.byID[id]; e.SessionRef == c.SessionRef && e.NewContactID == c.NewContactID {
+		if e := f.byID[id]; e.SessionRef == c.SessionRef && e.NewNumberKey == c.NewNumberKey {
 			return e, false, nil
 		}
 	}
@@ -160,6 +160,9 @@ type verifyingProfile struct {
 	details       map[string]string // contact id -> detail
 	failVerify    bool
 	notReady      int // checks answered NotFound (code not issued yet)
+	// profileContacts is what GetById returns now (prefill-shaped maps):
+	// the owner proof is read fresh, not from the session.
+	profileContacts []any
 }
 
 func newVerifyingProfile() *verifyingProfile {
@@ -168,6 +171,7 @@ func newVerifyingProfile() *verifyingProfile {
 		checks:            map[string]int{},
 		owners:            map[string]string{},
 		details:           map[string]string{"contact-new": "254799000111"},
+		profileContacts:   signedInContacts(),
 	}
 }
 
@@ -195,6 +199,27 @@ func (p *verifyingProfile) CheckVerification(
 	return &profilev1.CheckVerificationResponse{
 		Id: req.GetId(), CheckAttempts: int32(p.checks[req.GetId()]), Success: req.GetCode() == "1234",
 	}, nil
+}
+
+func (p *verifyingProfile) GetById(
+	_ context.Context, _ *profilev1.GetByIdRequest,
+) (*profilev1.GetByIdResponse, error) {
+	if p.getErr != nil {
+		return nil, p.getErr
+	}
+	var out []*profilev1.ContactObject
+	for _, raw := range p.profileContacts {
+		m := raw.(map[string]any)
+		c := &profilev1.ContactObject{Id: m["contactId"].(string), Detail: m["detail"].(string), Type: profilev1.ContactType_MSISDN}
+		if m["kind"] == "email" {
+			c.Type = profilev1.ContactType_EMAIL
+		}
+		if src, _ := m["linkSource"].(string); src != "" {
+			c.Extra = linkedFrom(src)
+		}
+		out = append(out, c)
+	}
+	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{Id: "profile-xyz", Contacts: out}}, nil
 }
 
 func (p *verifyingProfile) GetContacts(
@@ -277,10 +302,11 @@ func TestPay_ChangedNumberRaisesASupportCase(t *testing.T) {
 
 func TestPay_NoCaseWithoutAChange(t *testing.T) {
 	tests := []struct {
-		name    string
-		in      business.PayInput
-		guest   bool
-		wantErr error
+		name        string
+		in          business.PayInput
+		guest       bool
+		wantErr     error
+		wantContact string // the profile contact paid from ("" = cid-phone)
 	}{
 		{name: "a verified profile phone", in: business.PayInput{MethodKey: "mpesa", ContactID: "cid-phone"}},
 		{name: "typing one's own verified number", in: business.PayInput{
@@ -288,8 +314,11 @@ func TestPay_NoCaseWithoutAChange(t *testing.T) {
 		{name: "refused input sends nothing and raises nothing", in: business.PayInput{
 			MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "me@example.com"},
 			wantErr: business.ErrContactRequired},
-		{name: "an unverified profile contact is refused", in: business.PayInput{MethodKey: "mpesa", ContactID: "cid-legacy"},
-			wantErr: business.ErrContactNotOnProfile},
+		{name: "a legacy (unproven) profile contact pays", in: business.PayInput{MethodKey: "mpesa", ContactID: "cid-legacy"},
+			wantContact: "cid-legacy"},
+		{name: "typing a legacy profile number is own, not a change", in: business.PayInput{
+			MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "0700 000 999"},
+			wantContact: "cid-legacy"},
 		{name: "a guest's number", guest: true, in: business.PayInput{MethodKey: "mpesa", PhoneNumber: "254799000111"}},
 	}
 	for _, tc := range tests {
@@ -312,7 +341,12 @@ func TestPay_NoCaseWithoutAChange(t *testing.T) {
 			}
 			require.NoError(t, err)
 			if tc.in.ContactID != "" && !tc.guest {
-				assert.Equal(t, "cid-phone", updated.Metadata["_contact_id"], "paid from the verified contact")
+				want := tc.wantContact
+				if want == "" {
+					want = "cid-phone"
+				}
+				assert.Equal(t, want, updated.Metadata["_contact_id"], "paid from the profile contact")
+				assert.Equal(t, want, updated.Metadata[business.MetaPaidContactID], "kept as the renewal contact")
 				assert.Nil(t, updated.Metadata["_one_off_contact_id"])
 			}
 		})
@@ -350,6 +384,7 @@ func TestPay_ChangedNumberWithoutContactIDNeedsSupport(t *testing.T) {
 // with its open case.
 func paidFromNewNumber(t *testing.T, profile *verifyingProfile, contacts []any) (*business.CheckoutBusiness, *fakePayerChanges, string) {
 	t.Helper()
+	profile.profileContacts = contacts
 	b, sessions, _, changes := payerChangeBusiness(profile)
 	s := pendingSignedIn("sess-save", contacts)
 	sessions.sessions[s.Ref] = s
@@ -416,8 +451,8 @@ func TestSavePayerChange_Outcomes(t *testing.T) {
 		wantSentTo []string
 	}{
 		{
-			name: "no verified contact to prove the owner: support", contacts: contactsNoVerified,
-			wantStart: business.ErrSaveNeedsSupport, wantStatus: models.PayerChangeNeedsSupport,
+			name: "no proven contact to prove the owner: support at once, never offered", contacts: contactsNoVerified,
+			wantStart: business.ErrSaveUnavailable, wantStatus: models.PayerChangeNeedsSupport,
 		},
 		{
 			name:     "the number belongs to another profile: conflict, nothing linked",
@@ -828,4 +863,74 @@ func TestSavePayerChange_NotReadyDoesNotUseAnAttempt(t *testing.T) {
 	_, err = b.ConfirmPayerChangeSave(ctx, ref, "1234")
 	require.NoError(t, err, "the code works once it is issued")
 	assert.Equal(t, 1, changes.only(t).CodeChecks)
+}
+
+// A case is settled at raise time where it can be: a number registered to
+// another profile is a conflict at once and the receipt never offers it.
+func TestPay_NumberOfAnotherProfileIsAConflictAtOnce(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	profile.owners["254799000111"] = "someone-else"
+	b, changes, ref := paidFromNewNumber(t, profile, signedInContacts())
+
+	assert.Equal(t, models.PayerChangeConflict, changes.only(t).Status)
+	assert.Nil(t, b.PendingPayerChange(ctx, mustSession(t, b, ref)), "never offered")
+	assert.Empty(t, profile.codesSentTo)
+}
+
+// The owner proof is read from the profile now, not from the session: a
+// profile whose proven contacts are gone since the session was made is
+// left for support, and never offered.
+func TestPay_OwnerProofIsReadFresh(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	b, sessions, _, changes := payerChangeBusiness(profile)
+	s := pendingSignedIn("sess-fresh", signedInContacts()) // the session still lists proven contacts
+	sessions.sessions[s.Ref] = s
+	profile.profileContacts = []any{ // the profile now has only a legacy link
+		map[string]any{"contactId": "cid-legacy", "detail": "254700000999", "kind": "phone", "linkSource": "legacy"},
+	}
+
+	_, err := b.Pay(ctx, s.Ref, business.PayInput{
+		MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: "254799000111"})
+	require.NoError(t, err)
+	sessions.sessions[s.Ref].Status = models.SessionStatusCompleted
+
+	assert.Equal(t, models.PayerChangeNeedsSupport, changes.only(t).Status)
+	assert.Nil(t, b.PendingPayerChange(ctx, sessions.sessions[s.Ref]))
+}
+
+// A profile service that cannot be read at raise time leaves the case
+// open: the save flow checks again before any code is sent.
+func TestPay_RaiseKeepsTheCaseOpenWhenTheProfileCannotBeRead(t *testing.T) {
+	profile := newVerifyingProfile()
+	profile.getErr = connect.NewError(connect.CodeUnavailable, "down")
+	_, changes, _ := paidFromNewNumber(t, profile, signedInContacts())
+
+	assert.Equal(t, models.PayerChangeOpen, changes.only(t).Status)
+}
+
+// Without the profile service's contact id, two different typed numbers
+// in one session are still two cases.
+func TestPay_DistinctNumbersWithoutContactIDsAreDistinctCases(t *testing.T) {
+	ctx := context.Background()
+	profile := newVerifyingProfile()
+	profile.createContactID = "" // CreateContact fails: no contact id
+	b, sessions, _, changes := payerChangeBusiness(profile)
+	s := pendingSignedIn("sess-two-numbers", signedInContacts())
+	sessions.sessions[s.Ref] = s
+
+	for _, n := range []string{"254799000111", "254799000222", "0799 000 222"} {
+		sessions.sessions[s.Ref].Status = models.SessionStatusPending
+		sessions.sessions[s.Ref].PromptID = ""
+		sessions.sessions[s.Ref].LastAttemptAt = nil
+		_, err := b.Pay(ctx, s.Ref, business.PayInput{
+			MethodKey: "mpesa", ContactID: business.OneOffContactID, PhoneNumber: n})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, changes.order, 2, "one case per number; the same number typed twice is one case")
+	for _, id := range changes.order {
+		assert.Equal(t, models.PayerChangeNeedsSupport, changes.byID[id].Status)
+	}
 }

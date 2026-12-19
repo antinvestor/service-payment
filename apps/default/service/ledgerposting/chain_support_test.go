@@ -114,9 +114,8 @@ func (p chainProfiles) GetById(_ context.Context, req *profilev1.GetByIdRequest)
 	return &profilev1.GetByIdResponse{Data: &profilev1.ProfileObject{
 		Id: req.GetId(),
 		Contacts: []*profilev1.ContactObject{
-			// Verified: checkout pays only from contacts the profile verified.
-			{Id: chainPhoneContact, Type: profilev1.ContactType_MSISDN, Detail: p.phone, Verified: true, Extra: verifiedLink()},
-			{Id: chainEmailContact, Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com", Verified: true, Extra: verifiedLink()},
+			{Id: chainPhoneContact, Type: profilev1.ContactType_MSISDN, Detail: p.phone},
+			{Id: chainEmailContact, Type: profilev1.ContactType_EMAIL, Detail: "wanjiru@example.com"},
 		},
 	}}, nil
 }
@@ -285,10 +284,4 @@ func (s *postingSuite) refreshUntil(env *chainEnv, ref, want string) *checkoutMo
 		return err == nil && sess.Status == want
 	}, 30*time.Second, 200*time.Millisecond, "session %s must become %s", ref, want)
 	return sess
-}
-
-// verifiedLink marks a test contact as linked after a code check, the way the
-// profile service records it (Extra["link_source"]).
-func verifiedLink() *structpb.Struct {
-	return &structpb.Struct{Fields: map[string]*structpb.Value{"link_source": structpb.NewStringValue("verified")}}
 }

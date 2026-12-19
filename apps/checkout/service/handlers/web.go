@@ -640,12 +640,6 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 			data.RequireProfileContacts = true
 		}
 	}
-	if data.RequireProfileContacts {
-		// A signed-in payer pays only from verified profile contacts; an
-		// unverified (legacy) one is typed as another number instead.
-		data.Contacts, selectedKind = verifiedContactChoices(data.Contacts, selectedKind)
-		data.SelectedContactKind = selectedKind
-	}
 	// Free-text email/name only for guests without a profile (anti-forgery).
 	data.NeedEmail = !data.RequireProfileContacts && strings.TrimSpace(email) == ""
 	data.NeedName = !data.RequireProfileContacts && strings.TrimSpace(data.PayerName) == ""
@@ -1417,26 +1411,4 @@ func (s *WebServer) HandleLink(w http.ResponseWriter, r *http.Request) {
 
 func isNotFoundErr(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound)
-}
-
-// verifiedContactChoices keeps the verified contacts of a signed-in payer.
-// When the selected contact was dropped, the first one left is selected.
-func verifiedContactChoices(contacts []ContactChoice, selectedKind string) ([]ContactChoice, string) {
-	out := make([]ContactChoice, 0, len(contacts))
-	selected := false
-	for _, c := range contacts {
-		if !c.Verified {
-			continue
-		}
-		selected = selected || c.Preferred
-		out = append(out, c)
-	}
-	if !selected {
-		selectedKind = ""
-		if len(out) > 0 {
-			out[0].Preferred = true
-			selectedKind = out[0].Kind
-		}
-	}
-	return out, selectedKind
 }

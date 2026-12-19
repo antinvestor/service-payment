@@ -189,8 +189,8 @@ async function walk(browser, kind) {
   await shot(page, p('11-verify-new-number-code'));
   await page.fill('#code', '1234');
   await page.click('.code-form button[type="submit"]');
-  await page.waitForURL(/done=confirmed/);
-  assert.match(await page.textContent('#verify-title'), /Number confirmed/);
+  await until(page, () => /Number confirmed/.test(document.querySelector('#verify-title')?.textContent || ''));
+  assert.equal(new URL(page.url()).search, '', 'the outcome comes from the case, not the address');
   assert.match(await page.textContent('.result-hint'), /added to your account shortly/);
   await shot(page, p('12-number-confirmed'));
 
@@ -199,8 +199,9 @@ async function walk(browser, kind) {
   assert.equal(await mode(page), 'number');
   await shot(page, p('13-card-off-email-only'));
   await open(page, 'ot-unverified');
-  assert.equal(await mode(page), 'number');
-  await shot(page, p('14-unverified-phone-types-number'));
+  assert.equal(await mode(page), 'mobile_money', 'a legacy phone on the profile is prefilled too');
+  assert.match(await page.textContent('.instrument-value'), /\+254 7•• ••999/);
+  await shot(page, p('14-legacy-phone-prefilled'));
   await open(page, 'ot-none');
   assert.equal(await mode(page), 'none');
   await shot(page, p('15-nothing-can-take-this'));
@@ -294,7 +295,7 @@ async function keyboard(browser) {
   await page.focus('#code');
   await page.keyboard.type('1234');
   await page.keyboard.press('Enter');
-  await page.waitForURL(/done=confirmed/);
+  await until(page, () => /Number confirmed/.test(document.querySelector('#verify-title')?.textContent || ''));
   await axe(page, 'verify-confirmed');
   results.keyboard.push({ ref: 'keyboard save flow', ok: true });
   await ctx.close();

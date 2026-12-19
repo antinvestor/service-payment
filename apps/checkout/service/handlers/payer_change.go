@@ -15,11 +15,13 @@
 package handlers
 
 import (
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
 	"github.com/antinvestor/service-payments/apps/checkout/service/models"
@@ -27,17 +29,14 @@ import (
 	"github.com/pitabwire/util"
 )
 
-// Outcomes of the verified save flow, carried on the redirect after a POST
-// (?done= for a final outcome, ?e= for a code problem).
+// Code problems of the verified save flow, carried on the redirect after a
+// POST (?e=). Final outcomes are not carried: the page reads them from the
+// case.
 const (
-	saveDoneConfirmed = "confirmed"
-	saveDoneConflict  = "conflict"
-	saveDoneSupport   = "support"
-	saveDoneAttempts  = "attempts"
-	saveErrWrong      = "wrong"
-	saveErrFailed     = "failed"
-	saveErrWait       = "wait"
-	saveErrNotReady   = "notready"
+	saveErrWrong    = "wrong"
+	saveErrFailed   = "failed"
+	saveErrWait     = "wait"
+	saveErrNotReady = "notready"
 )
 
 // HandleContactStart sends the owner proof code (POST /c/{ref}/contact/start).
@@ -56,11 +55,7 @@ func (s *WebServer) HandleContactConfirm(w http.ResponseWriter, r *http.Request)
 	if !s.contactFormOK(w, r, ref) {
 		return
 	}
-	view, err := s.business.ConfirmPayerChangeSave(r.Context(), ref, r.FormValue("code"))
-	if err == nil && view != nil && view.Status == models.PayerChangeConfirmed {
-		s.redirect(w, r, "/c/"+ref+"/contact?done="+saveDoneConfirmed+"&to="+url.QueryEscape(view.NewMasked))
-		return
-	}
+	_, err := s.business.ConfirmPayerChangeSave(r.Context(), ref, r.FormValue("code"))
 	s.redirectAfterSave(w, r, ref, err)
 }
 
@@ -80,19 +75,20 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 	data := s.pageDataFor(session, r)
 	data.OneTap = nil
 	q := r.URL.Query()
-	if done := q.Get("done"); done != "" {
-		data.Save = finalSaveStep(data.Lang, done, q.Get("to"))
-		s.renderPage(w, r, http.StatusOK, "verify", data)
-		return
-	}
-	change := s.business.PendingPayerChange(r.Context(), session)
+	// Every outcome comes from the case itself, never from the address.
+	change := s.business.SettledPayerChange(r.Context(), session)
 	if change == nil || change.Status == models.PayerChangeOpen {
 		s.redirect(w, r, "/c/"+ref)
 		return
 	}
-	step := &SaveStep{Step: "owner", To: change.OwnerMasked}
+	if final := finalSaveStep(data.Lang, change); final != nil {
+		data.Save = final
+		s.renderPage(w, r, http.StatusOK, "verify", data)
+		return
+	}
+	step := &SaveStep{Step: "owner", To: change.OwnerMasked, New: change.NewMasked}
 	if change.Status == models.PayerChangeNewCodeSent {
-		step = &SaveStep{Step: "new", To: change.NewMasked}
+		step = &SaveStep{Step: "new", To: change.NewMasked, New: change.NewMasked}
 	}
 	switch q.Get("e") {
 	case saveErrWrong:
@@ -141,12 +137,10 @@ func (s *WebServer) redirectAfterSave(w http.ResponseWriter, r *http.Request, re
 		s.redirect(w, r, base+"?e="+saveErrNotReady)
 	case errors.Is(err, business.ErrSaveProfile):
 		s.redirect(w, r, base+"?e="+saveErrFailed)
-	case errors.Is(err, business.ErrSaveConflict):
-		s.redirect(w, r, base+"?done="+saveDoneConflict)
-	case errors.Is(err, business.ErrSaveNeedsSupport):
-		s.redirect(w, r, base+"?done="+saveDoneSupport)
-	case errors.Is(err, business.ErrSaveAttemptsUsed):
-		s.redirect(w, r, base+"?done="+saveDoneAttempts)
+	case errors.Is(err, business.ErrSaveConflict),
+		errors.Is(err, business.ErrSaveNeedsSupport),
+		errors.Is(err, business.ErrSaveAttemptsUsed):
+		s.redirect(w, r, base) // the page shows the case's final status
 	case errors.Is(err, business.ErrSaveUnavailable):
 		s.redirect(w, r, "/c/"+ref)
 	default:
@@ -164,52 +158,50 @@ func (s *WebServer) redirect(w http.ResponseWriter, r *http.Request, target stri
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// finalSaveStep describes a finished save flow.
-func finalSaveStep(lang, done, to string) *SaveStep {
+// finalSaveStep describes a case whose save flow is over, or nil while
+// the payer still has a code to enter.
+func finalSaveStep(lang string, change *business.PayerChangeView) *SaveStep {
 	step := &SaveStep{Step: "done", Final: true}
-	switch done {
-	case saveDoneConfirmed:
+	switch change.Status {
+	case models.PayerChangeConfirmed:
 		step.Success = true
 		step.Title = T(lang, "save_done_title")
-		step.Hint = fill(T(lang, "save_done_hint"), "to", maskedOnly(to))
-	case saveDoneConflict:
+		step.Hint = fill(T(lang, "save_done_hint"), "to", change.NewMasked)
+	case models.PayerChangeConflict:
 		step.Title, step.Hint = T(lang, "save_conflict_title"), T(lang, "save_conflict_hint")
-	case saveDoneAttempts:
+	case models.PayerChangeAbandoned:
 		step.Title, step.Hint = T(lang, "save_support_title"), T(lang, "save_attempts_used")
-	default:
+	case models.PayerChangeNeedsSupport:
 		step.Title, step.Hint = T(lang, "save_support_title"), T(lang, "save_support_hint")
+	default:
+		return nil
 	}
 	return step
 }
 
-// maskedOnly keeps a masked contact from the query (digits, +, spaces and
-// the mask dot); anything else is dropped.
-func maskedOnly(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= '0' && r <= '9') || r == '+' || r == ' ' || r == '•' {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "•••"
-	}
-	return b.String()
-}
-
-// HandleInternalPayerChanges lists the payer contact change cases
-// (GET /internal/v1/payer-changes?status=&profile_id=&limit=), for support.
+// HandleInternalPayerChanges lists the payer contact change cases for the
+// support team (GET /internal/v1/payer-changes?status=&profile_id=&
+// partition_id=&limit=&cursor=), newest first. It takes the support token
+// only (CHECKOUT_SUPPORT_TOKEN), never the internal one.
 func (s *WebServer) HandleInternalPayerChanges(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeInternal(r) {
+	if !s.authorizeSupport(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	q := r.URL.Query()
+	after, ok := decodePayerChangeCursor(q.Get("cursor"))
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_cursor"})
+		return
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
+	limit = repository.PayerChangePageSize(limit)
 	changes, err := s.business.ListPayerChanges(r.Context(), repository.PayerChangeFilter{
-		Status:    strings.TrimSpace(q.Get("status")),
-		ProfileID: strings.TrimSpace(q.Get("profile_id")),
-		Limit:     limit,
+		Status:      strings.TrimSpace(q.Get("status")),
+		ProfileID:   strings.TrimSpace(q.Get("profile_id")),
+		PartitionID: strings.TrimSpace(q.Get("partition_id")),
+		Limit:       limit,
+		After:       after,
 	})
 	if err != nil {
 		util.Log(r.Context()).WithError(err).Error("list payer changes failed")
@@ -219,5 +211,52 @@ func (s *WebServer) HandleInternalPayerChanges(w http.ResponseWriter, r *http.Re
 	if changes == nil {
 		changes = []*models.PayerChange{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"payer_changes": changes})
+	out := map[string]any{"payer_changes": changes}
+	if len(changes) == limit {
+		last := changes[len(changes)-1]
+		out["next_cursor"] = encodePayerChangeCursor(last.CreatedAt, last.GetID())
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// authorizeSupport checks the support token (X-Checkout-Support-Token, or
+// a bearer token). Closed when no support token is configured.
+func (s *WebServer) authorizeSupport(r *http.Request) bool {
+	token := strings.TrimSpace(r.Header.Get("X-Checkout-Support-Token"))
+	if token == "" {
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+			token = strings.TrimSpace(auth[7:])
+		}
+	}
+	expected := s.cfg.ResolvedSupportToken()
+	if expected == "" || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+}
+
+// encodePayerChangeCursor makes the opaque cursor of a list position.
+func encodePayerChangeCursor(createdAt time.Time, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(createdAt.UnixNano(), 10) + ":" + id))
+}
+
+// decodePayerChangeCursor reads a cursor; "" is the first page.
+func decodePayerChangeCursor(raw string) (*repository.PayerChangeCursor, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, true
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, false
+	}
+	nanos, id, found := strings.Cut(string(b), ":")
+	if !found || id == "" {
+		return nil, false
+	}
+	n, err := strconv.ParseInt(nanos, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	return &repository.PayerChangeCursor{CreatedAt: time.Unix(0, n).UTC(), ID: id}, true
 }

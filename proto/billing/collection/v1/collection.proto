@@ -236,7 +236,10 @@ message ListProviderSubscriptionsRequest {
   // Opaque cursor from the previous page; empty for the first.
   string cursor = 2;
   // At most 200; 0 means 100.
-  int32 limit = 3 [(buf.validate.field).int32 = {gte: 0, lte: 200}];
+  int32 limit = 3 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 200
+  }];
   // RFC3339. When set, CANCELLED and EXPIRED subscriptions last changed
   // before it are left out.
   string ended_since = 4;

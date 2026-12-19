@@ -363,7 +363,7 @@ func (b *CheckoutBusiness) duplicatePaid(
 	}
 	refund, refundErr := b.paymentCli.Refund(tctx, &paymentv1.RefundRequest{
 		Id:          promptID,
-		Reference:   "checkout-duplicate:" + promptID,
+		Reference:   collection.CheckoutDuplicateReference(session.Ref, promptID),
 		Description: "Duplicate payment: the purchase was already paid (checkout " + keptSession + ")",
 	})
 	outcome := models.DuplicateRefundRequested

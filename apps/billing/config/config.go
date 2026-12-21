@@ -61,8 +61,18 @@ type BillingConfig struct {
 	// InvoicePaidQueueURI is the payment core's paid-invoice queue: each
 	// invoice that becomes paid is published there, and the core moves its
 	// money from suspense to revenue and VAT payable
-	// (docs/invoicing-and-receipts.md §10.1). Empty: nothing is published.
+	// (docs/invoicing-and-receipts.md §10.1, docs/billing-events.md).
+	// Empty: the payment core is not told. The fact is still stored.
 	InvoicePaidQueueURI string `env:"INVOICE_PAID_QUEUE_URI"`
+
+	// InvoicePaidFanoutURI publishes the same paid-invoice fact on a
+	// fan-out subject (billing.invoice.paid) any service can subscribe to.
+	// Use JetStream limits retention so each subscriber has its own
+	// consumer. Empty: no fan-out; the outbox keeps the fact.
+	InvoicePaidFanoutURI string `env:"BILLING_INVOICE_PAID_FANOUT_URI"`
+	// CreditNoteIssuedFanoutURI publishes billing.credit_note.issued.
+	// Empty: credit notes are stored and not yet delivered.
+	CreditNoteIssuedFanoutURI string `env:"BILLING_CREDIT_NOTE_ISSUED_FANOUT_URI"`
 
 	// ProviderCommandURIs maps a provider route to the queue its integration
 	// worker consumes commands from (cancel at the provider, …).

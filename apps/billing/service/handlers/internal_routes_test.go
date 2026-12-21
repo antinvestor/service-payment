@@ -96,6 +96,7 @@ type InternalRoutesSuite struct {
 	otherKey      *rsa.PrivateKey
 	authenticator security.Authenticator
 	proc          *recordingProcessor
+	events        *recordingEvents
 	mux           *http.ServeMux
 }
 
@@ -130,8 +131,26 @@ func (s *InternalRoutesSuite) SetupSuite() {
 
 func (s *InternalRoutesSuite) SetupTest() {
 	s.proc = &recordingProcessor{}
+	s.events = &recordingEvents{}
 	s.mux = http.NewServeMux()
 	handlers.MountInternalBillingRoutes(s.mux, s.authConfig(), s.proc, s.proc)
+	handlers.MountInternalEventRoute(s.mux, s.authConfig(), s.events)
+}
+
+type recordingEvents struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (r *recordingEvents) PublishPending(context.Context, int) (business.DomainEventPublishResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.err != nil {
+		return business.DomainEventPublishResult{Failed: 1}, r.err
+	}
+	return business.DomainEventPublishResult{Published: 1}, nil
 }
 
 func (s *InternalRoutesSuite) authConfig() handlers.InternalAuthConfig {
@@ -202,7 +221,23 @@ func bearer(token string) map[string]string {
 const (
 	renewPath  = "/_internal/billing/subscriptions/sub_1/renew"
 	settlePath = "/_internal/billing/invoices/inv_1/settle"
+	eventsPath = "/_internal/billing/events/publish"
 )
+
+func (s *InternalRoutesSuite) TestPublishEvents_OnePassPerCall() {
+	denied := s.do(eventsPath, nil)
+	s.Equal(http.StatusUnauthorized, denied.Code)
+	s.Equal(0, s.events.calls)
+
+	ok := s.do(eventsPath, map[string]string{"X-Admin-Token": testAdminToken})
+	s.Equal(http.StatusOK, ok.Code)
+	s.Equal(1, s.events.calls)
+
+	s.events.err = errors.New("queue down")
+	failed := s.do(eventsPath, map[string]string{"X-Admin-Token": testAdminToken})
+	s.Equal(http.StatusBadGateway, failed.Code)
+	s.Equal(2, s.events.calls)
+}
 
 func (s *InternalRoutesSuite) TestAuthMatrix() {
 	trustage := s.trustageToken()

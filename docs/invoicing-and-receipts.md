@@ -253,7 +253,9 @@ the credit notes reach the invoice total for a subscription invoice.
   saw.
 - **Revenue recognition** (§10.1): the core posts cash into suspense. When
   an invoice becomes paid, billing publishes it (durable event
-  `billing.invoice.paid`, then the `INVOICE_PAID_QUEUE_URI` queue),
+  `billing.invoice.paid`, then the `INVOICE_PAID_QUEUE_URI` queue, and the
+  fan-out subject of the same name; the contract is
+  [billing-events.md](billing-events.md)),
   decided under the invoice lock when a payment or a credit note makes it
   paid. The revenue is what it charged (total less credits issued before
   payment) up to the money the platform received for it (its `payment`

@@ -18,8 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/util"
 	"github.com/pitabwire/util/decimalx"
 	"gorm.io/gorm"
@@ -36,27 +38,79 @@ const EventNameInvoicePaid = "billing.invoice.paid"
 const InvoicePaidPublisherRef = "billing-invoice-paid"
 
 // InvoicePaid is a paid invoice as the payment core posts it (the JSON of
-// its ledgerposting.Revenue): the revenue recognised, tax included (what
-// the invoice charged, up to the money the platform received for it), and
-// the tax in it.
+// its ledgerposting.Revenue) and as any other service reads it.
+//
+// Amount, Tax, TransactedAt and the invoice identity are the payment
+// core's contract and stay as they are. Amount is the recognised revenue,
+// tax included. Gross is that same figure; Net is Gross minus Tax.
+// ProfileID, SubscriptionID, PlanID, PaymentReference and PaidAt attribute
+// the revenue. EventID is stable for the invoice and outcome, so a
+// redelivery is the same event.
 type InvoicePaid struct {
-	InvoiceID     string           `json:"invoice_id"`
-	InvoiceNumber string           `json:"invoice_number,omitempty"`
-	SourceType    string           `json:"source_type,omitempty"`
-	SourceRef     string           `json:"source_ref,omitempty"`
-	Currency      string           `json:"currency"`
-	Amount        decimalx.Decimal `json:"amount"`
-	Tax           decimalx.Decimal `json:"tax"`
-	TransactedAt  time.Time        `json:"transacted_at"`
-	TenantID      string           `json:"tenant_id,omitempty"`
-	PartitionID   string           `json:"partition_id,omitempty"`
-	AccessID      string           `json:"access_id,omitempty"`
+	EventID string `json:"event_id"`
+	Event   string `json:"event"`
+
+	InvoiceID      string           `json:"invoice_id"`
+	InvoiceNumber  string           `json:"invoice_number,omitempty"`
+	SourceType     string           `json:"source_type,omitempty"`
+	SourceRef      string           `json:"source_ref,omitempty"`
+	Currency       string           `json:"currency"`
+	Amount         decimalx.Decimal `json:"amount"`
+	Tax            decimalx.Decimal `json:"tax"`
+	Gross          decimalx.Decimal `json:"gross"`
+	Net            decimalx.Decimal `json:"net"`
+	TransactedAt   time.Time        `json:"transacted_at"`
+	PaidAt         time.Time        `json:"paid_at"`
+	TenantID       string           `json:"tenant_id,omitempty"`
+	PartitionID    string           `json:"partition_id,omitempty"`
+	AccessID       string           `json:"access_id,omitempty"`
+	ProfileID      string           `json:"profile_id"`
+	SubscriptionID string           `json:"subscription_id"`
+	PlanID         string           `json:"plan_id"`
+	// PaymentReference is the platform payment that completed the invoice:
+	// its prompt id, or the checkout session, or the receipt reference.
+	PaymentReference string `json:"payment_reference"`
 	// Outcome is why the revenue is recognised: PaidOutcomePaid (the
 	// invoice is paid) or PaidOutcomeLayawayFee (a layaway plan ended and
 	// only its cancellation fee is earned; products must not fulfil on it).
 	Outcome string `json:"outcome,omitempty"`
 	// PlanKind is the invoice's payment plan (LayawayPlanKind), if any.
 	PlanKind string `json:"plan_kind,omitempty"`
+}
+
+// InvoicePaidEventID is the stable id of one paid-invoice fact.
+// outcome empty means the invoice was paid.
+func InvoicePaidEventID(invoiceID, outcome string) string {
+	if outcome == "" {
+		outcome = PaidOutcomePaid
+	}
+	return EventNameInvoicePaid + ":" + invoiceID + ":" + outcome
+}
+
+// Finalize fills the derived attribution fields. It is safe to call again
+// after Outcome changes (a layaway fee). Amount and Tax are left as the
+// payment core reads them.
+func (p *InvoicePaid) Finalize() {
+	if p == nil {
+		return
+	}
+	if p.Outcome == "" {
+		p.Outcome = PaidOutcomePaid
+	}
+	p.Event = EventNameInvoicePaid
+	p.EventID = InvoicePaidEventID(p.InvoiceID, p.Outcome)
+	if p.PaidAt.IsZero() {
+		p.PaidAt = p.TransactedAt
+	}
+	if p.TransactedAt.IsZero() {
+		p.TransactedAt = p.PaidAt
+	}
+	p.Gross = p.Amount
+	net := p.Amount.Sub(p.Tax)
+	if net.IsNegative() {
+		net = decimalx.Zero()
+	}
+	p.Net = net
 }
 
 // Paid message outcomes.
@@ -94,21 +148,82 @@ func paidMessageInTx(tx *gorm.DB, inv *models.Invoice, charged decimalx.Decimal,
 	if inv.HasPlan() {
 		planKind = LayawayPlanKind
 	}
-	return &InvoicePaid{
-		Outcome:       PaidOutcomePaid,
-		PlanKind:      planKind,
-		InvoiceID:     inv.GetID(),
-		InvoiceNumber: inv.InvoiceNumber,
-		SourceType:    inv.SourceType,
-		SourceRef:     inv.SourceRef,
-		Currency:      inv.Currency,
-		Amount:        amount,
-		Tax:           tax,
-		TransactedAt:  paidAt.UTC(),
-		TenantID:      inv.TenantID,
-		PartitionID:   inv.PartitionID,
-		AccessID:      inv.AccessID,
-	}, nil
+	planID, err := subscriptionPlanID(tx, inv.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	reference, err := paymentReference(tx, inv.GetID())
+	if err != nil {
+		return nil, err
+	}
+	paid := &InvoicePaid{
+		Outcome:          PaidOutcomePaid,
+		PlanKind:         planKind,
+		InvoiceID:        inv.GetID(),
+		InvoiceNumber:    inv.InvoiceNumber,
+		SourceType:       inv.SourceType,
+		SourceRef:        inv.SourceRef,
+		Currency:         inv.Currency,
+		Amount:           amount,
+		Tax:              tax,
+		TransactedAt:     paidAt.UTC(),
+		PaidAt:           paidAt.UTC(),
+		TenantID:         inv.TenantID,
+		PartitionID:      inv.PartitionID,
+		AccessID:         inv.AccessID,
+		ProfileID:        inv.ProfileID,
+		SubscriptionID:   inv.SubscriptionID,
+		PlanID:           planID,
+		PaymentReference: reference,
+	}
+	paid.Finalize()
+	return paid, nil
+}
+
+// subscriptionPlanID is the plan of subscriptionID, or empty when the
+// invoice is not a subscription invoice or the subscription is gone.
+func subscriptionPlanID(tx *gorm.DB, subscriptionID string) (string, error) {
+	if strings.TrimSpace(subscriptionID) == "" {
+		return "", nil
+	}
+	var row struct {
+		PlanID string
+	}
+	err := tx.Model(&models.Subscription{}).
+		Select("plan_id").
+		Where("id = ?", subscriptionID).
+		Take(&row).Error
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("plan of subscription %s: %w", subscriptionID, err)
+	}
+	return row.PlanID, nil
+}
+
+// paymentReference is the platform payment that most recently paid the
+// invoice: prompt id, otherwise checkout session, otherwise the receipt
+// reference. Empty when the invoice has no payment receipt.
+func paymentReference(tx *gorm.DB, invoiceID string) (string, error) {
+	var receipt models.Receipt
+	err := tx.Where("invoice_id = ? AND kind = ?", invoiceID, models.ReceiptKindPayment).
+		Order("paid_at DESC, id DESC").
+		First(&receipt).Error
+	if err != nil {
+		if data.ErrorIsNoRows(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("payment reference of invoice %s: %w", invoiceID, err)
+	}
+	switch {
+	case receipt.PromptID != "":
+		return receipt.PromptID, nil
+	case receipt.CheckoutSessionRef != "":
+		return receipt.CheckoutSessionRef, nil
+	default:
+		return receipt.Reference, nil
+	}
 }
 
 // QueuePublisher publishes to a registered queue (frame's queue manager).
@@ -116,15 +231,17 @@ type QueuePublisher interface {
 	Publish(ctx context.Context, reference string, payload any, headers ...map[string]string) error
 }
 
-// PublishInvoicePaidEvent hands a paid invoice to the payment core's queue.
-// It runs off billing's durable events, so a queue outage is retried.
+// PublishInvoicePaidEvent hands a paid invoice to every configured queue
+// (the payment core's relay and the fan-out subject). It runs off billing's
+// durable events, so a queue outage is retried. The outbox row is marked
+// published only after every queue accepts it.
 type PublishInvoicePaidEvent struct {
-	queue QueuePublisher
+	pub *DomainEventPublisher
 }
 
 // NewPublishInvoicePaidEvent creates the paid-invoice publisher event.
-func NewPublishInvoicePaidEvent(q QueuePublisher) *PublishInvoicePaidEvent {
-	return &PublishInvoicePaidEvent{queue: q}
+func NewPublishInvoicePaidEvent(pub *DomainEventPublisher) *PublishInvoicePaidEvent {
+	return &PublishInvoicePaidEvent{pub: pub}
 }
 
 func (e *PublishInvoicePaidEvent) Name() string     { return EventNameInvoicePaid }
@@ -132,7 +249,11 @@ func (e *PublishInvoicePaidEvent) PayloadType() any { return &InvoicePaid{} }
 
 func (e *PublishInvoicePaidEvent) Validate(_ context.Context, payload any) error {
 	p, ok := payload.(*InvoicePaid)
-	if !ok || p.InvoiceID == "" || p.TenantID == "" || p.PartitionID == "" {
+	if !ok || p == nil {
+		return errors.New("payload is not a complete InvoicePaid")
+	}
+	p.Finalize()
+	if p.InvoiceID == "" || p.TenantID == "" || p.PartitionID == "" || p.EventID == "" {
 		return errors.New("payload is not a complete InvoicePaid")
 	}
 	return nil
@@ -140,12 +261,17 @@ func (e *PublishInvoicePaidEvent) Validate(_ context.Context, payload any) error
 
 func (e *PublishInvoicePaidEvent) Execute(ctx context.Context, payload any) error {
 	p, ok := payload.(*InvoicePaid)
-	if !ok {
+	if !ok || p == nil {
 		return errors.New("payload is not an InvoicePaid")
 	}
-	if err := e.queue.Publish(ctx, InvoicePaidPublisherRef, p); err != nil {
+	p.Finalize()
+	if e.pub == nil {
+		return errors.New("paid invoice publisher is not configured")
+	}
+	if err := e.pub.Publish(ctx, p.EventID, EventNameInvoicePaid, p); err != nil {
 		util.Log(ctx).WithError(err).WithField("invoice_id", p.InvoiceID).
-			Warn("paid invoice not published to the payment core; will retry")
+			WithField("event_id", p.EventID).
+			Warn("paid invoice not published; will retry")
 		return err
 	}
 	return nil

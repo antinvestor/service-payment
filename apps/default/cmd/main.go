@@ -27,6 +27,7 @@ import (
 	"buf.build/gen/go/antinvestor/payment/connectrpc/go/v2/v1/paymentv1connect"
 	paymentpbv1 "buf.build/gen/go/antinvestor/payment/protocolbuffers/go/v1"
 	"buf.build/gen/go/antinvestor/profile/connectrpc/go/v2/profile/v1/profilev1connect"
+	"buf.build/gen/go/antinvestor/settingz/connectrpc/go/v2/settings/v1/settingsv1connect"
 	"buf.build/gen/go/antinvestor/tenancy/connectrpc/go/v2/tenancy/v1/tenancyv1connect"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -158,7 +159,8 @@ func main() { //nolint:funlen // service wiring requires sequential setup
 		refundRoutes = append(refundRoutes, route)
 	}
 	paymentBusiness = paymentBusiness.WithRefundRoutes(refundRoutes).
-		WithDashboardRefundRoutes(strings.Split(cfg.DashboardRefundRoutes, ","))
+		WithDashboardRefundRoutes(strings.Split(cfg.DashboardRefundRoutes, ",")).
+		WithRefundWindow(refundWindow(ctx, cfg, sm))
 
 	// Setup Connect server
 	connectHandler := setupConnectServer(
@@ -372,6 +374,33 @@ func setupLedgerClient(
 		util.Log(ctx).WithError(err).Fatal("could not setup ledger client")
 	}
 	return ledgerCli
+}
+
+// refundWindow enforces each partition's refund window (a setting in
+// service-settings) on refunds people request. Without SETTINGS_SERVICE_URI
+// no partition has one. An owner or admin (payment_refund) who signed in
+// within five minutes may override it.
+func refundWindow(ctx context.Context, cfg aconfig.PaymentConfig, sm security.Manager) business.RefundWindow {
+	if cfg.SettingsServiceURI == "" {
+		util.Log(ctx).Warn("SETTINGS_SERVICE_URI unset: no partition refund window is enforced")
+		return business.RefundWindow{}
+	}
+	settingsCli, err := connection.NewServiceClient(ctx, &cfg, apis.ServiceTarget{
+		Endpoint:              cfg.SettingsServiceURI,
+		WorkloadAPITargetPath: cfg.SettingsServiceWorkloadAPITargetPath,
+		ServiceID:             servicecatalog.ServiceSettings,
+	}, settingsv1connect.NewSettingsServiceClient)
+	if err != nil {
+		util.Log(ctx).WithError(err).Fatal("could not setup settings client")
+	}
+	sd := paymentpbv1.File_v1_payment_proto.Services().ByName("PaymentService")
+	return business.RefundWindow{
+		Policy: business.SettingsRefundPolicy{Settings: settingsCli},
+		Override: business.PermissionOverrider{
+			Checker:    authorizer.NewFunctionChecker(sm.GetAuthorizer(ctx), permissions.ForService(sd).Namespace),
+			Permission: business.RefundOverridePermission,
+		},
+	}
 }
 
 // setupTenancyClient creates and configures the partition service client.

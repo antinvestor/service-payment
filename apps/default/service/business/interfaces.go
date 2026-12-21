@@ -55,4 +55,7 @@ type PaymentBusiness interface {
 	// WithDashboardRefundRoutes declares the routes whose refunds are made
 	// on the provider's dashboard and confirmed here (no refund API).
 	WithDashboardRefundRoutes(routes []string) PaymentBusiness
+	// WithRefundWindow enforces each partition's refund window on refunds
+	// people request (see RefundWindow).
+	WithRefundWindow(window RefundWindow) PaymentBusiness
 }

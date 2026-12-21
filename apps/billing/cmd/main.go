@@ -88,6 +88,11 @@ func main() {
 	service.Setup().RegisterFunc(setup.NameMigrate, func(ctx context.Context) error {
 		return repository.Migrate(ctx, dbManager, cfg.GetDatabaseMigrationPath())
 	})
+	// One Trustage schedule publishes billing facts the request path could
+	// not deliver. Idempotent: a second setup leaves the active workflow.
+	service.Setup().RegisterFunc("billing-events", func(setupCtx context.Context) error {
+		return registerDomainEventSchedule(setupCtx, cfg)
+	})
 
 	// Setup Job also saves billing's document notification templates.
 	notificationTarget := notification.Target{
@@ -220,10 +225,15 @@ func main() {
 	} else {
 		log.Info("NOTIFICATION_SERVICE_URI unset — invoices and receipts are not delivered")
 	}
-	if cfg.InvoicePaidQueueURI != "" {
+	if cfg.InvoicePaidQueueURI != "" || cfg.InvoicePaidFanoutURI != "" {
 		engineOpts = append(engineOpts, business.WithPaidEvents(service.EventsManager()))
 	} else {
-		log.Info("INVOICE_PAID_QUEUE_URI unset — paid invoices are not published for revenue recognition")
+		log.Info("paid-invoice queues unset — paid invoices stay in the outbox until a queue is configured")
+	}
+	if cfg.CreditNoteIssuedFanoutURI != "" {
+		engineOpts = append(engineOpts, business.WithCreditNoteEvents(service.EventsManager()))
+	} else {
+		log.Info("BILLING_CREDIT_NOTE_ISSUED_FANOUT_URI unset — credit notes stay in the outbox until it is set")
 	}
 	invoiceEng := business.NewInvoiceEngine(workMan, dbPool, invoiceRepo, invoiceLineRepo, engineOpts...)
 	// Profile client: document recipients (a profile id that names no
@@ -380,6 +390,9 @@ func main() {
 	handlers.MountInternalBillingRoutes(rootMux, internalAuth, settlementProcessor, renewalSweeper)
 	handlers.MountInternalPlanRoute(rootMux, internalAuth, planLifecycle)
 	handlers.MountInternalProviderRoutes(rootMux, internalAuth, providerCommands)
+	domainEvents := business.NewDomainEventPublisher(
+		repository.NewDomainEventRepository(dbPool), qMan, billingEventRoutes(cfg))
+	handlers.MountInternalEventRoute(rootMux, internalAuth, domainEvents)
 
 	// Runtime: HTTP + queues only — no WithPermissionRegistration.
 	serviceOptions := []frame.Option{
@@ -392,8 +405,20 @@ func main() {
 	}
 	if cfg.InvoicePaidQueueURI != "" {
 		serviceOptions = append(serviceOptions,
-			frame.WithRegisterPublisher(business.InvoicePaidPublisherRef, cfg.InvoicePaidQueueURI),
-			frame.WithRegisterEvents(business.NewPublishInvoicePaidEvent(qMan)))
+			frame.WithRegisterPublisher(business.InvoicePaidPublisherRef, cfg.InvoicePaidQueueURI))
+	}
+	if cfg.InvoicePaidFanoutURI != "" {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterPublisher(business.InvoicePaidFanoutRef, cfg.InvoicePaidFanoutURI))
+	}
+	if cfg.InvoicePaidQueueURI != "" || cfg.InvoicePaidFanoutURI != "" {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterEvents(business.NewPublishInvoicePaidEvent(domainEvents)))
+	}
+	if cfg.CreditNoteIssuedFanoutURI != "" {
+		serviceOptions = append(serviceOptions,
+			frame.WithRegisterPublisher(business.CreditNoteIssuedFanoutRef, cfg.CreditNoteIssuedFanoutURI),
+			frame.WithRegisterEvents(business.NewPublishCreditNoteIssuedEvent(domainEvents)))
 	}
 	// Global default lifecycle queue (product services subscribe here).
 	// Partition IntegrationRoute rows register additional publishers on demand.
@@ -461,6 +486,35 @@ func setupProfileClient(
 		WorkloadAPITargetPath: cfg.ProfileServiceWorkloadAPITargetPath,
 		ServiceID:             servicecatalog.ServiceProfile,
 	}, profilev1connect.NewProfileServiceClient)
+}
+
+// billingEventRoutes is which queues this process delivers billing facts to.
+func billingEventRoutes(cfg aconfig.BillingConfig) business.EventRoutes {
+	var routes business.EventRoutes
+	if strings.TrimSpace(cfg.InvoicePaidQueueURI) != "" {
+		routes.InvoicePaid = append(routes.InvoicePaid, business.InvoicePaidPublisherRef)
+	}
+	if strings.TrimSpace(cfg.InvoicePaidFanoutURI) != "" {
+		routes.InvoicePaid = append(routes.InvoicePaid, business.InvoicePaidFanoutRef)
+	}
+	if strings.TrimSpace(cfg.CreditNoteIssuedFanoutURI) != "" {
+		routes.CreditNoteIssued = append(routes.CreditNoteIssued, business.CreditNoteIssuedFanoutRef)
+	}
+	return routes
+}
+
+// registerDomainEventSchedule registers the outbox publisher with Trustage.
+// Missing Trustage configuration skips the step so a local setup still migrates.
+func registerDomainEventSchedule(ctx context.Context, cfg aconfig.BillingConfig) error {
+	if strings.TrimSpace(cfg.TrustageURL) == "" || strings.TrimSpace(cfg.BillingInternalBaseURL) == "" {
+		util.Log(ctx).Info("domain-event schedule skipped — TRUSTAGE_URL or BILLING_INTERNAL_BASE_URL unset")
+		return nil
+	}
+	cli, err := setupTrustageClient(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	return business.SyncDomainEventSchedule(ctx, cli, cfg.BillingInternalBaseURL)
 }
 
 // setupTrustageClient dials Trustage for per-subscription renew workflows.

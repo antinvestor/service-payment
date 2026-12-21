@@ -35,5 +35,6 @@ func Migrate(ctx context.Context, dbManager datastore.Manager, migrationPath str
 		&models.CreditGrant{}, &models.CreditEntry{},
 		&models.Invoice{}, &models.InvoiceLine{},
 		&models.DocumentSequence{}, &models.Receipt{}, &models.CreditNote{},
+		&models.DomainEvent{},
 		&models.BillingRun{})
 }

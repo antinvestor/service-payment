@@ -84,6 +84,8 @@ type invoiceEngine struct {
 	planSched      PlanScheduler
 	events         EventEmitter
 	paidEvents     EventEmitter
+	creditEvents   EventEmitter
+	domainEvents   repository.DomainEventRepository
 	now            func() time.Time
 	obs            *observability.Metrics
 }
@@ -117,11 +119,18 @@ func WithDocumentEvents(events EventEmitter) InvoiceEngineOption {
 	return func(e *invoiceEngine) { e.events = events }
 }
 
-// WithPaidEvents publishes each invoice that becomes paid
-// (EventNameInvoicePaid) so the payment core can recognise its revenue.
-// Without it nothing is published.
+// WithPaidEvents emits each invoice that becomes paid
+// (EventNameInvoicePaid) onto frame's durable event queue, which publishes
+// it. The fact is also stored in the outbox, so a failed emit is not lost.
+// Without an emitter the outbox still records the fact for a later pass.
 func WithPaidEvents(events EventEmitter) InvoiceEngineOption {
 	return func(e *invoiceEngine) { e.paidEvents = events }
+}
+
+// WithCreditNoteEvents emits each issued credit note
+// (EventNameCreditNoteIssued) onto frame's durable event queue.
+func WithCreditNoteEvents(events EventEmitter) InvoiceEngineOption {
+	return func(e *invoiceEngine) { e.creditEvents = events }
 }
 
 // WithInvoiceClock overrides the engine's clock (tests).
@@ -147,6 +156,7 @@ func NewInvoiceEngine(
 		lineRepo:       lineRepo,
 		receiptRepo:    repository.NewReceiptRepository(context.Background(), dbPool, workMan),
 		creditNoteRepo: repository.NewCreditNoteRepository(context.Background(), dbPool, workMan),
+		domainEvents:   repository.NewDomainEventRepository(dbPool),
 		issuers:        StaticIssuerSource{},
 		layaway:        StaticLayawayPolicySource{Policy: DefaultLayawayPolicy()},
 		now:            func() time.Time { return time.Now().UTC() },
@@ -506,9 +516,10 @@ func (e *invoiceEngine) IssueCreditNote(
 	issuer := e.issuers.Issuer(ctx, invoice.PartitionID)
 	now := e.now()
 	var becamePaid *InvoicePaid
+	var issued *CreditNoteIssued
 	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
 		var txErr error
-		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now, &becamePaid)
+		cn, txErr = e.issueCreditNoteInTx(ctx, tx, invoiceID, in, issuer, now, &becamePaid, &issued)
 		return txErr
 	})
 	if err != nil {
@@ -522,6 +533,7 @@ func (e *invoiceEngine) IssueCreditNote(
 		RequestDelivery(ctx, e.events, DocumentKindCreditNote, &cn.BaseModel, cn.GetID())
 	}
 	e.publishPaid(ctx, becamePaid)
+	e.publishCredit(ctx, issued)
 	return cn, result, nil
 }
 
@@ -541,17 +553,32 @@ func (e *invoiceEngine) GetCreditNote(ctx context.Context, creditNoteID string) 
 	return e.creditNoteRepo.GetByID(ctx, creditNoteID)
 }
 
-// publishPaid queues a just-paid invoice for revenue recognition. The
-// transition and its amounts were decided under the invoice lock, so it is
-// published once. An emit failure is logged; the payment core posts once
-// per invoice, so a manual re-publish is safe.
+// publishPaid emits a just-paid invoice onto the durable event queue. The
+// fact was written in the same transaction, so an emit failure leaves it
+// for the outbox pass. The payment core posts once per invoice.
 func (e *invoiceEngine) publishPaid(ctx context.Context, paid *InvoicePaid) {
 	if e.paidEvents == nil || paid == nil {
 		return
 	}
+	paid.Finalize()
 	if err := e.paidEvents.Emit(ctx, EventNameInvoicePaid, paid); err != nil {
 		util.Log(ctx).WithError(err).WithField("invoice_id", paid.InvoiceID).
-			Error("paid invoice not queued for revenue recognition; re-publish it")
+			WithField("event_id", paid.EventID).
+			Error("paid invoice not queued; the outbox will publish it")
+	}
+}
+
+// publishCredit emits a just-issued credit note. The fact is already in
+// the outbox, so an emit failure is retried by the outbox pass.
+func (e *invoiceEngine) publishCredit(ctx context.Context, issued *CreditNoteIssued) {
+	if e.creditEvents == nil || issued == nil {
+		return
+	}
+	issued.Finalize()
+	if err := e.creditEvents.Emit(ctx, EventNameCreditNoteIssued, issued); err != nil {
+		util.Log(ctx).WithError(err).WithField("credit_note_id", issued.CreditNoteID).
+			WithField("event_id", issued.EventID).
+			Error("credit note not queued; the outbox will publish it")
 	}
 }
 

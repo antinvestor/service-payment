@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 
@@ -104,7 +105,21 @@ func (ts *DocumentsSuite) TestRecordPayment_PublishesThePaidInvoice() {
 		assert.True(t, money(t, "32").Equal(p.Tax), "tax %s", p.Tax)
 		assert.Equal(t, created.PartitionID, p.PartitionID)
 		assert.Equal(t, created.TenantID, p.TenantID)
+		assert.Equal(t, created.ProfileID, p.ProfileID)
+		assert.Equal(t, "", p.SubscriptionID)
+		assert.Equal(t, "", p.PlanID)
+		assert.True(t, p.Amount.Equal(p.Gross), "gross %s", p.Gross)
+		assert.True(t, p.Amount.Sub(p.Tax).Equal(p.Net), "net %s", p.Net)
+		assert.Equal(t, business.InvoicePaidEventID(created.GetID(), business.PaidOutcomePaid), p.EventID)
+		assert.Equal(t, business.EventNameInvoicePaid, p.Event)
+		assert.False(t, p.PaidAt.IsZero())
+		assert.True(t, p.PaidAt.Equal(p.TransactedAt))
+		assert.NotEmpty(t, p.PaymentReference)
 		assert.False(t, p.TransactedAt.IsZero())
+		var stored models.DomainEvent
+		require.NoError(t, dbPool.DB(env.ctx, false).Where("event_key = ?", p.EventID).First(&stored).Error)
+		assert.Nil(t, stored.PublishedAt, "the outbox row waits until a queue accepts it")
+		assert.Equal(t, business.EventNameInvoicePaid, stored.EventName)
 
 		// The payment core reads it as its revenue posting.
 		raw, err := json.Marshal(p)
@@ -212,7 +227,10 @@ func (ts *DocumentsSuite) TestPaidInvoice_RecognisesOnlyMoneyThePlatformReceived
 func TestPublishInvoicePaidEvent(t *testing.T) {
 	t.Parallel()
 	q := &recordQueue{}
-	ev := business.NewPublishInvoicePaidEvent(q)
+	pub := business.NewDomainEventPublisher(nil, q, business.EventRoutes{
+		InvoicePaid: []string{business.InvoicePaidPublisherRef},
+	})
+	ev := business.NewPublishInvoicePaidEvent(pub)
 	p := &business.InvoicePaid{InvoiceID: "inv-1", TenantID: "ten-1", PartitionID: "part-1", Currency: "KES",
 		Amount: decimalx.NewFromInt64(10), Tax: decimalx.Zero()}
 	require.NoError(t, ev.Validate(context.Background(), p))
@@ -222,20 +240,96 @@ func TestPublishInvoicePaidEvent(t *testing.T) {
 		"a paid invoice names its tenant")
 	require.NoError(t, ev.Execute(context.Background(), p))
 	assert.Equal(t, []string{business.InvoicePaidPublisherRef}, q.refs)
+	require.NotEmpty(t, q.headers)
+	assert.Equal(t, p.EventID, q.headers[0]["Nats-Msg-Id"])
+	assert.Equal(t, business.InvoicePaidEventID("inv-1", business.PaidOutcomePaid), p.EventID)
 
 	q.err = errors.New("queue down")
 	require.Error(t, ev.Execute(context.Background(), p))
 }
 
-type recordQueue struct {
-	refs []string
-	err  error
+func TestPublishInvoicePaidEvent_FanoutKeepsTheRelay(t *testing.T) {
+	t.Parallel()
+	q := &recordQueue{}
+	pub := business.NewDomainEventPublisher(nil, q, business.EventRoutes{
+		InvoicePaid: []string{business.InvoicePaidPublisherRef, business.InvoicePaidFanoutRef},
+	})
+	ev := business.NewPublishInvoicePaidEvent(pub)
+	p := &business.InvoicePaid{
+		InvoiceID: "inv-1", TenantID: "ten-1", PartitionID: "part-1", Currency: "KES",
+		Amount: decimalx.NewFromInt64(10), Tax: decimalx.NewFromInt64(2), ProfileID: "prof-1",
+		SubscriptionID: "sub-1", PlanID: "plan-1", PaymentReference: "prompt-1",
+	}
+	require.NoError(t, ev.Execute(context.Background(), p))
+	assert.Equal(t, []string{business.InvoicePaidPublisherRef, business.InvoicePaidFanoutRef}, q.refs)
+	require.Len(t, q.headers, 2)
+	assert.Equal(t, p.EventID, q.headers[0]["event_id"])
+	assert.Equal(t, p.EventID, q.headers[1]["Nats-Msg-Id"])
+	assert.Equal(t, "prof-1", q.headers[0]["profile_id"])
+	assert.True(t, decimalx.NewFromInt64(8).Equal(p.Net))
+
+	q.failRef = business.InvoicePaidFanoutRef
+	q.err = errors.New("fanout down")
+	require.Error(t, ev.Execute(context.Background(), p), "a fan-out failure retries the whole publish")
 }
 
-func (q *recordQueue) Publish(_ context.Context, ref string, _ any, _ ...map[string]string) error {
-	if q.err != nil {
+func TestPublishCreditNoteIssuedEvent(t *testing.T) {
+	t.Parallel()
+	q := &recordQueue{}
+	pub := business.NewDomainEventPublisher(nil, q, business.EventRoutes{
+		CreditNoteIssued: []string{business.CreditNoteIssuedFanoutRef},
+	})
+	ev := business.NewPublishCreditNoteIssuedEvent(pub)
+	issued := &business.CreditNoteIssued{
+		CreditNoteID: "cn-1", InvoiceID: "inv-1", TenantID: "ten-1", PartitionID: "part-1",
+		ProfileID: "prof-1", SubscriptionID: "sub-1", PlanID: "plan-1",
+		Reason: business.CreditNoteEventReasonRefund, ReasonCode: models.CreditNoteReasonRefund,
+		Amount: decimalx.NewFromInt64(10), Tax: decimalx.NewFromInt64(1), Currency: "KES",
+	}
+	require.NoError(t, ev.Validate(context.Background(), issued))
+	require.NoError(t, ev.Execute(context.Background(), issued))
+	assert.Equal(t, []string{business.CreditNoteIssuedFanoutRef}, q.refs)
+	require.NotEmpty(t, q.headers)
+	assert.Equal(t, business.CreditNoteEventID("cn-1"), q.headers[0]["Nats-Msg-Id"])
+	assert.Equal(t, issued.EventID, q.headers[0]["event_id"])
+
+	q.err = errors.New("queue down")
+	require.Error(t, ev.Execute(context.Background(), issued))
+}
+
+func TestCreditNoteEventReason(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		stored string
+		want   string
+	}{
+		{models.CreditNoteReasonRefund, business.CreditNoteEventReasonRefund},
+		{models.CreditNoteReasonChargeback, business.CreditNoteEventReasonChargeback},
+		{models.CreditNoteReasonAdjustment, business.CreditNoteEventReasonOther},
+		{models.CreditNoteReasonCancellation, business.CreditNoteEventReasonOther},
+		{"", business.CreditNoteEventReasonOther},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, business.CreditNoteEventReason(tc.stored), tc.stored)
+	}
+}
+
+type recordQueue struct {
+	refs    []string
+	headers []map[string]string
+	err     error
+	failRef string
+}
+
+func (q *recordQueue) Publish(_ context.Context, ref string, _ any, headers ...map[string]string) error {
+	if q.err != nil && (q.failRef == "" || q.failRef == ref) {
 		return q.err
 	}
 	q.refs = append(q.refs, ref)
+	if len(headers) > 0 {
+		q.headers = append(q.headers, maps.Clone(headers[0]))
+	} else {
+		q.headers = append(q.headers, nil)
+	}
 	return nil
 }

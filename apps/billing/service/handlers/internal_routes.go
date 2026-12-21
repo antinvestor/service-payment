@@ -227,6 +227,30 @@ type PlanProcessor interface {
 	ProcessPlan(ctx context.Context, invoiceID string) (*business.PlanProcessResult, error)
 }
 
+// DomainEventProcessor publishes one batch of billing facts still in the outbox.
+type DomainEventProcessor interface {
+	PublishPending(ctx context.Context, limit int) (business.DomainEventPublishResult, error)
+}
+
+// MountInternalEventRoute exposes the Trustage pass that publishes billing
+// events, POST /_internal/billing/events/publish, gated like the other
+// internal callbacks. One call publishes one batch and returns.
+func MountInternalEventRoute(mux *http.ServeMux, auth InternalAuthConfig, events DomainEventProcessor) {
+	mux.Handle("POST /_internal/billing/events/publish", RequireInternalCaller(auth,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if events == nil {
+				writeInternalJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "events_disabled"})
+				return
+			}
+			result, err := events.PublishPending(r.Context(), 0)
+			if err != nil {
+				writeInternalJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "result": result})
+				return
+			}
+			writeInternalJSON(w, http.StatusOK, result)
+		})))
+}
+
 // MountInternalPlanRoute exposes the layaway plan workflow's callback,
 // POST /_internal/billing/invoices/{id}/plan, gated by
 // RequireInternalCaller like the settle and renew callbacks.

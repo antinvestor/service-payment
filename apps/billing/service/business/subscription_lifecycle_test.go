@@ -160,9 +160,15 @@ func TestEventFromSubscription_ExternalEntity(t *testing.T) {
 	sub.PartitionID = "part-a"
 	sub.TenantID = "ten-a"
 
+	sub.Version = 4
 	evt := business.EventFromSubscription(models.SubscriptionEventActivated, sub, "inv-1")
+	again := business.EventFromSubscription(models.SubscriptionEventActivated, sub, "inv-1")
 	assert.Equal(t, models.SubscriptionEventActivated, evt.Event)
 	assert.Equal(t, "sub-1", evt.SubscriptionID)
+	assert.Equal(t, "prof-1", evt.ProfileID)
+	assert.Equal(t, "plan-1", evt.PlanID)
+	assert.Equal(t, "subscription.lifecycle:subscription.activated:sub-1:inv-1:4", evt.EventID)
+	assert.Equal(t, evt.EventID, again.EventID, "the same transition keeps its event id")
 	assert.Equal(t, "ws-99", evt.ExternalEntityID)
 	assert.Equal(t, "workspace", evt.ExternalEntityType)
 	assert.Equal(t, "inv-1", evt.InvoiceID)

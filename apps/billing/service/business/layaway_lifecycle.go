@@ -558,9 +558,10 @@ func (e *invoiceEngine) EndLayaway(ctx context.Context, invoiceID string, in End
 	now := e.now()
 	var feeMessage *InvoicePaid
 	var creditNote *models.CreditNote
+	var creditEvent *CreditNoteIssued
 	ended := false
 	err = e.dbPool.DB(ctx, false).Transaction(func(tx *gorm.DB) error {
-		feeMessage, creditNote, ended = nil, nil, false
+		feeMessage, creditNote, creditEvent, ended = nil, nil, nil, false
 		locked, lockErr := lockInvoice(tx, invoiceID)
 		if lockErr != nil {
 			return lockErr
@@ -649,6 +650,16 @@ func (e *invoiceEngine) EndLayaway(ctx context.Context, invoiceID string, in End
 			}
 			feeMessage = msg
 		}
+		if stageErr := e.stagePaid(ctx, tx, &locked.BaseModel, feeMessage); stageErr != nil {
+			return stageErr
+		}
+		if creditNote != nil {
+			ev, evErr := e.stageCreditNote(ctx, tx, locked, creditNote)
+			if evErr != nil {
+				return evErr
+			}
+			creditEvent = ev
+		}
 		return tx.Model(locked).UpdateColumns(updates).Error
 	})
 	if err != nil {
@@ -665,6 +676,7 @@ func (e *invoiceEngine) EndLayaway(ctx context.Context, invoiceID string, in End
 		RequestDelivery(ctx, e.events, DocumentKindCreditNote, &creditNote.BaseModel, creditNote.GetID())
 	}
 	e.publishPaid(ctx, feeMessage)
+	e.publishCredit(ctx, creditEvent)
 	if refundDueAmountOf(result).IsPositive() {
 		reportRefundDue(ctx, result)
 	}

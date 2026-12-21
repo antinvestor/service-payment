@@ -17,6 +17,7 @@ package business
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -36,6 +37,9 @@ type LifecycleRouteSource interface {
 // integrators (product apps, entitlement services, CRM) — the billing-side
 // analogue of a payment Send/Receive queue message.
 type SubscriptionLifecycleEvent struct {
+	// EventID is stable for one subscription transition (event, subscription,
+	// invoice and the row version), so a redelivery is the same event.
+	EventID            string         `json:"event_id"`
 	Event              string         `json:"event"`
 	SubscriptionID     string         `json:"subscription_id"`
 	ProfileID          string         `json:"profile_id"`
@@ -123,6 +127,7 @@ func EventFromSubscription(
 	extID, _ := stringFromData(sub.Data, models.SubDataExternalEntityID)
 	extType, _ := stringFromData(sub.Data, models.SubDataExternalEntityType)
 	return SubscriptionLifecycleEvent{
+		EventID:            LifecycleEventID(eventType, sub.GetID(), invoiceID, sub.GetVersion()),
 		Event:              eventType,
 		SubscriptionID:     sub.GetID(),
 		ProfileID:          sub.ProfileID,
@@ -140,6 +145,12 @@ func EventFromSubscription(
 	}
 }
 
+// LifecycleEventID is the stable id of one subscription lifecycle fact.
+// version is the subscription row version after the write that caused it.
+func LifecycleEventID(eventType, subscriptionID, invoiceID string, version uint) string {
+	return fmt.Sprintf("subscription.lifecycle:%s:%s:%s:%d", eventType, subscriptionID, invoiceID, version)
+}
+
 func (n *subscriptionLifecycleNotifier) Notify(
 	ctx context.Context,
 	evt SubscriptionLifecycleEvent,
@@ -151,6 +162,9 @@ func (n *subscriptionLifecycleNotifier) Notify(
 		evt.OccurredAt = time.Now().UTC()
 	}
 
+	if evt.EventID == "" {
+		evt.EventID = LifecycleEventID(evt.Event, evt.SubscriptionID, evt.InvoiceID, 0)
+	}
 	payload, err := json.Marshal(evt)
 	if err != nil {
 		return err
@@ -169,7 +183,11 @@ func (n *subscriptionLifecycleNotifier) Notify(
 	for _, ref := range refs {
 		if pubErr := n.qMan.Publish(ctx, ref, payload, map[string]string{
 			"event":              evt.Event,
+			"event_id":           evt.EventID,
+			headerNatsMsgID:      evt.EventID,
 			"subscription_id":    evt.SubscriptionID,
+			"profile_id":         evt.ProfileID,
+			"plan_id":            evt.PlanID,
 			"partition_id":       evt.PartitionID,
 			"external_entity_id": evt.ExternalEntityID,
 		}); pubErr != nil {

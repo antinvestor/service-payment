@@ -386,6 +386,9 @@ func (e *invoiceEngine) recordPaymentInTx(
 		if *becamePaid, err = paidMessageInTx(tx, inv, owed, now); err != nil {
 			return nil, err
 		}
+		if err = e.stagePaid(ctx, tx, &inv.BaseModel, *becamePaid); err != nil {
+			return nil, err
+		}
 	}
 	return receipt, nil
 }
@@ -455,6 +458,7 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	issuer Issuer,
 	now time.Time,
 	becamePaid **InvoicePaid,
+	issued **CreditNoteIssued,
 ) (*models.CreditNote, error) {
 	inv, err := lockInvoice(tx, invoiceID)
 	if err != nil {
@@ -507,6 +511,13 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	if err != nil {
 		return nil, err
 	}
+	ev, err := e.stageCreditNote(ctx, tx, inv, cn)
+	if err != nil {
+		return nil, err
+	}
+	if issued != nil {
+		*issued = ev
+	}
 
 	total := dec(inv.TotalAmount)
 	newCredited := credited.Add(chargePart)
@@ -540,6 +551,9 @@ func (e *invoiceEngine) issueCreditNoteInTx(
 	}
 	if updates["state"] == models.InvoiceStatePaid {
 		if *becamePaid, err = paidMessageInTx(tx, inv, total.Sub(newCredited), now); err != nil {
+			return nil, err
+		}
+		if err = e.stagePaid(ctx, tx, &inv.BaseModel, *becamePaid); err != nil {
 			return nil, err
 		}
 	}

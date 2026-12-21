@@ -151,6 +151,11 @@ func (pb *paymentBusiness) Refund(
 		asked = &amount
 	}
 
+	// A new refund a person asks for must fall within the partition's
+	// refund window, or override it; a retry of a recorded refund is
+	// answered whatever the window.
+	override, windowErr := pb.checkRefundWindow(ctx, held)
+
 	refundID := collection.RefundID(promptID, reference)
 	logger = logger.WithField("refund_id", refundID)
 	reportedIDs := map[string]bool{}
@@ -182,6 +187,9 @@ func (pb *paymentBusiness) Refund(
 			remaining = left
 			return nil, sameRefund(record, asked)
 		}
+		if windowErr != nil {
+			return nil, windowErr
+		}
 		if !left.IsPositive() {
 			return nil, connect.NewError(connect.CodeFailedPrecondition,
 				fmt.Sprintf("nothing of prompt %s is left to refund", promptID))
@@ -199,6 +207,7 @@ func (pb *paymentBusiness) Refund(
 		if dashboard {
 			markDashboardRefund(record, held)
 		}
+		override.record(record)
 		created = true
 		return record, nil
 	})
@@ -217,6 +226,9 @@ func (pb *paymentBusiness) Refund(
 		return nil, err
 	}
 
+	if created {
+		override.audit(ctx, promptID, record, held.currency)
+	}
 	switch {
 	case record.Extra.GetString(collection.ExtraRefundExecution) == collection.RefundExecutionDashboard:
 		// No integration can make it: it waits for the refund on the

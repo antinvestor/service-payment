@@ -120,6 +120,8 @@ type paymentBusiness struct {
 	// dashboardRefundRoutes are the routes whose refunds are made on the
 	// provider's dashboard (DASHBOARD_REFUND_ROUTES).
 	dashboardRefundRoutes map[string]bool
+	// refundWindow is the partitions' refund window (zero: none).
+	refundWindow RefundWindow
 	// promptStallTimeout is how long a payer's prompt may stay QUEUED (no
 	// integration took it up) before it is failed; 0 never fails one.
 	promptStallTimeout time.Duration

@@ -26,6 +26,12 @@ type PaymentConfig struct {
 	ProfileServiceWorkloadAPITargetPath string `envDefault:"/ns/profile/sa/service-profile" env:"PROFILE_SERVICE_WORKLOAD_API_TARGET_PATH"`
 	TenancyServiceWorkloadAPITargetPath string `envDefault:"/ns/auth/sa/service-tenancy"    env:"TENANCY_SERVICE_WORKLOAD_API_TARGET_PATH"`
 	LedgerServiceWorkloadAPITargetPath  string `envDefault:"/ns/payments/sa/service-ledger" env:"LEDGER_SERVICE_WORKLOAD_API_TARGET_PATH"`
+	// SettingsServiceURI is service-settings: each partition's refund window
+	// is a setting there (payment / refund_window_days / default, module
+	// payment). Unset, no partition has a refund window. The service-payment
+	// account needs setting_view on the partitions it serves.
+	SettingsServiceURI                   string `env:"SETTINGS_SERVICE_URI"`
+	SettingsServiceWorkloadAPITargetPath string `env:"SETTINGS_SERVICE_WORKLOAD_API_TARGET_PATH" envDefault:"/ns/profile/sa/service-settings"`
 
 	SecurelyRunService      bool   `envDefault:"true"                      env:"SECURELY_RUN_SERVICE"`
 	InitiatePromptTopicName string `envDefault:"initiate_prompt"           env:"INITIATE_PROMPT_TOPIC_NAME" required:"true"`

@@ -20,20 +20,20 @@ Published when an invoice becomes paid on money the platform received, and
 when a layaway plan ends and only its cancellation fee is earned. A part
 payment does not publish. A recorded (off-platform) payment does not publish.
 
-Two queues, one payload:
+Two queues, one payload. The payload field `event` is `billing.invoice.paid`.
+The NATS subject is whatever the queue URI names.
 
-| Queue | Publisher reference | Config | Who consumes it |
+| Queue | Publisher reference | Config | NATS subject in this deployment |
 | --- | --- | --- | --- |
-| Payment core relay (existing) | `billing-invoice-paid` | `INVOICE_PAID_QUEUE_URI` | Payment core subscription `billing-invoice-paid`. It posts suspense to revenue. Extra JSON fields are ignored. |
-| Fan-out | `billing.invoice.paid` | `BILLING_INVOICE_PAID_FANOUT_URI` | Any service. The NATS subject is `billing.invoice.paid`. |
+| Payment core relay (existing) | `billing-invoice-paid` | `INVOICE_PAID_QUEUE_URI` | `svc.billing.invoice.paid` on the work-queue stream `svc_billing`. Payment core subscription `billing-invoice-paid`. Extra JSON fields are ignored. |
+| Fan-out | `billing.invoice.paid` | `BILLING_INVOICE_PAID_FANOUT_URI` | `svc.billingevents.invoice.paid` on the limits stream `svc_billing_events` (subjects `svc.billingevents.>`). Each service adds its own durable consumer. |
 
-The relay is unchanged. The fan-out URI should be a JetStream stream with
-**limits** retention (not work-queue retention) and subject filter `billing.>`,
-so each service keeps its own durable consumer. One stream covers both
-fan-out subjects below. Example publisher URI:
+The relay is unchanged. The fan-out stream uses **limits** retention, not
+work-queue retention, and its subjects do not overlap `svc.billing.>`.
+Example publisher URI:
 
 ```
-nats://USER:PASS@queue:4222?subject=billing.invoice.paid&jetstream=true&stream_name=billing_events&stream_subjects=billing.%3E&stream_retention=limits&stream_storage=file
+nats://USER:PASS@queue:4222?subject=svc.billingevents.invoice.paid&jetstream=true&stream_name=svc_billing_events&stream_subjects=svc.billingevents.%3E&stream_retention=limits&stream_storage=file
 ```
 
 ```json
@@ -84,13 +84,12 @@ A layaway fee uses outcome `layaway_fee` and so a different `event_id`. It is no
 ## `billing.credit_note.issued`
 
 Published when a credit note is written, including refunds, chargebacks,
-adjustments and layaway cancellations. Fan-out only.
+adjustments and layaway cancellations. The payload field `event` is
+`billing.credit_note.issued`. Fan-out only.
 
-| Queue | Publisher reference | Config |
-| --- | --- | --- |
-| Fan-out | `billing.credit_note.issued` | `BILLING_CREDIT_NOTE_ISSUED_FANOUT_URI` |
-
-NATS subject: `billing.credit_note.issued` (same stream as the paid-invoice fan-out).
+| Queue | Publisher reference | Config | NATS subject in this deployment |
+| --- | --- | --- | --- |
+| Fan-out | `billing.credit_note.issued` | `BILLING_CREDIT_NOTE_ISSUED_FANOUT_URI` | `svc.billingevents.credit_note.issued` on `svc_billing_events` (same limits stream as the paid-invoice fan-out). |
 
 ```json
 {

@@ -23,6 +23,9 @@ export 'src/screens/payment_send_screen.dart';
 export 'src/screens/payment_receive_screen.dart';
 export 'src/screens/payment_links_screen.dart';
 
+// Analytics
+export 'src/analytics/payment_analytics.dart';
+
 // Routing
 export 'src/routing/payment_route_module.dart';
 

@@ -18,6 +18,7 @@ import 'package:antinvestor_ui_core/routing/route_module.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
+import '../analytics/ledger_analytics.dart';
 import '../screens/account_detail_screen.dart';
 import '../screens/account_list_screen.dart';
 import '../screens/account_statement_screen.dart';
@@ -100,6 +101,10 @@ class LedgerRouteModule extends RouteModule {
           return TrialBalanceScreen(initialLedgerId: ledgerId);
         },
       ),
+      GoRoute(
+        path: '/ledger/analytics',
+        builder: (context, state) => const LedgerAnalyticsScreen(),
+      ),
     ];
   }
 
@@ -142,6 +147,13 @@ class LedgerRouteModule extends RouteModule {
             route: '/ledger/reports/trial-balance',
             requiredPermissions: {'report_view'},
           ),
+          NavItem(
+            id: 'ledger-operations',
+            label: 'Operations',
+            icon: Icons.insights_outlined,
+            route: '/ledger/analytics',
+            requiredPermissions: {'ledger_view'},
+          ),
         ],
       ),
     ];
@@ -157,6 +169,7 @@ class LedgerRouteModule extends RouteModule {
     '/ledger/transactions': {'transaction_view'},
     '/ledger/transactions/': {'transaction_view'},
     '/ledger/reports/trial-balance': {'report_view'},
+    '/ledger/analytics': {'ledger_view'},
   };
 
   @override

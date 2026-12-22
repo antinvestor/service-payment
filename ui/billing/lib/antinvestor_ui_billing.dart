@@ -44,5 +44,8 @@ export 'src/screens/billing_run_screen.dart';
 export 'src/screens/credit_screen.dart';
 export 'src/screens/discount_list_screen.dart';
 
+// Analytics
+export 'src/analytics/billing_analytics.dart';
+
 // Routing
 export 'src/routing/billing_route_module.dart';

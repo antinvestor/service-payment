@@ -1,3 +1,9 @@
+## 0.5.1
+
+- Add the ledger operations analytics catalog: `ledgerAnalyticsSpec` and
+  `LedgerAnalyticsScreen`, reachable at Ledger → Operations.
+- Depend on `antinvestor_ui_core` ^0.10.1.
+
 ## 0.5.0
 
 - **Breaking:** built on `material_ui`, `antinvestor_ui_core` 0.10.0 and

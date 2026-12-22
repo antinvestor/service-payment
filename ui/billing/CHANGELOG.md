@@ -1,3 +1,10 @@
+## 0.4.1
+
+- Add the billing operations analytics catalog: `billingAnalyticsSpec` and
+  `BillingAnalyticsScreen` for subscriptions, invoices, billing runs, charges,
+  provider subscriptions and money needing attention.
+- Depend on `antinvestor_ui_core` ^0.10.1.
+
 ## 0.4.0
 
 - **Breaking:** built on `material_ui`, `antinvestor_ui_core` 0.10.0 and

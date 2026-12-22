@@ -1,3 +1,12 @@
+## 0.6.1
+
+- Add the payments operations analytics catalog: `paymentAnalyticsSpec` and
+  `PaymentAnalyticsScreen`, covering the payment lifecycle, ledger settlement,
+  Dodo reconciliation, provider integrations and checkout. KPIs compare with
+  the previous window and flag threshold breaches.
+- Depend on `antinvestor_ui_core` ^0.10.1 (previous-period deltas, thresholds
+  and the change summary).
+
 ## 0.6.0
 
 - **Breaking:** built on `material_ui`, `antinvestor_ui_core` 0.10.0 and

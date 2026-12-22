@@ -32,6 +32,9 @@ export 'src/screens/transaction_detail_screen.dart';
 export 'src/screens/transaction_list_screen.dart';
 export 'src/screens/trial_balance_screen.dart';
 
+// Analytics
+export 'src/analytics/ledger_analytics.dart';
+
 // Export utilities
 export 'src/export/report_export.dart';
 

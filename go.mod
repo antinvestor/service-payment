@@ -22,6 +22,7 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	connectrpc.com/connect/v2 v2.2.0
 	github.com/antinvestor/common/audit v0.1.1
+	github.com/antinvestor/common/freshlogin v0.1.0
 	github.com/antinvestor/common/notification v0.2.1
 	github.com/antinvestor/common/v3 v3.2.0
 	github.com/cockroachdb/apd/v3 v3.2.3
@@ -50,33 +51,32 @@ require (
 )
 
 require (
-	buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.1.0-20261210192235-d2d01131c244.1 // indirect
+	buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.2.0-20261210192235-d2d01131c244.1 // indirect
 	buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20261210192235-d2d01131c244.2 // indirect
-	buf.build/gen/go/antinvestor/notification/connectrpc/go/v2 v2.1.0-20261209161736-5ff61fb5fde9.1 // indirect
+	buf.build/gen/go/antinvestor/notification/connectrpc/go/v2 v2.2.0-20261219001158-e027451ab335.1 // indirect
 	buf.build/gen/go/gnostic/gnostic/protocolbuffers/go v1.36.12-20230414000709-087bc8072ce4.2 // indirect
 	buf.build/go/protovalidate v1.4.1 // indirect
-	cel.dev/cel-go v0.33.4 // indirect
+	cel.dev/cel-go v0.33.5 // indirect
 	cel.dev/expr v0.27.0 // indirect
-	cloud.google.com/go/auth v0.24.6 // indirect
+	cloud.google.com/go/auth v0.24.8 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
-	cloud.google.com/go/iam v1.15.1 // indirect
+	cloud.google.com/go/iam v1.16.0 // indirect
 	cloud.google.com/go/pubsub v1.52.0 // indirect
-	cloud.google.com/go/pubsub/v2 v2.9.0 // indirect
+	cloud.google.com/go/pubsub/v2 v2.10.0 // indirect
 	connectrpc.com/connect v1.21.1 // indirect
 	connectrpc.com/otelconnect v0.12.1 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261008234032-65faa4be4f89 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
-	github.com/antinvestor/common/freshlogin v0.1.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/caarlos0/env/v11 v11.4.2 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
 	github.com/containerd/log v0.2.0 // indirect
@@ -96,13 +96,13 @@ require (
 	github.com/google/wire v0.7.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lmittmann/tint v1.2.1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260802145828-341c2f0c90b5 // indirect
 	github.com/magiconair/properties v1.19.0 // indirect
@@ -135,8 +135,8 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.11 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
-	github.com/spiffe/go-spiffe/v2 v2.10.0 // indirect
-	github.com/stretchr/objx v0.8.0 // indirect
+	github.com/spiffe/go-spiffe/v2 v2.11.0 // indirect
+	github.com/stretchr/objx v0.9.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/nats v0.45.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
@@ -181,9 +181,9 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
-	google.golang.org/api v0.318.0 // indirect
+	google.golang.org/api v0.319.0 // indirect
 	google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gorm.io/driver/postgres v1.6.3 // indirect

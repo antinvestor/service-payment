@@ -45,10 +45,10 @@ packages:
     dependency: "direct main"
     description:
       name: antinvestor_ui_core
-      sha256: "1abbcc3ee59a8432ff750e2736690cedec96f95478a726e270184d41dad0c90a"
+      sha256: "8c8deff02933120d1f1d65cce21a4e34e760dbc38fc04b6b564b17f71d724a53"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.10.1"
   archive:
     dependency: transitive
     description:

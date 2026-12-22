@@ -15,4 +15,4 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: antinvestor/common/.github/workflows/flutter-publish.yml@9c86df433374f03056cf0bf1e2ce256ad4a06f84
+    uses: antinvestor/common/.github/workflows/flutter-publish.yml@ce1f7b996ced00c15b987c848f24a2641d9118ce

@@ -1,28 +1,29 @@
-# Copyright 2023-2026 Ant Investor Ltd
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#      http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 name: Auto-Merge Labeled PRs
 on:
+  # Merge Dependabot PRs as soon as their checks finish.
+  workflow_run:
+    workflows:
+      - "Changelog"
+      - "CI"
+      - "Publish Dart SDK to pub.dev"
+      - "Dockerfile Multi-Arch Lint"
+      - "Draft Release"
+      - "Publish Release"
+      - "Release"
+      - "Publish Flutter UI to pub.dev"
+    types: [completed]
   schedule:
     - cron: "13,33,53 * * * *"
   workflow_dispatch: {}
-  pull_request:
-    types: [labeled]
 jobs:
   auto-merge:
-    # Dependabot adds several labels at once; only the auto-merge label matters.
-    if: github.event_name != 'pull_request' || github.event.label.name == 'auto-merge'
+    # On workflow_run only react to pull-request runs and Dependabot branch
+    # pushes; skip push-to-main, tags and scheduled maintenance workflows.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request_target' ||
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     permissions:
       actions: read
       checks: read

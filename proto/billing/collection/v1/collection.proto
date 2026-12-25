@@ -148,8 +148,13 @@ message SyncProviderSubscriptionRequest {
   // Normalized event: subscription.updated, subscription.billed,
   // subscription.payment_failed.
   string event = 2 [(buf.validate.field).string.min_len = 1];
-  // Provider ids.
-  string external_subscription_id = 3 [(buf.validate.field).string.min_len = 1];
+  // Provider ids. external_subscription_id is empty only for the "no try is
+  // left" signal: status incomplete_expired on a PENDING purchase that never
+  // bound a provider subscription (the Dodo reconciliation pass uses it to end
+  // a declined purchase nobody came back to). Billing applies that only to an
+  // unbound PENDING subscription; every other event names the provider
+  // subscription.
+  string external_subscription_id = 3;
   string external_customer_id = 4;
   string external_product_id = 5;
   // Normalized status: active, trialing, past_due, incomplete,

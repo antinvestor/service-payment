@@ -20,6 +20,7 @@ require (
 	buf.build/gen/go/antinvestor/workflow/connectrpc/go/v2 v2.2.0-20261219155307-0b8fdd87f806.1
 	buf.build/gen/go/antinvestor/workflow/protocolbuffers/go v1.36.12-20261219155307-0b8fdd87f806.2
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
+	buf.build/go/protovalidate v1.4.1
 	connectrpc.com/connect/v2 v2.2.0
 	github.com/antinvestor/common/audit v0.1.1
 	github.com/antinvestor/common/freshlogin v0.1.0
@@ -55,7 +56,6 @@ require (
 	buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20261210192235-d2d01131c244.2 // indirect
 	buf.build/gen/go/antinvestor/notification/connectrpc/go/v2 v2.2.0-20261219001158-e027451ab335.1 // indirect
 	buf.build/gen/go/gnostic/gnostic/protocolbuffers/go v1.36.12-20230414000709-087bc8072ce4.2 // indirect
-	buf.build/go/protovalidate v1.4.1 // indirect
 	cel.dev/cel-go v0.33.5 // indirect
 	cel.dev/expr v0.27.0 // indirect
 	cloud.google.com/go/auth v0.24.8 // indirect

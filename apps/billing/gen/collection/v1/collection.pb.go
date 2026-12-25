@@ -653,7 +653,12 @@ type SyncProviderSubscriptionRequest struct {
 	// Normalized event: subscription.updated, subscription.billed,
 	// subscription.payment_failed.
 	Event string `protobuf:"bytes,2,opt,name=event,proto3" json:"event,omitempty"`
-	// Provider ids.
+	// Provider ids. external_subscription_id is empty only for the "no try is
+	// left" signal: status incomplete_expired on a PENDING purchase that never
+	// bound a provider subscription (the Dodo reconciliation pass uses it to end
+	// a declined purchase nobody came back to). Billing applies that only to an
+	// unbound PENDING subscription; every other event names the provider
+	// subscription.
 	ExternalSubscriptionId string `protobuf:"bytes,3,opt,name=external_subscription_id,json=externalSubscriptionId,proto3" json:"external_subscription_id,omitempty"`
 	ExternalCustomerId     string `protobuf:"bytes,4,opt,name=external_customer_id,json=externalCustomerId,proto3" json:"external_customer_id,omitempty"`
 	ExternalProductId      string `protobuf:"bytes,5,opt,name=external_product_id,json=externalProductId,proto3" json:"external_product_id,omitempty"`
@@ -1464,11 +1469,11 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x1aCancelSubscriptionResponse\x12'\n" +
 	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12-\n" +
 	"\x12subscription_state\x18\x02 \x01(\tR\x11subscriptionState\x12*\n" +
-	"\x11voided_invoice_id\x18\x03 \x01(\tR\x0fvoidedInvoiceId\"\xa2\x06\n" +
+	"\x11voided_invoice_id\x18\x03 \x01(\tR\x0fvoidedInvoiceId\"\x99\x06\n" +
 	"\x1fSyncProviderSubscriptionRequest\x12#\n" +
 	"\bprovider\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bprovider\x12\x1d\n" +
-	"\x05event\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x05event\x12A\n" +
-	"\x18external_subscription_id\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x16externalSubscriptionId\x120\n" +
+	"\x05event\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x05event\x128\n" +
+	"\x18external_subscription_id\x18\x03 \x01(\tR\x16externalSubscriptionId\x120\n" +
 	"\x14external_customer_id\x18\x04 \x01(\tR\x12externalCustomerId\x12.\n" +
 	"\x13external_product_id\x18\x05 \x01(\tR\x11externalProductId\x12\x16\n" +
 	"\x06status\x18\x06 \x01(\tR\x06status\x12/\n" +

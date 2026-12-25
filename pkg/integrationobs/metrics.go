@@ -23,6 +23,8 @@ import (
 
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
+
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const pkgName = "payment_integration"
@@ -100,10 +102,10 @@ func (m *Metrics) ObserveProviderCall(ctx context.Context, operation string) (co
 	start := time.Now()
 	return ctx, func(err error) {
 		elapsed := float64(time.Since(start).Milliseconds())
-		m.providerRequests.Add(ctx, 1, m.providerAttr, opAttr)
-		m.providerLatency.Record(ctx, elapsed, m.providerAttr, opAttr)
+		m.providerRequests.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, opAttr)
+		m.providerLatency.Record(sharedmetrics.WithTenancy(ctx), elapsed, m.providerAttr, opAttr)
 		if err != nil {
-			m.providerErrors.Add(ctx, 1, m.providerAttr, opAttr)
+			m.providerErrors.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, opAttr)
 		}
 		m.tracer.End(ctx, span, err)
 	}
@@ -115,7 +117,7 @@ func (m *Metrics) QueueProcessed(ctx context.Context, kind string) {
 	if m == nil {
 		return
 	}
-	m.queueProcessed.Add(ctx, 1, m.providerAttr, attribute.String("kind", kind))
+	m.queueProcessed.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, attribute.String("kind", kind))
 }
 
 // QueueFailed records a queue message that failed processing.
@@ -124,7 +126,7 @@ func (m *Metrics) QueueFailed(ctx context.Context, kind, reason string) {
 	if m == nil {
 		return
 	}
-	m.queueFailed.Add(ctx, 1, m.providerAttr, attribute.String("kind", kind), attribute.String("reason", reason))
+	m.queueFailed.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, attribute.String("kind", kind), attribute.String("reason", reason))
 }
 
 // WebhookReceived records an inbound webhook callback of the given kind.
@@ -132,7 +134,7 @@ func (m *Metrics) WebhookReceived(ctx context.Context, kind string) {
 	if m == nil {
 		return
 	}
-	m.webhookReceived.Add(ctx, 1, m.providerAttr, attribute.String("kind", kind))
+	m.webhookReceived.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, attribute.String("kind", kind))
 }
 
 // WebhookRejected records a webhook callback rejected due to reason.
@@ -141,7 +143,7 @@ func (m *Metrics) WebhookRejected(ctx context.Context, kind, reason string) {
 	if m == nil {
 		return
 	}
-	m.webhookRejected.Add(ctx, 1, m.providerAttr, attribute.String("kind", kind), attribute.String("reason", reason))
+	m.webhookRejected.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, attribute.String("kind", kind), attribute.String("reason", reason))
 }
 
 // MarketNotAllowed records a market the provider enables for the account
@@ -151,5 +153,5 @@ func (m *Metrics) MarketNotAllowed(ctx context.Context, market string) {
 	if m == nil {
 		return
 	}
-	m.marketsBlocked.Add(ctx, 1, m.providerAttr, attribute.String("market", market))
+	m.marketsBlocked.Add(sharedmetrics.WithTenancy(ctx), 1, m.providerAttr, attribute.String("market", market))
 }

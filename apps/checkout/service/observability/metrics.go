@@ -24,6 +24,8 @@ import (
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const pkgName = "service_payment_checkout"
@@ -88,25 +90,25 @@ func NewMetrics() *Metrics {
 		tracer: t,
 
 		sessionsCreated: bm.Counter(
-			pkgName+"/sessions/created",
+			pkgName+"/sessions/created_total",
 			"Number of checkout sessions created",
 		),
 		sessionsSpawnedLink: bm.Counter(
-			pkgName+"/sessions/spawned_from_link",
+			pkgName+"/sessions/spawned_from_link_total",
 			"Number of checkout sessions spawned from a reusable link",
 		),
 
 		linksCreated: bm.Counter(
-			pkgName+"/links/created",
+			pkgName+"/links/created_total",
 			"Number of reusable checkout links created",
 		),
 
 		payAttempts: bm.Counter(
-			pkgName+"/pay/attempts",
+			pkgName+"/pay/attempts_total",
 			"Number of pay attempts that passed initial guards",
 		),
 		payFailures: bm.Counter(
-			pkgName+"/pay/failures",
+			pkgName+"/pay/failures_total",
 			"Number of pay attempts that failed after guard-pass, labelled by reason",
 		),
 		payLatencyMs: bm.Histogram(
@@ -115,16 +117,16 @@ func NewMetrics() *Metrics {
 		),
 
 		outcomesCompleted: bm.Counter(
-			pkgName+"/outcomes/completed",
+			pkgName+"/outcomes/completed_total",
 			"Number of checkout sessions that reached the completed status",
 		),
 		outcomesFailed: bm.Counter(
-			pkgName+"/outcomes/failed",
+			pkgName+"/outcomes/failed_total",
 			"Number of checkout sessions that reached the failed status",
 		),
 
 		directStarts: bm.Counter(
-			pkgName+"/direct/starts",
+			pkgName+"/direct/starts_total",
 			"Direct starts on the payer's tap on the product, labelled by outcome and reason",
 		),
 		providerPageWaitMs: bm.Histogram(
@@ -132,11 +134,11 @@ func NewMetrics() *Metrics {
 			"Milliseconds from sending an attempt to its provider page being known",
 		),
 		duplicatePayments: bm.Counter(
-			pkgName+"/duplicate_payments",
+			pkgName+"/duplicate_payments_total",
 			"Purchases paid twice, labelled by scope and refund outcome",
 		),
 		railSwitches: bm.Counter(
-			pkgName+"/rail_switches",
+			pkgName+"/rail_switches_total",
 			"Attempts on another rail while the previous attempt may still be paid, labelled by from and to",
 		),
 
@@ -145,24 +147,24 @@ func NewMetrics() *Metrics {
 			"Latency of a single SweepProcessing run in milliseconds",
 		),
 		sweepExpired: bm.Counter(
-			pkgName+"/sweep/expired",
+			pkgName+"/sweep/expired_total",
 			"Number of sessions expired by the sweep worker",
 		),
 
 		clueWritebackFailures: bm.Counter(
-			pkgName+"/clue_writeback/failures",
+			pkgName+"/clue_writeback/failures_total",
 			"Number of profile clue write-back errors (best-effort, not fatal)",
 		),
 		payerNameSignals: bm.Counter(
-			pkgName+"/payer_name/signals",
+			pkgName+"/payer_name/signals_total",
 			"Provider-reported payer names recorded on payer profiles, by provider",
 		),
 		payerNameFailures: bm.Counter(
-			pkgName+"/payer_name/failures",
+			pkgName+"/payer_name/failures_total",
 			"Payer name signals that could not be recorded (best-effort, not fatal)",
 		),
 		payerChanges: bm.Counter(
-			pkgName+"/payer_changes",
+			pkgName+"/payer_changes_total",
 			"Payer contact change cases raised and their transitions, by status",
 		),
 		// The name is fixed: alerts select it as is.
@@ -194,7 +196,7 @@ func (m *Metrics) RecordSessionCreated(ctx context.Context, amountOption string,
 	if m == nil {
 		return
 	}
-	m.sessionsCreated.Add(ctx, 1,
+	m.sessionsCreated.Add(sharedmetrics.WithTenancy(ctx), 1,
 		attribute.String("amount_option", amountOption),
 		attribute.Bool("has_payer", hasPayer),
 	)
@@ -205,7 +207,7 @@ func (m *Metrics) RecordSessionSpawned(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.sessionsSpawnedLink.Add(ctx, 1)
+	m.sessionsSpawnedLink.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordLinkCreated increments the links/created counter.
@@ -213,7 +215,7 @@ func (m *Metrics) RecordLinkCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.linksCreated.Add(ctx, 1)
+	m.linksCreated.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPayAttempt increments the pay/attempts counter.
@@ -223,7 +225,7 @@ func (m *Metrics) RecordPayAttempt(ctx context.Context, methodKey string, variab
 	if m == nil {
 		return
 	}
-	m.payAttempts.Add(ctx, 1,
+	m.payAttempts.Add(sharedmetrics.WithTenancy(ctx), 1,
 		attribute.String("method", methodKey),
 		attribute.Bool("variable", variable),
 	)
@@ -237,7 +239,7 @@ func (m *Metrics) RecordPayFailure(ctx context.Context, reason string) {
 	if m == nil {
 		return
 	}
-	m.payFailures.Add(ctx, 1, attribute.String("reason", reason))
+	m.payFailures.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("reason", reason))
 }
 
 // RecordPaidAmountMismatch counts a payment reported SUCCESSFUL with another
@@ -250,7 +252,7 @@ func (m *Metrics) RecordPaidAmountMismatch(ctx context.Context, route string) {
 	if route == "" {
 		route = "unknown"
 	}
-	m.paidAmountMismatches.Add(ctx, 1, attribute.String("route", route))
+	m.paidAmountMismatches.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("route", route))
 }
 
 // RecordPayLatency records the Pay method duration in milliseconds.
@@ -258,7 +260,7 @@ func (m *Metrics) RecordPayLatency(ctx context.Context, elapsedMs float64, metho
 	if m == nil {
 		return
 	}
-	m.payLatencyMs.Record(ctx, elapsedMs, attribute.String("method", methodKey))
+	m.payLatencyMs.Record(sharedmetrics.WithTenancy(ctx), elapsedMs, attribute.String("method", methodKey))
 }
 
 // RecordOutcomeCompleted increments the outcomes/completed counter.
@@ -266,7 +268,7 @@ func (m *Metrics) RecordOutcomeCompleted(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.outcomesCompleted.Add(ctx, 1)
+	m.outcomesCompleted.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordOutcomeFailed increments the outcomes/failed counter.
@@ -274,7 +276,7 @@ func (m *Metrics) RecordOutcomeFailed(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.outcomesFailed.Add(ctx, 1)
+	m.outcomesFailed.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordSweepLatency records the SweepProcessing run duration in milliseconds.
@@ -282,7 +284,7 @@ func (m *Metrics) RecordSweepLatency(ctx context.Context, elapsedMs float64) {
 	if m == nil {
 		return
 	}
-	m.sweepLatencyMs.Record(ctx, elapsedMs)
+	m.sweepLatencyMs.Record(sharedmetrics.WithTenancy(ctx), elapsedMs)
 }
 
 // RecordSweepExpired increments the sweep/expired counter.
@@ -290,7 +292,7 @@ func (m *Metrics) RecordSweepExpired(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.sweepExpired.Add(ctx, 1)
+	m.sweepExpired.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordClueWritebackFailure increments the clue_writeback/failures counter.
@@ -298,7 +300,7 @@ func (m *Metrics) RecordClueWritebackFailure(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.clueWritebackFailures.Add(ctx, 1)
+	m.clueWritebackFailures.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPayerNameSignal counts a payer name recorded on a profile.
@@ -306,7 +308,7 @@ func (m *Metrics) RecordPayerNameSignal(ctx context.Context, provider string) {
 	if m == nil {
 		return
 	}
-	m.payerNameSignals.Add(ctx, 1, attribute.String("provider", provider))
+	m.payerNameSignals.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("provider", provider))
 }
 
 // RecordPayerNameSignalFailure counts a payer name that could not be recorded.
@@ -314,7 +316,7 @@ func (m *Metrics) RecordPayerNameSignalFailure(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.payerNameFailures.Add(ctx, 1)
+	m.payerNameFailures.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPayerChange counts a payer contact change case raised or moved to status.
@@ -322,7 +324,7 @@ func (m *Metrics) RecordPayerChange(ctx context.Context, status string) {
 	if m == nil {
 		return
 	}
-	m.payerChanges.Add(ctx, 1, attribute.String("status", status))
+	m.payerChanges.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("status", status))
 }
 
 // RecordDirectStart counts one direct start by outcome and reason.
@@ -330,7 +332,7 @@ func (m *Metrics) RecordDirectStart(ctx context.Context, outcome, reason string)
 	if m == nil {
 		return
 	}
-	m.directStarts.Add(ctx, 1,
+	m.directStarts.Add(sharedmetrics.WithTenancy(ctx), 1,
 		attribute.String("outcome", outcome),
 		attribute.String("reason", reason),
 	)
@@ -341,7 +343,7 @@ func (m *Metrics) RecordProviderPageWait(ctx context.Context, elapsedMs float64,
 	if m == nil {
 		return
 	}
-	m.providerPageWaitMs.Record(ctx, elapsedMs,
+	m.providerPageWaitMs.Record(sharedmetrics.WithTenancy(ctx), elapsedMs,
 		attribute.String("route", route),
 		attribute.Bool("direct", direct),
 	)
@@ -352,7 +354,7 @@ func (m *Metrics) RecordDuplicatePayment(ctx context.Context, scope, outcome str
 	if m == nil {
 		return
 	}
-	m.duplicatePayments.Add(ctx, 1, attribute.String("scope", scope), attribute.String("outcome", outcome))
+	m.duplicatePayments.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("scope", scope), attribute.String("outcome", outcome))
 }
 
 // RecordRailSwitch counts one attempt on another rail mid-payment.
@@ -360,5 +362,5 @@ func (m *Metrics) RecordRailSwitch(ctx context.Context, from, to string) {
 	if m == nil {
 		return
 	}
-	m.railSwitches.Add(ctx, 1, attribute.String("from", from), attribute.String("to", to))
+	m.railSwitches.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("from", from), attribute.String("to", to))
 }

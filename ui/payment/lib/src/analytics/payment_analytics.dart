@@ -65,21 +65,21 @@ const String webhookRejectedMetric = 'webhook_callbacks_rejected_total';
 // ── Checkout ────────────────────────────────────────────────────────────────
 // apps/checkout/service/observability/metrics.go
 const String checkoutSessionsCreatedMetric =
-    'service_payment_checkout/sessions/created';
+    'service_payment_checkout/sessions/created_total';
 const String checkoutPayAttemptsMetric =
-    'service_payment_checkout/pay/attempts';
+    'service_payment_checkout/pay/attempts_total';
 const String checkoutPayFailuresMetric =
-    'service_payment_checkout/pay/failures';
+    'service_payment_checkout/pay/failures_total';
 const String checkoutOutcomesCompletedMetric =
-    'service_payment_checkout/outcomes/completed';
+    'service_payment_checkout/outcomes/completed_total';
 const String checkoutOutcomesFailedMetric =
-    'service_payment_checkout/outcomes/failed';
+    'service_payment_checkout/outcomes/failed_total';
 const String checkoutSweepExpiredMetric =
-    'service_payment_checkout/sweep/expired';
+    'service_payment_checkout/sweep/expired_total';
 const String checkoutDuplicatePaymentsMetric =
-    'service_payment_checkout/duplicate_payments';
+    'service_payment_checkout/duplicate_payments_total';
 const String checkoutRailSwitchesMetric =
-    'service_payment_checkout/rail_switches';
+    'service_payment_checkout/rail_switches_total';
 const String checkoutPaidAmountMismatchMetric =
     'checkout_paid_amount_mismatch_total';
 

@@ -25,6 +25,8 @@ import (
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const pkgName = "service_payment_ledger"
@@ -121,9 +123,9 @@ func (m *Metrics) RecordTransactionPosted(
 		return
 	}
 	currencyAttr := attribute.String("currency", currency)
-	m.txPostedTotal.Add(ctx, 1, currencyAttr, attribute.Bool("reversal", reversal))
-	m.txEntriesTotal.Add(ctx, int64(entryCount), currencyAttr)
-	m.txPostLatency.Record(ctx, latencyMs, currencyAttr)
+	m.txPostedTotal.Add(sharedmetrics.WithTenancy(ctx), 1, currencyAttr, attribute.Bool("reversal", reversal))
+	m.txEntriesTotal.Add(sharedmetrics.WithTenancy(ctx), int64(entryCount), currencyAttr)
+	m.txPostLatency.Record(sharedmetrics.WithTenancy(ctx), latencyMs, currencyAttr)
 }
 
 // RecordTransactionFailed increments the failed counter with a bounded reason.
@@ -133,7 +135,7 @@ func (m *Metrics) RecordTransactionFailed(ctx context.Context, reason string) {
 	if m == nil {
 		return
 	}
-	m.txFailedTotal.Add(ctx, 1, attribute.String("reason", reason))
+	m.txFailedTotal.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("reason", reason))
 }
 
 // RecordAccountCreated increments the account-created counter.
@@ -141,7 +143,7 @@ func (m *Metrics) RecordAccountCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.accountCreatedTotal.Add(ctx, 1)
+	m.accountCreatedTotal.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordLedgerCreated increments the ledger-created counter.
@@ -149,7 +151,7 @@ func (m *Metrics) RecordLedgerCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.ledgerCreatedTotal.Add(ctx, 1)
+	m.ledgerCreatedTotal.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordBookCreated increments the book-created counter.
@@ -157,5 +159,5 @@ func (m *Metrics) RecordBookCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.bookCreatedTotal.Add(ctx, 1)
+	m.bookCreatedTotal.Add(sharedmetrics.WithTenancy(ctx), 1)
 }

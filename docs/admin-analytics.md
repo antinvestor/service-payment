@@ -22,7 +22,11 @@ Flutter admin ──HTTP──▶ Thesa BFF  /api/analytics/query/{scalar,timese
 
 - Instruments are created with `telemetry.NewBusinessMetrics(pkgName)` in each
   service, so every measurement carries `tenant_id` and `partition_id` from
-  the request context.
+  the request context. Background work with no request claims (reconciliation
+  passes, sweeps, worker-pool jobs) uses `pkg/metrics.WithTenancy`, which
+  attributes the measurement to the platform root tenancy
+  (`c2f4j7au6s7f91uqnojg` / `c2f4j7au6s7f91uqnokg`) instead of dropping both
+  labels, so those series still match tenant-scoped queries.
 - The Thesa analytics gate (`service-thesa/pkg/analytics`) is the only way the
   UI reads them. It refuses metrics outside `ANALYTICS_ALLOWED_METRICS`
   (defaults in `pkg/analytics/allowlist.go`) and never lets a client choose the
@@ -116,23 +120,23 @@ All names are prefixed `service_payment_checkout/`.
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `sessions/created` | amount_option, has_payer | Checkout sessions created |
-| `sessions/spawned_from_link` | - | Sessions spawned from a reusable link |
-| `links/created` | - | Reusable checkout links created |
-| `pay/attempts` | method, variable | Pay attempts passing initial guards |
-| `pay/failures` | reason | Pay attempts failing after guards |
+| `sessions/created_total` | amount_option, has_payer | Checkout sessions created |
+| `sessions/spawned_from_link_total` | - | Sessions spawned from a reusable link |
+| `links/created_total` | - | Reusable checkout links created |
+| `pay/attempts_total` | method, variable | Pay attempts passing initial guards |
+| `pay/failures_total` | reason | Pay attempts failing after guards |
 | `pay/latency` | method | Pay method latency (histogram) |
-| `outcomes/completed` | - | Sessions reaching completed |
-| `outcomes/failed` | - | Sessions reaching failed |
-| `direct/starts` | - | Direct (non-session) payment starts |
+| `outcomes/completed_total` | - | Sessions reaching completed |
+| `outcomes/failed_total` | - | Sessions reaching failed |
+| `direct/starts_total` | - | Direct (non-session) payment starts |
 | `provider_page/wait` | - | Time waiting on the provider page (histogram) |
-| `duplicate_payments` | scope, outcome | Duplicate payment attempts detected |
-| `rail_switches` | from, to | Payment rail switches |
-| `sweep/expired` | - | Sessions expired by the sweep |
-| `clue_writeback/failures` | - | Profile clue write-back errors (best effort) |
-| `payer_name/signals` | provider | Payer names recorded on profiles |
-| `payer_name/failures` | - | Payer names that could not be recorded |
-| `payer_changes` | status | Payer identity changes |
+| `duplicate_payments_total` | scope, outcome | Duplicate payment attempts detected |
+| `rail_switches_total` | from, to | Payment rail switches |
+| `sweep/expired_total` | - | Sessions expired by the sweep |
+| `clue_writeback/failures_total` | - | Profile clue write-back errors (best effort) |
+| `payer_name/signals_total` | provider | Payer names recorded on profiles |
+| `payer_name/failures_total` | - | Payer names that could not be recorded |
+| `payer_changes_total` | status | Payer identity changes |
 | `checkout_paid_amount_mismatch_total` | route | Paid amount differed from the expected amount |
 
 ### 4.5 Billing - `apps/billing/service/observability/metrics.go`
@@ -208,10 +212,13 @@ All names are prefixed `service_payment_ledger/`.
 - `gauge` aggregation is a `sum` across series; there is no `max`
   aggregation yet, so multi-pod gauges (for example the oldest in-process
   prompt age) can be overstated and are left off the dashboards.
-- OTel metric names are normalized by the backend (`.` and `/` → `_`). A
-  counter whose OTel name does not already end in `_total` may be exported
-  with a `_total` suffix depending on the exporter; verify a new family with
-  one live query before relying on it.
+- OTel metric names are normalized by the backend (`.` and `/` → `_`) and
+  counters are exported with a `_total` suffix (VictoriaMetrics moves or
+  appends the token). Counter names in this repo already end in `_total`
+  so the dashboard name matches the stored series; keep that convention for
+  new counters. Gauges with the default unit `1` are exported with a
+  `_ratio` suffix, so a gauge named ..._seconds must set
+  `metric.WithUnit("s")` to keep its name.
 - The allowlist is a query-surface control, not the security boundary:
   tenant scoping is always injected from the JWT.
 

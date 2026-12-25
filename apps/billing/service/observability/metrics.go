@@ -25,6 +25,8 @@ import (
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const pkgName = "service_payment_billing"
@@ -185,7 +187,7 @@ func (m *Metrics) RecordPlanPaymentUnsettled(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.planPaymentsUnsettled.Add(ctx, 1)
+	m.planPaymentsUnsettled.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordLayawayRefundOverdue counts an ended layaway plan whose refund is
@@ -195,7 +197,7 @@ func (m *Metrics) RecordLayawayRefundOverdue(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.layawayRefundOverdue.Add(ctx, 1)
+	m.layawayRefundOverdue.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPaymentHeldForRefund counts a payment held for a refund.
@@ -203,7 +205,7 @@ func (m *Metrics) RecordPaymentHeldForRefund(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.paymentsHeldForRefund.Add(ctx, 1)
+	m.paymentsHeldForRefund.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordLateRefundFailed counts a payment made after its invoice was voided
@@ -212,7 +214,7 @@ func (m *Metrics) RecordLateRefundFailed(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.lateRefundsFailed.Add(ctx, 1)
+	m.lateRefundsFailed.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // StartSpan starts a new traced span and returns the enriched context and span.
@@ -234,7 +236,7 @@ func (m *Metrics) RecordSubscriptionCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.subscriptionsCreated.Add(ctx, 1)
+	m.subscriptionsCreated.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordSubscriptionCancelled counts a subscription cancellation.
@@ -242,7 +244,7 @@ func (m *Metrics) RecordSubscriptionCancelled(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.subscriptionsCancelled.Add(ctx, 1)
+	m.subscriptionsCancelled.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordInvoiceGenerated counts and records latency for invoice generation.
@@ -250,8 +252,8 @@ func (m *Metrics) RecordInvoiceGenerated(ctx context.Context, elapsed time.Durat
 	if m == nil {
 		return
 	}
-	m.invoicesGenerated.Add(ctx, 1)
-	m.invoiceLatency.Record(ctx, float64(elapsed.Milliseconds()))
+	m.invoicesGenerated.Add(sharedmetrics.WithTenancy(ctx), 1)
+	m.invoiceLatency.Record(sharedmetrics.WithTenancy(ctx), float64(elapsed.Milliseconds()))
 }
 
 // RecordInvoiceIssued counts an invoice transition to issued state.
@@ -259,7 +261,7 @@ func (m *Metrics) RecordInvoiceIssued(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.invoicesIssued.Add(ctx, 1)
+	m.invoicesIssued.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordInvoiceVoided counts an invoice voiding.
@@ -267,7 +269,7 @@ func (m *Metrics) RecordInvoiceVoided(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.invoicesVoided.Add(ctx, 1)
+	m.invoicesVoided.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordInvoicePayment counts a payment recorded against an invoice.
@@ -275,7 +277,7 @@ func (m *Metrics) RecordInvoicePayment(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.invoicePayments.Add(ctx, 1)
+	m.invoicePayments.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordBillingRunStarted counts a billing run initiation.
@@ -283,7 +285,7 @@ func (m *Metrics) RecordBillingRunStarted(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.billingRunsStarted.Add(ctx, 1)
+	m.billingRunsStarted.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordBillingRunCompleted counts a successfully completed billing run and records its latency.
@@ -291,8 +293,8 @@ func (m *Metrics) RecordBillingRunCompleted(ctx context.Context, elapsed time.Du
 	if m == nil {
 		return
 	}
-	m.billingRunsCompleted.Add(ctx, 1)
-	m.billingRunLatency.Record(ctx, float64(elapsed.Milliseconds()))
+	m.billingRunsCompleted.Add(sharedmetrics.WithTenancy(ctx), 1)
+	m.billingRunLatency.Record(sharedmetrics.WithTenancy(ctx), float64(elapsed.Milliseconds()))
 }
 
 // RecordChargeProcessed counts a charge event and records its latency.
@@ -300,8 +302,8 @@ func (m *Metrics) RecordChargeProcessed(ctx context.Context, elapsed time.Durati
 	if m == nil {
 		return
 	}
-	m.chargesProcessed.Add(ctx, 1)
-	m.chargeLatency.Record(ctx, float64(elapsed.Milliseconds()))
+	m.chargesProcessed.Add(sharedmetrics.WithTenancy(ctx), 1)
+	m.chargeLatency.Record(sharedmetrics.WithTenancy(ctx), float64(elapsed.Milliseconds()))
 }
 
 // RecordProviderSubscriptionStarted counts a provider subscription start.
@@ -309,7 +311,7 @@ func (m *Metrics) RecordProviderSubscriptionStarted(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerSubscriptionsStarted.Add(ctx, 1)
+	m.providerSubscriptionsStarted.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordProviderSubscriptionMirrored counts a provider subscription mirror operation.
@@ -317,7 +319,7 @@ func (m *Metrics) RecordProviderSubscriptionMirrored(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerSubscriptionsMirrored.Add(ctx, 1)
+	m.providerSubscriptionsMirrored.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordProviderStateActive counts a provider subscription transition to ACTIVE.
@@ -325,7 +327,7 @@ func (m *Metrics) RecordProviderStateActive(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerStateActive.Add(ctx, 1)
+	m.providerStateActive.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordProviderMirrorRefused counts a provider event billing refused or
@@ -337,7 +339,7 @@ func (m *Metrics) RecordProviderMirrorRefused(ctx context.Context, provider, rea
 	if provider == "" {
 		provider = "unknown"
 	}
-	m.providerMirrorRefused.Add(ctx, 1,
+	m.providerMirrorRefused.Add(sharedmetrics.WithTenancy(ctx), 1,
 		attribute.String("provider", provider), attribute.String("reason", reason))
 }
 
@@ -347,7 +349,7 @@ func (m *Metrics) RecordProviderMirrorConflict(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerMirrorConflicts.Add(ctx, 1)
+	m.providerMirrorConflicts.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordProviderCheckoutReused counts a payment attempt shown the open
@@ -356,7 +358,7 @@ func (m *Metrics) RecordProviderCheckoutReused(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerCheckoutsReused.Add(ctx, 1)
+	m.providerCheckoutsReused.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordProviderStateCancelled counts a provider subscription transition to CANCELLED or EXPIRED.
@@ -364,5 +366,5 @@ func (m *Metrics) RecordProviderStateCancelled(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.providerStateCancelled.Add(ctx, 1)
+	m.providerStateCancelled.Add(sharedmetrics.WithTenancy(ctx), 1)
 }

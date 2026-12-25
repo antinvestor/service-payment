@@ -24,10 +24,13 @@ import (
 	"time"
 
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
-	"github.com/antinvestor/service-payments/apps/default/service/models"
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/antinvestor/service-payments/apps/default/service/models"
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const (
@@ -126,6 +129,11 @@ func NewMetrics() *Metrics {
 		promptOldestInProcess: bm.FloatGauge(
 			"payment_prompts_in_process_oldest_age_seconds",
 			"Age in seconds of the oldest prompt whose latest status is IN_PROCESS, by route; 0 when none",
+			// Unit "s" keeps the Prometheus name ..._seconds: VictoriaMetrics
+			// maps unit "1" on a gauge to a trailing "_ratio" and would
+			// otherwise export ..._seconds_ratio, which the
+			// PaymentPromptsStuckInProcess alert does not query.
+			metric.WithUnit("s"),
 		),
 		lateSuccesses: bm.Counter(
 			"prompts_late_success_total",
@@ -157,7 +165,7 @@ func (m *Metrics) RecordPaymentInitiated(ctx context.Context, p *models.Payment)
 	if m == nil {
 		return
 	}
-	m.paymentInitiated.Add(ctx, 1, attribute.String("provider", providerOf(p)))
+	m.paymentInitiated.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("provider", providerOf(p)))
 }
 
 // RecordPaymentTerminal records a payment reaching a terminal status.
@@ -173,7 +181,7 @@ func (m *Metrics) RecordPromptInitiated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.promptInitiated.Add(ctx, 1)
+	m.promptInitiated.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPromptFailed counts a prompt request that failed.
@@ -181,7 +189,7 @@ func (m *Metrics) RecordPromptFailed(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.promptFailed.Add(ctx, 1)
+	m.promptFailed.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // RecordPromptLatency records how long a prompt initiation took.
@@ -189,7 +197,7 @@ func (m *Metrics) RecordPromptLatency(ctx context.Context, elapsed time.Duration
 	if m == nil {
 		return
 	}
-	m.promptLatency.Record(ctx, float64(elapsed.Milliseconds()))
+	m.promptLatency.Record(sharedmetrics.WithTenancy(ctx), float64(elapsed.Milliseconds()))
 }
 
 // RecordPaymentLinkCreated counts a payment link created successfully.
@@ -197,7 +205,7 @@ func (m *Metrics) RecordPaymentLinkCreated(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.paymentLinkCreated.Add(ctx, 1)
+	m.paymentLinkCreated.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // Ledger posting outcomes.
@@ -226,7 +234,7 @@ func (m *Metrics) RecordLedgerPosting(ctx context.Context, outcome, reason strin
 	if reason == "" {
 		reason = "none"
 	}
-	m.ledgerPostings.Add(ctx, 1,
+	m.ledgerPostings.Add(sharedmetrics.WithTenancy(ctx), 1,
 		attribute.String("outcome", outcome), attribute.String("reason", reason))
 }
 
@@ -235,7 +243,7 @@ func (m *Metrics) RecordLateSuccess(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	m.lateSuccesses.Add(ctx, 1)
+	m.lateSuccesses.Add(sharedmetrics.WithTenancy(ctx), 1)
 }
 
 // Ledger reconciliation run outcomes.
@@ -249,7 +257,7 @@ func (m *Metrics) RecordReconcileRun(ctx context.Context, outcome string) {
 	if m == nil {
 		return
 	}
-	m.reconcileRuns.Add(ctx, 1, attribute.String("outcome", outcome))
+	m.reconcileRuns.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("outcome", outcome))
 }
 
 // RecordReconcileDiscrepancy counts one discrepancy by kind.
@@ -257,7 +265,7 @@ func (m *Metrics) RecordReconcileDiscrepancy(ctx context.Context, kind string) {
 	if m == nil {
 		return
 	}
-	m.reconcileDiscrepancies.Add(ctx, 1, attribute.String("kind", kind))
+	m.reconcileDiscrepancies.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("kind", kind))
 }
 
 // RecordPromptOldestInProcess sets the age of the oldest IN_PROCESS prompt
@@ -269,7 +277,7 @@ func (m *Metrics) RecordPromptOldestInProcess(ctx context.Context, route string,
 	if route == "" {
 		route = unknownAttrValue
 	}
-	m.promptOldestInProcess.Record(ctx, age.Seconds(), attribute.String("route", route))
+	m.promptOldestInProcess.Record(sharedmetrics.WithTenancy(ctx), age.Seconds(), attribute.String("route", route))
 }
 
 // --- Legacy PaymentMetrics (kept for backward-compatibility) ---
@@ -335,7 +343,7 @@ func (m *PaymentMetrics) RecordInitiated(ctx context.Context, p *models.Payment)
 	if m == nil {
 		return
 	}
-	m.initiated.Add(ctx, 1, attribute.String("provider", providerOf(p)))
+	m.initiated.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("provider", providerOf(p)))
 }
 
 // IsTerminalStatus reports whether a status value is a terminal payment
@@ -371,8 +379,8 @@ func recordTerminalOutcome(
 
 	outcome := commonv1.STATUS(status.Status)
 	if outcome == commonv1.STATUS_SUCCESSFUL {
-		succeeded.Add(ctx, 1, providerAttr)
-		processing.Record(ctx, elapsedMs, providerAttr)
+		succeeded.Add(sharedmetrics.WithTenancy(ctx), 1, providerAttr)
+		processing.Record(sharedmetrics.WithTenancy(ctx), elapsedMs, providerAttr)
 
 		if p.Amount == nil {
 			return
@@ -385,12 +393,12 @@ func recordTerminalOutcome(
 		if currency == "" {
 			currency = unknownAttrValue
 		}
-		amount.Add(ctx, amt, providerAttr, attribute.String("currency", currency))
+		amount.Add(sharedmetrics.WithTenancy(ctx), amt, providerAttr, attribute.String("currency", currency))
 		return
 	}
 
 	if outcome == commonv1.STATUS_FAILED {
-		failed.Add(ctx, 1, providerAttr, attribute.String("reason", failureReason(status)))
-		processing.Record(ctx, elapsedMs, providerAttr)
+		failed.Add(sharedmetrics.WithTenancy(ctx), 1, providerAttr, attribute.String("reason", failureReason(status)))
+		processing.Record(sharedmetrics.WithTenancy(ctx), elapsedMs, providerAttr)
 	}
 }

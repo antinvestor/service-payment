@@ -22,6 +22,7 @@ import (
 	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/default/service/metrics"
 	"github.com/antinvestor/service-payments/apps/default/service/models"
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 	"github.com/pitabwire/frame/v3/data"
 	"github.com/pitabwire/frame/v3/security"
 	"github.com/pitabwire/util/decimalx"
@@ -43,12 +44,27 @@ func dataPointAttrSets(aggregation metricdata.Aggregation) []attribute.Set {
 		for _, dp := range d.DataPoints {
 			out = append(out, dp.Attributes)
 		}
+	case metricdata.Gauge[float64]:
+		for _, dp := range d.DataPoints {
+			out = append(out, dp.Attributes)
+		}
 	case metricdata.Histogram[float64]:
 		for _, dp := range d.DataPoints {
 			out = append(out, dp.Attributes)
 		}
 	}
 	return out
+}
+
+func metricByName(rm metricdata.ResourceMetrics, name string) *metricdata.Metrics {
+	for _, sm := range rm.ScopeMetrics {
+		for i := range sm.Metrics {
+			if sm.Metrics[i].Name == name {
+				return &sm.Metrics[i]
+			}
+		}
+	}
+	return nil
 }
 
 func metricAttrSets(rm metricdata.ResourceMetrics, name string) []attribute.Set {
@@ -173,4 +189,59 @@ func TestLedgerPostingMetric(t *testing.T) {
 		metrics.LedgerPostingDropped: "invalid_argument",
 		metrics.LedgerPostingPosted:  "none",
 	}, got)
+}
+
+// Background reconciliation runs outside any request, so its metrics must
+// still carry tenant_id/partition_id: frame's BusinessMetrics falls back to
+// the platform root tenancy when the context has no claims.
+func TestBackgroundMetricsUseRootTenancy(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+
+	ctx := context.Background()
+	m := metrics.NewMetrics()
+	m.RecordReconcileRun(ctx, metrics.ReconcileRunOK)
+	m.RecordReconcileDiscrepancy(ctx, "missing_receipt")
+	m.RecordPromptOldestInProcess(ctx, "dodo", 90*time.Second)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+
+	for _, name := range []string{
+		"payment_ledger_reconcile_runs_total",
+		"payment_ledger_reconcile_discrepancies_total",
+		"payment_prompts_in_process_oldest_age_seconds",
+	} {
+		sets := metricAttrSets(rm, name)
+		require.Len(t, sets, 1, "%s must have exactly one datapoint", name)
+		requireAttr(t, sets[0], "tenant_id", sharedmetrics.RootTenantID)
+		requireAttr(t, sets[0], "partition_id", sharedmetrics.RootPartitionID)
+	}
+
+	oldest := metricByName(rm, "payment_prompts_in_process_oldest_age_seconds")
+	require.NotNil(t, oldest)
+	require.Equal(t, "s", oldest.Unit, "unit s keeps the Prometheus name ..._seconds (no _ratio suffix)")
+	gauge, ok := oldest.Data.(metricdata.Gauge[float64])
+	require.True(t, ok)
+	require.Len(t, gauge.DataPoints, 1)
+	require.InDelta(t, 90.0, gauge.DataPoints[0].Value, 0.0001)
+	route, ok := gauge.DataPoints[0].Attributes.Value("route")
+	require.True(t, ok)
+	require.Equal(t, "dodo", route.AsString())
+
+	// A request context keeps its own tenant; the root fallback never
+	// overwrites real claims.
+	claims := (&security.AuthenticationClaims{TenantID: "tenant-x", PartitionID: "part-y"}).
+		ClaimsToContext(context.Background())
+	m.RecordReconcileRun(claims, metrics.ReconcileRunFailed)
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var tenantAttrs []string
+	for _, set := range metricAttrSets(rm, "payment_ledger_reconcile_runs_total") {
+		v, _ := set.Value("tenant_id")
+		tenantAttrs = append(tenantAttrs, v.AsString())
+	}
+	require.ElementsMatch(t, []string{sharedmetrics.RootTenantID, "tenant-x"}, tenantAttrs)
 }

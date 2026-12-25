@@ -20,6 +20,12 @@ import (
 	"testing"
 
 	"github.com/antinvestor/service-payments/apps/ledger/service/observability"
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // TestNewMetrics verifies that NewMetrics constructs without panic and that
@@ -60,4 +66,59 @@ func TestRecordHelpers(_ *testing.T) {
 	m.RecordAccountCreated(ctx)
 	m.RecordLedgerCreated(ctx)
 	m.RecordBookCreated(ctx)
+}
+
+// Ledger metrics recorded without request claims (a background posting) carry
+// the platform root tenancy instead of no tenant_id/partition_id labels.
+func TestLedgerMetricsUseRootTenancyWithoutClaims(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+
+	m := observability.NewMetrics()
+	ctx := context.Background()
+	m.RecordTransactionPosted(ctx, "USD", 2, false, 12.5)
+	m.RecordTransactionFailed(ctx, "validation")
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	for _, name := range []string{
+		"service_payment_ledger/transactions/posted_total",
+		"service_payment_ledger/transactions/entries_total",
+		"service_payment_ledger/transactions/post_latency_ms",
+		"service_payment_ledger/transactions/failed_total",
+	} {
+		var found bool
+		for _, sm := range rm.ScopeMetrics {
+			for _, metric := range sm.Metrics {
+				if metric.Name != name {
+					continue
+				}
+				found = true
+				var attrSets []attribute.Set
+				switch d := metric.Data.(type) {
+				case metricdata.Sum[int64]:
+					for _, dp := range d.DataPoints {
+						attrSets = append(attrSets, dp.Attributes)
+					}
+				case metricdata.Histogram[float64]:
+					for _, dp := range d.DataPoints {
+						attrSets = append(attrSets, dp.Attributes)
+					}
+				}
+				require.NotEmpty(t, attrSets, name)
+				for _, set := range attrSets {
+					tenant, ok := set.Value("tenant_id")
+					require.True(t, ok, name+" tenant_id")
+					require.Equal(t, sharedmetrics.RootTenantID, tenant.AsString(), name)
+					partition, ok := set.Value("partition_id")
+					require.True(t, ok, name+" partition_id")
+					require.Equal(t, sharedmetrics.RootPartitionID, partition.AsString(), name)
+				}
+			}
+		}
+		require.True(t, found, name)
+	}
 }

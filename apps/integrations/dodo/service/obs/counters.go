@@ -23,6 +23,8 @@ import (
 
 	"github.com/pitabwire/frame/v3/telemetry"
 	"go.opentelemetry.io/otel/attribute"
+
+	sharedmetrics "github.com/antinvestor/service-payments/pkg/metrics"
 )
 
 const pkgName = "service_payment_dodo"
@@ -69,28 +71,28 @@ func New() *Counters {
 // CheckoutReused counts an attempt shown an already open checkout.
 func (c *Counters) CheckoutReused(ctx context.Context) {
 	if c != nil {
-		c.checkoutsReused.Add(ctx, 1)
+		c.checkoutsReused.Add(sharedmetrics.WithTenancy(ctx), 1)
 	}
 }
 
 // DuplicateSubscription counts a duplicate Dodo subscription and what was done.
 func (c *Counters) DuplicateSubscription(ctx context.Context, outcome string) {
 	if c != nil {
-		c.duplicateSubscriptions.Add(ctx, 1, attribute.String("outcome", outcome))
+		c.duplicateSubscriptions.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("outcome", outcome))
 	}
 }
 
 // CancelRefused counts a cancel Dodo refused permanently.
 func (c *Counters) CancelRefused(ctx context.Context) {
 	if c != nil {
-		c.cancelsRefused.Add(ctx, 1)
+		c.cancelsRefused.Add(sharedmetrics.WithTenancy(ctx), 1)
 	}
 }
 
 // Reconciled counts records of kind (payment, subscription) by outcome.
 func (c *Counters) Reconciled(ctx context.Context, kind, outcome string, n int) {
 	if c != nil && n > 0 {
-		c.reconciled.Add(ctx, int64(n), attribute.String("kind", kind), attribute.String("outcome", outcome))
+		c.reconciled.Add(sharedmetrics.WithTenancy(ctx), int64(n), attribute.String("kind", kind), attribute.String("outcome", outcome))
 	}
 }
 
@@ -105,13 +107,13 @@ const (
 // ReconcilePass counts a reconciliation command by outcome.
 func (c *Counters) ReconcilePass(ctx context.Context, outcome string) {
 	if c != nil {
-		c.reconcilePasses.Add(ctx, 1, attribute.String("outcome", outcome))
+		c.reconcilePasses.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("outcome", outcome))
 	}
 }
 
 // HeldCharge counts a Dodo charge that is not kept, by reason.
 func (c *Counters) HeldCharge(ctx context.Context, reason string) {
 	if c != nil {
-		c.heldCharges.Add(ctx, 1, attribute.String("reason", reason))
+		c.heldCharges.Add(sharedmetrics.WithTenancy(ctx), 1, attribute.String("reason", reason))
 	}
 }

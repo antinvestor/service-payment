@@ -127,7 +127,11 @@ type CollectPaymentRequest struct {
 	ReturnUrl string `protobuf:"bytes,2,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
 	// Optional payment method keys (e.g. mpesa, mtn_momo). Empty = all methods
 	// available for the invoice currency on the hosted checkout page.
-	Methods       []string `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
+	Methods []string `protobuf:"bytes,3,rep,name=methods,proto3" json:"methods,omitempty"`
+	// Optional externally visible checkout origin and path prefix the payer
+	// should be sent to (e.g. https://stawicv.com/pay). Empty uses the
+	// deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseUrl string `protobuf:"bytes,5,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -181,6 +185,13 @@ func (x *CollectPaymentRequest) GetMethods() []string {
 		return x.Methods
 	}
 	return nil
+}
+
+func (x *CollectPaymentRequest) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
+	}
+	return ""
 }
 
 type CollectPaymentResponse struct {
@@ -255,7 +266,11 @@ type StartSubscriptionRequest struct {
 	IntegrationRouteId string `protobuf:"bytes,10,opt,name=integration_route_id,json=integrationRouteId,proto3" json:"integration_route_id,omitempty"`
 	// metadata is free-form product data stored on Subscription.data and
 	// forwarded on lifecycle events (keys reserved by billing are ignored).
-	Metadata      map[string]string `protobuf:"bytes,11,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Metadata map[string]string `protobuf:"bytes,11,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Optional externally visible checkout origin and path prefix the payer
+	// should be sent to (e.g. https://stawicv.com/pay). Empty uses the
+	// deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseUrl string `protobuf:"bytes,13,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -365,6 +380,13 @@ func (x *StartSubscriptionRequest) GetMetadata() map[string]string {
 		return x.Metadata
 	}
 	return nil
+}
+
+func (x *StartSubscriptionRequest) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
+	}
+	return ""
 }
 
 type StartSubscriptionResponse struct {
@@ -1425,15 +1447,16 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\n" +
 	"invoice_id\x18\x03 \x01(\tR\tinvoiceId\x12'\n" +
 	"\x0fsubscription_id\x18\x04 \x01(\tR\x0esubscriptionId\x12)\n" +
-	"\x10already_complete\x18\x05 \x01(\bR\x0falreadyComplete\"\x8d\x01\n" +
+	"\x10already_complete\x18\x05 \x01(\bR\x0falreadyComplete\"\xc5\x01\n" +
 	"\x15CollectPaymentRequest\x12(\n" +
 	"\n" +
 	"invoice_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18(R\tinvoiceId\x12*\n" +
 	"\n" +
 	"return_url\x18\x02 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\treturnUrl\x12\x18\n" +
-	"\amethods\x18\x03 \x03(\tR\amethodsJ\x04\b\x04\x10\x05\"M\n" +
+	"\amethods\x18\x03 \x03(\tR\amethods\x126\n" +
+	"\x0fpublic_base_url\x18\x05 \x01(\tB\x0e\xbaH\v\xd8\x01\x01r\x06\x18\xf4\x03\x88\x01\x01R\rpublicBaseUrlJ\x04\b\x04\x10\x05\"M\n" +
 	"\x16CollectPaymentResponse\x123\n" +
-	"\x04data\x18\x01 \x01(\v2\x1f.collection.v1.CollectionResultR\x04data\"\x81\x05\n" +
+	"\x04data\x18\x01 \x01(\v2\x1f.collection.v1.CollectionResultR\x04data\"\xb9\x05\n" +
 	"\x18StartSubscriptionRequest\x12&\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\tprofileId\x12 \n" +
@@ -1448,7 +1471,8 @@ const file_collection_v1_collection_proto_rawDesc = "" +
 	"\x14external_entity_type\x18\t \x01(\tB\a\xbaH\x04r\x02\x18@R\x12externalEntityType\x129\n" +
 	"\x14integration_route_id\x18\n" +
 	" \x01(\tB\a\xbaH\x04r\x02\x182R\x12integrationRouteId\x12Q\n" +
-	"\bmetadata\x18\v \x03(\v25.collection.v1.StartSubscriptionRequest.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\v \x03(\v25.collection.v1.StartSubscriptionRequest.MetadataEntryR\bmetadata\x126\n" +
+	"\x0fpublic_base_url\x18\r \x01(\tB\x0e\xbaH\v\xd8\x01\x01r\x06\x18\xf4\x03\x88\x01\x01R\rpublicBaseUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\f\x10\r\"P\n" +

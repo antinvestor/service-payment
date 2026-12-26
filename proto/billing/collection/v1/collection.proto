@@ -57,6 +57,14 @@ message CollectPaymentRequest {
   // 4 was checkout_alternatives (product pages with their own price and
   // currency). Checkout shows only the session's own currency.
   reserved 4;
+  // Optional externally visible checkout origin and path prefix the payer
+  // should be sent to (e.g. https://stawicv.com/pay). Empty uses the
+  // deployment's CHECKOUT_PUBLIC_BASE_URL.
+  string public_base_url = 5 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).string.max_len = 500
+  ];
 }
 
 message CollectPaymentResponse {
@@ -97,6 +105,14 @@ message StartSubscriptionRequest {
   map<string, string> metadata = 11;
   // 12 was checkout_alternatives (see CollectPaymentRequest).
   reserved 12;
+  // Optional externally visible checkout origin and path prefix the payer
+  // should be sent to (e.g. https://stawicv.com/pay). Empty uses the
+  // deployment's CHECKOUT_PUBLIC_BASE_URL.
+  string public_base_url = 13 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).string.max_len = 500
+  ];
 }
 
 message StartSubscriptionResponse {

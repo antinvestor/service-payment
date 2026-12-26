@@ -119,8 +119,9 @@ func TestContentSecurityPolicy_CoversProvidersAndLogo(t *testing.T) {
 
 func TestThemePath_PrimaryOnlyPartitionGetsATheme(t *testing.T) {
 	p := business.Presentation{Primary: "#ffd000", Custom: true}
-	assert.Contains(t, themePath(p), "/theme/ffd000ffd000.css?v=")
-	assert.Empty(t, themePath(business.Presentation{Primary: "#0f8534"}), "house colours need no theme")
+	assert.Contains(t, themePath(p, ""), "/theme/ffd000ffd000.css?v=")
+	assert.Contains(t, themePath(p, "/pay"), "/pay/theme/ffd000ffd000.css?v=")
+	assert.Empty(t, themePath(business.Presentation{Primary: "#0f8534"}, ""), "house colours need no theme")
 }
 
 // TestTranslations_EveryLanguageHasEveryKey: a key missing in one language

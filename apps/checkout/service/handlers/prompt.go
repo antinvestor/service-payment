@@ -48,7 +48,7 @@ func (s *WebServer) promptPageFor(r *http.Request, session *models.CheckoutSessi
 	// operator closed) is not offered again: the page leads to the next method.
 	available := view.AttemptsLeft && !business.RailUnavailable(session) &&
 		(view.Resend == business.ResendContact || (view.Resend == business.ResendGuest && guestNumberKnown))
-	base := "/c/" + session.Ref
+	base := s.sessionPath(session, "")
 	// Pay by card instead, while the prompt waits: never a second push.
 	cardKey, cardName := "", ""
 	if card, ok := s.business.CardInstead(r.Context(), session); ok {
@@ -130,7 +130,7 @@ func (s *WebServer) HandleResend(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, business.ErrResendUnavailable) {
 		// The number is not known any more: let the payer enter it again.
 		//nolint:gosec // G710: ref is a path value echoed to our own page, not an open redirect.
-		http.Redirect(w, r, "/c/"+ref+"?another="+anotherNumber, http.StatusSeeOther)
+		http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, "?another="+anotherNumber), http.StatusSeeOther)
 		return
 	}
 	if err != nil {
@@ -138,7 +138,7 @@ func (s *WebServer) HandleResend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	//nolint:gosec // G710: ref is a path value echoed to our own page, not an open redirect.
-	http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+	http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""), http.StatusSeeOther)
 }
 
 // applyAnother preselects what the payer asked to change on the pay page:

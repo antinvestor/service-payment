@@ -21,12 +21,12 @@
         <h2 id="save-title" class="save-title">{{fill (t $.Lang "save_title") "to" .NewMasked}}</h2>
         <p class="save-hint">{{t $.Lang "save_hint"}}</p>
         {{- if eq .Status "open"}}
-        <form method="POST" action="/c/{{$.SessionRef}}/contact/start" data-onetap>
+        <form method="POST" action="{{$.Prefix}}/c/{{$.SessionRef}}/contact/start" data-onetap>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button type="submit" class="btn btn-primary btn-block"><span class="btn-label">{{t $.Lang "save_start"}}</span></button>
         </form>
         {{- else}}
-        <a class="btn btn-primary btn-block" href="/c/{{$.SessionRef}}/contact"><span class="btn-label">{{t $.Lang "save_continue"}}</span></a>
+        <a class="btn btn-primary btn-block" href="{{$.Prefix}}/c/{{$.SessionRef}}/contact"><span class="btn-label">{{t $.Lang "save_continue"}}</span></a>
         {{- end}}
       </section>
       {{- end}}

@@ -437,8 +437,12 @@ type CheckoutSession struct {
 	// profile. Empty for card payments and for numbers on the profile
 	// (paid_contact_id).
 	PayerContactId string `protobuf:"bytes,23,opt,name=payer_contact_id,json=payerContactId,proto3" json:"payer_contact_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Externally visible origin and optional path prefix the payer reaches
+	// this session's pages under (e.g. https://stawicv.com/pay). Empty on
+	// older sessions; the configured checkout public base applies.
+	PublicBaseUrl string `protobuf:"bytes,24,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CheckoutSession) Reset() {
@@ -632,20 +636,30 @@ func (x *CheckoutSession) GetPayerContactId() string {
 	return ""
 }
 
+func (x *CheckoutSession) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
+	}
+	return ""
+}
+
 type CheckoutLink struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ref           string                 `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Amount        *v1.Money              `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
-	AmountOption  AmountOption           `protobuf:"varint,5,opt,name=amount_option,json=amountOption,proto3,enum=checkout.v1.AmountOption" json:"amount_option,omitempty"`
-	OrderRef      string                 `protobuf:"bytes,6,opt,name=order_ref,json=orderRef,proto3" json:"order_ref,omitempty"`
-	Metadata      map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ReturnUrl     string                 `protobuf:"bytes,8,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
-	PageUrl       string                 `protobuf:"bytes,9,opt,name=page_url,json=pageUrl,proto3" json:"page_url,omitempty"`
-	ExpiresAt     string                 `protobuf:"bytes,10,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // RFC3339, empty = no expiry
-	Active        bool                   `protobuf:"varint,11,opt,name=active,proto3" json:"active,omitempty"`
-	CancelUrl     string                 `protobuf:"bytes,12,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Ref          string                 `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Name         string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description  string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Amount       *v1.Money              `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
+	AmountOption AmountOption           `protobuf:"varint,5,opt,name=amount_option,json=amountOption,proto3,enum=checkout.v1.AmountOption" json:"amount_option,omitempty"`
+	OrderRef     string                 `protobuf:"bytes,6,opt,name=order_ref,json=orderRef,proto3" json:"order_ref,omitempty"`
+	Metadata     map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ReturnUrl    string                 `protobuf:"bytes,8,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
+	PageUrl      string                 `protobuf:"bytes,9,opt,name=page_url,json=pageUrl,proto3" json:"page_url,omitempty"`
+	ExpiresAt    string                 `protobuf:"bytes,10,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // RFC3339, empty = no expiry
+	Active       bool                   `protobuf:"varint,11,opt,name=active,proto3" json:"active,omitempty"`
+	CancelUrl    string                 `protobuf:"bytes,12,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	// Externally visible origin and optional path prefix the link's pages
+	// are served under; spawned sessions inherit it.
+	PublicBaseUrl string `protobuf:"bytes,13,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -764,6 +778,13 @@ func (x *CheckoutLink) GetCancelUrl() string {
 	return ""
 }
 
+func (x *CheckoutLink) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
+	}
+	return ""
+}
+
 type CreateCheckoutSessionRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	Name         string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -787,7 +808,11 @@ type CreateCheckoutSessionRequest struct {
 	// Layaway activates the payment-plan presentation: the plan card and the
 	// bounded instalment amount. Off by default, like a subscription that only
 	// starts when the caller asks for one.
-	Layaway       bool `protobuf:"varint,15,opt,name=layaway,proto3" json:"layaway,omitempty"`
+	Layaway bool `protobuf:"varint,15,opt,name=layaway,proto3" json:"layaway,omitempty"`
+	// Externally visible origin and optional path prefix the payer reaches
+	// this session under (e.g. https://stawicv.com/pay). Empty uses the
+	// deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseUrl string `protobuf:"bytes,16,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -918,6 +943,13 @@ func (x *CreateCheckoutSessionRequest) GetLayaway() bool {
 		return x.Layaway
 	}
 	return false
+}
+
+func (x *CreateCheckoutSessionRequest) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
+	}
+	return ""
 }
 
 // InstalmentProgress is a payment plan's progress, shown on the page so
@@ -1317,16 +1349,20 @@ func (x *CancelCheckoutSessionResponse) GetData() *CheckoutSession {
 }
 
 type CreateCheckoutLinkRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Description   string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	Amount        *v1.Money              `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
-	AmountOption  AmountOption           `protobuf:"varint,4,opt,name=amount_option,json=amountOption,proto3,enum=checkout.v1.AmountOption" json:"amount_option,omitempty"`
-	OrderRef      string                 `protobuf:"bytes,5,opt,name=order_ref,json=orderRef,proto3" json:"order_ref,omitempty"`
-	Metadata      map[string]string      `protobuf:"bytes,6,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ReturnUrl     string                 `protobuf:"bytes,7,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
-	ExpiresAt     string                 `protobuf:"bytes,8,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // RFC3339, empty = no expiry
-	CancelUrl     string                 `protobuf:"bytes,9,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Name         string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Description  string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	Amount       *v1.Money              `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	AmountOption AmountOption           `protobuf:"varint,4,opt,name=amount_option,json=amountOption,proto3,enum=checkout.v1.AmountOption" json:"amount_option,omitempty"`
+	OrderRef     string                 `protobuf:"bytes,5,opt,name=order_ref,json=orderRef,proto3" json:"order_ref,omitempty"`
+	Metadata     map[string]string      `protobuf:"bytes,6,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ReturnUrl    string                 `protobuf:"bytes,7,opt,name=return_url,json=returnUrl,proto3" json:"return_url,omitempty"`
+	ExpiresAt    string                 `protobuf:"bytes,8,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // RFC3339, empty = no expiry
+	CancelUrl    string                 `protobuf:"bytes,9,opt,name=cancel_url,json=cancelUrl,proto3" json:"cancel_url,omitempty"`
+	// Externally visible origin and optional path prefix the link's pages
+	// are served under; spawned sessions inherit it. Empty uses the
+	// deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseUrl string `protobuf:"bytes,10,opt,name=public_base_url,json=publicBaseUrl,proto3" json:"public_base_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1420,6 +1456,13 @@ func (x *CreateCheckoutLinkRequest) GetExpiresAt() string {
 func (x *CreateCheckoutLinkRequest) GetCancelUrl() string {
 	if x != nil {
 		return x.CancelUrl
+	}
+	return ""
+}
+
+func (x *CreateCheckoutLinkRequest) GetPublicBaseUrl() string {
+	if x != nil {
+		return x.PublicBaseUrl
 	}
 	return ""
 }
@@ -1644,7 +1687,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\rwhole_amounts\x18\b \x01(\bR\fwholeAmounts\x12$\n" +
 	"\rsubscriptions\x18\t \x01(\bR\rsubscriptions\x12.\n" +
 	"\x13requires_product_id\x18\n" +
-	" \x01(\bR\x11requiresProductId\"\xd9\a\n" +
+	" \x01(\bR\x11requiresProductId\"\x81\b\n" +
 	"\x0fCheckoutSession\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\tR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1677,10 +1720,11 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\n" +
 	"amount_max\x18\x15 \x01(\v2\x10.common.v1.MoneyR\tamountMax\x12;\n" +
 	"\bprogress\x18\x16 \x01(\v2\x1f.checkout.v1.InstalmentProgressR\bprogress\x12(\n" +
-	"\x10payer_contact_id\x18\x17 \x01(\tR\x0epayerContactId\x1a;\n" +
+	"\x10payer_contact_id\x18\x17 \x01(\tR\x0epayerContactId\x12&\n" +
+	"\x0fpublic_base_url\x18\x18 \x01(\tR\rpublicBaseUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xef\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x97\x04\n" +
 	"\fCheckoutLink\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\tR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1697,10 +1741,11 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	" \x01(\tR\texpiresAt\x12\x16\n" +
 	"\x06active\x18\v \x01(\bR\x06active\x12\x1d\n" +
 	"\n" +
-	"cancel_url\x18\f \x01(\tR\tcancelUrl\x1a;\n" +
+	"cancel_url\x18\f \x01(\tR\tcancelUrl\x12&\n" +
+	"\x0fpublic_base_url\x18\r \x01(\tR\rpublicBaseUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\f\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc1\f\n" +
 	"\x1cCreateCheckoutSessionRequest\x12\x1d\n" +
 	"\x04name\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18dR\x04name\x12*\n" +
 	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03R\vdescription\x12(\n" +
@@ -1722,7 +1767,8 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"amount_max\x18\r \x01(\v2\x10.common.v1.MoneyBx\xbaHu\xba\x01r\n" +
 	"\x1ccheckout.amount_max_positive\x12\x1bamount_max must be positive\x1a5this.units > 0 || (this.units == 0 && this.nanos > 0)R\tamountMax\x12;\n" +
 	"\bprogress\x18\x0e \x01(\v2\x1f.checkout.v1.InstalmentProgressR\bprogress\x12\x18\n" +
-	"\alayaway\x18\x0f \x01(\bR\alayaway\x1a;\n" +
+	"\alayaway\x18\x0f \x01(\bR\alayaway\x126\n" +
+	"\x0fpublic_base_url\x18\x10 \x01(\tB\x0e\xbaH\v\xd8\x01\x01r\x06\x18\xf4\x03\x88\x01\x01R\rpublicBaseUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01:\xa5\x04\xbaH\xa1\x04\x1a\xae\x01\n" +
@@ -1752,7 +1798,7 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\x1cCancelCheckoutSessionRequest\x12\x1b\n" +
 	"\x03ref\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\b\x18@R\x03ref\"Q\n" +
 	"\x1dCancelCheckoutSessionResponse\x120\n" +
-	"\x04data\x18\x01 \x01(\v2\x1c.checkout.v1.CheckoutSessionR\x04data\"\xfa\x03\n" +
+	"\x04data\x18\x01 \x01(\v2\x1c.checkout.v1.CheckoutSessionR\x04data\"\xb2\x04\n" +
 	"\x19CreateCheckoutLinkRequest\x12\x1d\n" +
 	"\x04name\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x03\x18dR\x04name\x12*\n" +
 	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xf4\x03R\vdescription\x12(\n" +
@@ -1765,7 +1811,9 @@ const file_checkout_v1_checkout_proto_rawDesc = "" +
 	"\n" +
 	"expires_at\x18\b \x01(\tR\texpiresAt\x12*\n" +
 	"\n" +
-	"cancel_url\x18\t \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\tcancelUrl\x1a;\n" +
+	"cancel_url\x18\t \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\tcancelUrl\x126\n" +
+	"\x0fpublic_base_url\x18\n" +
+	" \x01(\tB\x0e\xbaH\v\xd8\x01\x01r\x06\x18\xf4\x03\x88\x01\x01R\rpublicBaseUrl\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc5\x02\n" +

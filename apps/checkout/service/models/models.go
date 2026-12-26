@@ -43,17 +43,21 @@ const (
 type CheckoutSession struct {
 	data.BaseModel
 
-	Ref            string       `gorm:"type:varchar(64);uniqueIndex;not null"             json:"ref"`
-	LinkID         string       `gorm:"type:varchar(50);index"                            json:"link_id"`
-	Name           string       `gorm:"type:varchar(100);not null"                        json:"name"`
-	Description    string       `gorm:"type:varchar(500)"                                 json:"description"`
-	Amount         string       `gorm:"type:varchar(40)"                                  json:"amount"` // decimal string
-	Currency       string       `gorm:"type:varchar(10);not null"                         json:"currency"`
-	AmountOption   string       `gorm:"type:varchar(20);not null;default:'fixed'"         json:"amount_option"`
-	OrderRef       string       `gorm:"type:varchar(250);index"                           json:"order_ref"`
-	Metadata       data.JSONMap `gorm:"type:jsonb"                                        json:"metadata"`
-	ReturnURL      string       `gorm:"type:varchar(500)"                                 json:"return_url"`
-	CancelURL      string       `gorm:"type:varchar(500)"                                 json:"cancel_url"`
+	Ref          string       `gorm:"type:varchar(64);uniqueIndex;not null"             json:"ref"`
+	LinkID       string       `gorm:"type:varchar(50);index"                            json:"link_id"`
+	Name         string       `gorm:"type:varchar(100);not null"                        json:"name"`
+	Description  string       `gorm:"type:varchar(500)"                                 json:"description"`
+	Amount       string       `gorm:"type:varchar(40)"                                  json:"amount"` // decimal string
+	Currency     string       `gorm:"type:varchar(10);not null"                         json:"currency"`
+	AmountOption string       `gorm:"type:varchar(20);not null;default:'fixed'"         json:"amount_option"`
+	OrderRef     string       `gorm:"type:varchar(250);index"                           json:"order_ref"`
+	Metadata     data.JSONMap `gorm:"type:jsonb"                                        json:"metadata"`
+	ReturnURL    string       `gorm:"type:varchar(500)"                                 json:"return_url"`
+	CancelURL    string       `gorm:"type:varchar(500)"                                 json:"cancel_url"`
+	// PublicBaseURL is the externally visible origin and optional path prefix
+	// the payer reaches this session's pages under (e.g. https://stawicv.com/pay).
+	// Empty means the deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseURL  string       `gorm:"type:varchar(500)" json:"public_base_url"`
 	PayerProfileID string       `gorm:"type:varchar(50);index"                            json:"payer_profile_id"`
 	Prefill        data.JSONMap `gorm:"type:jsonb"                                        json:"prefill"`
 	Methods        data.JSONMap `gorm:"type:jsonb"                                        json:"methods"` // {"keys": [...]} restriction
@@ -97,8 +101,11 @@ type CheckoutLink struct {
 	Metadata     data.JSONMap `gorm:"type:jsonb"                                json:"metadata"`
 	ReturnURL    string       `gorm:"type:varchar(500)"                         json:"return_url"`
 	CancelURL    string       `gorm:"type:varchar(500)"                         json:"cancel_url"`
-	ExpiresAt    *time.Time   `                                                 json:"expires_at"`
-	Active       bool         `gorm:"not null;default:true"                     json:"active"`
+	// PublicBaseURL is the externally visible origin and optional path prefix
+	// this link's pages are served under; sessions spawned from the link inherit it.
+	PublicBaseURL string     `gorm:"type:varchar(500)" json:"public_base_url"`
+	ExpiresAt     *time.Time `                                                 json:"expires_at"`
+	Active        bool       `gorm:"not null;default:true"                     json:"active"`
 }
 
 func (*CheckoutLink) TableName() string { return "checkout_links" }

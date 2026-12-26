@@ -212,9 +212,10 @@ func (s *CollectionServer) CollectPayment(
 	req *collectionv1.CollectPaymentRequest,
 ) (*collectionv1.CollectPaymentResponse, error) {
 	result, err := s.Collection.CollectPayment(ctx, business.CollectPaymentInput{
-		InvoiceID: req.GetInvoiceId(),
-		ReturnURL: req.GetReturnUrl(),
-		Methods:   req.GetMethods(),
+		InvoiceID:     req.GetInvoiceId(),
+		ReturnURL:     req.GetReturnUrl(),
+		Methods:       req.GetMethods(),
+		PublicBaseURL: req.GetPublicBaseUrl(),
 	})
 	if err != nil {
 		return nil, toConnectError(err)
@@ -236,6 +237,7 @@ func (s *CollectionServer) StartSubscription(
 		ReturnURL:          req.GetReturnUrl(),
 		PayerDisplayName:   req.GetPayerDisplayName(),
 		Methods:            req.GetMethods(),
+		PublicBaseURL:      req.GetPublicBaseUrl(),
 		ExternalEntityID:   req.GetExternalEntityId(),
 		ExternalEntityType: req.GetExternalEntityType(),
 		IntegrationRouteID: req.GetIntegrationRouteId(),

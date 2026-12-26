@@ -92,17 +92,18 @@ func (s *CheckoutServer) CreateCheckoutSession(
 	}
 
 	in := business.CreateSessionInput{
-		Name:         msg.GetName(),
-		Description:  msg.GetDescription(),
-		Amount:       amtStr,
-		Currency:     currency,
-		AmountOption: amtOption,
-		OrderRef:     msg.GetOrderRef(),
-		Metadata:     msg.GetMetadata(),
-		ReturnURL:    msg.GetReturnUrl(),
-		CancelURL:    msg.GetCancelUrl(),
-		Payer:        payer,
-		Methods:      msg.GetMethods(),
+		Name:          msg.GetName(),
+		Description:   msg.GetDescription(),
+		Amount:        amtStr,
+		Currency:      currency,
+		AmountOption:  amtOption,
+		OrderRef:      msg.GetOrderRef(),
+		Metadata:      msg.GetMetadata(),
+		ReturnURL:     msg.GetReturnUrl(),
+		CancelURL:     msg.GetCancelUrl(),
+		PublicBaseURL: msg.GetPublicBaseUrl(),
+		Payer:         payer,
+		Methods:       msg.GetMethods(),
 	}
 	if err := applyPlan(&in, msg); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
@@ -264,16 +265,17 @@ func (s *CheckoutServer) CreateCheckoutLink(
 	}
 
 	in := business.CreateLinkInput{
-		Name:         msg.GetName(),
-		Description:  msg.GetDescription(),
-		Amount:       amtStr,
-		Currency:     currency,
-		AmountOption: amtOption,
-		OrderRef:     msg.GetOrderRef(),
-		ReturnURL:    msg.GetReturnUrl(),
-		CancelURL:    msg.GetCancelUrl(),
-		Metadata:     msg.GetMetadata(),
-		ExpiresAt:    expiresAt,
+		Name:          msg.GetName(),
+		Description:   msg.GetDescription(),
+		Amount:        amtStr,
+		Currency:      currency,
+		AmountOption:  amtOption,
+		OrderRef:      msg.GetOrderRef(),
+		ReturnURL:     msg.GetReturnUrl(),
+		CancelURL:     msg.GetCancelUrl(),
+		PublicBaseURL: msg.GetPublicBaseUrl(),
+		Metadata:      msg.GetMetadata(),
+		ExpiresAt:     expiresAt,
 	}
 
 	link, err := s.business.CreateLink(ctx, in)
@@ -293,17 +295,19 @@ func (s *CheckoutServer) CreateCheckoutLink(
 // toProtoSession converts a models.CheckoutSession to the proto message.
 // Internal metadata keys (prefixed with "_") are filtered out.
 func toProtoSession(s *models.CheckoutSession, baseURL string) *checkoutv1.CheckoutSession {
+	effectiveBase := business.PublicBaseForSession(s, baseURL)
 	proto := &checkoutv1.CheckoutSession{
-		Ref:         s.Ref,
-		Name:        s.Name,
-		Description: s.Description,
-		OrderRef:    s.OrderRef,
-		ReturnUrl:   s.ReturnURL,
-		CancelUrl:   s.CancelURL,
-		PromptId:    s.PromptID,
-		PaymentId:   s.PaymentID,
-		PageUrl:     baseURL + "/c/" + s.Ref,
-		ExpiresAt:   s.ExpiresAt.Format(time.RFC3339),
+		Ref:           s.Ref,
+		Name:          s.Name,
+		Description:   s.Description,
+		OrderRef:      s.OrderRef,
+		ReturnUrl:     s.ReturnURL,
+		CancelUrl:     s.CancelURL,
+		PromptId:      s.PromptID,
+		PaymentId:     s.PaymentID,
+		PageUrl:       business.PublicBaseURLForPage(effectiveBase, "/c/"+s.Ref),
+		PublicBaseUrl: effectiveBase,
+		ExpiresAt:     s.ExpiresAt.Format(time.RFC3339),
 	}
 	if s.Metadata != nil {
 		proto.PaidMethod, _ = s.Metadata["_method"].(string)
@@ -473,15 +477,17 @@ func clampInt32(n int) int32 {
 
 // toProtoLink converts a models.CheckoutLink to the proto message.
 func toProtoLink(l *models.CheckoutLink, baseURL string) *checkoutv1.CheckoutLink {
+	effectiveBase := business.PublicBaseForLink(l, baseURL)
 	proto := &checkoutv1.CheckoutLink{
-		Ref:         l.Ref,
-		Name:        l.Name,
-		Description: l.Description,
-		OrderRef:    l.OrderRef,
-		ReturnUrl:   l.ReturnURL,
-		CancelUrl:   l.CancelURL,
-		Active:      l.Active,
-		PageUrl:     baseURL + "/l/" + l.Ref,
+		Ref:           l.Ref,
+		Name:          l.Name,
+		Description:   l.Description,
+		OrderRef:      l.OrderRef,
+		ReturnUrl:     l.ReturnURL,
+		CancelUrl:     l.CancelURL,
+		Active:        l.Active,
+		PageUrl:       business.PublicBaseURLForPage(effectiveBase, "/l/"+l.Ref),
+		PublicBaseUrl: effectiveBase,
 	}
 
 	// Amount

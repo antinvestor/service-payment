@@ -78,6 +78,10 @@ type CheckoutOptions struct {
 	// instalment amount and the plan card. Off by default, so a plan invoice
 	// can also be paid as an ordinary invoice.
 	Layaway bool
+	// PublicBaseURL is the externally visible origin and optional path prefix
+	// the product wants the payer sent to (e.g. https://stawicv.com/pay).
+	// Empty uses the checkout deployment's default.
+	PublicBaseURL string
 }
 
 // CheckoutIntegration creates hosted checkout sessions for issued invoices
@@ -308,12 +312,13 @@ func (c *checkoutIntegration) CreateInvoiceCheckout(
 
 	name, description := invoiceSessionName(invoice)
 	req := &checkoutv1.CreateCheckoutSessionRequest{
-		Name:        name,
-		Description: description,
-		OrderRef:    invoice.GetID(),
-		Amount:      money,
-		Metadata:    metadata,
-		Methods:     opts.Methods,
+		Name:          name,
+		Description:   description,
+		OrderRef:      invoice.GetID(),
+		Amount:        money,
+		Metadata:      metadata,
+		Methods:       opts.Methods,
+		PublicBaseUrl: opts.PublicBaseURL,
 	}
 	plan.applyTo(req)
 
@@ -456,11 +461,12 @@ func (c *checkoutIntegration) CreateSubscriptionCheckout(
 		metadata["planId"] = in.Plan.GetID()
 	}
 	req := &checkoutv1.CreateCheckoutSessionRequest{
-		Name:     name,
-		OrderRef: in.Subscription.GetID(),
-		Amount:   in.Amount,
-		Metadata: metadata,
-		Methods:  methods,
+		Name:          name,
+		OrderRef:      in.Subscription.GetID(),
+		Amount:        in.Amount,
+		Metadata:      metadata,
+		Methods:       methods,
+		PublicBaseUrl: in.Options.PublicBaseURL,
 	}
 	if in.Subscription.ProfileID != "" {
 		req.Payer = &checkoutv1.PayerPrefill{

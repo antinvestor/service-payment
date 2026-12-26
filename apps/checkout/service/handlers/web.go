@@ -667,6 +667,7 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	if data.SingleMethod {
 		data.SingleMethodKey = data.Methods[0].Key
 	}
+	data.AutoSubmit = autoSubmitFor(session, r, &data)
 	cardOnly := data.SingleMethod
 	data.ShowContactPicker = !cardOnly
 	data.ShowPhoneField = !cardOnly
@@ -964,6 +965,36 @@ func returnedUnpaid(r *http.Request, session *models.CheckoutSession) bool {
 	default:
 		return false
 	}
+}
+
+// autoSubmitFor reports whether a pending, untouched session should go
+// straight to the card provider: the payer is profile-bound with prefilled
+// contacts and card is the only usable rail for them (only Dodo is
+// configured, or no mobile money rail serves their region). Never on a
+// retry, a returned/cancelled page, a variable amount, a layaway plan, or a
+// page explicitly asking for the chooser.
+func autoSubmitFor(session *models.CheckoutSession, r *http.Request, data *PageData) bool {
+	if session == nil || data == nil ||
+		session.Status != models.SessionStatusPending || session.Attempts > 0 || session.PromptID != "" {
+		return false
+	}
+	if !data.RequireProfileContacts || data.ProfileUnavailable || data.Variable || data.Plan != nil {
+		return false
+	}
+	if r != nil {
+		q := r.URL.Query()
+		if q.Get("choose") == "1" || q.Get("another") != "" ||
+			q.Get("cancelled") == "1" || q.Get("skip") == "1" {
+			return false
+		}
+	}
+	if data.OneTap != nil {
+		return data.OneTap.IsCard() && data.OneTap.Lead.Redirect &&
+			len(data.OneTap.Alternatives) == 0 && data.OneTap.NumberMethodKey == "" &&
+			data.OneTap.ChooseURL == "" && !data.OneTap.Choose
+	}
+	return data.SingleMethod && len(data.Methods) == 1 &&
+		data.Methods[0].Card && data.Methods[0].Redirect && !data.Methods[0].Embed
 }
 
 // returnRefreshURL is the page a returned payer is on, with what the

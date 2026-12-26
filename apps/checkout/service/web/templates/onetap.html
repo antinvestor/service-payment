@@ -86,7 +86,7 @@
       </details>
       {{- end}}
       {{- else}}
-      <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay"{{if $.AutoSubmit}} data-autopay="1"{{end}} class="paycard" data-onetap>
+      <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" class="paycard" data-onetap>
         {{- if .PayerName}}
         <p class="paycard-payer">{{t .Lang "paying_as"}} <strong>{{.PayerName}}</strong></p>
         {{- end}}

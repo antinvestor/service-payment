@@ -337,7 +337,7 @@ func newHarnessWith(t *testing.T, reg *business.MethodRegistry) *testHarness {
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithAutoStartWait(0)
 	return &testHarness{
 		sessionRepo: sessionRepo,
 		linkRepo:    linkRepo,
@@ -418,7 +418,9 @@ func TestHandlePage_RecognizedPending_PageData(t *testing.T) {
 	h := newHarness(t)
 	h.addPendingSession("sess-recognized")
 
-	req := httptest.NewRequest(http.MethodGet, "/c/sess-recognized", nil)
+	// A bare GET now starts the available method automatically; ?choose=1
+	// renders the pay page data this test covers.
+	req := httptest.NewRequest(http.MethodGet, "/c/sess-recognized?choose=1", nil)
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 
@@ -800,7 +802,7 @@ func TestHandleLink_RateLimit_429(t *testing.T) {
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithAutoStartWait(0)
 	router := srv.NewRouter()
 
 	// Add an active link
@@ -908,7 +910,7 @@ func TestRateLimiter_XFF_Buckets(t *testing.T) {
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
 
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithAutoStartWait(0)
 	router := srv.NewRouter()
 
 	// Active link

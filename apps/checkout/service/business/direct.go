@@ -36,9 +36,11 @@ import (
 //     payer chooses (nothing is started);
 //   - anything else → the page as before.
 //
-// Starting is a POST from the product's server on the payer's tap, never a
-// page load (link previews, prefetch and refresh only read), and it is
-// idempotent per session: it only ever sends the session's first attempt.
+// Starting is idempotent per session: it only ever sends the session's first
+// attempt. The product may call it by POST on the payer's tap, and checkout's
+// own bare pay page auto-starts the resolved method (using the browser's
+// country when available). Explicit chooser, another-way, cancel and return
+// pages never auto-start.
 
 // DirectRoute is what the payer's tap starts.
 type DirectRoute string
@@ -208,6 +210,14 @@ func (b *CheckoutBusiness) WithDirectStartGuard(g DirectStartGuard) *CheckoutBus
 // product (DecideDirect). It is idempotent: a session that already has an
 // attempt, is paid or is closed is left as it is.
 func (b *CheckoutBusiness) StartDirect(ctx context.Context, ref string) (StartResult, error) {
+	return b.StartDirectFor(ctx, ref, "")
+}
+
+// StartDirectFor is StartDirect with the browser's country (CF-IPCountry or
+// equivalent), so method availability is resolved for the payer's location
+// just as the pay page resolves it. An empty country uses the session's
+// stored prefill country.
+func (b *CheckoutBusiness) StartDirectFor(ctx context.Context, ref, country string) (StartResult, error) {
 	ctx, span := b.obs.StartSpan(ctx, "StartDirect")
 	var err error
 	defer func() { b.obs.EndSpan(ctx, span, err) }()
@@ -217,7 +227,7 @@ func (b *CheckoutBusiness) StartDirect(ctx context.Context, ref string) (StartRe
 		err = getErr
 		return StartResult{}, err
 	}
-	res := b.startDirect(ctx, session)
+	res := b.startDirect(ctx, session, country)
 	b.obs.RecordDirectStart(ctx, string(res.Outcome), res.Reason)
 	util.Log(ctx).WithField("session_ref", session.Ref).
 		WithField("outcome", string(res.Outcome)).
@@ -227,7 +237,7 @@ func (b *CheckoutBusiness) StartDirect(ctx context.Context, ref string) (StartRe
 }
 
 //nolint:gocognit,cyclop // One guard per row of the routing table.
-func (b *CheckoutBusiness) startDirect(ctx context.Context, session *models.CheckoutSession) StartResult {
+func (b *CheckoutBusiness) startDirect(ctx context.Context, session *models.CheckoutSession, country string) StartResult {
 	switch {
 	case session.Status == models.SessionStatusCompleted:
 		return StartResult{Outcome: StartPaid, Reason: "paid"}
@@ -249,7 +259,7 @@ func (b *CheckoutBusiness) startDirect(ctx context.Context, session *models.Chec
 	// over to the next way to pay once: a phone mobile money cannot take
 	// goes to card, never to a dead end.
 	for range maxDirectTries {
-		decision := b.directDecision(ctx, session)
+		decision := b.directDecision(ctx, session, country)
 		switch decision.Route {
 		case DirectChoose:
 			return StartResult{Outcome: StartChoose, Reason: decision.Reason}
@@ -325,11 +335,14 @@ func (b *CheckoutBusiness) startDecision(
 // DirectDecisionFor is the routing decision for a session as the direct
 // start would make it (the chooser page uses it).
 func (b *CheckoutBusiness) DirectDecisionFor(ctx context.Context, session *models.CheckoutSession) DirectDecision {
-	return b.directDecision(ctx, session)
+	return b.directDecision(ctx, session, "")
 }
 
-func (b *CheckoutBusiness) directDecision(ctx context.Context, session *models.CheckoutSession) DirectDecision {
+func (b *CheckoutBusiness) directDecision(ctx context.Context, session *models.CheckoutSession, country string) DirectDecision {
 	filter := b.MethodFilterFor(ctx, session, "")
+	if c := strings.ToUpper(strings.TrimSpace(country)); c != "" {
+		filter.Country = c
+	}
 	clue := ""
 	if session.Prefill != nil {
 		if v, _ := session.Prefill["clueProvider"].(string); v != "" {

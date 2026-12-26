@@ -67,7 +67,7 @@ func TestBrowserPreview(t *testing.T) {
 		WithClock(time.Now).WithPayerChanges(changes)
 	renderer, err := handlers.NewRenderer(testSecret)
 	require.NoError(t, err)
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithPresentation(previewPresentations())
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithAutoStartWait(0).WithPresentation(previewPresentations())
 
 	ln, err := net.Listen("tcp", addr)
 	require.NoError(t, err)

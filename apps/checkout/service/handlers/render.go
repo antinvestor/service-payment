@@ -123,10 +123,6 @@ type PageData struct {
 	// commits to it instead of asking the payer to choose.
 	SingleMethod    bool
 	SingleMethodKey string
-	// AutoSubmit: the only usable rail is a provider-hosted card page and
-	// the payer's profile contacts are already on the session, so the page
-	// submits to the card provider by itself instead of showing options.
-	AutoSubmit bool
 	// ShowContactPicker is false when the single rail is card: the contact
 	// identifies the payer, it does not choose the instrument.
 	ShowContactPicker bool

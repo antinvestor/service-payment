@@ -153,34 +153,49 @@ func TestInternalStartSession(t *testing.T) {
 	}
 }
 
-// TestHandlePage_GetNeverStartsAPayment: a link preview, prefetch or
-// refresh of the pay page sends no prompt, whatever the payer's route.
-func TestHandlePage_GetNeverStartsAPayment(t *testing.T) {
+// TestHandlePage_GETStartsTheAvailableMethodOnce: a bare GET of a pending
+// profile-bound session starts the one method available to that payer/region
+// (push for a served mobile money number, card for a card-only payer) and
+// later reads (refresh, status poll) send nothing new. A guest is never
+// started by GET.
+func TestHandlePage_GETStartsTheAvailableMethodOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		currency string
 		contacts []map[string]any
+		route    string
 	}{
-		{"single covered phone", "UGX", []map[string]any{zeroScreenContact("p1", "256772123456", "phone")}},
-		{"email only", "USD", []map[string]any{zeroScreenContact("e1", "alice@example.com", "email")}},
+		{"single covered phone", "UGX",
+			[]map[string]any{zeroScreenContact("p1", "256772123456", "phone")}, "pawapay"},
+		{"email only", "USD",
+			[]map[string]any{zeroScreenContact("e1", "alice@example.com", "email")}, "dodo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessWith(t, zeroScreenRegistry(t))
 			h.addZeroScreenSession("sess-get", tc.currency, tc.contacts...)
 
-			for _, path := range []string{"/c/sess-get", "/c/sess-get/return", "/c/sess-get/status"} {
-				for range 3 {
-					rec := httptest.NewRecorder()
-					h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-					require.Less(t, rec.Code, 500, path)
-				}
-			}
+			rec := httptest.NewRecorder()
+			h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/c/sess-get", nil))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, 1, h.payCli.promptCount)
+			require.Equal(t, tc.route, h.payCli.lastPrompt.GetRoute())
+			require.Equal(t, models.SessionStatusProcessing, h.sessionRepo.sessions["sess-get"].Status)
+			require.Equal(t, 1, h.sessionRepo.sessions["sess-get"].Attempts)
 
-			assert.Zero(t, h.payCli.promptCount, "a GET never sends a prompt")
-			assert.Equal(t, models.SessionStatusPending, h.sessionRepo.sessions["sess-get"].Status)
-			assert.Zero(t, h.sessionRepo.sessions["sess-get"].Attempts)
+			for _, path := range []string{"/c/sess-get", "/c/sess-get/status", "/c/sess-get"} {
+				h.router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+			}
+			assert.Equal(t, 1, h.payCli.promptCount, "refresh and status polls send nothing new")
 		})
 	}
+
+	t.Run("guest GET never starts", func(t *testing.T) {
+		h := newHarnessWith(t, zeroScreenRegistry(t))
+		h.addGuestPendingSession("sess-guest")
+		h.router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/c/sess-guest", nil))
+		assert.Zero(t, h.payCli.promptCount)
+		assert.Equal(t, models.SessionStatusPending, h.sessionRepo.sessions["sess-guest"].Status)
+	})
 }
 
 // TestHandlePage_DirectCardGoesStraightToTheProvider: once a direct start

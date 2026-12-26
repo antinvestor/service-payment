@@ -15,6 +15,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,10 +136,21 @@ type WebServer struct {
 	// client (each may send a code).
 	saveLimiter  *rateLimiter
 	presentation business.PresentationResolver
+	// autoStartWait bounds how long a bare GET waits for a provider's hosted
+	// page URL before answering with the opening interstitial.
+	autoStartWait time.Duration
 }
 
 // saveFlowPerMinute bounds the save flow posts per session.
 const saveFlowPerMinute = 10
+
+// Default wait for an automatically started card/hosted provider page to
+// report its redirect URL. Dodo usually answers in 2–4 s; after this the
+// page shows the opening interstitial and its poller takes over.
+const (
+	defaultAutoStartWait  = 5 * time.Second
+	autoStartPollInterval = 300 * time.Millisecond
+)
 
 // NewWebServer creates a WebServer with a real clock rate limiter.
 // partitions may be empty (no partition-level method filtering).
@@ -153,15 +165,25 @@ func NewWebServer(
 		partitions = business.PartitionAllowlists{}
 	}
 	return &WebServer{
-		business:     biz,
-		renderer:     renderer,
-		registry:     registry,
-		partitions:   partitions,
-		cfg:          cfg,
-		spawnLimiter: newRateLimiter(cfg.LinkSpawnPerMinute, nil),
-		saveLimiter:  newRateLimiter(saveFlowPerMinute, nil),
-		presentation: business.StaticPresentation{Defaults: business.PresentationDefaultsFromConfig(cfg)},
+		business:      biz,
+		renderer:      renderer,
+		registry:      registry,
+		partitions:    partitions,
+		cfg:           cfg,
+		spawnLimiter:  newRateLimiter(cfg.LinkSpawnPerMinute, nil),
+		saveLimiter:   newRateLimiter(saveFlowPerMinute, nil),
+		presentation:  business.StaticPresentation{Defaults: business.PresentationDefaultsFromConfig(cfg)},
+		autoStartWait: defaultAutoStartWait,
 	}
+}
+
+// WithAutoStartWait sets how long a bare pay page waits for a provider page
+// URL before answering with the opening interstitial (tests use 0).
+func (s *WebServer) WithAutoStartWait(d time.Duration) *WebServer {
+	if s != nil {
+		s.autoStartWait = d
+	}
+	return s
 }
 
 // WithPresentation sets how partitions are presented (default: the house
@@ -667,7 +689,6 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	if data.SingleMethod {
 		data.SingleMethodKey = data.Methods[0].Key
 	}
-	data.AutoSubmit = autoSubmitFor(session, r, &data)
 	cardOnly := data.SingleMethod
 	data.ShowContactPicker = !cardOnly
 	data.ShowPhoneField = !cardOnly
@@ -866,53 +887,7 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		s.renderGone(w, r, session, http.StatusOK, "gone_title", "gone_hint")
 
 	case models.SessionStatusProcessing:
-		// Once the prompt is over the payer may change the number or the
-		// method (?another=); until then the waiting page stays.
-		if another := anotherParam(r); another != "" &&
-			(!s.business.PromptLive(session) || (another == anotherMethod && s.business.CanSwitch(session))) {
-			s.renderPayAnother(w, r, session, another)
-			return
-		}
-		returned := providerReturn(r)
-		publicBase := s.publicBaseFor(session)
-		fallbackBase := s.defaultPublicBase()
-		if page, ok := business.DirectProviderPage(session, publicBase, fallbackBase); ok && !returned {
-			// A direct start opened the provider's page: the payer goes
-			// straight to it, no checkout screen. Reading only; the page
-			// was opened by the payer's own tap on the product.
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, page, http.StatusSeeOther)
-			return
-		}
-		data := s.pageDataFor(session, r)
-		data.PollURL = s.sessionPath(session, "/status")
-		data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
-		data.Prompt = s.promptPageFor(r, session)
-		data.Opening = !returned && business.DirectOpening(session, publicBase, fallbackBase)
-		if returned {
-			data.ProviderLeft = true
-			if r.URL.Query().Get("cancelled") == "1" {
-				data.ProviderCancelled = true
-				if s.business.OtherWayAvailable(r.Context(), session) {
-					data.OtherMethodURL = s.sessionPath(session, "?another="+anotherMethod)
-				}
-			}
-			data.ProviderUnpaid = !data.ProviderCancelled && returnedUnpaid(r, session)
-			// The way back to the provider is a second chance to pay: only
-			// for a payer who left without paying, never while a payment is
-			// being confirmed.
-			if page, ok := session.Metadata["_redirect_url"].(string); ok && data.ProviderResume() &&
-				business.IsExternalAuthRedirectAny(page, publicBase, fallbackBase) {
-				data.ProviderURL = page
-			}
-			// A refresh stays on the return page: the session's own page
-			// sends a direct start to the provider again.
-			data.RefreshURL = returnRefreshURL(r, s.prefixForSession(session), ref)
-		}
-		if data.Opening || data.ProviderLeft {
-			w.Header().Set("Cache-Control", "no-store")
-		}
-		s.renderPage(w, r, http.StatusOK, "confirm", data)
+		s.renderProcessingPage(w, r, session)
 
 	case models.SessionStatusFailed:
 		if another := anotherParam(r); another != "" {
@@ -929,6 +904,9 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 
 	default: // pending
+		if s.autoStartPending(w, r, session) {
+			return
+		}
 		session = s.business.RefreshPayerProfile(r.Context(), session)
 		data := s.pageDataFor(session, r)
 		if r.URL.Query().Get("cancelled") == "1" {
@@ -936,6 +914,159 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderPage(w, r, http.StatusOK, "pay", data)
 	}
+}
+
+// renderProcessingPage renders the waiting/approve/opening page for a
+// processing session. A direct attempt that has opened its provider page
+// answers 303 straight to it (no checkout screen).
+func (s *WebServer) renderProcessingPage(w http.ResponseWriter, r *http.Request, session *models.CheckoutSession) {
+	ref := session.Ref
+	// Once the prompt is over the payer may change the number or the
+	// method (?another=); until then the waiting page stays.
+	if another := anotherParam(r); another != "" &&
+		(!s.business.PromptLive(session) || (another == anotherMethod && s.business.CanSwitch(session))) {
+		s.renderPayAnother(w, r, session, another)
+		return
+	}
+	returned := providerReturn(r)
+	if !returned && autoStartAllowed(r) &&
+		business.DirectOpening(session, s.publicBaseFor(session), s.defaultPublicBase()) {
+		session = s.waitForProviderPage(r.Context(), session)
+		if session.Status == models.SessionStatusCompleted || session.Status == models.SessionStatusFailed {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, s.sessionPath(session, ""), http.StatusSeeOther)
+			return
+		}
+	}
+	publicBase := s.publicBaseFor(session)
+	fallbackBase := s.defaultPublicBase()
+	if page, ok := business.DirectProviderPage(session, publicBase, fallbackBase); ok && !returned {
+		// A direct start opened the provider's page: the payer goes straight
+		// to it, no checkout screen.
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, page, http.StatusSeeOther)
+		return
+	}
+	data := s.pageDataFor(session, r)
+	data.PollURL = s.sessionPath(session, "/status")
+	data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
+	data.Prompt = s.promptPageFor(r, session)
+	data.Opening = !returned && business.DirectOpening(session, publicBase, fallbackBase)
+	if returned {
+		data.ProviderLeft = true
+		if r.URL.Query().Get("cancelled") == "1" {
+			data.ProviderCancelled = true
+			if s.business.OtherWayAvailable(r.Context(), session) {
+				data.OtherMethodURL = s.sessionPath(session, "?another="+anotherMethod)
+			}
+		}
+		data.ProviderUnpaid = !data.ProviderCancelled && returnedUnpaid(r, session)
+		// The way back to the provider is a second chance to pay: only
+		// for a payer who left without paying, never while a payment is
+		// being confirmed.
+		if page, ok := session.Metadata["_redirect_url"].(string); ok && data.ProviderResume() &&
+			business.IsExternalAuthRedirectAny(page, publicBase, fallbackBase) {
+			data.ProviderURL = page
+		}
+		// A refresh stays on the return page: the session's own page
+		// sends a direct start to the provider again.
+		data.RefreshURL = returnRefreshURL(r, s.prefixForSession(session), ref)
+	}
+	if data.Opening || data.ProviderLeft {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	s.renderPage(w, r, http.StatusOK, "confirm", data)
+}
+
+// autoStartAllowed is a bare pay-page visit: no chooser, another-way,
+// cancelled/return or receipt query.
+func autoStartAllowed(r *http.Request) bool {
+	if r == nil || strings.HasSuffix(r.URL.Path, business.ReturnPathSuffix) {
+		return false
+	}
+	q := r.URL.Query()
+	return q.Get("choose") == "" && q.Get("another") == "" &&
+		q.Get("cancelled") == "" && q.Get("skip") == "" && q.Get("receipt") == ""
+}
+
+// autoStartPending starts the configured, functionally available method for
+// this payer on a bare GET of a pending session, using the browser's country
+// for method availability. Card/hosted provider pages are waited for briefly
+// so the browser can be sent directly to the provider (no pay-options page, no
+// auto-submit form). Returns true when it handled the response.
+func (s *WebServer) autoStartPending(
+	w http.ResponseWriter, r *http.Request, session *models.CheckoutSession,
+) bool {
+	if !autoStartAllowed(r) {
+		return false
+	}
+	country := business.DetectCountryFromHeaders(r.Header.Get)
+	res, err := s.business.StartDirectFor(r.Context(), session.Ref, country)
+	if err != nil {
+		util.Log(r.Context()).WithError(err).WithField("session_ref", session.Ref).
+			Warn("checkout page: automatic start failed; showing the page")
+		return false
+	}
+	switch res.Outcome {
+	case business.StartedPush, business.StartedCard, business.StartedHosted:
+	default:
+		return false
+	}
+
+	fresh, err := s.business.GetSessionByRef(r.Context(), session.Ref)
+	if err != nil {
+		util.Log(r.Context()).WithError(err).WithField("session_ref", session.Ref).
+			Warn("checkout page: could not reload automatically started session")
+		return false
+	}
+	if fresh.Status == models.SessionStatusCompleted {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, s.sessionPath(fresh, ""), http.StatusSeeOther)
+		return true
+	}
+	if fresh.Status == models.SessionStatusFailed {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, s.sessionPath(fresh, ""), http.StatusSeeOther)
+		return true
+	}
+	// renderProcessingPage waits briefly for a card/hosted provider page and
+	// redirects straight to it, or renders the approve/opening state.
+	s.renderProcessingPage(w, r, fresh)
+	return true
+}
+
+// waitForProviderPage polls the session briefly until a started card/hosted
+// provider reports its redirect URL, so the browser gets one redirect to the
+// provider. On timeout the caller renders the opening interstitial.
+func (s *WebServer) waitForProviderPage(
+	ctx context.Context, session *models.CheckoutSession,
+) *models.CheckoutSession {
+	current := session
+	if s.autoStartWait <= 0 {
+		return current
+	}
+	deadline := time.Now().Add(s.autoStartWait)
+	for current != nil && current.Status == models.SessionStatusProcessing {
+		if _, ok := business.DirectProviderPage(current, s.publicBaseFor(current), s.defaultPublicBase()); ok {
+			return current
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return current
+		}
+		timer := time.NewTimer(autoStartPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return current
+		case <-timer.C:
+		}
+		fresh, err := s.business.GetSessionByRef(ctx, current.Ref)
+		if err != nil {
+			return current
+		}
+		current = fresh
+	}
+	return current
 }
 
 // providerReturn reports a request from the payer coming back from a
@@ -965,36 +1096,6 @@ func returnedUnpaid(r *http.Request, session *models.CheckoutSession) bool {
 	default:
 		return false
 	}
-}
-
-// autoSubmitFor reports whether a pending, untouched session should go
-// straight to the card provider: the payer is profile-bound with prefilled
-// contacts and card is the only usable rail for them (only Dodo is
-// configured, or no mobile money rail serves their region). Never on a
-// retry, a returned/cancelled page, a variable amount, a layaway plan, or a
-// page explicitly asking for the chooser.
-func autoSubmitFor(session *models.CheckoutSession, r *http.Request, data *PageData) bool {
-	if session == nil || data == nil ||
-		session.Status != models.SessionStatusPending || session.Attempts > 0 || session.PromptID != "" {
-		return false
-	}
-	if !data.RequireProfileContacts || data.ProfileUnavailable || data.Variable || data.Plan != nil {
-		return false
-	}
-	if r != nil {
-		q := r.URL.Query()
-		if q.Get("choose") == "1" || q.Get("another") != "" ||
-			q.Get("cancelled") == "1" || q.Get("skip") == "1" {
-			return false
-		}
-	}
-	if data.OneTap != nil {
-		return data.OneTap.IsCard() && data.OneTap.Lead.Redirect &&
-			len(data.OneTap.Alternatives) == 0 && data.OneTap.NumberMethodKey == "" &&
-			data.OneTap.ChooseURL == "" && !data.OneTap.Choose
-	}
-	return data.SingleMethod && len(data.Methods) == 1 &&
-		data.Methods[0].Card && data.Methods[0].Redirect && !data.Methods[0].Embed
 }
 
 // returnRefreshURL is the page a returned payer is on, with what the

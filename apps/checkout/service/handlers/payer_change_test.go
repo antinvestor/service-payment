@@ -222,7 +222,7 @@ func newSaveHarness(t *testing.T) *saveHarness {
 		NewMasked: "+254 7•• ••111", Status: models.PayerChangeOpen,
 	}
 	changes.byID["case-1"].ID = "case-1"
-	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil)
+	srv := handlers.NewWebServer(biz, renderer, reg, cfg, nil).WithAutoStartWait(0)
 	return &saveHarness{router: srv.NewRouter(), changes: changes, profile: profile, ref: ref}
 }
 

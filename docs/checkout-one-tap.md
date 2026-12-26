@@ -11,12 +11,20 @@ possible taps, with nothing to type and nothing to choose:
 
 - **Email only:** the page goes straight to card payment.
 - **Card only:** when only Dodo is configured, or mobile money does not serve
-  the payer's region/currency, no method or contact choices are shown: the
-  prefilled profile details go straight to the card provider. The GET page
-  only renders the marked form; the browser script submits it, so prefetches
-  and link previews still start nothing.
+  the payer's region/currency, no method or contact choices are shown. The
+  bare checkout GET starts the only usable card rail with the prefilled
+  profile details and answers with one redirect straight to the card
+  provider's hosted page (it waits briefly for the provider URL; if the
+  provider is slow, the opening interstitial polls for it).
+- **Automatic method start:** a bare GET of a pending, profile-bound session
+  starts the configured method that functionally serves that payer/region:
+  the mobile-money prompt if pawaPay serves them, otherwise card. The
+  approval page is rendered directly, and card/hosted pages redirect directly
+  to the provider. Explicit `?choose=1`, `?another=...`, cancelled and return
+  URLs never auto-start; guests without a prefilled profile contact still get
+  the form.
 - **Phone in a region we collect from:** the number is already filled in.
-  One tap sends the prompt, and the payer approves it on the phone.
+  The prompt is sent straight away and the payer approves it on the phone.
 - **Other ways to pay:** they are available behind a quiet "Pay another way"
   link. They are never the headline.
 - **Payer data:** everything comes from the payer's profile.

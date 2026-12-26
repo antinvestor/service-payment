@@ -17,13 +17,16 @@ package handlers_test
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"testing"
+	"time"
 
+	commonv1 "buf.build/gen/go/antinvestor/common/protocolbuffers/go/common/v1"
 	"github.com/antinvestor/service-payments/apps/checkout/service/business"
+	"github.com/antinvestor/service-payments/apps/checkout/service/models"
 	"github.com/antinvestor/service-payments/pkg/collection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // onlyCardRegistry is a checkout deployment with only Dodo card configured.
@@ -54,11 +57,18 @@ func regionCardRegistry(t *testing.T) *business.MethodRegistry {
 	return reg
 }
 
-// When card is the only usable rail (only Dodo configured, or pawaPay does
-// not serve the payer's region/currency), the pay page offers no method or
-// contact selection, shows the prefilled profile contact, and marks the card
-// form for automatic submission.
-func TestCardOnly_AutoSubmitsToDodoWithoutChoices(t *testing.T) {
+func dodoReadyStatus(t *testing.T) *commonv1.StatusResponse {
+	t.Helper()
+	extras, err := structpb.NewStruct(map[string]any{"checkout_url": dodoPage})
+	require.NoError(t, err)
+	return &commonv1.StatusResponse{Status: commonv1.STATUS_IN_PROCESS, Extras: extras}
+}
+
+// A bare GET of a pending profile-bound session starts the only usable rail
+// (card when only Dodo is configured or pawaPay does not serve the payer)
+// and redirects straight to the provider's hosted page. The prefilled profile
+// contact is what is sent to Dodo.
+func TestCardOnly_GETStartsDodoAndRedirects(t *testing.T) {
 	tests := []struct {
 		name     string
 		registry func(*testing.T) *business.MethodRegistry
@@ -84,28 +94,13 @@ func TestCardOnly_AutoSubmitsToDodoWithoutChoices(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessWith(t, tc.registry(t))
+			h.payCli.statusResp = dodoReadyStatus(t)
 			h.addZeroScreenSession("sess-card-only", tc.currency, tc.contacts...)
 
-			body := h.page(t, "sess-card-only")
+			rec := get(t, h, "/c/sess-card-only")
 
-			assert.Contains(t, body, `data-mode="card"`)
-			assert.Contains(t, body, `data-autopay="1"`, "the card-only page submits itself")
-			assert.Contains(t, body, `name="method" value="card"`)
-			assert.Contains(t, body, "Receipt to a•••@example.com", "profile contact is prefilled")
-			assert.NotContains(t, body, "alice@example.com", "raw email is never echoed")
-			assert.NotContains(t, body, `name="one_off_phone"`, "no mobile money number form")
-			assert.NotContains(t, body, `id="another"`, "no Pay another way selection")
-			assert.NotContains(t, body, `data-chooser`)
-			assert.NotContains(t, body, `id="method-chips"`)
-			assert.NotContains(t, body, `id="contact-list"`)
-			assert.Zero(t, h.payCli.promptCount, "GET only reads; the browser script submits")
-
-			// What the automatic form submission sends: card with no method
-			// selection; the server fills the Dodo customer from the profile
-			// prefilled on the session.
-			rec := h.postPay(t, "sess-card-only", url.Values{"method": {"card"}})
 			require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
-			assert.Equal(t, "/c/sess-card-only", rec.Header().Get("Location"))
+			assert.Equal(t, dodoPage, rec.Header().Get("Location"))
 			require.Equal(t, 1, h.payCli.promptCount)
 			assert.Equal(t, "dodo", h.payCli.lastPrompt.GetRoute())
 			fields := h.payCli.lastPrompt.GetExtra().GetFields()
@@ -113,26 +108,69 @@ func TestCardOnly_AutoSubmitsToDodoWithoutChoices(t *testing.T) {
 				fields[collection.ExtraCustomerEmail].GetStringValue(), "profile email prefilled for Dodo")
 			assert.Equal(t, "Alice Wanjiru",
 				fields[collection.ExtraCustomerName].GetStringValue(), "profile name prefilled for Dodo")
+
+			stored := h.sessionRepo.sessions["sess-card-only"]
+			assert.Equal(t, models.SessionStatusProcessing, stored.Status)
+			assert.Equal(t, business.DirectCard, business.DirectRouteOf(stored))
 		})
 	}
 }
 
-// When pawaPay does serve the payer's region/currency, the one-tap mobile
-// money page stays as it is and never auto-submits.
-func TestCardOnly_MobileMoneyInRegionDoesNotAutoSubmit(t *testing.T) {
+// While the provider's hosted page is still being created, the page answers
+// with the opening interstitial (no payment-options form); its poller then
+// sends the browser to the provider.
+func TestCardOnly_GETWaitsThenShowsOpening(t *testing.T) {
+	h := newHarnessWith(t, onlyCardRegistry(t))
+	h.server.WithAutoStartWait(time.Millisecond)
+	h.addZeroScreenSession("sess-card-opening", "USD",
+		zeroScreenContact("e1", "alice@example.com", "email"))
+
+	rec := get(t, h, "/c/sess-card-opening")
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body := rec.Body.String()
+	assert.Contains(t, body, "Opening the secure payment page")
+	assert.Contains(t, body, `"opening":true`)
+	assert.NotContains(t, body, `id="pay-form"`)
+	assert.Equal(t, 1, h.payCli.promptCount)
+}
+
+// When pawaPay functionally serves the payer's region/currency, the bare GET
+// starts the mobile-money prompt and goes straight to the approval page.
+func TestMobileMoneyAvailable_GETStartsPrompt(t *testing.T) {
 	h := newHarnessWith(t, zeroScreenRegistry(t))
 	h.addZeroScreenSession("sess-momo", "UGX", zeroScreenContact("p1", "256772123456", "phone"))
 
-	body := h.page(t, "sess-momo")
+	rec := get(t, h, "/c/sess-momo")
 
-	assert.Contains(t, body, `data-mode="mobile_money"`)
-	assert.NotContains(t, body, `data-autopay="1"`)
-	assert.Zero(t, h.payCli.promptCount)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, h.payCli.promptCount)
+	assert.Equal(t, "pawapay", h.payCli.lastPrompt.GetRoute())
+	body := rec.Body.String()
+	assert.Contains(t, body, `data-poll="/c/sess-momo/status"`)
+	assert.NotContains(t, body, `id="pay-form"`, "no payment-options form is shown")
+	assert.Equal(t, models.SessionStatusProcessing, h.sessionRepo.sessions["sess-momo"].Status)
 }
 
-// A card-only session with no profile prefilled (guest) keeps the email
-// form and does not auto-submit: the payer must supply a contact first.
-func TestCardOnly_GuestDoesNotAutoSubmit(t *testing.T) {
+// Explicit chooser/another-way requests never auto-start; they show the
+// requested page so the payer can choose or change their details.
+func TestAutoStart_ChooseQueryDoesNotStart(t *testing.T) {
+	h := newHarnessWith(t, zeroScreenRegistry(t))
+	h.addZeroScreenSession("sess-choose", "UGX",
+		zeroScreenContact("p1", "256772123456", "phone"),
+		zeroScreenContact("e1", "alice@example.com", "email"))
+
+	rec := get(t, h, "/c/sess-choose?choose=1")
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Zero(t, h.payCli.promptCount)
+	assert.Equal(t, models.SessionStatusPending, h.sessionRepo.sessions["sess-choose"].Status)
+	assert.Contains(t, rec.Body.String(), `id="pay-form"`)
+}
+
+// A guest has no prefilled contact, so the classic form asks for one and
+// nothing is started on GET.
+func TestAutoStart_GuestDoesNotStart(t *testing.T) {
 	h := newHarnessWith(t, onlyCardRegistry(t))
 	h.addGuestPendingSession("sess-guest-card")
 	h.sessionRepo.sessions["sess-guest-card"].Currency = "USD"
@@ -140,7 +178,6 @@ func TestCardOnly_GuestDoesNotAutoSubmit(t *testing.T) {
 
 	rec := get(t, h, "/c/sess-guest-card")
 	require.Equal(t, http.StatusOK, rec.Code)
-	body := rec.Body.String()
-	assert.Contains(t, body, `name="email"`)
-	assert.NotContains(t, body, `data-autopay="1"`)
+	assert.Zero(t, h.payCli.promptCount)
+	assert.Contains(t, rec.Body.String(), `name="email"`)
 }

@@ -21,7 +21,7 @@
 
       {{- with .Plan}}{{template "plan_card" dict "P" . "D" $}}{{end}}
 
-      <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" id="pay-form" class="pay-form" data-crypto="{{.CardCryptoURL}}"{{if .AutoSubmit}} data-autopay="1"{{end}}>
+      <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" id="pay-form" class="pay-form" data-crypto="{{.CardCryptoURL}}">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="encrypted_card_number" id="enc-pan" value="">
         <input type="hidden" name="encrypted_expiry_month" id="enc-mm" value="">

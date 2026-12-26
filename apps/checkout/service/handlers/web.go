@@ -985,12 +985,6 @@ func returnRefreshURL(r *http.Request, prefix, ref string) string {
 	return u
 }
 
-// publicBaseURL is the configured checkout public base (origin plus optional
-// path prefix; "" when not configured).
-func (s *WebServer) publicBaseURL() string {
-	return s.defaultPublicBase()
-}
-
 // renderPayAnother renders the pay page to change the number or the method
 // of a payment whose prompt is over.
 func (s *WebServer) renderPayAnother(w http.ResponseWriter, r *http.Request, session *models.CheckoutSession, another string) {

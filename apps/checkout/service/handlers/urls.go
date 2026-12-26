@@ -47,15 +47,6 @@ func (s *WebServer) publicBaseFor(session *models.CheckoutSession) string {
 	return business.PublicBaseForSession(session, fallback)
 }
 
-// publicBaseForLink returns the public base a link's pages are served under.
-func (s *WebServer) publicBaseForLink(link *models.CheckoutLink) string {
-	fallback := ""
-	if s.cfg != nil {
-		fallback = s.cfg.PublicBaseURL
-	}
-	return business.PublicBaseForLink(link, fallback)
-}
-
 // prefixForSession returns the path prefix of the session's public base ("" at
 // the root, "/pay" for https://stawicv.com/pay).
 func (s *WebServer) prefixForSession(session *models.CheckoutSession) string {

@@ -7,12 +7,12 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="{{if .Brand.Primary}}{{.Brand.Primary}}{{else}}#0f8534{{end}}">
   <title>{{t .Lang "page_title"}}{{with .Brand.DisplayName}} · {{.}}{{end}}</title>
-  <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/checkout.css?v={{.AssetVersion}}">
+  <link rel="preload" href="{{.Prefix}}/static/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{.Prefix}}/static/checkout.css?v={{.AssetVersion}}">
   {{- if .ThemeCSS}}
   <link rel="stylesheet" href="{{.ThemeCSS}}">
   {{- end}}
-  <link rel="icon" href="/static/brand/stawi-mark.svg" type="image/svg+xml">
+  <link rel="icon" href="{{.Prefix}}/static/brand/stawi-mark.svg" type="image/svg+xml">
   {{- if .RedirectURL}}
   <meta http-equiv="refresh" content="4;url={{.RedirectURL}}">
   {{- end}}
@@ -50,7 +50,7 @@
 </div>
 <div id="co-live" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 <script type="application/json" id="co-config">{{.ClientConfig}}</script>
-<script src="/static/checkout.js?v={{.AssetVersion}}" defer></script>
+<script src="{{.Prefix}}/static/checkout.js?v={{.AssetVersion}}" defer></script>
 </body>
 </html>{{end}}
 

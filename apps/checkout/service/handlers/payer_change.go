@@ -80,7 +80,7 @@ func (s *WebServer) HandleContactPage(w http.ResponseWriter, r *http.Request) {
 	// An open case has no code step yet, and a number that turned out to
 	// be on the profile already has nothing to confirm.
 	if change == nil || change.Status == models.PayerChangeOpen || change.Status == models.PayerChangeOwnNumber {
-		s.redirect(w, r, "/c/"+ref)
+		s.redirect(w, r, s.sessionPath(session, ""))
 		return
 	}
 	if final := finalSaveStep(data.Lang, change); final != nil {
@@ -127,7 +127,7 @@ func (s *WebServer) contactFormOK(w http.ResponseWriter, r *http.Request, ref st
 
 // redirectAfterSave maps a save flow outcome to the page that shows it.
 func (s *WebServer) redirectAfterSave(w http.ResponseWriter, r *http.Request, ref string, err error) {
-	base := "/c/" + ref + "/contact"
+	base := s.sessionPathForRef(r.Context(), ref, "/contact")
 	switch {
 	case err == nil:
 		s.redirect(w, r, base)
@@ -144,7 +144,7 @@ func (s *WebServer) redirectAfterSave(w http.ResponseWriter, r *http.Request, re
 		errors.Is(err, business.ErrSaveAttemptsUsed):
 		s.redirect(w, r, base) // the page shows the case's final status
 	case errors.Is(err, business.ErrSaveUnavailable):
-		s.redirect(w, r, "/c/"+ref)
+		s.redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""))
 	default:
 		if isNotFoundErr(err) {
 			renderError(w, http.StatusNotFound, "not found")

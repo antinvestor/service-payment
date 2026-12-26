@@ -40,7 +40,7 @@
         <ul class="another-list chooser-list" role="list">
           {{- range $o.Options}}
           <li>
-            <form method="POST" action="/c/{{$.SessionRef}}/pay" data-onetap>
+            <form method="POST" action="{{$.Prefix}}/c/{{$.SessionRef}}/pay" data-onetap>
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="method" value="{{.MethodKey}}">
               <input type="hidden" name="contact_id" value="{{.ContactID}}">
@@ -64,7 +64,7 @@
         <ul class="another-list" role="list">
           {{- if $o.ShowNumberForm}}
           <li class="another-number">
-            <form method="POST" action="/c/{{.SessionRef}}/pay" id="number-form" data-onetap>
+            <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" id="number-form" data-onetap>
               <input type="hidden" name="csrf" value="{{.CSRF}}">
               <input type="hidden" name="method" value="{{$o.NumberMethodKey}}">
               <input type="hidden" name="contact_id" value="one_off">
@@ -86,7 +86,7 @@
       </details>
       {{- end}}
       {{- else}}
-      <form method="POST" action="/c/{{.SessionRef}}/pay" class="paycard" data-onetap>
+      <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" class="paycard" data-onetap>
         {{- if .PayerName}}
         <p class="paycard-payer">{{t .Lang "paying_as"}} <strong>{{.PayerName}}</strong></p>
         {{- end}}
@@ -101,7 +101,7 @@
             <span class="instrument-value" data-sensitive>{{$o.Lead.Masked}}</span>
           </span>
           {{- if $o.NumberMethodKey}}
-          <a class="instrument-change" href="/c/{{.SessionRef}}?another=number" data-open-number aria-label="{{t .Lang "change_number_label"}}">{{t .Lang "change"}}</a>
+          <a class="instrument-change" href="{{.Prefix}}/c/{{.SessionRef}}?another=number" data-open-number aria-label="{{t .Lang "change_number_label"}}">{{t .Lang "change"}}</a>
           {{- end}}
         </div>
         <p class="instrument-hint">{{t .Lang "onetap_momo_hint"}}</p>
@@ -146,7 +146,7 @@
         <ul class="another-list" role="list">
           {{- range $o.Alternatives}}
           <li>
-            <form method="POST" action="/c/{{$.SessionRef}}/pay" data-onetap>
+            <form method="POST" action="{{$.Prefix}}/c/{{$.SessionRef}}/pay" data-onetap>
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="method" value="{{.MethodKey}}">
               <input type="hidden" name="contact_id" value="{{.ContactID}}">
@@ -163,7 +163,7 @@
           {{- end}}
           {{- if $o.ShowNumberForm}}
           <li class="another-number">
-            <form method="POST" action="/c/{{.SessionRef}}/pay" id="number-form" data-onetap>
+            <form method="POST" action="{{.Prefix}}/c/{{.SessionRef}}/pay" id="number-form" data-onetap>
               <input type="hidden" name="csrf" value="{{.CSRF}}">
               <input type="hidden" name="method" value="{{$o.NumberMethodKey}}">
               <input type="hidden" name="contact_id" value="one_off">

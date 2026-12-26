@@ -94,26 +94,44 @@ func IsSafeReturnURL(rawURL string) bool {
 }
 
 // IsExternalAuthRedirect returns true when rawURL is a safe http(s) URL that is
-// NOT our own hosted checkout (pay.*). Providers sometimes echo the success_url
-// we sent them as next_action.redirect_url even after the charge already
-// succeeded; treating that as a 3DS redirect loops the confirm page forever.
+// NOT our own hosted checkout. Providers sometimes echo the success_url we sent
+// them as next_action.redirect_url even after the charge already succeeded;
+// treating that as a 3DS redirect loops the confirm page forever.
 func IsExternalAuthRedirect(rawURL, publicBaseURL string) bool {
+	return IsExternalAuthRedirectAny(rawURL, publicBaseURL)
+}
+
+// IsExternalAuthRedirectAny is IsExternalAuthRedirect against every known
+// public base URL of the checkout. A URL whose host matches a base's host and
+// whose path lies under that base's path prefix (or any path when the base has
+// no prefix) is checkout's own page, not an external auth target.
+func IsExternalAuthRedirectAny(rawURL string, publicBaseURLs ...string) bool {
 	if !IsSafeReturnURL(rawURL) {
 		return false
-	}
-	if strings.TrimSpace(publicBaseURL) == "" {
-		return true
 	}
 	candidate, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
-	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(publicBaseURL), "/"))
-	if err != nil || base.Host == "" {
-		return true
+	for _, rawBase := range publicBaseURLs {
+		rawBase = strings.TrimSpace(rawBase)
+		if rawBase == "" {
+			continue
+		}
+		base, parseErr := url.Parse(strings.TrimRight(rawBase, "/"))
+		if parseErr != nil || base.Host == "" {
+			continue
+		}
+		if !strings.EqualFold(candidate.Host, base.Host) {
+			continue
+		}
+		prefix := strings.TrimRight(base.Path, "/")
+		if prefix == "" || candidate.Path == prefix ||
+			strings.HasPrefix(candidate.Path, prefix+"/") {
+			return false
+		}
 	}
-	// Same host as pay.stawi.org (optionally with /c/... path) is our session, not a bank ACS.
-	return !strings.EqualFold(candidate.Host, base.Host)
+	return true
 }
 
 // methodCategoryMobileMoney is the clue category written to the payer profile on
@@ -151,8 +169,12 @@ type CreateSessionInput struct {
 	ReturnURL    string
 	// CancelURL is where the payer lands when abandoning the page (optional).
 	CancelURL string
-	Payer     *PayerInput
-	Methods   []string // restriction list; empty = all
+	// PublicBaseURL is the externally visible origin and optional path prefix
+	// (e.g. https://stawicv.com/pay) the payer reaches this session under.
+	// Empty uses the deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseURL string
+	Payer         *PayerInput
+	Methods       []string // restriction list; empty = all
 	// AmountMin / AmountMax bound a variable session's amount (decimal
 	// strings in Currency; "" = unbounded). Amount, when set, is the
 	// suggestion and must lie within them.
@@ -175,8 +197,12 @@ type CreateLinkInput struct {
 	OrderRef     string
 	ReturnURL    string
 	CancelURL    string
-	Metadata     map[string]string
-	ExpiresAt    *time.Time
+	// PublicBaseURL is the externally visible origin and optional path prefix
+	// (e.g. https://stawicv.com/pay) for the link and the sessions it spawns.
+	// Empty uses the deployment's CHECKOUT_PUBLIC_BASE_URL.
+	PublicBaseURL string
+	Metadata      map[string]string
+	ExpiresAt     *time.Time
 }
 
 // EncryptedCardInput is AES-256-GCM card material produced in the browser.
@@ -335,6 +361,31 @@ func (b *CheckoutBusiness) WithClock(now func() time.Time) *CheckoutBusiness {
 	return &cp
 }
 
+// configuredPublicBaseURL returns the deployment's fallback public base URL.
+func (b *CheckoutBusiness) configuredPublicBaseURL() string {
+	if b == nil || b.cfg == nil {
+		return ""
+	}
+	return b.cfg.PublicBaseURL
+}
+
+// publicBaseForSession resolves the session's public base URL, falling back to
+// the deployment configuration when the session carries none.
+func (b *CheckoutBusiness) publicBaseForSession(session *models.CheckoutSession) string {
+	return PublicBaseForSession(session, b.configuredPublicBaseURL())
+}
+
+// publicBaseCandidates lists the public base URLs that identify checkout's own
+// pages for this session (the session's base and the deployment fallback).
+func (b *CheckoutBusiness) publicBaseCandidates(session *models.CheckoutSession) []string {
+	sessionBase := b.publicBaseForSession(session)
+	fallbackBase := EffectivePublicBaseURL("", b.configuredPublicBaseURL())
+	if fallbackBase == "" || fallbackBase == sessionBase {
+		return []string{sessionBase}
+	}
+	return []string{sessionBase, fallbackBase}
+}
+
 // WithSynchronousClues returns a copy of b that runs writeClues synchronously.
 // FOR TESTS ONLY — production code always uses the detached goroutine path.
 func (b *CheckoutBusiness) WithSynchronousClues() *CheckoutBusiness {
@@ -367,22 +418,28 @@ func (b *CheckoutBusiness) CreateSession(
 	if err = b.validateSessionInput(in); err != nil {
 		return nil, err
 	}
+	if in.PublicBaseURL != "" {
+		if in.PublicBaseURL, err = NormalizePublicBaseURL(in.PublicBaseURL); err != nil {
+			return nil, err
+		}
+	}
 
 	session := &models.CheckoutSession{
-		Ref:          util.RandomAlphaNumericString(sessionRefLen),
-		Name:         in.Name,
-		Description:  in.Description,
-		Amount:       in.Amount,
-		Currency:     in.Currency,
-		AmountOption: in.AmountOption,
-		OrderRef:     in.OrderRef,
-		ReturnURL:    in.ReturnURL,
-		CancelURL:    in.CancelURL,
-		Status:       models.SessionStatusPending,
-		ExpiresAt:    b.now().Add(time.Duration(b.cfg.SessionTTLMinutes) * time.Minute),
-		AmountMin:    in.AmountMin,
-		AmountMax:    in.AmountMax,
-		Progress:     progressColumn(in.Progress),
+		Ref:           util.RandomAlphaNumericString(sessionRefLen),
+		Name:          in.Name,
+		Description:   in.Description,
+		Amount:        in.Amount,
+		Currency:      in.Currency,
+		AmountOption:  in.AmountOption,
+		OrderRef:      in.OrderRef,
+		ReturnURL:     in.ReturnURL,
+		CancelURL:     in.CancelURL,
+		PublicBaseURL: in.PublicBaseURL,
+		Status:        models.SessionStatusPending,
+		ExpiresAt:     b.now().Add(time.Duration(b.cfg.SessionTTLMinutes) * time.Minute),
+		AmountMin:     in.AmountMin,
+		AmountMax:     in.AmountMax,
+		Progress:      progressColumn(in.Progress),
 	}
 
 	// Copy the creator's metadata, without the keys checkout owns.
@@ -436,6 +493,9 @@ func (b *CheckoutBusiness) validateSessionInput(in CreateSessionInput) error {
 	}
 	if in.CancelURL != "" && !IsSafeReturnURL(in.CancelURL) {
 		return errors.New("cancel_url must use http or https scheme")
+	}
+	if _, err := NormalizePublicBaseURL(in.PublicBaseURL); err != nil {
+		return err
 	}
 	if err := validateBounds(in); err != nil {
 		return err
@@ -990,19 +1050,24 @@ func (b *CheckoutBusiness) CreateLink(
 	if in.CancelURL != "" && !IsSafeReturnURL(in.CancelURL) {
 		return nil, errors.New("cancel_url must use http or https scheme")
 	}
+	publicBase, err := NormalizePublicBaseURL(in.PublicBaseURL)
+	if err != nil {
+		return nil, err
+	}
 
 	link := &models.CheckoutLink{
-		Ref:          util.RandomAlphaNumericString(linkRefLen),
-		Name:         in.Name,
-		Description:  in.Description,
-		Amount:       in.Amount,
-		Currency:     in.Currency,
-		AmountOption: amtOption,
-		OrderRef:     in.OrderRef,
-		ReturnURL:    in.ReturnURL,
-		CancelURL:    in.CancelURL,
-		ExpiresAt:    in.ExpiresAt,
-		Active:       true,
+		Ref:           util.RandomAlphaNumericString(linkRefLen),
+		Name:          in.Name,
+		Description:   in.Description,
+		Amount:        in.Amount,
+		Currency:      in.Currency,
+		AmountOption:  amtOption,
+		OrderRef:      in.OrderRef,
+		ReturnURL:     in.ReturnURL,
+		CancelURL:     in.CancelURL,
+		PublicBaseURL: publicBase,
+		ExpiresAt:     in.ExpiresAt,
+		Active:        true,
 	}
 
 	link.Metadata = creatorMetadata(ctx, in.Metadata)
@@ -1037,19 +1102,20 @@ func (b *CheckoutBusiness) SpawnSession(
 	}
 
 	session := &models.CheckoutSession{
-		Ref:          util.RandomAlphaNumericString(sessionRefLen),
-		LinkID:       link.GetID(),
-		Name:         link.Name,
-		Description:  link.Description,
-		Amount:       link.Amount,
-		Currency:     link.Currency,
-		AmountOption: link.AmountOption,
-		OrderRef:     link.OrderRef,
-		ReturnURL:    link.ReturnURL,
-		CancelURL:    link.CancelURL,
-		Status:       models.SessionStatusPending,
-		ExpiresAt:    b.now().Add(time.Duration(b.cfg.SessionTTLMinutes) * time.Minute),
-		Metadata:     link.Metadata,
+		Ref:           util.RandomAlphaNumericString(sessionRefLen),
+		LinkID:        link.GetID(),
+		Name:          link.Name,
+		Description:   link.Description,
+		Amount:        link.Amount,
+		Currency:      link.Currency,
+		AmountOption:  link.AmountOption,
+		OrderRef:      link.OrderRef,
+		ReturnURL:     link.ReturnURL,
+		CancelURL:     link.CancelURL,
+		PublicBaseURL: link.PublicBaseURL,
+		Status:        models.SessionStatusPending,
+		ExpiresAt:     b.now().Add(time.Duration(b.cfg.SessionTTLMinutes) * time.Minute),
+		Metadata:      link.Metadata,
 	}
 
 	if err = b.sessionRepo.Create(ctx, session); err != nil {
@@ -1452,15 +1518,18 @@ func (b *CheckoutBusiness) sendPrompt(
 	if productID := SessionProductID(session); productID != "" {
 		extraMap[collection.ExtraProductID] = productID
 	}
-	// Provider return after 3DS / hosted: land back on our checkout session page.
-	if b.cfg != nil && b.cfg.PublicBaseURL != "" && session.Ref != "" {
-		pageURL := strings.TrimRight(b.cfg.PublicBaseURL, "/") + "/c/" + session.Ref
-		// The payer comes back from the provider to the return path: the
-		// page there never sends them to the provider again.
-		successURL := pageURL + ReturnPathSuffix
-		extraMap[collection.ExtraSuccessURL] = successURL
-		extraMap[collection.ExtraRedirectURL] = successURL
-		extraMap[collection.ExtraCancelURL] = pageURL + "?cancelled=1"
+	// Provider return after 3DS / hosted: land back on our checkout session page,
+	// using the session's own public base (origin plus optional path prefix).
+	if session.Ref != "" {
+		if base := b.publicBaseForSession(session); base != "" {
+			pageURL := PublicBaseURLForPage(base, "/c/"+session.Ref)
+			// The payer comes back from the provider to the return path: the
+			// page there never sends them to the provider again.
+			successURL := pageURL + ReturnPathSuffix
+			extraMap[collection.ExtraSuccessURL] = successURL
+			extraMap[collection.ExtraRedirectURL] = successURL
+			extraMap[collection.ExtraCancelURL] = pageURL + "?cancelled=1"
+		}
 	}
 	// Profile / prefill identity — only fill gaps from form input.
 	email := strings.TrimSpace(in.Email)
@@ -2345,18 +2414,15 @@ func (b *CheckoutBusiness) captureProviderExtras(
 		session.Metadata[key] = val
 		changed = true
 	}
-	// 3DS / legacy hosted URL — never store our own pay.* success URL as a
+	// 3DS / legacy hosted URL — never store our own checkout success URL as a
 	// redirect; that freezes the confirm spinner in a self-navigation loop.
-	publicBase := ""
-	if b.cfg != nil {
-		publicBase = b.cfg.PublicBaseURL
-	}
+	publicBases := b.publicBaseCandidates(session)
 	// checkout_url is a provider's hosted payment page (the payer leaves for
 	// it); auth_redirect_url is a bank authentication step the page may frame.
 	hadRedirect, _ := session.Metadata["_redirect_url"].(string)
 	if f, ok := extras.GetFields()["checkout_url"]; ok {
 		urlStr := f.GetStringValue()
-		if IsExternalAuthRedirect(urlStr, publicBase) {
+		if IsExternalAuthRedirectAny(urlStr, publicBases...) {
 			set("_redirect_url", urlStr)
 			set(MetaRedirectKind, RedirectKindPage)
 		}
@@ -2366,7 +2432,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 	}
 	if f, ok := extras.GetFields()["auth_redirect_url"]; ok {
 		urlStr := f.GetStringValue()
-		if IsExternalAuthRedirect(urlStr, publicBase) {
+		if IsExternalAuthRedirectAny(urlStr, publicBases...) {
 			set("_redirect_url", urlStr)
 			set(MetaRedirectKind, RedirectKindAuth)
 		}
@@ -2381,7 +2447,7 @@ func (b *CheckoutBusiness) captureProviderExtras(
 			pairedRedirect = f.GetStringValue()
 		}
 	}
-	externalRedirect := IsExternalAuthRedirect(pairedRedirect, publicBase)
+	externalRedirect := IsExternalAuthRedirectAny(pairedRedirect, publicBases...)
 
 	submitted, _ := session.Metadata[metaProviderSubmitted].(bool)
 	for _, k := range []struct{ from, to string }{

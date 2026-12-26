@@ -129,7 +129,7 @@
       </div>
 
       <p class="panel-foot">
-        <a href="{{if .RefreshURL}}{{.RefreshURL}}{{else}}/c/{{.SessionRef}}{{end}}" class="link-quiet retry-link">{{t .Lang "refresh_status"}}</a>
+        <a href="{{if .RefreshURL}}{{.RefreshURL}}{{else}}{{.Prefix}}/c/{{.SessionRef}}{{end}}" class="link-quiet retry-link">{{t .Lang "refresh_status"}}</a>
         {{- if .CancelURL}}
         <a href="{{.CancelURL}}" class="link-quiet cancel-link">{{t .Lang "cancel_return"}}</a>
         {{- end}}

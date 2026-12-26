@@ -113,6 +113,10 @@ message CheckoutSession {
   // profile. Empty for card payments and for numbers on the profile
   // (paid_contact_id).
   string payer_contact_id = 23;
+  // Externally visible origin and optional path prefix the payer reaches
+  // this session's pages under (e.g. https://stawicv.com/pay). Empty on
+  // older sessions; the configured checkout public base applies.
+  string public_base_url = 24;
 }
 
 message CheckoutLink {
@@ -128,6 +132,9 @@ message CheckoutLink {
   string expires_at = 10; // RFC3339, empty = no expiry
   bool active = 11;
   string cancel_url = 12;
+  // Externally visible origin and optional path prefix the link's pages
+  // are served under; spawned sessions inherit it.
+  string public_base_url = 13;
 }
 
 message CreateCheckoutSessionRequest {
@@ -180,6 +187,14 @@ message CreateCheckoutSessionRequest {
   // bounded instalment amount. Off by default, like a subscription that only
   // starts when the caller asks for one.
   bool layaway = 15;
+  // Externally visible origin and optional path prefix the payer reaches
+  // this session under (e.g. https://stawicv.com/pay). Empty uses the
+  // deployment's CHECKOUT_PUBLIC_BASE_URL.
+  string public_base_url = 16 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).string.max_len = 500
+  ];
 }
 
 // InstalmentProgress is a payment plan's progress, shown on the page so
@@ -268,6 +283,14 @@ message CreateCheckoutLinkRequest {
   string cancel_url = 9 [
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).string.uri = true
+  ];
+  // Externally visible origin and optional path prefix the link's pages
+  // are served under; spawned sessions inherit it. Empty uses the
+  // deployment's CHECKOUT_PUBLIC_BASE_URL.
+  string public_base_url = 10 [
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).string.max_len = 500
   ];
 }
 

@@ -30,14 +30,17 @@ import (
 // Used by product services (e.g. opportunities matching) that open pay.* for
 // the payer. Authenticated with X-Checkout-Internal-Token — not Connect RPC.
 type internalCreateSessionRequest struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Amount      string   `json:"amount"`   // major units decimal, e.g. "10.00"
-	Currency    string   `json:"currency"` // ISO 4217
-	OrderRef    string   `json:"order_ref"`
-	ReturnURL   string   `json:"return_url"`
-	CancelURL   string   `json:"cancel_url"`
-	Methods     []string `json:"methods"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Amount      string `json:"amount"`   // major units decimal, e.g. "10.00"
+	Currency    string `json:"currency"` // ISO 4217
+	OrderRef    string `json:"order_ref"`
+	ReturnURL   string `json:"return_url"`
+	CancelURL   string `json:"cancel_url"`
+	// PublicBaseURL is the product's externally visible checkout base (origin
+	// plus optional path prefix, e.g. https://stawicv.com/pay).
+	PublicBaseURL string   `json:"public_base_url"`
+	Methods       []string `json:"methods"`
 	// Layaway activates the payment-plan presentation (plan card and
 	// bounded instalment amount).
 	Layaway bool `json:"layaway"`
@@ -113,18 +116,19 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		ctx = claims.ClaimsToContext(ctx)
 	}
 	session, err := s.business.CreateSession(ctx, business.CreateSessionInput{
-		Name:         in.Name,
-		Description:  in.Description,
-		Amount:       in.Amount,
-		Currency:     strings.ToUpper(strings.TrimSpace(in.Currency)),
-		AmountOption: models.AmountOptionFixed,
-		OrderRef:     in.OrderRef,
-		ReturnURL:    in.ReturnURL,
-		CancelURL:    in.CancelURL,
-		Metadata:     meta,
-		Payer:        payer,
-		Methods:      in.Methods,
-		Layaway:      in.Layaway,
+		Name:          in.Name,
+		Description:   in.Description,
+		Amount:        in.Amount,
+		Currency:      strings.ToUpper(strings.TrimSpace(in.Currency)),
+		AmountOption:  models.AmountOptionFixed,
+		OrderRef:      in.OrderRef,
+		ReturnURL:     in.ReturnURL,
+		CancelURL:     in.CancelURL,
+		PublicBaseURL: in.PublicBaseURL,
+		Metadata:      meta,
+		Payer:         payer,
+		Methods:       in.Methods,
+		Layaway:       in.Layaway,
 	})
 	if err != nil {
 		util.Log(r.Context()).WithError(err).Warn("internal create session failed")
@@ -132,8 +136,7 @@ func (s *WebServer) HandleInternalCreateSession(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	base := strings.TrimRight(s.cfg.PublicBaseURL, "/")
-	pageURL := base + "/c/" + session.Ref
+	pageURL := s.pageURLFor(session)
 	util.Log(r.Context()).
 		WithField("session_ref", session.Ref).
 		WithField("page_url", pageURL).
@@ -261,6 +264,6 @@ func (s *WebServer) HandleInternalStartSession(w http.ResponseWriter, r *http.Re
 		"ref":      ref,
 		"outcome":  string(res.Outcome),
 		"reason":   res.Reason,
-		"page_url": strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/c/" + ref,
+		"page_url": s.pageURLForRef(r.Context(), ref),
 	})
 }

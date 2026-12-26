@@ -353,3 +353,55 @@ func TestRPC_GetSession_ProcessingRefreshedToCompleted(t *testing.T) {
 	assert.Equal(t, "payment-abc", getResp.GetData().GetPaymentId(),
 		"payment_id must be set from the external payment ID when SUCCESSFUL")
 }
+
+// ---------------------------------------------------------------------------
+// Public base URL: session created for a product domain + path prefix
+// ---------------------------------------------------------------------------
+
+func TestRPC_CreateSession_PublicBaseURLPrefix(t *testing.T) {
+	h := newRPCHarness(t)
+
+	resp, err := h.cli.CreateCheckoutSession(t.Context(), &checkoutv1.CreateCheckoutSessionRequest{
+		Name:          "CV report",
+		Amount:        &commonv1.Money{CurrencyCode: "USD", Units: 10},
+		PublicBaseUrl: "https://stawicv.com/pay/",
+	})
+	require.NoError(t, err)
+	data := resp.GetData()
+	require.NotNil(t, data)
+	assert.Equal(t, "https://stawicv.com/pay", data.GetPublicBaseUrl())
+	assert.Equal(t, "https://stawicv.com/pay/c/"+data.GetRef(), data.GetPageUrl())
+
+	got, err := h.cli.GetCheckoutSession(t.Context(), &checkoutv1.GetCheckoutSessionRequest{Ref: data.GetRef()})
+	require.NoError(t, err)
+	assert.Equal(t, "https://stawicv.com/pay", got.GetData().GetPublicBaseUrl())
+	assert.Equal(t, data.GetPageUrl(), got.GetData().GetPageUrl())
+}
+
+func TestRPC_CreateLink_PublicBaseURLPrefix(t *testing.T) {
+	h := newRPCHarness(t)
+
+	resp, err := h.cli.CreateCheckoutLink(t.Context(), &checkoutv1.CreateCheckoutLinkRequest{
+		Name:          "CV report link",
+		Amount:        &commonv1.Money{CurrencyCode: "USD", Units: 10},
+		PublicBaseUrl: "https://stawicv.com/pay/",
+	})
+	require.NoError(t, err)
+	data := resp.GetData()
+	require.NotNil(t, data)
+	assert.Equal(t, "https://stawicv.com/pay", data.GetPublicBaseUrl())
+	assert.Equal(t, "https://stawicv.com/pay/l/"+data.GetRef(), data.GetPageUrl())
+}
+
+func TestRPC_CreateSession_InvalidPublicBaseURLRejected(t *testing.T) {
+	h := newRPCHarness(t)
+	_, err := h.cli.CreateCheckoutSession(t.Context(), &checkoutv1.CreateCheckoutSessionRequest{
+		Name:          "Bad base",
+		Amount:        &commonv1.Money{CurrencyCode: "USD", Units: 10},
+		PublicBaseUrl: "javascript:alert(1)",
+	})
+	require.Error(t, err)
+	var connectErr *connect.Error
+	require.ErrorAs(t, err, &connectErr)
+	assert.Equal(t, connect.CodeInvalidArgument, connectErr.Code())
+}

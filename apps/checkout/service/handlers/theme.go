@@ -60,12 +60,12 @@ const (
 
 // themePath returns the stylesheet path for a custom presentation, "" for
 // the default theme (built into checkout.css).
-func themePath(p business.Presentation) string {
+func themePath(p business.Presentation, prefix string) string {
 	key := p.ThemeKey()
 	if !themeKeyRe.MatchString(key) {
 		return ""
 	}
-	return "/theme/" + key + ".css?v=" + web.AssetVersion
+	return prefix + "/theme/" + key + ".css?v=" + web.AssetVersion
 }
 
 // HandleTheme serves the colour tokens for /theme/{key}.css.

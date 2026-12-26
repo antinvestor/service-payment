@@ -567,11 +567,15 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	}
 	lang := pickLang(r, prefillLang, brand.Locale)
 
+	baseURL := s.publicBaseFor(session)
+	prefix := business.PublicBasePrefix(baseURL)
+	brand.LogoURL = prefixRelativeAsset(prefix, brand.LogoURL)
 	data := PageData{
 		Lang:         lang,
 		SessionRef:   ref,
+		Prefix:       prefix,
 		Brand:        brand,
-		ThemeCSS:     themePath(brand),
+		ThemeCSS:     themePath(brand, prefix),
 		ItemName:     session.Name,
 		Description:  session.Description,
 		Currency:     session.Currency,
@@ -688,9 +692,9 @@ func (s *WebServer) pageDataFor(session *models.CheckoutSession, r *http.Request
 	}
 	if selectedEmbed && s.cfg.ResolvedCardEncryptionKey() != "" {
 		data.ShowCardForm = true
-		data.CardCryptoURL = "/c/" + ref + "/crypto"
+		data.CardCryptoURL = prefix + "/c/" + ref + "/crypto"
 	}
-	data.AuthorizeURL = "/c/" + ref + "/authorize"
+	data.AuthorizeURL = prefix + "/c/" + ref + "/authorize"
 
 	// Surface next_action on processing sessions (PIN / OTP / 3DS).
 	if session.Metadata != nil {
@@ -869,8 +873,9 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		returned := providerReturn(r)
-		publicBase := s.publicBaseURL()
-		if page, ok := business.DirectProviderPage(session, publicBase); ok && !returned {
+		publicBase := s.publicBaseFor(session)
+		fallbackBase := s.defaultPublicBase()
+		if page, ok := business.DirectProviderPage(session, publicBase, fallbackBase); ok && !returned {
 			// A direct start opened the provider's page: the payer goes
 			// straight to it, no checkout screen. Reading only; the page
 			// was opened by the payer's own tap on the product.
@@ -879,16 +884,16 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data := s.pageDataFor(session, r)
-		data.PollURL = "/c/" + ref + "/status"
+		data.PollURL = s.sessionPath(session, "/status")
 		data.ReturnURL = buildReturnURL(data.Brand, session.ReturnURL, ref, "completed")
 		data.Prompt = s.promptPageFor(r, session)
-		data.Opening = !returned && business.DirectOpening(session, publicBase)
+		data.Opening = !returned && business.DirectOpening(session, publicBase, fallbackBase)
 		if returned {
 			data.ProviderLeft = true
 			if r.URL.Query().Get("cancelled") == "1" {
 				data.ProviderCancelled = true
 				if s.business.OtherWayAvailable(r.Context(), session) {
-					data.OtherMethodURL = "/c/" + ref + "?another=" + anotherMethod
+					data.OtherMethodURL = s.sessionPath(session, "?another="+anotherMethod)
 				}
 			}
 			data.ProviderUnpaid = !data.ProviderCancelled && returnedUnpaid(r, session)
@@ -896,12 +901,12 @@ func (s *WebServer) HandlePage(w http.ResponseWriter, r *http.Request) {
 			// for a payer who left without paying, never while a payment is
 			// being confirmed.
 			if page, ok := session.Metadata["_redirect_url"].(string); ok && data.ProviderResume() &&
-				business.IsExternalAuthRedirect(page, publicBase) {
+				business.IsExternalAuthRedirectAny(page, publicBase, fallbackBase) {
 				data.ProviderURL = page
 			}
 			// A refresh stays on the return page: the session's own page
 			// sends a direct start to the provider again.
-			data.RefreshURL = returnRefreshURL(r, ref)
+			data.RefreshURL = returnRefreshURL(r, s.prefixForSession(session), ref)
 		}
 		if data.Opening || data.ProviderLeft {
 			w.Header().Set("Cache-Control", "no-store")
@@ -963,8 +968,8 @@ func returnedUnpaid(r *http.Request, session *models.CheckoutSession) bool {
 
 // returnRefreshURL is the page a returned payer is on, with what the
 // provider said on it.
-func returnRefreshURL(r *http.Request, ref string) string {
-	u := "/c/" + ref
+func returnRefreshURL(r *http.Request, prefix, ref string) string {
+	u := prefix + "/c/" + ref
 	if strings.HasSuffix(r.URL.Path, business.ReturnPathSuffix) {
 		u += business.ReturnPathSuffix
 	}
@@ -980,12 +985,10 @@ func returnRefreshURL(r *http.Request, ref string) string {
 	return u
 }
 
-// publicBaseURL is the page's own origin ("" when not configured).
+// publicBaseURL is the configured checkout public base (origin plus optional
+// path prefix; "" when not configured).
 func (s *WebServer) publicBaseURL() string {
-	if s.cfg == nil {
-		return ""
-	}
-	return s.cfg.PublicBaseURL
+	return s.defaultPublicBase()
 }
 
 // renderPayAnother renders the pay page to change the number or the method
@@ -1012,10 +1015,16 @@ func (s *WebServer) renderGone(
 	titleKey, hintKey string,
 ) {
 	brand := s.presentationFor(r, session)
+	prefix := s.defaultPrefixForRequest(r)
+	if session != nil {
+		prefix = s.prefixForSession(session)
+	}
+	brand.LogoURL = prefixRelativeAsset(prefix, brand.LogoURL)
 	data := PageData{
 		Lang:         pickLang(r, brand.Locale),
+		Prefix:       prefix,
 		Brand:        brand,
-		ThemeCSS:     themePath(brand),
+		ThemeCSS:     themePath(brand, prefix),
 		AssetVersion: web.AssetVersion,
 	}
 	if session != nil {
@@ -1202,7 +1211,7 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "co_hints",
 			Value:    cookieVal,
-			Path:     "/",
+			Path:     s.cookiePathFor(paid),
 			MaxAge:   guestCookieMaxAge,
 			HttpOnly: true,
 			Secure:   true,
@@ -1211,7 +1220,7 @@ func (s *WebServer) HandlePay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	//nolint:gosec // G710: ref is retrieved from the database; it is not user-controlled redirect input.
-	http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+	http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""), http.StatusSeeOther)
 }
 
 // handlePayError maps business errors to HTTP responses for HandlePay.
@@ -1221,7 +1230,7 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 	switch {
 	case errors.Is(payErr, business.ErrSessionGone):
 		//nolint:gosec // G710: ref is retrieved from the database; not user-controlled redirect input.
-		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+		http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""), http.StatusSeeOther)
 		return
 
 	case errors.Is(payErr, business.ErrTooManyAttempts):
@@ -1236,7 +1245,7 @@ func (s *WebServer) handlePayError(w http.ResponseWriter, r *http.Request, ref s
 		// A double tap (or a second tab) while the first prompt is live:
 		// show the payer that prompt instead of an error.
 		//nolint:gosec // G710: ref is retrieved from the database; not user-controlled redirect input.
-		http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+		http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""), http.StatusSeeOther)
 		return
 
 	case errors.Is(payErr, business.ErrRailUnavailable):
@@ -1360,12 +1369,9 @@ func (s *WebServer) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	// Surface next steps for embedded card (3DS URL, PIN/OTP) while processing.
 	// Never emit our own pay.* URL as redirect_url — that loops confirm forever.
 	if session.Status == models.SessionStatusProcessing && session.Metadata != nil {
-		publicBase := ""
-		if s.cfg != nil {
-			publicBase = s.cfg.PublicBaseURL
-		}
+		publicBase := s.publicBaseFor(session)
 		if redirectURL, ok := session.Metadata["_redirect_url"].(string); ok && redirectURL != "" {
-			if business.IsExternalAuthRedirect(redirectURL, publicBase) {
+			if business.IsExternalAuthRedirectAny(redirectURL, publicBase, s.defaultPublicBase()) {
 				payload["redirect_url"] = redirectURL
 				kind, _ := session.Metadata[business.MetaRedirectKind].(string)
 				if kind != business.RedirectKindPage {
@@ -1474,7 +1480,7 @@ func (s *WebServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	//nolint:gosec // G710: ref from path after session lookup
-	http.Redirect(w, r, "/c/"+ref, http.StatusSeeOther)
+	http.Redirect(w, r, s.sessionPathForRef(r.Context(), ref, ""), http.StatusSeeOther)
 }
 
 // writeJSON writes a JSON response with the given status code.
@@ -1512,7 +1518,7 @@ func (s *WebServer) HandleLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	//nolint:gosec // G710: session.Ref is generated by the database, not a user-supplied redirect target.
-	http.Redirect(w, r, "/c/"+session.Ref, http.StatusSeeOther)
+	http.Redirect(w, r, s.sessionPath(session, ""), http.StatusSeeOther)
 }
 
 // ---------------------------------------------------------------------------

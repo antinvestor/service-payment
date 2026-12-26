@@ -134,7 +134,7 @@ func (s *WebServer) oneTapFor(
 		view.Choose = true
 	}
 	if headline.NeedsChoice {
-		view.ChooseURL = "/c/" + session.Ref + "?choose=1"
+		view.ChooseURL = s.sessionPath(session, "?choose=1")
 	}
 	if headline.Email.Detail != "" {
 		view.ReceiptEmail = business.MaskEmail(headline.Email.Detail)
@@ -142,7 +142,7 @@ func (s *WebServer) oneTapFor(
 	for _, o := range headline.Alternatives {
 		if o.Method.IsEmbedded() {
 			// A card form on this page is not one tap: the full list has it.
-			view.ChooseURL = "/c/" + session.Ref + "?choose=1"
+			view.ChooseURL = s.sessionPath(session, "?choose=1")
 			continue
 		}
 		view.Alternatives = append(view.Alternatives, oneTapOption(o))

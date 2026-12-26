@@ -72,6 +72,9 @@ type PageData struct {
 	SessionRef string
 	// Brand is the partition's presentation (name, logo, colours, support).
 	Brand business.Presentation
+	// Prefix is the public base path prefix the payer reaches this page
+	// under ("" at the root, "/pay" for https://stawicv.com/pay).
+	Prefix string
 	// ThemeCSS is the partition theme stylesheet ("" = house style).
 	ThemeCSS string
 	// ItemName is what is being paid for (the session's name).
@@ -313,7 +316,7 @@ func (d PageData) ClientConfig() map[string]any {
 	cfg := map[string]any{
 		"ref":     d.SessionRef,
 		"poll":    d.PollURL,
-		"static":  "/static/",
+		"static":  d.Prefix + "/static/",
 		"version": d.AssetVersion,
 		"i18n":    clientStrings(d.Lang),
 	}

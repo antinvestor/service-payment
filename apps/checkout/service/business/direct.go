@@ -379,7 +379,9 @@ func (b *CheckoutBusiness) directGuardWindow() time.Duration {
 // DirectProviderPage is the provider page a direct attempt sends the payer
 // to, once the provider has opened it: the page answers with a redirect
 // instead of a checkout screen. ok is false for every other session.
-func DirectProviderPage(session *models.CheckoutSession, publicBaseURL string) (string, bool) {
+func DirectProviderPage(
+	session *models.CheckoutSession, publicBaseURL string, extraBaseURLs ...string,
+) (string, bool) {
 	if session == nil || session.Status != models.SessionStatusProcessing || session.Metadata == nil {
 		return "", false
 	}
@@ -391,7 +393,7 @@ func DirectProviderPage(session *models.CheckoutSession, publicBaseURL string) (
 		return "", false
 	}
 	u, _ := session.Metadata["_redirect_url"].(string)
-	if u == "" || !IsExternalAuthRedirect(u, publicBaseURL) {
+	if u == "" || !IsExternalAuthRedirectAny(u, append([]string{publicBaseURL}, extraBaseURLs...)...) {
 		return "", false
 	}
 	return u, true
@@ -399,7 +401,7 @@ func DirectProviderPage(session *models.CheckoutSession, publicBaseURL string) (
 
 // DirectOpening reports a direct attempt whose provider page is not open
 // yet: the page shows "Opening the secure page…" and moves on by itself.
-func DirectOpening(session *models.CheckoutSession, publicBaseURL string) bool {
+func DirectOpening(session *models.CheckoutSession, publicBaseURL string, extraBaseURLs ...string) bool {
 	if session == nil || session.Status != models.SessionStatusProcessing || session.Metadata == nil {
 		return false
 	}
@@ -407,7 +409,7 @@ func DirectOpening(session *models.CheckoutSession, publicBaseURL string) bool {
 	if route != string(DirectCard) && route != string(DirectHosted) {
 		return false
 	}
-	_, ready := DirectProviderPage(session, publicBaseURL)
+	_, ready := DirectProviderPage(session, publicBaseURL, extraBaseURLs...)
 	return !ready
 }
 

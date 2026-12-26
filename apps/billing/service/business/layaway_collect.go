@@ -81,10 +81,11 @@ func (b *collectionBusiness) collectPlanPayment(
 		}
 
 		checkout, err := b.checkout.CreateInvoiceCheckout(ctx, invoiceID, CheckoutOptions{
-			ReturnURL: in.ReturnURL,
-			Source:    CollectionSourceInvoice,
-			Methods:   in.Methods,
-			Layaway:   true,
+			ReturnURL:     in.ReturnURL,
+			Source:        CollectionSourceInvoice,
+			Methods:       in.Methods,
+			Layaway:       true,
+			PublicBaseURL: in.PublicBaseURL,
 		})
 		if err != nil {
 			return nil, err
@@ -147,9 +148,10 @@ func sessionOptionsKey(in CollectPaymentInput) string {
 	methods := slices.Clone(in.Methods)
 	slices.Sort(methods)
 	raw, err := json.Marshal(struct {
-		Methods   []string `json:"m"`
-		ReturnURL string   `json:"r"`
-	}{methods, in.ReturnURL})
+		Methods       []string `json:"m"`
+		ReturnURL     string   `json:"r"`
+		PublicBaseURL string   `json:"b"`
+	}{methods, in.ReturnURL, in.PublicBaseURL})
 	if err != nil {
 		return ""
 	}

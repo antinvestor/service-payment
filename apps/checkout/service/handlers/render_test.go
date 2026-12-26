@@ -317,6 +317,7 @@ func TestPayTemplate_SingleMethodIsChoiceFree(t *testing.T) {
 		data.Methods = []handlers.MethodChoice{{Key: "card", Name: "Card", Selected: true, Card: true, Redirect: true}}
 		data.SingleMethod = true
 		data.SingleMethodKey = "card"
+		data.AutoSubmit = true
 		data.ShowContactPicker = false
 		data.ShowPhoneField = false
 		data.SelectedContactID = "c1"
@@ -329,6 +330,7 @@ func TestPayTemplate_SingleMethodIsChoiceFree(t *testing.T) {
 			`name="method" value="card"`,
 			`name="contact_id" value="c1"`,
 			`id="pay-form"`,
+			`data-autopay="1"`,
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("expected %q in output", want)

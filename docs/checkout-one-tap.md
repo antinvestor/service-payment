@@ -10,6 +10,11 @@ A payer redirected to `pay.stawi.org/c/{ref}` should pay with the fewest
 possible taps, with nothing to type and nothing to choose:
 
 - **Email only:** the page goes straight to card payment.
+- **Card only:** when only Dodo is configured, or mobile money does not serve
+  the payer's region/currency, no method or contact choices are shown: the
+  prefilled profile details go straight to the card provider. The GET page
+  only renders the marked form; the browser script submits it, so prefetches
+  and link previews still start nothing.
 - **Phone in a region we collect from:** the number is already filled in.
   One tap sends the prompt, and the payer approves it on the phone.
 - **Other ways to pay:** they are available behind a quiet "Pay another way"

@@ -922,4 +922,19 @@
       };
     });
   }
+
+  // A card-only checkout has nothing to choose: when the server marks the
+  // form (only Dodo configured or mobile money does not serve the payer's
+  // region, with profile contacts already on the session), start the card
+  // provider page as soon as the page is ready. Prefetches and link
+  // previews do not run this script.
+  var autoPayForm = doc.querySelector('form[data-autopay]');
+  if (autoPayForm) {
+    setTimeout(function () {
+      if (body.dataset.sent === '1' || autoPayForm.dataset.sent === '1') return;
+      if (typeof autoPayForm.checkValidity === 'function' && !autoPayForm.checkValidity()) return;
+      if (typeof autoPayForm.requestSubmit === 'function') autoPayForm.requestSubmit();
+      else autoPayForm.submit();
+    }, 0);
+  }
 }());

@@ -147,14 +147,13 @@ func (s *WebServer) oneTapFor(
 		}
 		view.Alternatives = append(view.Alternatives, oneTapOption(o))
 	}
+	// Only a push rail already in the payer's resolution (region/currency)
+	// is offered as a typed-number alternative. Never re-resolve without the
+	// payer's locality: when pawaPay does not work in their region (or only
+	// Dodo is configured), card is the one way to pay and starts directly.
 	numberRail := headline.NumberMethod
 	if numberRail.Key == "" && !headline.Lead.Method.IsCard() {
 		numberRail = headline.Lead.Method
-	}
-	if numberRail.Key == "" {
-		// The payer's numbers narrowed the list: a typed number may still
-		// reach a rail that collects the currency elsewhere.
-		numberRail = s.anyNumberRail(session, filter)
 	}
 	if numberRail.Key != "" {
 		view.NumberMethodKey = numberRail.Key
@@ -162,19 +161,6 @@ func (s *WebServer) oneTapFor(
 		view.NumberPlaceholder = numberPlaceholder(numberRail, session.Currency)
 	}
 	return view
-}
-
-// anyNumberRail is a mobile money rail that collects the session currency,
-// whatever the payer's own numbers are.
-func (s *WebServer) anyNumberRail(session *models.CheckoutSession, filter business.MethodFilter) business.Method {
-	open := filter
-	open.Phone, open.Phones, open.Country = "", nil, ""
-	headline := business.DecideHeadline(business.HeadlineInput{
-		Methods:  s.registry.Resolve(open).Available,
-		Avoid:    filter.Avoid,
-		Currency: session.Currency,
-	})
-	return headline.NumberMethod
 }
 
 func oneTapOption(o business.HeadlineOption) OneTapOption {

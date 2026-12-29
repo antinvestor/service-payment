@@ -3,8 +3,8 @@ module github.com/antinvestor/service-payments
 go 1.27.5
 
 require (
-	buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261219183826-13c860d0318a.1
-	buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261219183826-13c860d0318a.2
+	buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261225170211-216bcf50a4b7.1
+	buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261225170211-216bcf50a4b7.2
 	buf.build/gen/go/antinvestor/common/protocolbuffers/go v1.36.12-20261210190408-e1a7c9965ee3.2
 	buf.build/gen/go/antinvestor/ledger/connectrpc/go/v2 v2.2.0-20261218204837-081a7ead35ae.1
 	buf.build/gen/go/antinvestor/ledger/protocolbuffers/go v1.36.12-20261218204837-081a7ead35ae.2

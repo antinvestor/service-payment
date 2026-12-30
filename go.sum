@@ -2,8 +2,8 @@ buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.2.0-20261210192235-d2d011
 buf.build/gen/go/antinvestor/audit/connectrpc/go/v2 v2.2.0-20261210192235-d2d01131c244.1/go.mod h1:ApzZWon7YKBOU33qaZJU16EMZsu8PngtBz4a77Muj6c=
 buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20261210192235-d2d01131c244.2 h1:x1QuexVsSry5REOtd4SKK2bOYYD19iszX5nL0Em7TAc=
 buf.build/gen/go/antinvestor/audit/protocolbuffers/go v1.36.12-20261210192235-d2d01131c244.2/go.mod h1:zlyaHL0ZAlHuso5widUQ8Jrup2FH6YA7k1wnUnAUgh0=
-buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261225170211-216bcf50a4b7.1 h1:fphjrrNxa/M6Db9QMAH0dZBUOxGFGgbrTZF9eFpFG+M=
-buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261225170211-216bcf50a4b7.1/go.mod h1:bDOr099UOJzLwICnwWz9Ms+VImk6kCwfMeaeDbXpGdw=
+buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261226141921-3495b0dc1e88.1 h1:HvGmWK9wZHY1QdNBdNb07soSNKREzHf+0fEfjH+LYkk=
+buf.build/gen/go/antinvestor/billing/connectrpc/go/v2 v2.2.0-20261226141921-3495b0dc1e88.1/go.mod h1:WYY34EarIc2TRijF08DuwmHCJ1jq/NS5tk9WsFM0RH4=
 buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261226141921-3495b0dc1e88.2 h1:h10lOaD5osu/AXwcZcd0DG+2GUBagXgctvzOYriFQSY=
 buf.build/gen/go/antinvestor/billing/protocolbuffers/go v1.36.12-20261226141921-3495b0dc1e88.2/go.mod h1:ec6c56z6kf9iwWIWLhvSYC/UU1KVRpyO2oP75lnGpoM=
 buf.build/gen/go/antinvestor/common/protocolbuffers/go v1.36.12-20261210190408-e1a7c9965ee3.2 h1:wEIcz5CBKYAIZGf1HUuQvHRA8INsW9/wO1wAkUcUNfw=
